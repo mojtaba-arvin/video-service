@@ -106,6 +106,8 @@ def validate(pr, commits):
 
         if not name or not email:
             errors.append(sha + ": missing author name/email")
+        if not isinstance(committer, dict) or not committer.get("name") or not committer.get("email"):
+            errors.append(sha + ": missing committer name/email")
 
         if is_prohibited_identity(name, email, login, account_type):
             if not is_approved_automation(pr, name, email, login, account_type):
@@ -308,6 +310,9 @@ def self_test():
              committer_email="41898282+github-actions[bot]@users.noreply.github.com",
              committer_login="github-actions[bot]")
     ])
+    missing_committer = item("External Human", "human@example.org", "human-account", "User")
+    missing_committer["commit"]["committer"] = None
+    assert validate(ordinary_pr, [missing_committer])
 
     def page_fixture(count):
         return [{"sha": f"{i:040x}", "commit": {}} for i in range(count)]
