@@ -175,14 +175,14 @@ The build context explicitly excludes `.env`, `.env.*` except the tracked `.env.
 
 The required runner fails if a suite is missing, discovers fewer tests than its configured minimum, skips a test, fails a test, or does not execute every discovered test.
 
-- PostgreSQL repository, outbox, lease expiry/fencing, concurrent independent relay claims, and the bounded private Prometheus exporter contract.
+- PostgreSQL repository, outbox, lease expiry/fencing, concurrent independent relay OS processes, and the bounded private Prometheus exporter contract.
 - Relay publication after a broker connection outage and recovery to the real Redis broker.
 - Real Redis broker acceptance followed by a simulated lost PostgreSQL publish acknowledgement; repeat publication retains the same stable task ID and immutable plan reference.
 - Real Celery duplicate delivery and idempotent Attempt ownership.
 - Cancellation before broker publication, plus cancellation racing immediately after the relay's authoritative check; the broker may receive the raced message, but the consumer must refuse to create an Attempt or Artifact for the cancelled Job.
 - Poison dispatch isolation, bounded DEAD state, healthy Job progress, and a durable manual replay event with operator-supplied identity/reason metadata.
 - Actual OS worker-process SIGKILL while an Attempt is owned, followed by recovery of the original unacknowledged Redis message after the configured visibility timeout. The test does not publish a replacement message itself.
-- Full PostgreSQL migration upgrade/downgrade/forward-upgrade and the existing durable workflow task/admin contracts.
+- Full PostgreSQL migration upgrade/downgrade/forward-upgrade, plus a data-bearing rollback-guard rehearsal proving a CANCELLED outbox row, cancellation event and immutable plan fingerprint survive a refused schema downgrade and subsequent forward upgrade; and the existing durable workflow task/admin contracts.
 
 ### Evidence classification and limitations
 
@@ -202,7 +202,7 @@ Do not mark any deployed-staging row in the matrix above PASS from CI or local D
 
 The current implementation is tracked by [Issue #239](https://github.com/mojtaba-arvin/video-service/issues/239) and is proposed in [PR #245](https://github.com/mojtaba-arvin/video-service/pull/245), based on the latest `develop` baseline including the current cancellation and outbox-observability changes. It includes a single Compose-backed runner shared by local Docker, a manual GitHub Actions workflow, and a required PR CI job for durable-dispatch-related changes. The earlier draft PR #222 was closed as superseded.
 
-The harness adds real Redis connection-refusal/recovery, cancellation-before-publish and cancellation-race consumer suppression, poison isolation/audited replay, two independent PostgreSQL relay claimers, and a stronger worker-loss test that waits for the original unacknowledged Redis message to be redelivered after the visibility timeout. It also rehearses the full PostgreSQL migration rollback/forward chain. The runner is configured to reject skipped or undiscovered tests and refuses to run unless the feature-gate environment is the literal string `false`.
+The harness adds real Redis connection-refusal/recovery, cancellation-before-publish and cancellation-race consumer suppression, poison isolation/audited replay, two independent PostgreSQL relay OS processes, and a stronger worker-loss test that waits for the original unacknowledged Redis message to be redelivered after the visibility timeout. It rehearses both the empty-database migration rollback/forward chain and a data-bearing cancellation-history rollback guard that verifies the outbox state, event and plan fingerprint survive the refused downgrade and forward recovery. The runner is configured to reject skipped or undiscovered tests and refuses to run unless the feature-gate environment is the literal string `false`.
 
 No result for the new final-head harness is claimed until its exact PR-head GitHub Actions run completes. The earlier successful run 46140868840 remains historical CI integration evidence for its own commit only; it is not evidence for the new implementation or deployed staging.
 
