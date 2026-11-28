@@ -51,14 +51,12 @@ trap cleanup EXIT INT TERM
 image_id() {
   docker image inspect --format '{{.Id}}' "$1"
 }
-image_digest() {
-  docker image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}unavailable{{end}}' "$1"
-}
-
-export DURABLE_POSTGRES_IMAGE_ID="$(image_id postgres:17-alpine)"
-export DURABLE_POSTGRES_IMAGE_DIGEST="$(image_digest postgres:17-alpine)"
-export DURABLE_REDIS_IMAGE_ID="$(image_id redis:7-alpine)"
-export DURABLE_REDIS_IMAGE_DIGEST="$(image_digest redis:7-alpine)"
+POSTGRES_IMAGE="postgres@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73"
+REDIS_IMAGE="redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
+export DURABLE_POSTGRES_IMAGE_ID="$(image_id "$POSTGRES_IMAGE")"
+export DURABLE_POSTGRES_IMAGE_DIGEST="$POSTGRES_IMAGE"
+export DURABLE_REDIS_IMAGE_ID="$(image_id "$REDIS_IMAGE")"
+export DURABLE_REDIS_IMAGE_DIGEST="$REDIS_IMAGE"
 
 "${compose[@]}" build --pull acceptance
 export DURABLE_ACCEPTANCE_IMAGE_ID="$(image_id video-service-durable-dispatch-acceptance:local)"
