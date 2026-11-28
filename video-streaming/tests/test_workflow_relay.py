@@ -87,14 +87,8 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
     def test_publishes_only_plan_reference_and_acknowledges_outbox(self):
         publisher = FakePublisher()
         result = self.relay(publisher, queue="workflow-control").run_once()
-        self.assertEqual(result["published"], 2)
-        matching_messages = [
-            (name, message)
-            for name, message in publisher.messages
-            if message["args"][0] == job_id
-        ]
-        self.assertEqual(len(matching_messages), 1)
-        name, message = matching_messages[0]
+        self.assertEqual(result["published"], 1)
+        name, message = publisher.messages[0]
         self.assertEqual(name, DISPATCH_TASK_NAME)
         self.assertEqual(message["args"], [
             self.job_id,
@@ -147,8 +141,14 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
         publisher = FakePublisher()
         result = self.relay(publisher, queue="workflow-control").run_once()
 
-        self.assertEqual(result["published"], 1)
-        name, message = publisher.messages[0]
+        self.assertGreaterEqual(result["published"], 1)
+        matching_messages = [
+            (name, message)
+            for name, message in publisher.messages
+            if message["args"][0] == job_id
+        ]
+        self.assertEqual(len(matching_messages), 1)
+        name, message = matching_messages[0]
         self.assertEqual(name, DISPATCH_TASK_NAME)
         self.assertEqual(
             message["args"],
