@@ -682,10 +682,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build the production runtime image with a persistent layer cache
-        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./.docker-compose/video-streaming
           load: true
@@ -749,6 +749,49 @@ jobs:
             -p 'test_cgroup_v2_linux_acceptance.py' \
             -v
 
+  commit-identity:
+    name: Commit identity
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 5
+    steps:
+      - name: Check out pull request history (read-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select trusted validator
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          trusted_validator="$RUNNER_TEMP/check_commit_identity.py"
+          if git cat-file -e "$BASE_SHA:scripts/check_commit_identity.py" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/check_commit_identity.py" > "$trusted_validator"
+            echo "Using validator from trusted PR base $BASE_SHA."
+          else
+            # Initial installation only: the policy has not reached develop yet.
+            cp scripts/check_commit_identity.py "$trusted_validator"
+            echo "::warning::Bootstrapping the validator from this PR; future PRs use the trusted base-branch copy."
+          fi
+          echo "IDENTITY_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
+
+      - name: Validate policy fixtures
+        run: python3 "$IDENTITY_VALIDATOR" --self-test
+
+      - name: Validate pull request commit authors
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 "$IDENTITY_VALIDATOR"
+
   quality-gates:
     name: Quality gates
     if: always()
@@ -761,6 +804,7 @@ jobs:
       - durable-workflow-state
       - container-runtime
       - cgroup-v2-linux-acceptance
+      - commit-identity
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -775,6 +819,7 @@ jobs:
       PG312_RESULT: ${{ needs.durable-workflow-state.result }}
       CONTAINER_RESULT: ${{ needs.container-runtime.result }}
       CGROUP_RESULT: ${{ needs.cgroup-v2-linux-acceptance.result }}
+      IDENTITY_RESULT: ${{ needs.commit-identity.result }}
     steps:
       - name: Enforce the required check policy
         shell: bash
@@ -786,6 +831,12 @@ jobs:
           }
 
           [[ "$CHANGES_RESULT" == "success" ]] || fail "Change detection did not complete successfully."
+
+          # Commit identity is part of this already-required aggregate check.
+          # On push/dispatch events the PR-only identity job is intentionally skipped.
+          if [[ "$IS_PULL_REQUEST" == "true" ]]; then
+            [[ "$IDENTITY_RESULT" == "success" ]] || fail "Commit identity validation did not pass."
+          fi
 
           if [[ "$DOCS_CHANGED" == "true" ]]; then
             [[ "$DOCS_RESULT" == "success" ]] || fail "Documentation link validation did not pass."
