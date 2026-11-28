@@ -100,6 +100,8 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
             task_ignore_result=False,
             worker_prefetch_multiplier=1,
             task_acks_late=True,
+            task_reject_on_worker_lost=True,
+            broker_transport_options={"visibility_timeout": 2},
         )
         self.workers = []
 
@@ -189,12 +191,13 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         self.assertFalse(first_worker.is_alive())
         self.assertEqual(first_worker.exitcode, -signal.SIGKILL)
 
-        # The replacement delivery is intentionally sent after the 2s lease.
+        # Do not publish a replacement task from the test. The original
+        # unacknowledged Redis delivery must become visible after the configured
+        # 2s visibility timeout and be consumed by the replacement OS process.
         time.sleep(2.5)
         self.redis.delete(self.marker + ":ready")
         second_worker = self._start_worker("replacement")
-        second_delivery = tasks.execute_node.apply_async(args=args, queue=self.queue)
-        outcome = second_delivery.get(timeout=25)
+        outcome = first_delivery.get(timeout=30)
         self.assertEqual(outcome["status"], "completed")
 
         deadline = time.monotonic() + 15
