@@ -980,6 +980,10 @@ jobs:
             [[ "$DOCS_RESULT" == "success" ]] || fail "Documentation link validation did not pass."
           fi
 
+          if [[ "$IS_PULL_REQUEST" == "true" && "$DURABLE_DISPATCH_CHANGED" == "true" ]]; then
+            [[ "$DURABLE_DISPATCH_RESULT" == "success" ]] || fail "AWS-free durable dispatch acceptance did not pass."
+          fi
+
           if [[ "$RUNTIME_CHANGED" == "true" ]]; then
             [[ "$PY39_RESULT" == "success" ]] || fail "Python 3.9 regression suite did not pass."
             [[ "$PY312_RESULT" == "success" ]] || fail "Python 3.12 regression suite did not pass."
@@ -988,9 +992,6 @@ jobs:
             # PRs also run AWS-free PostgreSQL/Redis/Celery durable-dispatch
             # acceptance. Full media, container and kernel acceptance remains
             # mandatory on develop pushes and explicit integration dispatches.
-            if [[ "$IS_PULL_REQUEST" == "true" && "$DURABLE_DISPATCH_CHANGED" == "true" ]]; then
-              [[ "$DURABLE_DISPATCH_RESULT" == "success" ]] || fail "AWS-free durable dispatch acceptance did not pass."
-            fi
             if [[ "$IS_PULL_REQUEST" != "true" ]]; then
               [[ "$VOD_E2E_RESULT" == "success" ]] || fail "VOD end-to-end integration did not pass."
               [[ "$CONTAINER_RESULT" == "success" ]] || fail "Python 3.12 production container build and smoke test did not pass."
