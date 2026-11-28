@@ -42,9 +42,10 @@ CodeQL and dependency review provide additional security feedback; Dependabot
 proposes dependency and Actions updates. See
 docs/engineering/github-governance.md for the recommended repository settings.
 
-The current workflow's green check is not itself branch protection. The
-develop branch must have an active ruleset requiring the Unit tests
-(Python 3.9) check before GitHub technically blocks an unverified merge.
+The active `Protect develop` ruleset requires pull requests and the aggregate
+`Quality gates` check. `Quality gates` includes the PR-only `Commit identity`
+job as a required dependency, so an identity-policy failure blocks the merge.
+No separate status-check rule or additional owner-only ruleset change is needed.
 
 
 ## Commit identity and attribution
