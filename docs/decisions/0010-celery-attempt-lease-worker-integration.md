@@ -90,7 +90,7 @@ Orphan cleanup covers both package and single-file publication Attempts. HLS/DAS
 
 ## Rollout gates
 
-1. Merge and deploy the repository lease primitives only after their required review and migration-order checks.
+1. Merge and deploy the repository lease primitives only after required automated checks and migration-order rehearsals pass; human code review is not a merge prerequisite.
 2. Implement and test repository processing/publication lifecycle transitions.
 3. Complete the playlist-processing and directory-publication integration in PR #127; implementation and CI verification are complete. Deployment still requires the isolated rollout and operational monitoring gates below.
 4. Migrate any remaining workflow-managed task families outside this VOD slice and verify no token appears in broker payloads, Redis, task results, logs or events.
