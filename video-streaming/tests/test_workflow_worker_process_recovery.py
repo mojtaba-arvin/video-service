@@ -1,10 +1,9 @@
 """OS-process crash/restart acceptance test for durable Celery execution.
 
 The first worker is a separate OS process using the solo pool. It is killed
-while a handler owns a committed Attempt. After the lease expires, a second
-worker process consumes an explicit redelivery and must recover the abandoned
-Attempt exactly once. The redelivery is explicit so this test does not depend
-on Redis visibility-timeout timing.
+while a handler owns a committed Attempt. After the Attempt lease and Redis visibility timeout expire, a replacement
+worker process must consume the broker-redelivered original message and recover
+the abandoned Attempt without the test publishing a replacement message.
 """
 import multiprocessing
 import os
@@ -56,7 +55,7 @@ def _worker_process(database_url, broker_url, result_backend, queue, marker_pref
         task_ignore_result=False,
         worker_prefetch_multiplier=1,
         task_acks_late=True,
-        broker_transport_options={"visibility_timeout": 30},
+        broker_transport_options={"visibility_timeout": 2},
     )
     try:
         with patch.object(child_settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", True), \
