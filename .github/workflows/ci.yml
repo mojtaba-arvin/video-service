@@ -64,7 +64,7 @@ jobs:
           durable_dispatch_changed=false
           while IFS= read -r -d '' path; do
             case "$path" in
-              .github/workflows/ci.yml|.github/workflows/durable-dispatch-acceptance.yml|docker-compose.durable-dispatch.yml|.docker-compose/durable-dispatch/*|.dockerignore|.gitignore|scripts/run_durable_dispatch_acceptance.*|video-streaming/video_streaming/workflows/*|video-streaming/tests/test_workflow_*.py|video-streaming/alembic/*|requirements-integration-py39.txt)
+              .github/workflows/ci.yml|.github/workflows/durable-dispatch-acceptance.yml|docker-compose.durable-dispatch.yml|.docker-compose/durable-dispatch/*|.dockerignore|.gitignore|scripts/run_durable_dispatch_acceptance.*|docs/operations/durable-dispatch-staging-acceptance.md|video-streaming/video_streaming/workflows/*|video-streaming/tests/test_workflow_*.py|video-streaming/alembic/*|requirements-integration-py39.txt)
                 durable_dispatch_changed=true
                 ;;
               docs/*|README*|CHANGELOG*|CONTRIBUTING*|CODE_OF_CONDUCT*|SECURITY*|LICENSE*|AGENTS.md|.agents/skills/*|.github/agents/*|.github/copilot-instructions.md|.github/pull_request_template.md|.github/ISSUE_TEMPLATE/*)
