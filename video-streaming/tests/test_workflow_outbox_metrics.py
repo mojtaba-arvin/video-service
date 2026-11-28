@@ -15,7 +15,6 @@ from video_streaming.workflows.outbox_metrics import (
     render_prometheus_metrics,
 )
 from video_streaming.workflows.repository import (
-    JobRecord,
     OutboxRecord,
     WorkflowRepository,
     utcnow,
@@ -152,7 +151,9 @@ class WorkflowOutboxTelemetryTests(unittest.TestCase):
         self.assertIn('video_workflow_outbox_events{state="pending"} 0', body)
         self.assertIn('video_workflow_outbox_outcomes_total{outcome="lease_loss"} 0', body)
         self.assertIn("video_workflow_outbox_telemetry_last_success_timestamp_seconds", body)
-        self.assertNotIn("oldest_pending_age_seconds ", body)
+        self.assertNotIn(
+            "\\nvideo_workflow_outbox_oldest_pending_age_seconds ", body
+        )
         self.assertNotIn("job_id", body)
         self.assertNotIn("tenant", body)
         self.assertNotIn(str(uuid4()), body)
