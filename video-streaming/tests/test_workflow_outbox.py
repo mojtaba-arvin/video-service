@@ -335,6 +335,23 @@ class PostgreSQLWorkflowOutboxConcurrencyTests(unittest.TestCase):
         job_ids = [str(uuid4()), str(uuid4())]
         outbox_ids = set()
         try:
+            # claim_outbox_batch is intentionally global. Defer unrelated
+            # fixtures from earlier PostgreSQL suites so this test owns the
+            # only due rows and can prove the two relay claims are disjoint.
+            isolated_now = utcnow()
+            with first_repository._session.begin() as session:
+                session.query(OutboxRecord).filter(
+                    OutboxRecord.state == "PENDING"
+                ).update(
+                    {OutboxRecord.available_at: isolated_now + timedelta(days=1)},
+                    synchronize_session=False,
+                )
+                session.query(OutboxRecord).filter(
+                    OutboxRecord.state == "PROCESSING"
+                ).update(
+                    {OutboxRecord.lease_expires_at: isolated_now + timedelta(days=1)},
+                    synchronize_session=False,
+                )
             for index, job_id in enumerate(job_ids):
                 first_repository.create_job(
                     job_id=job_id,
@@ -344,11 +361,14 @@ class PostgreSQLWorkflowOutboxConcurrencyTests(unittest.TestCase):
                     enqueue_dispatch=True,
                 )
             with first_repository._session() as session:
-                outbox_ids = set(session.execute(
-                    select(OutboxRecord.id).where(
+                rows = session.execute(
+                    select(OutboxRecord).where(
                         OutboxRecord.job_id.in_(job_ids)
                     )
-                ).scalars().all())
+                ).scalars().all()
+                outbox_ids = {row.id for row in rows}
+                for row in rows:
+                    row.available_at = isolated_now - timedelta(seconds=1)
             self.assertEqual(len(outbox_ids), 2)
 
             start = threading.Barrier(2)
