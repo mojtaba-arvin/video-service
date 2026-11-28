@@ -9,6 +9,8 @@ from video_streaming.workflows.service import get_workflow_repository
 
 
 def _parser():
+    from video_streaming import settings
+
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("stats", help="show bounded relay health counters")
@@ -17,17 +19,23 @@ def _parser():
     )
     metrics.add_argument(
         "--host",
-        default=os.environ.get("WORKFLOW_OUTBOX_METRICS_HOST", "127.0.0.1"),
+        default=settings.env_config.get(
+            "WORKFLOW_OUTBOX_METRICS_HOST", default="127.0.0.1", cast=str
+        ),
     )
     metrics.add_argument(
         "--port",
         type=int,
-        default=int(os.environ.get("WORKFLOW_OUTBOX_METRICS_PORT", "9108")),
+        default=settings.env_config.get(
+            "WORKFLOW_OUTBOX_METRICS_PORT", default=9108, cast=int
+        ),
     )
     metrics.add_argument(
         "--query-timeout-ms",
         type=int,
-        default=int(os.environ.get("WORKFLOW_OUTBOX_METRICS_QUERY_TIMEOUT_MS", "2000")),
+        default=settings.env_config.get(
+            "WORKFLOW_OUTBOX_METRICS_QUERY_TIMEOUT_MS", default=2000, cast=int
+        ),
     )
     dead = commands.add_parser("dead", help="list dead-lettered dispatch rows")
     dead.add_argument("--limit", type=int, default=100)
@@ -53,14 +61,17 @@ def main(argv=None):
                 load_thresholds_from_env,
                 serve_metrics,
             )
-            allow_remote = os.environ.get(
-                "WORKFLOW_OUTBOX_METRICS_ALLOW_REMOTE", ""
-            ).strip().lower() in ("1", "true", "yes")
+            from video_streaming import settings
+            allow_remote = settings.env_config.get(
+                "WORKFLOW_OUTBOX_METRICS_ALLOW_REMOTE",
+                default=False,
+                cast=bool,
+            )
             serve_metrics(
                 repository,
                 host=args.host,
                 port=args.port,
-                thresholds=load_thresholds_from_env(),
+                thresholds=load_thresholds_from_env(settings.env_config),
                 query_timeout_ms=args.query_timeout_ms,
                 allow_remote=allow_remote,
             )
