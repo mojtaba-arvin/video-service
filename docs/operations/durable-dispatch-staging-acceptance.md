@@ -173,7 +173,7 @@ The build context explicitly excludes `.env`, `.env.*` except the tracked `.env.
 
 ### Covered AWS-free matrix
 
-The required runner fails if a suite is missing, discovers fewer tests than its configured minimum, skips a test, fails a test, or does not execute every discovered test.
+The required runner executes each suite in a separate Python process with a 240-second per-suite timeout. It fails if a suite is missing, discovers fewer tests than its configured minimum, skips a test, fails a test, times out, or does not execute every discovered test.
 
 - PostgreSQL repository, outbox, lease expiry/fencing, concurrent independent relay OS processes, and the bounded private Prometheus exporter contract.
 - Relay publication after a broker connection outage and recovery to the real Redis broker.
