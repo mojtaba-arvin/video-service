@@ -3,13 +3,13 @@
 - **Issue:** [#212 — verify durable dispatch rollout in staging](https://github.com/mojtaba-arvin/video-service/issues/212)
 - **Parent:** [#71 — durable Job-to-Celery dispatch](https://github.com/mojtaba-arvin/video-service/issues/71)
 - **Implementation:** [PR #151](https://github.com/mojtaba-arvin/video-service/pull/151)
-- **Cancellation hardening:** [PR #210](https://github.com/mojtaba-arvin/video-service/pull/210) (open at preparation time)
+- **Cancellation hardening:** merged into `develop` as commit `c60ef43ac03d3ec80c07597f59aae1130e9e4b7c`; this candidate must include the additive `CANCELLED` outbox state and relay-side suppression.
 - **Status:** **BLOCKED — staging acceptance NOT RUN**
 - **Preparation baseline:** `develop` at `68eb623191c396863d0df544f8e32108737435bf`
 - **Acceptance candidate SHA:** not supplied / not established
 - **Staging deployment and image digest:** not supplied / not established
 - **Operator identity and execution timestamps:** not supplied / not established
-- **Feature gate:** keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` in production throughout this rehearsal and until separate release approval. For dispatch-dependent staging scenarios only, the approved operator must enable the gate for the isolated staging cohort under the controlled change window, then disable it after the rehearsal or on any stop condition. Scenarios that only inspect durable state can run with the gate disabled; relay publication, broker redelivery, worker dispatch, poison-to-DEAD and replay scenarios cannot.
+- **Feature gate:** keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` in production throughout this rehearsal and until separate release approval. For dispatch-dependent staging scenarios only, the accountable operator may enable it for an isolated staging cohort during the approved change window. Scenarios limited to read-only durable-state inspection can run with the gate disabled; relay publication, broker redelivery, worker dispatch, poison-to-DEAD and replay scenarios require the staging gate to be enabled. Before disabling the staging gate, stop new durable submissions and stop new relay scheduling, then keep the staging worker/consumer path enabled until broker queues are drained and every `PUBLISHED` dispatch has a corresponding durable Attempt or a documented terminal reconciliation. Only then disable the staging gate. If draining cannot be proved, leave the staging gate enabled, stop the rehearsal, and perform a documented forward-recovery; never disable consumers and silently lose acknowledged dispatch tasks.
 
 This record is an execution/evidence plan, not a claim that staging tests ran. Repository CI, test doubles, and local integration tests are not substitutes for the deployed broker/worker topology. Do not mark any gate PASS until the exact deployed image, timestamped output, and operator evidence are attached.
 
@@ -24,7 +24,7 @@ The current implementation and operational docs establish:
 - Celery dispatch and node tasks use late acknowledgement and `reject_on_worker_lost=True`; the actual broker's requeue/visibility behavior still requires deployment verification.
 - Outbox retry is bounded (relay defaults: 20 attempts, exponential delay starting at 2 seconds and capped at 300 seconds); exhausted rows become `DEAD`.
 - Manual replay accepts only a `DEAD` row and records operator identity and reason in a durable event.
-- Cancellation and publication cannot share one atomic transaction across PostgreSQL and the broker. The consumer must re-check Job state. PR #210 adds relay-side cancellation suppression, but it was open at the preparation baseline and must be included in the exact acceptance candidate before its behavior is credited.
+- Cancellation and publication cannot share one atomic transaction across PostgreSQL and the broker. The consumer must re-check Job state. The merged cancellation hardening in `develop` commit `c60ef43ac03d3ec80c07597f59aae1130e9e4b7c` adds the `CANCELLED` outbox state, relay-side suppression, and a durable cancellation event; the pinned staging candidate must include this commit.
 - The deployed workflow feature gate defaults to false. The release runbook explicitly says green CI does not authorize activation.
 
 Relevant implementation references:
@@ -81,7 +81,7 @@ Each test must use isolated synthetic Jobs and unique correlation IDs. Record th
 
 1. PostgreSQL remains the source of truth for Job/Workflow/Stage/Attempt/Artifact and outbox state.
 2. Delivery is at-least-once; duplicate messages are expected and safe. **Never claim exactly-once delivery.**
-3. A redundant delivery of an already-handled or concurrently owned message creates no duplicate logical Attempt owner or non-idempotent side effect. No second published Artifact is created for the same Stage. A recovery redelivery after a worker crash may create the first published Artifact.
+3. A redundant delivery of an already-handled or concurrently owned message creates no duplicate logical Attempt owner or non-idempotent side effect. No second published Artifact with the same logical output name is created for the same Stage. A recovery redelivery after a worker crash may create the first published Artifact for each logical output.
 4. A stale relay/worker lease holder cannot mutate current state or publish an authoritative completion.
 5. Every retry is bounded and observable; poison work cannot starve unrelated Jobs.
 6. Secret values and customer data are absent from broker payloads, logs, metrics, and evidence attachments.
@@ -125,7 +125,7 @@ Hash the evidence bundle and record its SHA-256 in the Issue. Preserve original 
 
 ## 6. Stop conditions
 
-Stop the rehearsal and keep dispatch disabled if any of the following occurs:
+Stop the rehearsal and keep production dispatch disabled if any of the following occurs:
 
 - staging/production boundary is ambiguous;
 - candidate images are not pinned to immutable digests or are built from incompatible SHAs;
