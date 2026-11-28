@@ -1,5 +1,6 @@
 """Broker-boundary tests for at-least-once outbox relay behavior."""
 
+import logging
 import unittest
 from uuid import uuid4
 
@@ -241,6 +242,35 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
             self.assertEqual(
                 event.payload_json["reason"], "retry_claim_lost"
             )
+
+
+    def test_structured_failure_log_never_contains_provider_exception_text(self):
+        secret_url = "https://user:supersecret@broker.example/private?token=top-secret"
+        publisher = FakePublisher()
+        publisher.send_task = lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError(secret_url)
+        )
+        records = []
+
+        class CaptureHandler(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        logger = logging.getLogger("video_streaming.workflows.relay")
+        handler = CaptureHandler()
+        logger.addHandler(handler)
+        try:
+            result = self.relay(publisher).run_once()
+        finally:
+            logger.removeHandler(handler)
+
+        self.assertEqual(result["retried"], 1)
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record.error_code, "RuntimeError")
+        self.assertNotIn(secret_url, record.getMessage())
+        self.assertNotIn("supersecret", repr(record.__dict__))
+        self.assertNotIn("top-secret", repr(record.__dict__))
 
 
 if __name__ == "__main__":
