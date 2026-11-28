@@ -24,6 +24,7 @@ SUITES = (
     ("outbox_repository_and_lease_fencing", "test_workflow_outbox.py", 1),
     ("relay_and_cancellation", "test_workflow_relay.py", 1),
     ("operator_admin_and_replay", "test_workflow_outbox_admin.py", 1),
+    ("outbox_metrics_exporter", "test_workflow_outbox_metrics.py", 1),
     ("real_redis_celery", "test_workflow_redis_celery.py", 10),
     ("durable_celery_task_contracts", "test_workflow_tasks.py", 1),
     ("real_worker_process_recovery", "test_workflow_worker_process_recovery.py", 1),
