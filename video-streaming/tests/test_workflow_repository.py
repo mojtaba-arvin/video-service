@@ -4114,5 +4114,47 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
 
 
+    def test_outbox_telemetry_uses_postgres_timeout_and_records_lease_loss(self):
+        job_id = str(uuid4())
+        plan = build_vod_execution_plan(job_id, {
+            "video": {"bucket": "source", "key": "telemetry-input.mp4"},
+            "playlists": [{
+                "bucket": "output",
+                "key": "telemetry-master.m3u8",
+                "protocol": "hls",
+            }],
+        })
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="outbox-telemetry-" + job_id,
+            request_hash="c" * 64,
+            workflow_name="video.vod",
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
+        )
+        with self.repository._session() as session:
+            outbox_id = session.execute(
+                select(OutboxRecord.id).where(OutboxRecord.job_id == job_id)
+            ).scalar_one()
+
+        now = utcnow() + timedelta(seconds=1)
+        before = self.repository.get_outbox_telemetry(
+            now=now, statement_timeout_ms=2000
+        )
+        self.assertGreaterEqual(before["states"]["pending"], 1)
+        self.assertIsNotNone(before["oldest_pending_age_seconds"])
+
+        self.assertTrue(self.repository.record_outbox_lease_lost(
+            outbox_id, "publish_ack_claim_lost"
+        ))
+        after = self.repository.get_outbox_telemetry(
+            now=now + timedelta(seconds=1),
+            statement_timeout_ms=5000,
+        )
+        self.assertGreaterEqual(after["outcomes"]["lease_loss"], 1)
+        self.assertGreaterEqual(after["states"]["pending"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
