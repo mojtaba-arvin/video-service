@@ -29,6 +29,7 @@ def get_workflow_secret_key_provider():
         raise RuntimeError("WORKFLOW_SECRET_KMS_KEY_ID is required")
     _, kms = _aws_clients()
     from video_streaming.security.secret_store import AwsKMSKeyProvider
+
     return AwsKMSKeyProvider(kms, key_id)
 
 
@@ -46,6 +47,7 @@ def _resolve_job_webhook_secret(job_id, secret_id, purpose, repository=None):
         raise ValueError("job_id is required")
     if repository is None:
         from video_streaming.workflows.service import get_workflow_repository
+
         repository = get_workflow_repository()
     worker_identity = get_verified_workflow_worker_identity()
     envelope = repository.get_job_secret_envelope_for_worker(
@@ -60,7 +62,7 @@ def _resolve_job_webhook_secret(job_id, secret_id, purpose, repository=None):
         get_workflow_secret_key_provider(),
     )
 
-    
+
 def resolve_job_webhook_secret(job_id, secret_id, repository=None):
     """Resolve one Job-scoped callback URL after live IAM identity verification."""
     return _resolve_job_webhook_secret(
