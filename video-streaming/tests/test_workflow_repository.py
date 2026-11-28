@@ -4114,5 +4114,56 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
 
 
+    def test_outbox_telemetry_uses_postgres_timeout_and_records_lease_loss(self):
+        job_id = str(uuid4())
+        plan = build_vod_execution_plan(job_id, {
+            "video": {"bucket": "source", "key": "telemetry-input.mp4"},
+            "playlists": [{
+                "bucket": "output",
+                "key": "telemetry-master.m3u8",
+                "protocol": "hls",
+            }],
+        })
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="outbox-telemetry-" + job_id,
+            request_hash="c" * 64,
+            workflow_name="video.vod",
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
+        )
+
+        now = utcnow() + timedelta(seconds=1)
+        before = self.repository.get_outbox_telemetry(
+            now=now, statement_timeout_ms=2000
+        )
+        self.assertGreaterEqual(before["states"]["pending"], 1)
+        self.assertIsNotNone(before["oldest_pending_age_seconds"])
+        self.assertIn("lease_loss", before["outcomes"])
+
+        first_claim = self.repository.claim_outbox_batch(
+            owner="postgres-telemetry-a",
+            lease_ttl_seconds=1,
+            limit=1,
+            now=now,
+        )
+        self.assertTrue(first_claim)
+        replacement_claim = self.repository.claim_outbox_batch(
+            owner="postgres-telemetry-b",
+            lease_ttl_seconds=30,
+            limit=1,
+            now=now + timedelta(seconds=2),
+        )
+        self.assertTrue(replacement_claim)
+
+        after = self.repository.get_outbox_telemetry(
+            now=now + timedelta(seconds=2),
+            statement_timeout_ms=5000,
+        )
+        self.assertGreaterEqual(after["outcomes"]["lease_loss"], 1)
+        self.assertGreaterEqual(after["states"]["processing"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
