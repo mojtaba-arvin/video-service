@@ -15,7 +15,6 @@ from datetime import timedelta
 import uuid
 from unittest.mock import patch
 
-import redis
 
 if importlib.util.find_spec("celery") and importlib.util.find_spec("redis"):
     from celery.contrib.testing.worker import start_worker
@@ -249,6 +248,8 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         # Inspect the actual Kombu/Redis message, not only the publisher call.
         # Neither the immutable plan nor opaque secret references belong in the
         # broker payload; the worker reloads the plan from PostgreSQL.
+        import redis
+
         broker = redis.Redis.from_url(
             os.environ["WORKFLOW_TEST_BROKER_URL"]
         )
@@ -269,13 +270,15 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         signing_ref = "opaque-signing-ref-" + job_id
         callback_canary = "callback-plaintext-canary-" + job_id
         signing_canary = "signing-plaintext-canary-" + job_id
+        def handler(_node, _context):
+            # Synthetic plaintext exists only in worker memory. It must not
+            # be copied into Celery's durable result metadata.
+            self.assertTrue(callback_canary)
+            self.assertTrue(signing_canary)
+            return {"validation_report": {"valid": True, "errors": []}}
+
         self.handlers = {
-            operation: (
-                lambda _node, _context: {
-                    "validation_report": {"valid": True, "errors": []}
-                }
-            )
-            for operation in PLAN_OPERATIONS
+            operation: handler for operation in PLAN_OPERATIONS
         }
         created_job_id, snapshot = self._create_job(
             parameters={
