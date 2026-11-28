@@ -13,7 +13,7 @@ The repository accepts maintainer-directed AI-assisted implementation, external 
 1. Maintainer-authorized AI-assisted implementation uses `Mojtaba Arvin <m.arvin@live.com>` as the Git author and discloses AI assistance in the PR description.
 2. External human author name/email fields are preserved. Maintainer follow-up work is committed separately; historical commits are never rewritten.
 3. Generic AI/assistant/agent identities, Bot accounts, and bot co-author trailers are rejected for ordinary implementation work.
-4. Dependabot is the only currently approved automation author. Its PR author, branch prefix, linked Bot account, Git author name, and canonical noreply email must all match. Labels cannot grant exceptions.
+4. Dependabot is the only currently approved automation author. Its PR author, `dependabot/` branch prefix, linked Bot account, Git author name `dependabot[bot]`, and canonical email `49699333+dependabot[bot]@users.noreply.github.com` must all match. Labels cannot grant exceptions.
 5. The validator uses Git author metadata plus GitHub's linked author account for attribution. Committer metadata is inspected separately and never replaces the author.
 6. A read-only `pull_request` workflow runs policy fixtures and validates the complete PR commit list. Once installed on the base branch, the workflow uses the trusted base copy of the validator. It does not use privileged pull-request triggers.
 7. Local Git defaults are convenience only. The policy never rewrites historical commits.
