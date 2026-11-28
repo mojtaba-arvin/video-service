@@ -27,7 +27,7 @@ Skills under `.agents/skills/` are reusable procedures. Load only the task-relev
 | Test/CI engineer | test strategy, CI diagnosis, reproducibility | read/search/execute; edit workflow only when assigned | convert skipped checks into passes |
 | Documentation engineer | user/operator docs and traceability | edit only assigned docs | describe target capabilities as shipped |
 
-Default to one writer per shared file, interface, migration, protobuf contract, or state machine. Security review and implementation must be separate roles. The orchestrator integrates; it does not bypass review.
+Default to one writer per shared file, interface, migration, protobuf contract, or state machine. Keep implementation and read-only security analysis logically separate where the runtime supports it; do not pretend a separate reviewer exists when it does not. The author/agent performs an explicit self-review. Human approval is not a merge prerequisite and work must not wait for human review. Required automated checks and repository rules remain authoritative.
 
 ## 3. Task lifecycle
 
@@ -37,7 +37,7 @@ Default to one writer per shared file, interface, migration, protobuf contract, 
 4. **Assign:** split only independent deliverables. Name one owner per mutable surface and define exact file/path boundaries and handoff dependencies.
 5. **Implement:** one reviewable vertical slice; tests and docs in the same change. Avoid speculative refactors and unrelated formatting.
 6. **Verify:** run focused tests, relevant full suites and every required CI lane. Inspect logs for the actual failure cause. Record commands, counts, skipped tests and environment limits.
-7. **Review:** independent read-only security/architecture review for high-risk changes; resolve findings or record explicit accepted residual risk.
+7. **Self-review:** inspect the final diff, threat boundaries, state transitions, migration reversibility, tests and residual risks. Run available automated security/static checks. Do not block on human review or claim an independent review unless a distinct reviewer actually ran. Record unresolved risks explicitly; a required automated check failure remains blocking.
 8. **Integrate:** compare with latest base, inspect changed files, check PR overlap, preserve commit history and attribution, then create/update one focused PR.
 9. **Close the loop:** update Issue/ADR/roadmap only when acceptance evidence changes. Report shipped, unverified and deferred items separately.
 
@@ -71,7 +71,7 @@ Before parallel work, record file ownership and dependency edges. If two tasks n
 
 ## 6. Security and reliability gates
 
-For security-sensitive work, require the security-boundary-review skill and an independent read-only review. For durable workflow changes, require durable-workflow-design and explicit duplicate, crash, retry, lease-expiry, cancellation and recovery behavior. For media changes, require synthetic fixtures, FFprobe validation and process cleanup coverage.
+For security-sensitive work, use the security-boundary-review skill and perform a documented threat-model self-audit plus available automated checks; an independent human review is advisory, not a merge gate, and must never be fabricated. For durable workflow changes, require durable-workflow-design and explicit duplicate, crash, retry, lease-expiry, cancellation and recovery behavior. For media changes, require synthetic fixtures, FFprobe validation and process cleanup coverage.
 
 Never:
 - put credentials, bearer tokens, signed URLs or raw webhook secrets in plans, outbox payloads, broker messages, logs or test artifacts;
@@ -86,9 +86,9 @@ Never:
 - Inspect open PRs, issue ownership, branch divergence and overlapping files before creating a branch.
 - Use a dedicated branch and one outcome-oriented PR for each independent deliverable.
 - Keep commit messages factual and scoped; avoid vague messages and unrelated commit stacking.
-- Do not merge with pending/failed required checks or unresolved blocking review threads.
+- Do not merge with pending/failed required checks or unresolved actionable review conversations required by repository rules. Do not wait for a human approval; no approving review is required by project policy.
 - Preserve existing commits; prefer additive corrective commits.
-- Verify the final remote head, commit identity where available, changed-file list, PR checks and review state.
+- Verify the final remote head, commit identity where available, changed-file list, PR checks and any actionable review conversations. Record human review as advisory feedback only, never as an assumed or mandatory approval.
 - Update issue acceptance checkboxes only when the corresponding evidence exists.
 
 ## 8. Hooks, skills and runtime integration
@@ -120,4 +120,4 @@ After each material failure, convert the lesson into the narrowest durable contr
 
 ## 10. Completion report
 
-Every completed increment reports: outcome, exact commits/PRs, changed paths, tests/CI, review state, remaining risks, issue status, and the next dependency-ready task. Distinguish implemented, merged, deployed and production-verified states.
+Every completed increment reports: outcome, exact commits/PRs, changed paths, tests/CI, self-review and automated-check evidence, remaining risks, issue status, and the next dependency-ready task. State explicitly when no independent human review occurred; do not wait for one. Distinguish implemented, merged, deployed and production-verified states.
