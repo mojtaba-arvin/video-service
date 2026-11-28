@@ -297,3 +297,12 @@ or production acceptance.
 PR [#231](https://github.com/mojtaba-arvin/video-service/pull/231) is the first executable increment for follow-up Issue #227. It adds fail-closed worker resolver tests and synthetic callback/signing canaries proving plaintext values stay out of immutable execution-plan snapshots and transactional outbox payloads. A mocked Celery dispatch-publisher test also proves the broker handoff contains only Job/workflow/version/fingerprint arguments plus task ID and queue metadata, not the plan or opaque secret references. The outbox retains only bounded dispatch metadata; secret envelopes remain a separate encrypted persistence boundary.
 
 Issue #227 remains open. Additional explicit assertions are still required against a real Celery serialization/broker/result-backend boundary, Redis Job projections, application/worker/broker logs, OpenTelemetry spans/events/exceptions, metric labels, and remaining mismatch/revocation/decrypt-denial cases. These repository tests do not replace review of actual deployed telemetry sinks or live AWS/Redis/Celery evidence.
+
+
+## Key lifecycle contract and umbrella tracking
+
+The current provider adapter supports data-key generation and decryption for the configured key; it does not implement cross-key envelope rewrap. For this increment, the supported lifecycle is provider-managed rotation of the same symmetric KMS key identity only. Retain every prior backing-key version needed to decrypt all retained encrypted Job-secret envelopes. Never disable, schedule deletion, or remove permissions for an old key while any retained envelope may still depend on it. AWS KMS automatic backing-key rotation does not migrate ciphertext to a different customer-managed key ARN.
+
+Cross-key migration is not implemented or claimed. If a concrete migration requirement is established, create a separately authorized implementation covering bounded/resumable rewrap, authenticated context preservation, source/destination least privilege, atomic envelope replacement, idempotent retry, rollback readability and audit evidence. Do not silently infer that cross-key migration is required.
+
+Umbrella readiness tracking: [Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238). Repository-side synthetic tests and this procedure do not replace deployed AWS workload-identity, key-policy, S3 permissions, legacy Job drain, or operator evidence.
