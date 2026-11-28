@@ -55,11 +55,13 @@ jobs:
             echo "No changed paths were returned; running all checks defensively."
             echo "runtime=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "durable_dispatch=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           runtime_changed=false
           docs_changed=false
+          durable_dispatch_changed=false
           while IFS= read -r -d '' path; do
             case "$path" in
               .github/workflows/ci.yml|.github/workflows/durable-dispatch-acceptance.yml|video-streaming/video_streaming/workflows/*|video-streaming/tests/test_workflow_*.py|video-streaming/alembic/*|requirements-integration-py39.txt)
