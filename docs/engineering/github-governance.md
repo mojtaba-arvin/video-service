@@ -12,6 +12,7 @@ repositories on GitHub Free. No paid plan is needed to protect this branch.
 See the official [ruleset availability](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) and [ruleset management](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets) documentation.
 
 ## Recommended active ruleset for develop
+- Require the exact `Commit identity` status check from the `Commit identity` workflow in addition to the aggregate `Quality gates` check. Do not treat the workflow's existence or a green run as enforcement until this ruleset is Active.
 
 Create one repository branch ruleset, set enforcement to Active, and target
 develop. Configure:
