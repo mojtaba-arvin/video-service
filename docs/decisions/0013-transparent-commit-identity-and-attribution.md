@@ -20,7 +20,7 @@ The repository accepts maintainer-directed AI-assisted implementation, external 
 
 ## Consequences and limits
 
-Git metadata cannot prove who physically typed code or reliably detect every disguised agent identity. The active `Protect develop` ruleset requires the `Quality gates` aggregate, which depends on the PR-only identity job and fails when that job fails or is skipped. No separate ruleset mutation or additional owner-only check configuration is required. The initial policy-introduction PR used a bootstrap validator from its own head and required direct code review before merge.
+Git metadata cannot prove who physically typed code or reliably detect every disguised agent identity. The active `Protect develop` ruleset requires the `Quality gates` aggregate, which depends on the PR-only identity job and fails when that job fails or is skipped. No separate ruleset mutation or additional owner-only check configuration is required. The initial policy-introduction PR was a one-time bootstrap exception because the validator was not yet present on the trusted base. That historical exception does not create an ongoing human code-review or approval requirement.
 
 ## Validation
 
