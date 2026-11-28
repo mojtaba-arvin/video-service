@@ -20,6 +20,20 @@ This branch implements a dependency-free Prometheus text exporter served at `/me
 
 The exporter is a repository capability. It is not proof that a scrape target, dashboard, alert receiver or on-call route is deployed.
 
+## Dashboard template
+
+The importable Grafana dashboard template is
+[`dashboards/durable-dispatch.json`](dashboards/durable-dispatch.json). It
+covers outbox state counts, oldest pending age, durable outcome rates, lease
+loss, retries/dead letters, telemetry freshness, cancellations, audited replay
+requests and current DEAD rows.
+
+The template has no embedded alert thresholds or staging datasource URL. Bind
+it to the private Prometheus scrape target only after deployment, then export
+the provisioned dashboard JSON and record its SHA alongside the staging
+deployment/image digests. A committed template is not evidence that a live
+dashboard or alert route exists.
+
 ## Alert rules
 
 The Prometheus rule template at [alerts/durable-dispatch.rules.yml](alerts/durable-dispatch.rules.yml) covers oldest pending age, repeated lease loss, DEAD rows, retry pressure and missing/stale telemetry.
