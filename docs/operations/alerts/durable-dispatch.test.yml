@@ -7,7 +7,6 @@ evaluation_interval: 1m
 
 tests:
   - name: empty queue is healthy and does not imply missing telemetry
-    start_timestamp: 1700000000
     interval: 1m
     input_series:
       - series: 'video_workflow_outbox_events{state="pending"}'
@@ -15,7 +14,7 @@ tests:
       - series: 'video_workflow_outbox_events{state="dead"}'
         values: "0 0 0"
       - series: 'video_workflow_outbox_telemetry_last_success_timestamp_seconds'
-        values: "1700000000 1700000060 1700000120"
+        values: "0 60 120"
       - series: 'video_workflow_outbox_alert_threshold_seconds{signal="telemetry_stale_after"}'
         values: "180 180 180"
       - series: 'video_workflow_outbox_alert_threshold_seconds{signal="oldest_pending_age"}'
@@ -32,13 +31,12 @@ tests:
         exp_alerts: []
 
   - name: oldest pending age fires only above its configured baseline
-    start_timestamp: 1700000000
     interval: 1m
     input_series:
       - series: 'video_workflow_outbox_oldest_pending_age_seconds'
         values: "100 200 300"
       - series: 'video_workflow_outbox_telemetry_last_success_timestamp_seconds'
-        values: "1700000000 1700000060 1700000120"
+        values: "0 60 120"
       - series: 'video_workflow_outbox_alert_threshold_seconds{signal="telemetry_stale_after"}'
         values: "180 180 180"
       - series: 'video_workflow_outbox_alert_threshold_seconds{signal="oldest_pending_age"}'
@@ -56,7 +54,6 @@ tests:
               runbook: "docs/operations/durable-dispatch-observability.md"
 
   - name: lease loss and retry pressure use their independent baseline thresholds
-    start_timestamp: 1700000000
     interval: 1m
     input_series:
       - series: 'video_workflow_outbox_outcomes_total{outcome="lease_loss"}'
@@ -68,7 +65,7 @@ tests:
       - series: 'video_workflow_outbox_alert_threshold_total{signal="relay_retries"}'
         values: "3 3 3"
       - series: 'video_workflow_outbox_telemetry_last_success_timestamp_seconds'
-        values: "1700000000 1700000060 1700000120"
+        values: "0 60 120"
       - series: 'video_workflow_outbox_alert_threshold_seconds{signal="telemetry_stale_after"}'
         values: "180 180 180"
     alert_rule_test:
@@ -96,7 +93,6 @@ tests:
               runbook: "docs/operations/durable-dispatch-observability.md"
 
   - name: dead-letter rows trigger operator investigation
-    start_timestamp: 1700000000
     interval: 1m
     input_series:
       - series: 'video_workflow_outbox_events{state="dead"}'
@@ -115,11 +111,10 @@ tests:
               runbook: "docs/operations/workflow-outbox-relay.md"
 
   - name: stale exporter observation fires telemetry missing
-    start_timestamp: 1700000000
     interval: 1m
     input_series:
       - series: 'video_workflow_outbox_telemetry_last_success_timestamp_seconds'
-        values: "1700000000 1700000000 1700000000"
+        values: "0 0 0"
       - series: 'video_workflow_outbox_alert_threshold_seconds{signal="telemetry_stale_after"}'
         values: "60 60 60"
     alert_rule_test:
@@ -135,7 +130,6 @@ tests:
               runbook: "docs/operations/durable-dispatch-observability.md"
 
   - name: absent exporter sample fires telemetry missing
-    start_timestamp: 1700000000
     interval: 1m
     input_series:
       - series: 'video_workflow_outbox_alert_threshold_seconds{signal="telemetry_stale_after"}'
@@ -153,11 +147,10 @@ tests:
               runbook: "docs/operations/durable-dispatch-observability.md"
 
   - name: missing freshness threshold is an explicit telemetry configuration failure
-    start_timestamp: 1700000000
     interval: 1m
     input_series:
       - series: 'video_workflow_outbox_telemetry_last_success_timestamp_seconds'
-        values: "1700000000 1700000060 1700000120"
+        values: "0 60 120"
     alert_rule_test:
       - eval_time: 2m
         alertname: WorkflowOutboxTelemetryMissing
