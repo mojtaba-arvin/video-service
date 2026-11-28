@@ -531,20 +531,23 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         """A refused broker connection is retried and later published to Redis."""
         _job_id, _snapshot, outbox_id = self._create_dispatch_job()
         relay_queue = "broker-recovery-" + uuid.uuid4().hex
-        from celery import Celery
+        from kombu import Connection
 
-        unavailable = Celery(
-            "durable-outage-test",
-            broker="redis://127.0.0.1:1/5",
-        )
-        unavailable.conf.update(
-            task_publish_retry=False,
-            broker_connection_retry=False,
-            broker_connection_max_retries=0,
-            broker_connection_timeout=1,
-        )
-        with self.assertRaises(Exception):
-            unavailable.connection().connect()
+        class RefusedBrokerPublisher:
+            attempted = False
+
+            def send_task(self, _task_name, **_kwargs):
+                self.attempted = True
+                connection = Connection(
+                    "redis://127.0.0.1:1/5",
+                    connect_timeout=1,
+                )
+                try:
+                    connection.connect()
+                finally:
+                    connection.release()
+
+        unavailable = RefusedBrokerPublisher()
         relay = WorkflowOutboxRelay(
             repository=self.repository,
             publisher=unavailable,
@@ -555,6 +558,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             max_attempts=3,
         )
         first = relay.run_once()
+        self.assertTrue(unavailable.attempted)
         self.assertEqual(first["claimed"], 1, msg="relay result={!r}".format(first))
         self.assertEqual(
             first["retried"],
