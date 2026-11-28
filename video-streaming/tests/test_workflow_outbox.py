@@ -1,6 +1,7 @@
 """Transactional outbox persistence, lease fencing and replay tests."""
 
 import os
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
