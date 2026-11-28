@@ -1,5 +1,6 @@
 """Broker-boundary tests for at-least-once outbox relay behavior."""
 
+import logging
 import unittest
 from uuid import uuid4
 
@@ -104,6 +105,67 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
             self.repository.get_outbox_snapshot(self.outbox_id)["state"],
             "PUBLISHED",
         )
+
+    def test_plan_with_secret_references_publishes_only_dispatch_metadata(self):
+        job_id = str(uuid4())
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [{
+                "node_id": "callback",
+                "operation": "video.webhook.deliver",
+                "stage_key": "callback",
+                "depends_on": [],
+                "parameters": {
+                    "enabled": True,
+                    "webhook_secret_ref": "opaque-callback-reference",
+                    "webhook_signing_secret_ref": "opaque-signing-reference",
+                },
+                "retry_policy": {
+                    "max_attempts": 3,
+                    "backoff": "exponential",
+                    "initial_delay_seconds": 1,
+                    "max_delay_seconds": 30,
+                },
+                "resource_profile": "control",
+            }],
+        }
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="secret-relay-" + job_id,
+            request_hash="b" * 64,
+            execution_plan=plan,
+            enqueue_dispatch=True,
+        )
+        publisher = FakePublisher()
+        result = self.relay(publisher, queue="workflow-control").run_once()
+
+        self.assertGreaterEqual(result["published"], 1)
+        matching_messages = [
+            (name, message)
+            for name, message in publisher.messages
+            if message["args"][0] == job_id
+        ]
+        self.assertEqual(len(matching_messages), 1)
+        name, message = matching_messages[0]
+        self.assertEqual(name, DISPATCH_TASK_NAME)
+        self.assertEqual(
+            message["args"],
+            [
+                job_id,
+                self.repository.get_execution_plan(job_id)["workflow_id"],
+                "1",
+                execution_plan_sha256(plan),
+            ],
+        )
+        self.assertEqual(set(message), {"args", "task_id", "queue"})
+        serialized_message = repr(message)
+        self.assertNotIn("opaque-callback-reference", serialized_message)
+        self.assertNotIn("opaque-signing-reference", serialized_message)
+        self.assertNotIn("webhook_url", serialized_message)
+        self.assertNotIn("signing_secret", serialized_message)
 
     def test_crash_after_broker_acceptance_republishes_same_idempotency_reference(self):
         publisher = FakePublisher(fail_after_accept=True)
@@ -218,6 +280,58 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
         snapshot = self.repository.get_outbox_snapshot(self.outbox_id)
         self.assertEqual(snapshot["state"], "PENDING")
         self.assertEqual(snapshot["last_error"], "RuntimeError")
+
+
+    def test_stale_retry_claim_is_not_misreported_as_dead_letter(self):
+        publisher = FakePublisher()
+        publisher.send_task = lambda *args, **kwargs: (_ for _ in ()).throw(
+            ConnectionError("broker unavailable")
+        )
+        original_retry = self.repository.retry_outbox
+        self.repository.retry_outbox = lambda *args, **kwargs: "LEASE_LOST"
+        try:
+            result = self.relay(publisher).run_once()
+        finally:
+            self.repository.retry_outbox = original_retry
+
+        self.assertEqual(result["dead"], 0)
+        self.assertEqual(result["lease_lost"], 1)
+        with self.repository._session() as session:
+            event = session.query(WorkflowEventRecord).filter_by(
+                event_type="OUTBOX_LEASE_LOST"
+            ).one()
+            self.assertEqual(
+                event.payload_json["reason"], "retry_claim_lost"
+            )
+
+
+    def test_structured_failure_log_never_contains_provider_exception_text(self):
+        secret_url = "https://user:supersecret@broker.example/private?token=top-secret"
+        publisher = FakePublisher()
+        publisher.send_task = lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError(secret_url)
+        )
+        records = []
+
+        class CaptureHandler(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        logger = logging.getLogger("video_streaming.workflows.relay")
+        handler = CaptureHandler()
+        logger.addHandler(handler)
+        try:
+            result = self.relay(publisher).run_once()
+        finally:
+            logger.removeHandler(handler)
+
+        self.assertEqual(result["retried"], 1)
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record.error_code, "RuntimeError")
+        self.assertNotIn(secret_url, record.getMessage())
+        self.assertNotIn("supersecret", repr(record.__dict__))
+        self.assertNotIn("top-secret", repr(record.__dict__))
 
 
 if __name__ == "__main__":
