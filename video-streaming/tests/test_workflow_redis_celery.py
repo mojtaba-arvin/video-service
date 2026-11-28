@@ -531,21 +531,20 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         """A refused broker connection is retried and later published to Redis."""
         _job_id, _snapshot, outbox_id = self._create_dispatch_job()
         relay_queue = "broker-recovery-" + uuid.uuid4().hex
-        from kombu import Connection
+        import socket
 
         class RefusedBrokerPublisher:
             attempted = False
 
             def send_task(self, _task_name, **_kwargs):
                 self.attempted = True
-                connection = Connection(
-                    "redis://127.0.0.1:1/5",
-                    connect_timeout=1,
+                # Port 1 has no listener in the isolated acceptance container.
+                # This is a real refused TCP connection, with no client retry loop.
+                connection = socket.create_connection(
+                    ("127.0.0.1", 1),
+                    timeout=1,
                 )
-                try:
-                    connection.connect()
-                finally:
-                    connection.release()
+                connection.close()
 
         unavailable = RefusedBrokerPublisher()
         relay = WorkflowOutboxRelay(
