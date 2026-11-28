@@ -12,6 +12,23 @@ def _parser():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("stats", help="show bounded relay health counters")
+    metrics = commands.add_parser(
+        "metrics-server", help="serve private Prometheus outbox metrics"
+    )
+    metrics.add_argument(
+        "--host",
+        default=os.environ.get("WORKFLOW_OUTBOX_METRICS_HOST", "127.0.0.1"),
+    )
+    metrics.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("WORKFLOW_OUTBOX_METRICS_PORT", "9108")),
+    )
+    metrics.add_argument(
+        "--query-timeout-ms",
+        type=int,
+        default=int(os.environ.get("WORKFLOW_OUTBOX_METRICS_QUERY_TIMEOUT_MS", "2000")),
+    )
     dead = commands.add_parser("dead", help="list dead-lettered dispatch rows")
     dead.add_argument("--limit", type=int, default=100)
     inspect = commands.add_parser("inspect", help="inspect one outbox row")
@@ -30,7 +47,24 @@ def main(argv=None):
     repository = get_workflow_repository()
     try:
         if args.command == "stats":
-            output = repository.get_outbox_metrics()
+            output = repository.get_outbox_telemetry()
+        elif args.command == "metrics-server":
+            from video_streaming.workflows.outbox_metrics import (
+                load_thresholds_from_env,
+                serve_metrics,
+            )
+            allow_remote = os.environ.get(
+                "WORKFLOW_OUTBOX_METRICS_ALLOW_REMOTE", ""
+            ).strip().lower() in ("1", "true", "yes")
+            serve_metrics(
+                repository,
+                host=args.host,
+                port=args.port,
+                thresholds=load_thresholds_from_env(),
+                query_timeout_ms=args.query_timeout_ms,
+                allow_remote=allow_remote,
+            )
+            return 0
         elif args.command == "dead":
             output = repository.list_outbox("DEAD", args.limit)
         elif args.command == "inspect":
