@@ -18,6 +18,7 @@ from video_streaming.workflows.domain import IdempotencyConflict
 from video_streaming.workflows.repository import (
     JobRecord,
     JobSecretRecord,
+    OutboxRecord,
     WorkflowEventRecord,
     WorkflowRepository,
     utcnow,
@@ -218,6 +219,82 @@ class JobSecretRepositoryTests(unittest.TestCase):
         self.assertNotIn(
             "webhook_signing_secret_ref", plan["nodes"][1]["parameters"]
         )
+
+    def test_execution_plan_and_outbox_never_persist_plaintext_secret_values(self):
+        job_id = str(uuid4())
+        callback_value = (
+            "https://callback.invalid/hook?token=callback-canary-"
+            + str(uuid4())
+        )
+        signing_value = "signing-canary-" + str(uuid4())
+        callback = self.envelope(job_id, value=callback_value)
+        signing = self.envelope(
+            job_id, value=signing_value, purpose="webhook.signing"
+        )
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [{
+                "node_id": "callback",
+                "operation": "video.webhook.deliver",
+                "stage_key": "callback",
+                "depends_on": [],
+                "parameters": {
+                    "enabled": True,
+                    "webhook_secret_ref": callback.secret_id,
+                    "webhook_signing_secret_ref": signing.secret_id,
+                },
+                "retry_policy": {
+                    "max_attempts": 3,
+                    "backoff": "exponential",
+                    "initial_delay_seconds": 1,
+                    "max_delay_seconds": 30,
+                },
+                "resource_profile": "control",
+            }],
+        }
+
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="secret-boundary-" + job_id,
+            request_hash="e" * 64,
+            execution_plan=plan,
+            owner_principal=self.principal,
+            secret_envelopes=[callback, signing],
+            enqueue_dispatch=True,
+        )
+
+        persisted_plan = self.repository.get_execution_plan(job_id)["plan"]
+        self.assertEqual(
+            persisted_plan["nodes"][0]["parameters"]["webhook_secret_ref"],
+            callback.secret_id,
+        )
+        self.assertEqual(
+            persisted_plan["nodes"][0]["parameters"]["webhook_signing_secret_ref"],
+            signing.secret_id,
+        )
+        with self.repository._session() as session:
+            outbox = session.query(OutboxRecord).filter_by(job_id=job_id).one()
+            persisted = repr((persisted_plan, outbox.payload_json))
+            self.assertEqual(
+                set(outbox.payload_json),
+                {"schema_version", "job_id", "workflow_version", "plan_fingerprint"},
+            )
+            self.assertNotIn(callback_value, persisted)
+            self.assertNotIn(signing_value, persisted)
+            self.assertNotIn("ciphertext", outbox.payload_json)
+            self.assertNotIn("wrapped_key", outbox.payload_json)
+
+        stored_callback = self.repository.get_job_secret_envelope(
+            job_id, self.principal, "webhook.callback"
+        )
+        stored_signing = self.repository.get_job_secret_envelope(
+            job_id, self.principal, "webhook.signing"
+        )
+        self.assertNotIn(callback_value, stored_callback.ciphertext)
+        self.assertNotIn(signing_value, stored_signing.ciphertext)
 
     def test_secret_write_requires_authenticated_owner_and_exact_scope(self):
         job_id = str(uuid4())
