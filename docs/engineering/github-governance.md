@@ -83,17 +83,21 @@ Copilot repository instructions. See GitHub's [agent skills](https://docs.github
 
 ## Solo-maintainer merge policy
 
-A focused branch is reviewed by the repository owner, all required checks must
-pass, and the PR is squash-merged. An approval requirement is intentionally
-omitted until an independent trusted reviewer exists. Revisit this policy when
-a second maintainer joins.
+A focused branch is self-reviewed by its author/agent against the diff, tests,
+security boundaries and acceptance criteria; all required automated checks
+must pass, and the PR is squash-merged. Human approval is not a merge gate and
+work must not wait for a human review. The active ruleset already requires zero
+approving reviews. Keep required CI, identity validation, migration rehearsals,
+and resolution of actionable review conversations; do not bypass those
+controls or claim an independent review that did not occur. Any non-blocking
+human feedback can be handled asynchronously as follow-up work.
 
 ## Branch cleanup
 
 Delete only after checking open PRs and comparing the branch with develop.
 Merged PR branches, abandoned experiments superseded by merged changes, and
 historical branches with zero unique commits are candidates. Never delete
-develop, an open PR head, or a branch with unique unreviewed work. Prefer the
+develop, an open PR head, or a branch with unique work not yet integrated. Prefer the
 GitHub automatic head-branch deletion setting for future merges.
 
 ## CI execution policy and cost controls
