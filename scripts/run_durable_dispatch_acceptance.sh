@@ -44,7 +44,9 @@ compose=(docker compose --project-directory "$ROOT" --project-name "$PROJECT" -f
 cleanup() {
   "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 "${compose[@]}" pull postgres redis
 
@@ -73,9 +75,12 @@ set -e
 if [[ -f "$EVIDENCE_DIR/manifest.json" ]]; then
   echo "Evidence manifest: $EVIDENCE_DIR/manifest.json"
   if command -v sha256sum >/dev/null 2>&1; then
-    (cd "$EVIDENCE_DIR" && find . -maxdepth 1 -type f ! -name SHA256SUMS -exec sha256sum {} + > SHA256SUMS)
+    (cd "$EVIDENCE_DIR" && find . -type f ! -name SHA256SUMS -print0 | xargs -0 sha256sum > SHA256SUMS)
   elif command -v shasum >/dev/null 2>&1; then
-    (cd "$EVIDENCE_DIR" && find . -maxdepth 1 -type f ! -name SHA256SUMS -exec shasum -a 256 {} + > SHA256SUMS)
+    (cd "$EVIDENCE_DIR" && find . -type f ! -name SHA256SUMS -print0 | xargs -0 shasum -a 256 > SHA256SUMS)
+  else
+    echo "sha256sum or shasum is required to seal the evidence bundle." >&2
+    status=1
   fi
 else
   echo "Acceptance container did not produce an evidence manifest." >&2
