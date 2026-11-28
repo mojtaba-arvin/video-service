@@ -1,174 +1,88 @@
 # Durable dispatch observability and staging evidence
 
-## Status
+## Status and safety
 
-This is the operational contract for Issue #215, not evidence that a staging
-deployment has been exercised. The durable dispatch flag remains
-`WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Do not deploy the relay schedule,
-change CreateJob routing, or enable durable dispatch until every staging row
-below has a retained artifact and accountable operator/owner sign-off.
+This document separates repository implementation from deployment acceptance for Issue #215. The durable dispatch flag remains `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Do not deploy the relay schedule, switch CreateJob routing, or enable durable dispatch until the staging gates in the durable VOD release runbook are evidenced and operationally authorized.
 
-PostgreSQL remains authoritative for Outbox state and append-only workflow
-events. Celery/Redis are transport/projection layers. Delivery is at-least-once;
-operators must expect redelivery and verify idempotent effects.
+PostgreSQL is authoritative for outbox state and append-only workflow events. Celery/Redis are transport and projections. Delivery is at-least-once; consumers and side-effect adapters must remain idempotent.
 
-## Current code evidence versus environment evidence
+## Repository implementation
 
-The current repository implementation provides:
-- PostgreSQL state counts and nullable oldest-pending age through
-  `WorkflowRepository.get_outbox_metrics()`;
-- durable `OUTBOX_PUBLISHED`, `OUTBOX_RETRY_SCHEDULED` and
-  `OUTBOX_DEAD_LETTERED` workflow events;
-- bounded, non-secret `stats`, `dead`, and `inspect` operator reads;
-- a manual replay operation restricted to DEAD rows, recording operator
-  identity and reason in `OUTBOX_MANUAL_REPLAY_REQUESTED`;
-- a release runbook that requires measured baselines and keeps the feature
-  gate off.
+This branch implements a dependency-free Prometheus text exporter served at `/metrics` and `/healthz`:
 
-The following are not established by those code-level contracts alone:
-- a Prometheus exposition endpoint/exporter (no exporter implementation is present on the current develop baseline) or live dashboard;
-- a deployed alert receiver, owner, escalation route or alert delivery test;
-- staging baseline samples, image digest, broker topology and rollback rehearsal;
-- cancellation and lease-loss durable event coverage until the cancellation
-  cancellation hardening in PR #236 is merged and the relay records the corresponding outcomes.
+- Loopback bind (`127.0.0.1:9108`) by default. Non-loopback binding requires explicit `WORKFLOW_OUTBOX_METRICS_ALLOW_REMOTE=true` and must remain behind an internal network policy.
+- Fixed bounded labels only: outbox state and relay outcome. No Job, Workflow, Outbox, tenant, operator, URL, filename, plan fingerprint, task ID, or arbitrary exception labels.
+- State counts are read from PostgreSQL; oldest-pending age is omitted when the queue is empty, not coerced to zero.
+- Durable outcomes include publish, retry, dead-letter, cancellation, lease loss and manual replay.
+- PostgreSQL statement timeout is bounded. An observation failure returns HTTP 503 with no metric samples; it never emits fabricated zeroes.
+- Threshold gauges are omitted unless explicitly configured from an accepted measured staging baseline. No numeric SLO or alert threshold is invented.
+- `/healthz` is also backed by the same PostgreSQL observation path; failure is not reported as healthy.
 
-Do not convert missing evidence into a zero measurement or a passing check.
-The Prometheus rules in `alerts/durable-dispatch.rules.yml` are templates
-until their metric exporter and threshold gauges are deployed and verified.
+The exporter is a repository capability. It is not proof that a scrape target, dashboard, alert receiver or on-call route is deployed.
 
-## Metric contract
+## Alert rules
 
-Expose only bounded labels:
-- `state`: `pending|processing|published|dead|cancelled`;
-- `outcome`: `publish|retry|dead_letter|cancel|lease_loss`;
-- `component`: fixed component names such as `relay`.
+The Prometheus rule template at [alerts/durable-dispatch.rules.yml](alerts/durable-dispatch.rules.yml) covers oldest pending age, repeated lease loss, DEAD rows, retry pressure and missing/stale telemetry.
 
-Required samples:
-- `video_workflow_outbox_events{state}` — current PostgreSQL row count; export a zero-valued series for every supported state when its count is zero;
-- `video_workflow_outbox_oldest_pending_age_seconds` — age of oldest PENDING
-  row, omitted when no pending row exists (absence is not zero);
-- `video_workflow_outbox_outcomes_total{outcome}` — cumulative durable outcome
-  count from PostgreSQL workflow events;
-- `video_workflow_outbox_telemetry_last_success_timestamp_seconds` — last
-  successful exporter/database observation;
-- `video_workflow_outbox_alert_threshold_seconds{signal}` — threshold values
-  populated only from the accepted staging baseline; the
-  `telemetry_stale_after` signal must also be set from the configured scrape
-  interval/timeout so missing scrapes are detected;
-- `video_workflow_outbox_alert_threshold_total{signal}` — count threshold
-  populated only from the accepted staging baseline (including `lease_loss`
-  and `relay_retries`).
+Threshold-driven alerts require baseline-owned series:
+- `video_workflow_outbox_alert_threshold_seconds{signal="oldest_pending_age"}`
+- `video_workflow_outbox_alert_threshold_seconds{signal="telemetry_stale_after"}`
+- `video_workflow_outbox_alert_threshold_total{signal="lease_loss"}`
+- `video_workflow_outbox_alert_threshold_total{signal="relay_retries"}`
 
-Never attach Job, Workflow, Outbox, tenant, operator, URL, filename, exception
-text, plan fingerprint, or broker task IDs as metric labels. Keep correlation
-identifiers in access-controlled logs and PostgreSQL events.
+Do not provision these series from guesses or synthetic CI timings. Derive them from representative staging samples and document the measurement window, workload, exclusions, scrape interval and owner. The DEAD-row alert is a direct condition; it does not invent an SLO.
 
-The exporter must query PostgreSQL directly, expose state and outcome gauges
-without mutating workflow state, use a bounded database timeout, and fail
-closed on database errors. A failed scrape must not publish zeroes.
+## Baseline and alert exercise
 
-## Staging baseline procedure
+With the feature gate off initially, deploy the exporter to the intended internal staging network and collect timestamped samples from the same API/relay/worker candidate and intended PostgreSQL/broker topology. Capture idle, normal, burst, broker-degraded, relay-restart and worker-loss periods. Record exact commit, image digests, database revision, scrape configuration, raw samples, dashboard export and operator.
 
-Run only with the feature gate off first. Capture raw timestamped samples from
-the same deployed API/relay/worker images and the intended PostgreSQL and
-broker topology. Record workload class, request/dispatch volume, test window,
-deployment SHA, image digest, database revision, broker type/configuration,
-scrape interval, missing-sample coverage, and operator.
-
-Collect enough representative idle, normal-load, burst, broker-degraded,
-relay-restart and worker-loss periods to describe normal variance and recovery.
-Do not set numeric targets from synthetic CI or an arbitrary rule default.
-The service owner derives threshold gauges from the accepted raw baseline,
-documents the measurement window and exclusions, and retains the source
-dashboard/export. This is an operational ownership decision, not a code-review gate.
-
-| Signal | Baseline evidence required | Threshold owner decision |
-|---|---|---|
-| Oldest pending age / queue depth | Time series under idle, normal, burst and recovery | Pending |
-| Lease expiry / lease loss | Count and rate during normal operation and controlled relay termination | Pending |
-| Retry exhaustion / DEAD rows | Expected retry lifecycle and poison-message drill | Pending |
-| Relay publish failures | Broker outage/recovery and acknowledgement-loss drill | Pending |
-| Missing telemetry | Scrape/exporter outage and recovery | Pending |
-
-## Alert exercises
-
-After baseline approval and after the exporter is deployed, exercise each
-alert through the real staging receiver and record the alert ID, firing and
-resolved timestamps, route, on-call acknowledgement, runbook link and
-redacted evidence:
-1. oldest pending age exceeds its baseline-derived threshold (an empty queue is a valid zero count; oldest-pending age is absent when there is no PENDING row);
-2. lease-loss/expiry count exceeds its baseline-derived threshold;
-3. a row reaches DEAD / retry exhaustion;
-4. relay publish failures exceed their baseline-derived threshold;
-5. exporter samples disappear or the PostgreSQL observation becomes stale; verify this with the last-success timestamp, not absence of a PENDING state series.
-
-A successful unit test of an expression is not proof of alert delivery. Do not
-silence or route these alerts to an unowned destination.
+After baseline approval, provision threshold gauges and exercise each alert through the real staging receiver. Retain firing/resolved timestamps, alert ID, route, acknowledgement, owner and redacted evidence. Unit tests of PromQL or HTTP handlers are not proof of alert delivery.
 
 ## Safe operator workflow
 
-Use the restricted host/container identity and database role described by the
-release runbook. Do not expose the CLI as a public RPC.
+Use the restricted host/container identity and database role described by the release runbook. Do not expose the operator CLI or metrics endpoint as a public RPC.
+
+From `video-streaming/`:
 
 ```sh
-cd video-streaming
 PYTHONPATH=. python -m video_streaming.workflows.outbox_admin stats
+PYTHONPATH=. python -m video_streaming.workflows.outbox_admin metrics-server
 PYTHONPATH=. python -m video_streaming.workflows.outbox_admin dead --limit 100
 PYTHONPATH=. python -m video_streaming.workflows.outbox_admin inspect <outbox-id>
-PYTHONPATH=. python -m video_streaming.workflows.outbox_admin replay <outbox-id> \
-  --operator-id '<operator identity>' \
-  --reason '<incident/change ticket and reviewed reason>'
 ```
 
-Replay is only for an inspected DEAD row after root cause is corrected. Verify
-the immutable plan fingerprint and in-flight plan compatibility first.
-Replay requires an authorized operator action and must be attributable and
-auditable; it resets the row's delivery attempt budget, so record the previous
-state and reason in the incident record. No pull-request reviewer approval is
-part of this operational replay control. Never replay PENDING, PROCESSING, PUBLISHED or CANCELLED rows.
+Manual replay is restricted to inspected DEAD rows after root cause correction and an incident/change record. The supplied `operator_id` is audit metadata, not an authenticated identity; verify the actor through the host/container access logs and change record. Never replay PENDING, PROCESSING, PUBLISHED or CANCELLED rows.
 
 ## Rollback and forward recovery
 
-1. Stop new durable acceptance first: keep or set
-   `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` and keep CreateJob on
-   `legacy_celery`. Confirm no new durable dispatch rows are being created.
-2. Do not delete, truncate, downgrade away, or rewrite PostgreSQL Outbox,
-   Workflow, Attempt, event or artifact history.
-3. Inventory PENDING, PROCESSING, DEAD and CANCELLED rows; identify active
-   leases, accepted broker messages, worker claims and completed side effects.
-4. Preserve in-flight plan schema/version/fingerprint compatibility. Roll back
-   application images only to a version that can read every persisted plan and
-   state transition; otherwise deploy a forward-compatible fix.
-5. Let valid in-flight work finish or reconcile it through reviewed,
-   idempotent recovery. Do not bulk replay or republish merely to clear backlog.
-6. Verify PostgreSQL state, event history, broker redelivery and downstream
-   idempotency before resuming the legacy path or any future staged cohort.
-7. Record before/after image digests, migration revisions, row counts, event
-   counts, artifact checksums and accountable operator/owner sign-off.
+1. Stop new durable acceptance and relay scheduling first.
+2. Keep the staging worker/consumer path enabled until broker queues are drained and every PUBLISHED dispatch has a corresponding durable Attempt or a documented terminal reconciliation.
+3. Only then disable the staging feature gate. If draining cannot be proved, leave the staging gate enabled, stop the rehearsal and perform documented forward recovery; do not disable consumers and silently lose acknowledged tasks.
+4. Preserve PostgreSQL Outbox, Workflow, Attempt, event and Artifact history. Never delete or downgrade away durable history to make rollback appear clean.
+5. Roll back application images only to a version that can read every persisted plan and state transition; otherwise deploy a forward-compatible fix.
+6. Verify broker redelivery and downstream idempotency before resuming the legacy path or any future cohort.
+7. Record before/after image digests, migration revisions, row counts, event counts, artifact checksums and accountable operator/owner sign-off.
 
-A database downgrade that removes outbox history is not an acceptable rollback.
-Prefer application rollback with additive schema retained, or a reviewed
-forward migration.
+## Deployment-only evidence ledger
 
-## Evidence record (must be completed in staging)
-
-| Evidence | Required value / link | Status |
+| Evidence | Required record | Status |
 |---|---|---|
-| Environment / region / timestamp | Exact staging identity | Missing |
-| API / relay / worker image digests | Immutable digests for one release candidate | Missing |
-| Git commit and migration revision | Exact SHA and Alembic head | Missing |
-| Dashboard and raw baseline export | Read-only links plus raw samples | Missing |
-| Alert rules and alert receiver | Deployed config SHA and route owner | Missing |
-| Alert exercise results | Firing/resolution and acknowledgement evidence | Missing |
-| Redaction regression | Sanitized credential, signed URL and customer-data test output | Missing |
-| Broker outage / relay crash / worker-loss | Run IDs and redacted logs | Missing |
-| Manual inspection and replay | Operator, incident, durable event ID | Missing |
-| Rollback / forward recovery | Before/after inventory and compatibility evidence | Missing |
-| Responsible operator / service owner | Explicit operational sign-off | Missing |
+| Environment / region / timestamp | Exact staging identity | NOT RUN |
+| API / relay / worker image digests | Immutable release candidate digests | NOT RUN |
+| Git commit and migration revision | Exact SHA and Alembic head | NOT RUN |
+| Exporter scrape and health check | Prometheus target and redacted output | NOT RUN |
+| Dashboard and raw baseline export | Read-only links and source samples | NOT RUN |
+| Alert rules and receiver | Deployed config SHA and route owner | NOT RUN |
+| Alert exercises | Firing/resolution and acknowledgement evidence | NOT RUN |
+| Redaction regression | Sanitized credential/customer-data test output | NOT RUN |
+| Broker outage / relay crash / worker loss | Run IDs and redacted logs | NOT RUN |
+| Rollback / forward recovery | Before/after inventory and compatibility evidence | NOT RUN |
+| Responsible operator / service owner | Explicit operational sign-off | NOT RUN |
 
-## Related procedures
+## Related
 
 - [Durable VOD release and rollback runbook](durable-vod-release-runbook.md)
 - [Workflow outbox relay operations](workflow-outbox-relay.md)
 - [Reliability and observability standard](../engineering/reliability-observability-standard.md)
 - [Issue #215](https://github.com/mojtaba-arvin/video-service/issues/215)
+- [Umbrella readiness Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238)
