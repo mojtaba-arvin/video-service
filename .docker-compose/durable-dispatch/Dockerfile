@@ -17,7 +17,6 @@ COPY scripts/run_durable_dispatch_acceptance.py /workspace/scripts/run_durable_d
 
 RUN cp video-streaming/video_streaming/.env.example video-streaming/video_streaming/.env \
     && cd video-streaming/scripts \
-    && sh generate_grpc_codes.sh \
-    && rm -f ../video_streaming/.env
+    && sh generate_grpc_codes.sh
 
 ENTRYPOINT ["python", "/workspace/scripts/run_durable_dispatch_acceptance.py"]
