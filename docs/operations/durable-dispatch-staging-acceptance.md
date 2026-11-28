@@ -6,7 +6,7 @@
 - **Implementation:** [PR #151](https://github.com/mojtaba-arvin/video-service/pull/151)
 - **Cancellation hardening:** merged into `develop` as commit `c60ef43ac03d3ec80c07597f59aae1130e9e4b7c`; this candidate must include the additive `CANCELLED` outbox state and relay-side suppression.
 - **Status:** **AWS-FREE HARNESS IMPLEMENTED; EXACT-HEAD CI PENDING. DEPLOYED STAGING: BLOCKED — NOT RUN**
-- **Preparation baseline:** `develop` at `4553f20dc2f30adc1f0ce3765be30b30e1ac4bf6`
+- **Preparation baseline:** `develop` at `362146c521a1e14f0c587fc7e02dec213aa9a7b7`
 - **Acceptance candidate SHA:** not supplied / not established
 - **Staging deployment and image digest:** not supplied / not established
 - **Operator identity and execution timestamps:** not supplied / not established
@@ -200,7 +200,7 @@ Do not mark any deployed-staging row in the matrix above PASS from CI or local D
 
 **AWS-FREE HARNESS: IMPLEMENTED; FINAL-HEAD EXECUTION PENDING. DEPLOYED STAGING ACCEPTANCE: BLOCKED — NOT RUN.**
 
-The current implementation is on [Issue #239](https://github.com/mojtaba-arvin/video-service/issues/239) and the associated PR is being prepared from the latest `develop` baseline. It includes a single Compose-backed runner shared by local Docker, a manual GitHub Actions workflow, and a required PR CI job for durable-dispatch-related changes.
+The current implementation is tracked by [Issue #239](https://github.com/mojtaba-arvin/video-service/issues/239) and is proposed in [PR #245](https://github.com/mojtaba-arvin/video-service/pull/245), based on the latest `develop` baseline including the current cancellation and outbox-observability changes. It includes a single Compose-backed runner shared by local Docker, a manual GitHub Actions workflow, and a required PR CI job for durable-dispatch-related changes. The earlier draft PR #222 was closed as superseded.
 
 The harness adds real Redis connection-refusal/recovery, cancellation-before-publish and cancellation-race consumer suppression, poison isolation/audited replay, two independent PostgreSQL relay claimers, and a stronger worker-loss test that waits for the original unacknowledged Redis message to be redelivered after the visibility timeout. It also rehearses the full PostgreSQL migration rollback/forward chain. The runner is configured to reject skipped or undiscovered tests and refuses to run unless the feature-gate environment is the literal string `false`.
 
