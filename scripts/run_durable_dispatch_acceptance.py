@@ -1,0 +1,192 @@
+"""Run the required AWS-free durable-dispatch integration matrix.
+
+This runner is intentionally strict: absent suites, zero tests, skipped tests,
+discovery errors, migration errors, or test failures produce a failed run and a
+redacted evidence manifest. It never enables the durable-dispatch setting in
+the environment; individual integration tests may patch it only in-process.
+"""
+import json
+import os
+import subprocess
+import sys
+import traceback
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+ROOT = Path("/workspace")
+EVIDENCE = Path("/evidence")
+TESTS = ROOT / "video-streaming" / "tests"
+
+SUITES = (
+    ("postgres_repository", "test_workflow_repository.py", 1),
+    ("outbox_repository_and_lease_fencing", "test_workflow_outbox.py", 1),
+    ("relay_and_cancellation", "test_workflow_relay.py", 1),
+    ("operator_admin_and_replay", "test_workflow_outbox_admin.py", 1),
+    ("real_redis_celery", "test_workflow_redis_celery.py", 6),
+    ("real_worker_process_recovery", "test_workflow_worker_process_recovery.py", 1),
+    ("postgres_migration_guards", "test_migration_downgrade_postgres.py", 1),
+)
+
+
+def run_command(name, argv, env, results):
+    log_path = EVIDENCE / (name + ".log")
+    with log_path.open("w", encoding="utf-8") as log:
+        completed = subprocess.run(
+            argv,
+            cwd=str(ROOT),
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+    results.append({
+        "name": name,
+        "command": argv,
+        "exit_code": completed.returncode,
+        "log": log_path.name,
+    })
+    if completed.returncode:
+        raise RuntimeError("{} failed with exit code {}".format(name, completed.returncode))
+
+
+def run_suite(name, pattern, minimum, results):
+    loader = unittest.TestLoader()
+    suite = loader.discover(str(TESTS), pattern=pattern, top_level_dir=str(ROOT / "video-streaming"))
+    if loader.errors:
+        raise RuntimeError(
+            "{} discovery failed: {}".format(name, " | ".join(loader.errors))
+        )
+    discovered = suite.countTestCases()
+    if discovered < minimum:
+        raise RuntimeError(
+            "{} discovered {} tests; at least {} are required".format(
+                name, discovered, minimum
+            )
+        )
+    log_path = EVIDENCE / (name + ".log")
+    with log_path.open("w", encoding="utf-8") as log:
+        result = unittest.TextTestRunner(stream=log, verbosity=2).run(suite)
+    item = {
+        "name": name,
+        "pattern": pattern,
+        "discovered": discovered,
+        "executed": result.testsRun,
+        "skipped": len(result.skipped),
+        "failures": len(result.failures),
+        "errors": len(result.errors),
+        "log": log_path.name,
+        "result": "passed",
+    }
+    results.append(item)
+    if (
+        result.testsRun != discovered
+        or result.skipped
+        or result.failures
+        or result.errors
+    ):
+        item["result"] = "failed"
+        raise RuntimeError(
+            "{} did not execute every discovered test without skips/failures".format(name)
+        )
+
+
+def migration_rehearsal(env, results):
+    run_command(
+        "migrations-upgrade-head",
+        ["alembic", "-c", "video-streaming/alembic.ini", "upgrade", "head"],
+        env,
+        results,
+    )
+    run_command(
+        "migrations-current",
+        ["alembic", "-c", "video-streaming/alembic.ini", "current"],
+        env,
+        results,
+    )
+
+
+def main():
+    EVIDENCE.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    results = []
+    failures = []
+    gate = env.get("WORKFLOW_DURABLE_DISPATCH_ENABLED")
+    manifest = {
+        "classification": "AWS_FREE_EPHEMERAL_INTEGRATION_NOT_STAGING",
+        "started_at_utc": datetime.now(timezone.utc).isoformat(),
+        "repository": env.get("GITHUB_REPOSITORY", "local"),
+        "source_sha": env.get("DURABLE_SOURCE_SHA", "unknown"),
+        "checkout_sha": env.get("DURABLE_CHECKOUT_SHA", "unknown"),
+        "pull_request_head_sha": env.get("DURABLE_PR_HEAD_SHA") or None,
+        "run_id": env.get("DURABLE_RUN_ID", "local"),
+        "run_attempt": env.get("DURABLE_RUN_ATTEMPT", "1"),
+        "runtime": {
+            "python": sys.version,
+            "postgres_image_id": env.get("DURABLE_POSTGRES_IMAGE_ID", "unknown"),
+            "postgres_image_digest": env.get("DURABLE_POSTGRES_IMAGE_DIGEST", "unknown"),
+            "redis_image_id": env.get("DURABLE_REDIS_IMAGE_ID", "unknown"),
+            "redis_image_digest": env.get("DURABLE_REDIS_IMAGE_DIGEST", "unknown"),
+            "acceptance_image_id": env.get("DURABLE_ACCEPTANCE_IMAGE_ID", "unknown"),
+        },
+        "feature_gate_environment": gate,
+        "aws_account_required": False,
+        "aws_credentials_used": False,
+        "test_suites": results,
+        "commands": [],
+        "not_proven": [
+            "deployed staging or production topology",
+            "AWS IAM, STS, KMS, S3, or cloud workload identity",
+            "external operator approval or sign-off",
+            "production readiness",
+            "exactly-once delivery",
+        ],
+    }
+
+    try:
+        if gate != "false":
+            raise RuntimeError(
+                "WORKFLOW_DURABLE_DISPATCH_ENABLED must remain the literal string false"
+            )
+        required = (
+            "WORKFLOW_DATABASE_URL",
+            "WORKFLOW_TEST_BROKER_URL",
+            "WORKFLOW_TEST_RESULT_BACKEND",
+        )
+        missing = [key for key in required if not env.get(key)]
+        if missing:
+            raise RuntimeError("missing required integration environment: " + ", ".join(missing))
+
+        migration_rehearsal(env, results)
+        for name, pattern, minimum in SUITES:
+            run_suite(name, pattern, minimum, results)
+
+    except Exception as exc:
+        failures.append("{}: {}".format(type(exc).__name__, str(exc)))
+        failures.append(traceback.format_exc())
+
+    manifest["result"] = "passed" if not failures else "failed"
+    manifest["failures"] = failures
+    manifest["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
+    manifest["test_suites"] = results
+    manifest["commands"] = results
+    manifest_path = EVIDENCE / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    print(json.dumps({
+        "result": manifest["result"],
+        "source_sha": manifest["source_sha"],
+        "suites": len(results),
+        "failed_suites": sum(
+            1 for item in results if item.get("result") == "failed" or item.get("exit_code", 0)
+        ),
+        "evidence": str(manifest_path),
+    }, sort_keys=True))
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
