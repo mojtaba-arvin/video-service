@@ -75,7 +75,9 @@ set -e
 if [[ -f "$EVIDENCE_DIR/manifest.json" ]]; then
   echo "Evidence manifest: $EVIDENCE_DIR/manifest.json"
   if command -v sha256sum >/dev/null 2>&1; then
-    (cd "$EVIDENCE_DIR" && find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS)
+    (cd "$EVIDENCE_DIR" && find . -maxdepth 1 -type f ! -name SHA256SUMS -exec sha256sum {} + > SHA256SUMS)
+  elif command -v shasum >/dev/null 2>&1; then
+    (cd "$EVIDENCE_DIR" && find . -maxdepth 1 -type f ! -name SHA256SUMS -exec shasum -a 256 {} + > SHA256SUMS)
   fi
 else
   echo "Acceptance container did not produce an evidence manifest." >&2
