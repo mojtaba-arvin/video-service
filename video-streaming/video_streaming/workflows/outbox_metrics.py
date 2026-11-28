@@ -21,8 +21,14 @@ def _number(value):
     return rendered
 
 
-def _positive_float_env(name):
-    raw = os.environ.get(name, "").strip()
+def _config_value(config, name):
+    if config is not None:
+        return config.get(name, default="", cast=str)
+    return os.environ.get(name, "")
+
+
+def _positive_float_env(name, config=None):
+    raw = _config_value(config, name).strip()
     if not raw:
         return None
     try:
@@ -34,8 +40,8 @@ def _positive_float_env(name):
     return value
 
 
-def _positive_int_env(name):
-    raw = os.environ.get(name, "").strip()
+def _positive_int_env(name, config=None):
+    raw = _config_value(config, name).strip()
     if not raw:
         return None
     try:
@@ -47,7 +53,7 @@ def _positive_int_env(name):
     return value
 
 
-def load_thresholds_from_env():
+def load_thresholds_from_env(config=None):
     """Load optional baseline-owned thresholds; never invent defaults."""
     seconds = {}
     totals = {}
@@ -55,14 +61,14 @@ def load_thresholds_from_env():
         ("WORKFLOW_OUTBOX_ALERT_OLDEST_PENDING_AGE_SECONDS", "oldest_pending_age"),
         ("WORKFLOW_OUTBOX_ALERT_TELEMETRY_STALE_AFTER_SECONDS", "telemetry_stale_after"),
     ):
-        value = _positive_float_env(env_name)
+        value = _positive_float_env(env_name, config)
         if value is not None:
             seconds[signal] = value
     for env_name, signal in (
         ("WORKFLOW_OUTBOX_ALERT_LEASE_LOSS_COUNT", "lease_loss"),
         ("WORKFLOW_OUTBOX_ALERT_RETRY_COUNT", "relay_retries"),
     ):
-        value = _positive_int_env(env_name)
+        value = _positive_int_env(env_name, config)
         if value is not None:
             totals[signal] = value
     return {"seconds": seconds, "totals": totals}
