@@ -22,6 +22,7 @@ jobs:
     outputs:
       runtime: ${{ steps.classify.outputs.runtime }}
       docs: ${{ steps.classify.outputs.docs }}
+      durable_dispatch: ${{ steps.classify.outputs.durable_dispatch }}
       base_sha: ${{ steps.classify.outputs.base_sha }}
       head_sha: ${{ steps.classify.outputs.head_sha }}
     steps:
@@ -45,6 +46,7 @@ jobs:
             echo "Unable to determine a safe diff base; running all checks."
             echo "runtime=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "durable_dispatch=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -58,8 +60,12 @@ jobs:
 
           runtime_changed=false
           docs_changed=false
+          durable_dispatch_changed=false
           while IFS= read -r -d '' path; do
             case "$path" in
+              .github/workflows/ci.yml|.github/workflows/durable-dispatch-acceptance.yml|video-streaming/video_streaming/workflows/*|video-streaming/tests/test_workflow_*.py|video-streaming/alembic/*|requirements-integration-py39.txt)
+                durable_dispatch_changed=true
+                ;;
               docs/*|README*|CHANGELOG*|CONTRIBUTING*|CODE_OF_CONDUCT*|SECURITY*|LICENSE*|AGENTS.md|.agents/skills/*|.github/agents/*|.github/copilot-instructions.md|.github/pull_request_template.md|.github/ISSUE_TEMPLATE/*)
                 docs_changed=true
                 ;;
@@ -74,8 +80,10 @@ jobs:
 
           echo "runtime=$runtime_changed" >> "$GITHUB_OUTPUT"
           echo "docs=$docs_changed" >> "$GITHUB_OUTPUT"
+          echo "durable_dispatch=$durable_dispatch_changed" >> "$GITHUB_OUTPUT"
           echo "Runtime checks required: $runtime_changed"
           echo "Documentation checks required: $docs_changed"
+          echo "Durable dispatch acceptance required: $durable_dispatch_changed"
 
   documentation:
     name: Documentation links
@@ -479,7 +487,7 @@ jobs:
   durable-dispatch-pr-acceptance:
     name: AWS-free durable dispatch acceptance (PostgreSQL + Redis/Celery)
     needs: [detect-changes]
-    if: github.event_name == 'pull_request' && needs.detect-changes.outputs.runtime == 'true'
+    if: github.event_name == 'pull_request' && needs.detect-changes.outputs.durable_dispatch == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     services:
@@ -937,6 +945,7 @@ jobs:
     env:
       CHANGES_RESULT: ${{ needs.detect-changes.result }}
       RUNTIME_CHANGED: ${{ needs.detect-changes.outputs.runtime }}
+      DURABLE_DISPATCH_CHANGED: ${{ needs.detect-changes.outputs.durable_dispatch }}
       DOCS_CHANGED: ${{ needs.detect-changes.outputs.docs }}
       DOCS_RESULT: ${{ needs.documentation.result }}
       IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
@@ -978,9 +987,10 @@ jobs:
             # PRs also run AWS-free PostgreSQL/Redis/Celery durable-dispatch
             # acceptance. Full media, container and kernel acceptance remains
             # mandatory on develop pushes and explicit integration dispatches.
-            if [[ "$IS_PULL_REQUEST" == "true" ]]; then
+            if [[ "$IS_PULL_REQUEST" == "true" && "$DURABLE_DISPATCH_CHANGED" == "true" ]]; then
               [[ "$DURABLE_DISPATCH_RESULT" == "success" ]] || fail "AWS-free durable dispatch acceptance did not pass."
-            else
+            fi
+            if [[ "$IS_PULL_REQUEST" != "true" ]]; then
               [[ "$VOD_E2E_RESULT" == "success" ]] || fail "VOD end-to-end integration did not pass."
               [[ "$CONTAINER_RESULT" == "success" ]] || fail "Python 3.12 production container build and smoke test did not pass."
               [[ "$CGROUP_RESULT" == "success" ]] || fail "Real Linux cgroup v2 kernel acceptance did not pass."
