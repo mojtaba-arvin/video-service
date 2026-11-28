@@ -29,7 +29,7 @@ Dependabot is the only currently approved automation author. The exception appli
 - The PR itself is authored by `dependabot[bot]`.
 - Its head branch begins with `dependabot/`.
 - GitHub links the commit author to the `dependabot[bot]` Bot account.
-- The Git author name and canonical noreply email match Dependabot's published identity.
+- The Git author name is `dependabot[bot]` and the canonical noreply email is `49699333+dependabot[bot]@users.noreply.github.com`.
 
 A label cannot grant an automation exception. GitHub Actions commits, generic bots, agent-written implementation, and other automation identities are rejected unless a future decision adds a verifiable, narrowly scoped exception. Automation remains visibly attributed to its real bot account. Bot co-author trailers are always prohibited.
 
@@ -37,7 +37,7 @@ A label cannot grant an automation exception. GitHub Actions commits, generic bo
 
 `scripts/check_commit_identity.py` validates every PR commit returned by GitHub, checks Git author metadata against the linked GitHub author account, distinguishes the committer, rejects bot/agent trailers, and fails closed on incomplete commit coverage or unsafe API responses. Its fixtures cover maintainer identity, external human contributors, prohibited agent identities, bot trailers, Dependabot's narrow exception, and committer/author separation.
 
-The `Commit identity` workflow uses the unprivileged `pull_request` event with read-only permissions. Once the validator exists on the PR base, the workflow runs that trusted base-branch copy rather than executing the PR's modified validator. The initial introduction is necessarily a bootstrap run and must be reviewed as code before merge. Do not use `pull_request_target` or privileged secrets to run untrusted PR code.
+The `Commit identity` job in `.github/workflows/ci.yml` runs only for pull requests, using the unprivileged `pull_request` event and read-only permissions. Once the validator exists on the PR base, the job runs that trusted base-branch copy rather than executing the PR's modified validator. The initial introduction is necessarily a bootstrap run and must be reviewed as code before merge. Do not use `pull_request_target` or privileged secrets to run untrusted PR code.
 
 Git metadata is self-asserted: this policy cannot prove who physically typed code or detect every disguised agent identity. AI assistance must be disclosed honestly in the PR description.
 
