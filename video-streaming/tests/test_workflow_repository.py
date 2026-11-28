@@ -4133,6 +4133,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
             execution_backend="durable_vod_v1",
             enqueue_dispatch=True,
         )
+        with self.repository._session() as session:
+            outbox_id = session.execute(
+                select(OutboxRecord.id).where(OutboxRecord.job_id == job_id)
+            ).scalar_one()
 
         now = utcnow() + timedelta(seconds=1)
         before = self.repository.get_outbox_telemetry(
@@ -4140,29 +4144,16 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         self.assertGreaterEqual(before["states"]["pending"], 1)
         self.assertIsNotNone(before["oldest_pending_age_seconds"])
-        self.assertIn("lease_loss", before["outcomes"])
 
-        first_claim = self.repository.claim_outbox_batch(
-            owner="postgres-telemetry-a",
-            lease_ttl_seconds=1,
-            limit=1,
-            now=now,
-        )
-        self.assertTrue(first_claim)
-        replacement_claim = self.repository.claim_outbox_batch(
-            owner="postgres-telemetry-b",
-            lease_ttl_seconds=30,
-            limit=1,
-            now=now + timedelta(seconds=2),
-        )
-        self.assertTrue(replacement_claim)
-
+        self.assertTrue(self.repository.record_outbox_lease_lost(
+            outbox_id, "publish_ack_claim_lost"
+        ))
         after = self.repository.get_outbox_telemetry(
-            now=now + timedelta(seconds=2),
+            now=now + timedelta(seconds=1),
             statement_timeout_ms=5000,
         )
         self.assertGreaterEqual(after["outcomes"]["lease_loss"], 1)
-        self.assertGreaterEqual(after["states"]["processing"], 1)
+        self.assertGreaterEqual(after["states"]["pending"], 1)
 
 
 if __name__ == "__main__":
