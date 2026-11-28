@@ -167,9 +167,11 @@ For reproducible local execution, the same integration tests can be run with Doc
 
 ## 8. Current execution result
 
-**BLOCKED — NOT RUN.**
+**DEPLOYED STAGING ACCEPTANCE: BLOCKED — NOT RUN. AWS-FREE CI REHEARSAL: IMPLEMENTED, AWAITING WORKFLOW EXECUTION.**
 
-At preparation time, GitHub repository access exposed source, tests, and runbooks only. No staging deployment endpoint, cluster/container control plane, broker management access, PostgreSQL staging connection, image registry evidence, secret-manager access, or named staging operator evidence was available to this execution. Therefore no broker outage, process kill, relay concurrency, worker redelivery, poison replay, or rollback was performed.
+The repository now includes a manual AWS-free GitHub Actions workflow that provisions ephemeral PostgreSQL and Redis and exercises the existing database/outbox/relay/Celery/process-recovery integration tests. Its evidence is explicitly classified as CI integration, not deployed staging acceptance. The workflow has not yet been executed on this branch, so no result is claimed.
+
+No separately deployed staging endpoint, deployment/process control plane, external broker administration access, staging database, immutable deployment image evidence, secret-manager access, or named staging operator evidence was available to this execution. Therefore no deployed-topology broker outage, relay/worker kill, multi-replica deployment rehearsal, poison replay on staging, or rollback/forward rehearsal was performed.
 
 PR #210 was still open at the inspected repository state. Its cancellation-before-publication changes are not part of the inspected `develop` baseline (`68eb623191c396863d0df544f8e32108737435bf`). Do not accept cancellation-before-publication based on this baseline; include the merged PR #210 commit in the pinned staging candidate and rerun the cancellation scenarios.
 
