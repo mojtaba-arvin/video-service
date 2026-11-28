@@ -1,0 +1,42 @@
+name: Durable dispatch AWS-free acceptance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: durable-dispatch-acceptance-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  durable-dispatch:
+    name: PostgreSQL + Redis/Celery fault-recovery integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - name: Check out selected ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the same isolated Docker acceptance used locally
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          DURABLE_SOURCE_SHA: ${{ github.sha }}
+          DURABLE_CHECKOUT_SHA: ${{ github.sha }}
+          DURABLE_PR_HEAD_SHA: ""
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: bash scripts/run_durable_dispatch_acceptance.sh
+
+      - name: Upload redacted acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: durable-dispatch-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/durable-dispatch/
+          if-no-files-found: warn
+          retention-days: 14
