@@ -29,7 +29,7 @@ Dependabot is the only currently approved automation author. The exception appli
 - The PR itself is authored by `dependabot[bot]`.
 - Its head branch begins with `dependabot/`.
 - GitHub links the commit author to the `dependabot[bot]` Bot account.
-- The Git author name and canonical noreply email match Dependabot's published identity.
+- The Git author name is `dependabot[bot]` and the canonical noreply email is `49699333+dependabot[bot]@users.noreply.github.com`.
 
 A label cannot grant an automation exception. GitHub Actions commits, generic bots, agent-written implementation, and other automation identities are rejected unless a future decision adds a verifiable, narrowly scoped exception. Automation remains visibly attributed to its real bot account. Bot co-author trailers are always prohibited.
 
