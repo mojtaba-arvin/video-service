@@ -103,7 +103,7 @@ Replay is permitted only for an inspected `DEAD` row after incident/change appro
 
 ```sh
 PYTHONPATH=. python -m video_streaming.workflows.outbox_admin replay <outbox-id> \
-  --operator-id '<authenticated operator identity>' \
+  --operator-id '<operator-supplied audit label; verify identity through access logs and the change record>' \
   --reason '<incident/change ticket and reason>'
 ```
 
