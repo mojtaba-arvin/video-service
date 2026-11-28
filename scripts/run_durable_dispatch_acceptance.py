@@ -103,13 +103,13 @@ def run_suite(name, pattern, minimum, results):
         exit_code = 124
 
     output = log_path.read_text(encoding="utf-8", errors="replace")
-    ran_match = re.search(r"Ran (\\d+) tests? in ", output)
+    ran_match = re.search(r"Ran (\d+) tests? in ", output)
     executed = int(ran_match.group(1)) if ran_match else 0
-    skipped_match = re.search(r"skipped=(\\d+)", output)
+    skipped_match = re.search(r"skipped=(\d+)", output)
     skipped = int(skipped_match.group(1)) if skipped_match else 0
-    failures_match = re.search(r"failures=(\\d+)", output)
+    failures_match = re.search(r"failures=(\d+)", output)
     failures = int(failures_match.group(1)) if failures_match else 0
-    errors_match = re.search(r"errors=(\\d+)", output)
+    errors_match = re.search(r"errors=(\d+)", output)
     errors = int(errors_match.group(1)) if errors_match else 0
 
     passed = (
