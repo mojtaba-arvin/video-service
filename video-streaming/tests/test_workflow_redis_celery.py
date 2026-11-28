@@ -5,6 +5,7 @@ PostgreSQL. They exercise duplicate delivery and retry after an external
 side-effect acceptance using the real broker/worker path.
 """
 import importlib.util
+import multiprocessing
 from concurrent.futures import ThreadPoolExecutor
 import os
 import threading
@@ -36,6 +37,36 @@ else:
     tasks = None
     PLAN_OPERATIONS = None
     WorkflowRepository = None
+
+
+def _relay_publish_then_exit(database_url, broker_url, outbox_id, queue, publish_ids_key):
+    """Publish to real Redis, record the accepted task ID, then SIGKILL-equivalent exit."""
+    import redis
+
+    repository = WorkflowRepository(database_url)
+    celery_app.conf.update(
+        broker_url=broker_url,
+        result_backend=os.environ["WORKFLOW_TEST_RESULT_BACKEND"],
+        task_publish_retry=False,
+    )
+    redis_client = redis.Redis.from_url(broker_url)
+
+    class PublishThenExit:
+        def send_task(self, task_name, **kwargs):
+            celery_app.send_task(task_name, **kwargs)
+            redis_client.rpush(publish_ids_key, kwargs["task_id"])
+            os._exit(73)
+
+    relay = WorkflowOutboxRelay(
+        repository=repository,
+        publisher=PublishThenExit(),
+        owner="relay-crash-after-broker-acceptance",
+        queue=queue,
+        lease_ttl_seconds=1,
+        batch_size=1,
+    )
+    relay.run_once()
+    os._exit(74)
 
 
 @unittest.skipUnless(
@@ -526,6 +557,78 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         self.assertEqual(snapshot["attempts"][0]["status"], "RETRYABLE")
         self.assertEqual(snapshot["attempts"][1]["status"], "RUNNING")
 
+
+    def test_relay_process_crash_after_real_broker_acceptance_republishes_same_task_id(self):
+        job_id, _snapshot, outbox_id = self._create_dispatch_job()
+        self.handlers = {
+            operation: (
+                lambda _node, _context: {
+                    "validation_report": {"valid": True, "errors": []}
+                }
+            )
+            for operation in PLAN_OPERATIONS
+        }
+        publish_ids_key = "relay-crash-publish-ids-" + uuid.uuid4().hex
+        context = multiprocessing.get_context("spawn")
+        process = context.Process(
+            target=_relay_publish_then_exit,
+            args=(
+                os.environ["WORKFLOW_DATABASE_URL"],
+                self.broker_url,
+                outbox_id,
+                self.queue,
+                publish_ids_key,
+            ),
+        )
+        process.start()
+        process.join(timeout=15)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
+        self.assertFalse(process.is_alive())
+        self.assertEqual(process.exitcode, 73)
+        self.assertEqual(self.redis.lrange(publish_ids_key, 0, -1), [
+            ("workflow-plan-" + outbox_id).encode("utf-8")
+        ])
+        self.assertEqual(
+            self.repository.get_outbox_snapshot(outbox_id)["state"],
+            "PROCESSING",
+        )
+
+        # The dead relay's one-second lease expires; the recovery relay must
+        # republish the same task ID, not invent a replacement identity.
+        time.sleep(1.2)
+
+        class CountingPublisher:
+            def send_task(inner_self, task_name, **kwargs):
+                result = celery_app.send_task(task_name, **kwargs)
+                self.redis.rpush(publish_ids_key, kwargs["task_id"])
+                return result
+
+        recovery = WorkflowOutboxRelay(
+            repository=self.repository,
+            publisher=CountingPublisher(),
+            owner="relay-crash-recovery",
+            queue=self.queue,
+            lease_ttl_seconds=30,
+            batch_size=1,
+        )
+        result = recovery.run_once()
+        self.assertEqual(result["published"], 1)
+        task_id = "workflow-plan-" + outbox_id
+        self.assertEqual(
+            self.redis.lrange(publish_ids_key, 0, -1),
+            [task_id.encode("utf-8"), task_id.encode("utf-8")],
+        )
+        self.assertEqual(
+            self.repository.get_outbox_snapshot(outbox_id)["state"],
+            "PUBLISHED",
+        )
+
+        final = self._wait_for_finished(job_id, timeout=30)
+        self.assertEqual(len(final["stages"][0]["attempts"]), 1)
+        self.assertEqual(len(final["stages"][0]["artifacts"]), 1)
+        self.redis.delete(publish_ids_key)
 
     def test_broker_connection_outage_retries_then_recovers_to_real_redis(self):
         """A refused broker connection is retried and later published to Redis."""
