@@ -2,6 +2,14 @@ name: Durable dispatch AWS-free acceptance
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [develop]
+    paths:
+      - '.github/workflows/durable-dispatch-acceptance.yml'
+      - 'video-streaming/video_streaming/workflows/**'
+      - 'video-streaming/tests/test_workflow_*.py'
+      - 'video-streaming/alembic/**'
+      - 'requirements-integration-py39.txt'
 
 permissions:
   contents: read
