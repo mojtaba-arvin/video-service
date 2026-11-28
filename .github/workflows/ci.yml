@@ -104,14 +104,8 @@ jobs:
 
       - name: Validate Prometheus rules and alert behavior
         run: |
-          docker run --rm --pull=always \\
-            --volume "$GITHUB_WORKSPACE:/work:ro" \\
-            --entrypoint=/bin/promtool prom/prometheus:v3.0.1 \\
-            check rules /work/docs/operations/alerts/durable-dispatch.rules.yml
-          docker run --rm --pull=always \\
-            --volume "$GITHUB_WORKSPACE:/work:ro" \\
-            --entrypoint=/bin/promtool prom/prometheus:v3.0.1 \\
-            test rules /work/docs/operations/alerts/durable-dispatch.test.yml
+          docker run --rm --pull=always --volume "$GITHUB_WORKSPACE:/work:ro" --entrypoint=/bin/promtool prom/prometheus:v3.0.1 check rules /work/docs/operations/alerts/durable-dispatch.rules.yml
+          docker run --rm --pull=always --volume "$GITHUB_WORKSPACE:/work:ro" --entrypoint=/bin/promtool prom/prometheus:v3.0.1 test rules /work/docs/operations/alerts/durable-dispatch.test.yml
 
   unit-tests:
     name: Legacy runtime regression (Python 3.9)
