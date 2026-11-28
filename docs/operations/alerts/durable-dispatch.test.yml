@@ -79,6 +79,7 @@ tests:
               severity: warning
               service: video-service
               owner: workflow-oncall
+              outcome: lease_loss
             exp_annotations:
               summary: "Outbox relay lease loss exceeded its measured baseline threshold"
               runbook: "docs/operations/durable-dispatch-observability.md"
@@ -89,6 +90,7 @@ tests:
               severity: warning
               service: video-service
               owner: workflow-oncall
+              outcome: retry
             exp_annotations:
               summary: "Outbox relay retries exceeded their measured baseline threshold"
               runbook: "docs/operations/durable-dispatch-observability.md"
@@ -107,6 +109,7 @@ tests:
               severity: warning
               service: video-service
               owner: workflow-oncall
+              state: dead
             exp_annotations:
               summary: "Durable workflow outbox contains dead-lettered rows"
               runbook: "docs/operations/workflow-outbox-relay.md"
