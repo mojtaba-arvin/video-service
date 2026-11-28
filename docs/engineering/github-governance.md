@@ -2,14 +2,19 @@
 
 ## Verified current state
 
-As of 17 November 2026, the repository is public, with develop as the default
-branch. GitHub API reports no active repository rulesets and reports develop
-as unprotected. The CI workflow passing does not prevent direct pushes or
-merges on its own.
+As of 28 November 2026, the repository has an active repository ruleset named
+`Protect develop` (ID 27483712) targeting the default branch. The ruleset
+requires pull requests, strict `Quality gates`, resolved review conversations,
+blocks branch deletion and non-fast-forward updates, and permits squash merges
+only. It has no bypass actors and intentionally requires zero approving
+reviews while the project has a single maintainer.
 
-GitHub documents branch protection rules and repository rulesets for public
-repositories on GitHub Free. No paid plan is needed to protect this branch.
-See the official [ruleset availability](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) and [ruleset management](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets) documentation.
+The `Commit identity` validator is enforced as a dependency of the required
+`Quality gates` job for pull requests. This avoids requiring an additional
+ruleset write by a repository administrator while preserving a single
+mandatory merge check. A failing or skipped identity job causes `Quality gates`
+to fail on pull requests. The check is read-only and uses a trusted base-branch
+validator after its initial installation.
 
 ## Recommended active ruleset for develop
 
@@ -17,7 +22,7 @@ Create one repository branch ruleset, set enforcement to Active, and target
 develop. Configure:
 
 - Require pull requests before merging.
-- Require the single aggregate `Quality gates` status check from the CI workflow.
+- Require the single aggregate `Quality gates` status check from the CI workflow. It includes the PR-only Commit identity validator as a required dependency; do not add a separate owner-managed status-check rule.
   Do not require conditional leaf jobs individually: docs-only changes
   intentionally skip runtime jobs, and the aggregate fails whenever a required
   job for the detected change class is not successful.
@@ -35,7 +40,7 @@ develop. Configure:
 - Block force pushes.
 - Restrict branch deletion.
 - Do not require an approving review while this remains a single-maintainer
-  repository; a maintainer cannot approve their own PR.
+  repository; a maintainer cannot approve their own PR. The aggregate CI identity validator is not a substitute for an independent review when one is available.
 - Keep bypass limited to repository administrators for documented emergencies.
   Do not grant routine bypass to automation.
 
@@ -137,5 +142,4 @@ Ruleset creation, branch protection, repository-level security switches,
 merge-method settings, and automatic branch deletion are repository settings.
 The connected GitHub integration can read these settings but does not expose
 the write operations needed to apply them. GitHub requires repository admin
-access (or the edit repository rules permission) to create or edit rulesets. They must be confirmed by a
-repository administrator in GitHub settings.
+access (or the edit repository rules permission) to create or edit rulesets. The current ruleset has been read back and verified; CI policy checks that can be enforced through the existing required aggregate should be integrated there rather than creating avoidable owner-only settings tasks.
