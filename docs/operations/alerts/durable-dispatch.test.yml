@@ -1,0 +1,168 @@
+# Prometheus rule behavior tests. Run with:
+# promtool test rules docs/operations/alerts/durable-dispatch.test.yml
+rule_files:
+  - durable-dispatch.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: empty queue is healthy and does not imply missing telemetry
+    start_timestamp: 1700000000
+    interval: 1m
+    input_series:
+      - series: 'video_workflow_outbox_events{state="pending"}'
+        values: "0 0 0"
+      - series: 'video_workflow_outbox_events{state="dead"}'
+        values: "0 0 0"
+      - series: 'video_workflow_outbox_telemetry_last_success_timestamp_seconds'
+        values: "1700000000 1700000060 1700000120"
+      - series: 'video_workflow_outbox_alert_threshold_seconds{signal="telemetry_stale_after"}'
+        values: "180 180 180"
+      - series: 'video_workflow_outbox_alert_threshold_seconds{signal="oldest_pending_age"}'
+        values: "300 300 300"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: WorkflowOutboxTelemetryMissing
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WorkflowOutboxOldestPendingAgeHigh
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WorkflowOutboxRetryExhausted
+        exp_alerts: []
+
+  - name: oldest pending age fires only above its configured baseline
+    start_timestamp: 1700000000
+    interval: 1m
+    input_series:
+      - series: 'video_workflow_outbox_oldest_pending_age_seconds'
+        values: "100 200 300"
+      - series: 'video_workflow_outbox_telemetry_last_success_timestamp_seconds'
+        values: "1700000000 1700000060 1700000120"
+      - series: 'video_workflow_outbox_alert_threshold_seconds{signal="telemetry_stale_after"}'
+        values: "180 180 180"
+      - series: 'video_workflow_outbox_alert_threshold_seconds{signal="oldest_pending_age"}'
+        values: "150 150 150"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WorkflowOutboxOldestPendingAgeHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: video-service
+              owner: workflow-oncall
+            exp_annotations:
+              summary: "Durable workflow outbox pending age is above its measured baseline threshold"
+              runbook: "docs/operations/durable-dispatch-observability.md"
+
+  - name: lease loss and retry pressure use their independent baseline thresholds
+    start_timestamp: 1700000000
+    interval: 1m
+    input_series:
+      - series: 'video_workflow_outbox_outcomes_total{outcome="lease_loss"}'
+        values: "0 0 3"
+      - series: 'video_workflow_outbox_outcomes_total{outcome="retry"}'
+        values: "0 0 4"
+      - series: 'video_workflow_outbox_alert_threshold_total{signal="lease_loss"}'
+        values: "2 2 2"
+      - series: 'video_workflow_outbox_alert_threshold_total{signal="relay_retries"}'
+        values: "3 3 3"
+      - series: 'video_workflow_outbox_telemetry_last_success_timestamp_seconds'
+        values: "1700000000 1700000060 1700000120"
+      - series: 'video_workflow_outbox_alert_threshold_seconds{signal="telemetry_stale_after"}'
+        values: "180 180 180"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: WorkflowOutboxLeaseLossRepeated
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: video-service
+              owner: workflow-oncall
+            exp_annotations:
+              summary: "Outbox relay lease loss exceeded its measured baseline threshold"
+              runbook: "docs/operations/durable-dispatch-observability.md"
+      - eval_time: 2m
+        alertname: WorkflowOutboxRelayRetryPressure
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: video-service
+              owner: workflow-oncall
+            exp_annotations:
+              summary: "Outbox relay retries exceeded their measured baseline threshold"
+              runbook: "docs/operations/durable-dispatch-observability.md"
+
+  - name: dead-letter rows trigger operator investigation
+    start_timestamp: 1700000000
+    interval: 1m
+    input_series:
+      - series: 'video_workflow_outbox_events{state="dead"}'
+        values: "0 1 1"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WorkflowOutboxRetryExhausted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: video-service
+              owner: workflow-oncall
+            exp_annotations:
+              summary: "Durable workflow outbox contains dead-lettered rows"
+              runbook: "docs/operations/workflow-outbox-relay.md"
+
+  - name: stale exporter observation fires telemetry missing
+    start_timestamp: 1700000000
+    interval: 1m
+    input_series:
+      - series: 'video_workflow_outbox_telemetry_last_success_timestamp_seconds'
+        values: "1700000000 1700000000 1700000000"
+      - series: 'video_workflow_outbox_alert_threshold_seconds{signal="telemetry_stale_after"}'
+        values: "60 60 60"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: WorkflowOutboxTelemetryMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: video-service
+              owner: workflow-oncall
+            exp_annotations:
+              summary: "Durable dispatch exporter is missing, stale, or lacks its scrape freshness configuration"
+              runbook: "docs/operations/durable-dispatch-observability.md"
+
+  - name: absent exporter sample fires telemetry missing
+    start_timestamp: 1700000000
+    interval: 1m
+    input_series:
+      - series: 'video_workflow_outbox_alert_threshold_seconds{signal="telemetry_stale_after"}'
+        values: "60 60 60"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: WorkflowOutboxTelemetryMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: video-service
+              owner: workflow-oncall
+            exp_annotations:
+              summary: "Durable dispatch exporter is missing, stale, or lacks its scrape freshness configuration"
+              runbook: "docs/operations/durable-dispatch-observability.md"
+
+  - name: missing freshness threshold is an explicit telemetry configuration failure
+    start_timestamp: 1700000000
+    interval: 1m
+    input_series:
+      - series: 'video_workflow_outbox_telemetry_last_success_timestamp_seconds'
+        values: "1700000000 1700000060 1700000120"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: WorkflowOutboxTelemetryMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: video-service
+              owner: workflow-oncall
+            exp_annotations:
+              summary: "Durable dispatch exporter is missing, stale, or lacks its scrape freshness configuration"
+              runbook: "docs/operations/durable-dispatch-observability.md"
