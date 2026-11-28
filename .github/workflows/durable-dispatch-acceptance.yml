@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: durable-dispatch-acceptance-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   durable-dispatch:
