@@ -2,7 +2,7 @@
 
 ## Status and safety
 
-This document separates repository implementation from deployment acceptance for Issue #215. The durable dispatch flag remains `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Do not deploy the relay schedule, switch CreateJob routing, or enable durable dispatch until the staging gates in the durable VOD release runbook are evidenced and operationally authorized.
+This document separates repository implementation from deployment acceptance for Issue #215 and is tracked under umbrella Issue #238. The durable dispatch flag remains `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Do not deploy the relay schedule, switch CreateJob routing, or enable durable dispatch until the staging gates in the durable VOD release runbook are evidenced and operationally authorized.
 
 PostgreSQL is authoritative for outbox state and append-only workflow events. Celery/Redis are transport and projections. Delivery is at-least-once; consumers and side-effect adapters must remain idempotent.
 
