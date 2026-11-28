@@ -470,6 +470,132 @@ jobs:
             -p 'test_secret_store.py' \
             -v
 
+  durable-dispatch-pr-acceptance:
+    name: AWS-free durable dispatch acceptance (PostgreSQL + Redis/Celery)
+    needs: [detect-changes]
+    if: github.event_name == 'pull_request' && needs.detect-changes.outputs.runtime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: workflows
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d workflows"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      PYTHONPATH: video-streaming
+      WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+      WORKFLOW_TEST_BROKER_URL: redis://127.0.0.1:6379/5
+      WORKFLOW_TEST_RESULT_BACKEND: redis://127.0.0.1:6379/6
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/5
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/6
+      WORKFLOW_DURABLE_DISPATCH_ENABLED: "false"
+      AWS_EC2_METADATA_DISABLED: "true"
+    steps:
+      - name: Check out pull request code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.9
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.9"
+          cache: pip
+          cache-dependency-path: requirements-integration-py39.txt
+
+      - name: Install isolated integration dependencies
+        run: python -m pip install --disable-pip-version-check --requirement requirements-integration-py39.txt
+
+      - name: Prepare safe settings and generated gRPC modules
+        run: |
+          set -euo pipefail
+          cp video-streaming/video_streaming/.env.example video-streaming/video_streaming/.env
+          cd video-streaming/scripts
+          sh generate_grpc_codes.sh
+          cd ../..
+
+      - name: Apply workflow database migrations
+        run: alembic -c video-streaming/alembic.ini upgrade head
+
+      - name: Run PostgreSQL repository, outbox, relay and admin tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pattern in \
+            test_workflow_repository.py \
+            test_workflow_outbox.py \
+            test_workflow_relay.py \
+            test_workflow_outbox_admin.py; do
+            python -m unittest discover -s video-streaming/tests -p "$pattern" -v
+          done
+
+      - name: Run real Redis/Celery duplicate and retry acceptance
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import unittest
+
+          loader = unittest.TestLoader()
+          suite = loader.discover(
+              "video-streaming/tests",
+              pattern="test_workflow_redis_celery.py",
+          )
+          if loader.errors:
+              raise SystemExit(
+                  "Redis/Celery acceptance discovery failed:\\n"
+                  + "\\n".join(loader.errors)
+              )
+          discovered = suite.countTestCases()
+          if discovered < 5:
+              raise SystemExit(
+                  "Expected at least five broker-backed recovery tests; got {}".format(
+                      discovered
+                  )
+              )
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          skipped = len(result.skipped)
+          print(
+              "Redis/Celery tests: discovered={}, executed={}, skipped={}, "
+              "failures={}, errors={}".format(
+                  discovered, result.testsRun, skipped,
+                  len(result.failures), len(result.errors)
+              )
+          )
+          if (
+              result.testsRun != discovered
+              or skipped
+              or result.failures
+              or result.errors
+          ):
+              raise SystemExit("Required Redis/Celery recovery acceptance failed")
+          PY
+
+      - name: Run real OS-process worker kill and recovery
+        run: |
+          set -euo pipefail
+          python video-streaming/scripts/run_required_unittest.py \
+            video-streaming/tests \
+            test_workflow_worker_process_recovery.py \
+            1
+
   durable-workflow-state:
     name: Durable workflow repository (PostgreSQL, Python 3.12)
     needs: [detect-changes]
@@ -743,6 +869,7 @@ jobs:
       - compatibility
       - vod-e2e
       - durable-workflow-state
+      - durable-dispatch-pr-acceptance
       - container-runtime
       - cgroup-v2-linux-acceptance
     runs-on: ubuntu-24.04
@@ -756,6 +883,7 @@ jobs:
       PY312_RESULT: ${{ needs.compatibility.result }}
       VOD_E2E_RESULT: ${{ needs.vod-e2e.result }}
       PG312_RESULT: ${{ needs.durable-workflow-state.result }}
+      DURABLE_DISPATCH_RESULT: ${{ needs.durable-dispatch-pr-acceptance.result }}
       CONTAINER_RESULT: ${{ needs.container-runtime.result }}
       CGROUP_RESULT: ${{ needs.cgroup-v2-linux-acceptance.result }}
     steps:
