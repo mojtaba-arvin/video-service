@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate commit authors and co-author trailers for a GitHub pull request."""
+"""Validate GitHub pull-request commit attribution without rewriting history."""
 import argparse
 import http.client
 import json
@@ -12,79 +12,132 @@ from email.utils import parseaddr
 NAME = "Mojtaba Arvin"
 EMAIL = "m.arvin@live.com"
 MARKER = "<!-- maintainer-directed-ai-work -->"
-AUTO_LABEL = "allow-automation-commits"
-AUTO_LOGINS = {"github-actions[bot]", "dependabot[bot]"}
-API_ORIGIN = ("https", "api.github.com", 443)
+API_HOST = "api.github.com"
 MAX_PR_COMMITS = 250
-# Exact generic/product identities only. Never substring-match a human's name.
-BOT_NAMES = {
-    "ai", "ai assistant", "assistant", "assistant bot", "ai agent",
-    "ai-agent", "agent bot", "copilot", "claude", "cursor", "windsurf",
-    "codex", "chatgpt", "gemini", "openai", "gpt",
+
+# These are deliberately exact identities, never substrings. A linked human
+# GitHub account takes precedence over ambiguous product names such as Claude.
+GENERIC_AGENT_NAMES = {
+    "ai", "ai agent", "ai-agent", "ai assistant", "assistant",
+    "assistant bot", "agent", "agent bot", "generic agent", "generic bot",
+    "chatgpt", "codex", "gpt",
 }
-BOT_EMAILS = {"assistant@example.org"}
+UNLINKED_AGENT_NAMES = GENERIC_AGENT_NAMES | {
+    "claude", "copilot", "cursor", "gemini", "openai", "windsurf",
+}
+GENERIC_AGENT_EMAILS = {
+    "ai@example.org", "assistant@example.org", "agent@example.org",
+    "bot@example.org",
+}
+BOT_EMAIL_RE = re.compile(r"\[bot\]@users\.noreply\.github\.com$", re.I)
+
+# Dependabot is the sole current automation-author exception. Both the PR
+# origin and canonical author metadata must agree; a label cannot grant access.
+DEPENDABOT_LOGIN = "dependabot[bot]"
+DEPENDABOT_EMAIL = "49699333+dependabot[bot]@users.noreply.github.com"
 
 
-def is_bot(name, email, login=None, account_type=None):
-    if (account_type or "").lower() == "bot":
-        return True
-    if login and login.lower().endswith("[bot]"):
-        return True
-    normalized_name = " ".join((name or "").casefold().split()).strip(" ._-")
+def normalize(value):
+    return " ".join((value or "").casefold().split()).strip(" ._-")
+
+
+def is_prohibited_identity(name, email, login=None, account_type=None):
+    normalized_name = normalize(name)
     normalized_email = (email or "").strip().casefold()
-    return normalized_name in BOT_NAMES or normalized_email in BOT_EMAILS
+    if (account_type or "").casefold() == "bot":
+        return True
+    if login and login.casefold().endswith("[bot]"):
+        return True
+    if normalized_email in GENERIC_AGENT_EMAILS or BOT_EMAIL_RE.search(normalized_email):
+        return True
+    if normalized_name in GENERIC_AGENT_NAMES:
+        return True
+    # Product names alone are ambiguous when GitHub links the author to a
+    # human account (e.g. a real person named Claude or Copilot).
+    if not login and normalized_name in UNLINKED_AGENT_NAMES:
+        return True
+    return False
+
+
+def is_approved_automation(pr, name, email, login, account_type):
+    user = pr.get("user") or {}
+    head = pr.get("head") or {}
+    return (
+        user.get("login") == DEPENDABOT_LOGIN
+        and (head.get("ref") or "").startswith("dependabot/")
+        and login == DEPENDABOT_LOGIN
+        and account_type == "Bot"
+        and (name or "").casefold() == DEPENDABOT_LOGIN
+        and (email or "").casefold() == DEPENDABOT_EMAIL
+    )
 
 
 def validate(pr, commits):
     if not isinstance(pr, dict):
         raise RuntimeError("GitHub API returned a non-object PR response")
-    if not isinstance(pr.get("labels", []), list):
-        raise RuntimeError("GitHub API returned invalid PR labels")
     errors = []
-    labels = {x.get("name", "") for x in pr.get("labels", []) if isinstance(x, dict)}
-    allow_auto = AUTO_LABEL in labels
-    maintainer_work = MARKER in (pr.get("body") or "")
     maintainer_commit_seen = False
+
     for item in commits:
         if not isinstance(item, dict):
             raise RuntimeError("GitHub API returned an invalid commit entry")
-        c = item.get("commit", {})
-        if not isinstance(c, dict):
+        commit = item.get("commit", {})
+        if not isinstance(commit, dict):
             raise RuntimeError("GitHub API returned an invalid commit object")
-        a = c.get("author") or {}
-        gh = item.get("author") or {}
-        if not isinstance(a, dict) or not isinstance(gh, dict):
+
+        # Git commit author fields and GitHub's linked author account are the
+        # attribution subject. Committer fields describe who applied/transmitted
+        # the commit (often web-flow) and must never overwrite author identity.
+        author = commit.get("author") or {}
+        github_author = item.get("author") or {}
+        committer = commit.get("committer")
+        github_committer = item.get("committer")
+        if not isinstance(author, dict) or not isinstance(github_author, dict):
             raise RuntimeError("GitHub API returned invalid commit author metadata")
-        name, email = a.get("name") or "", a.get("email") or ""
-        login, typ = gh.get("login"), gh.get("type")
+        if committer is not None and not isinstance(committer, dict):
+            raise RuntimeError("GitHub API returned invalid commit committer metadata")
+        if github_committer is not None and not isinstance(github_committer, dict):
+            raise RuntimeError("GitHub API returned invalid GitHub committer metadata")
+
+        name = author.get("name") or ""
+        email = author.get("email") or ""
+        login = github_author.get("login")
+        account_type = github_author.get("type")
         sha = (item.get("sha") or "unknown")[:12]
+
         if not name or not email:
             errors.append(sha + ": missing author name/email")
-        if is_bot(name, email, login, typ):
-            allowed = allow_auto and login in AUTO_LOGINS and typ == "Bot"
-            if not allowed:
-                errors.append(f"{sha}: bot/agent author rejected: {name!r} <{email}> login={login!r}")
+
+        if is_prohibited_identity(name, email, login, account_type):
+            if not is_approved_automation(pr, name, email, login, account_type):
+                errors.append(
+                    f"{sha}: prohibited AI/agent/bot author: "
+                    f"{name!r} <{email}> login={login!r}"
+                )
+
         if login == "mojtaba-arvin":
             maintainer_commit_seen = True
-            if name != NAME or email.lower() != EMAIL.lower():
+            if name != NAME or email.casefold() != EMAIL.casefold():
                 errors.append(
                     f"{sha}: maintainer account must use {NAME} <{EMAIL}>, "
                     f"got {name!r} <{email}>"
                 )
-        elif email.lower() == EMAIL.lower():
+        elif email.casefold() == EMAIL.casefold():
             errors.append(
                 f"{sha}: maintainer email must resolve to mojtaba-arvin, "
                 f"not {login!r}"
             )
-        for line in (c.get("message") or "").splitlines():
-            if line.lower().startswith("co-authored-by:"):
+
+        for line in (commit.get("message") or "").splitlines():
+            if line.casefold().startswith("co-authored-by:"):
                 co_name, co_email = parseaddr(line.split(":", 1)[1].strip())
-                if is_bot(co_name, co_email):
+                if is_prohibited_identity(co_name, co_email):
                     errors.append(
-                        f"{sha}: bot/AI Co-authored-by trailer rejected: "
+                        f"{sha}: prohibited AI/bot Co-authored-by trailer: "
                         f"{co_name!r} <{co_email}>"
                     )
-    if maintainer_work and not maintainer_commit_seen:
+
+    if MARKER in (pr.get("body") or "") and not maintainer_commit_seen:
         errors.append(
             "maintainer-directed AI work marker requires at least one commit "
             "authored by mojtaba-arvin"
@@ -97,9 +150,9 @@ def validate_api_url(url, repository):
         raise RuntimeError("repository must be an owner/name pair")
     parsed = urllib.parse.urlsplit(url)
     if (
-        parsed.scheme != API_ORIGIN[0]
-        or parsed.hostname != API_ORIGIN[1]
-        or parsed.port not in (None, API_ORIGIN[2])
+        parsed.scheme != "https"
+        or parsed.hostname != API_HOST
+        or parsed.port not in (None, 443)
         or parsed.username is not None
         or parsed.password is not None
         or parsed.fragment
@@ -111,20 +164,18 @@ def validate_api_url(url, repository):
 
 def get_json(url, token, repository):
     parsed = validate_api_url(url, repository)
-    # Use a fixed HTTPS connection directly: redirects are not followed and the
-    # caller cannot select a host, scheme, port, or repository path.
-    connection = http.client.HTTPSConnection(API_ORIGIN[1], timeout=30)
+    connection = http.client.HTTPSConnection(API_HOST, timeout=30)
     try:
         path = parsed.path + (("?" + parsed.query) if parsed.query else "")
         connection.request("GET", path, headers={
             "Accept": "application/vnd.github+json",
             "Authorization": "Bearer " + token,
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "commit-identity-policy-check"})
+            "User-Agent": "commit-identity-policy-check",
+        })
         response = connection.getresponse()
         if response.status < 200 or response.status >= 300:
-            raise RuntimeError(
-                f"GitHub API HTTP {response.status}: {response.reason}")
+            raise RuntimeError(f"GitHub API HTTP {response.status}: {response.reason}")
         payload = response.read(2_097_153)
         if len(payload) > 2_097_152:
             raise RuntimeError("GitHub API response exceeded the 2 MiB safety limit")
@@ -166,69 +217,112 @@ def collect_commits(pr, fetch_page):
 
 
 def self_test():
-    def item(name, email, login, typ, message="feat: test", sha=None):
-        return {"sha": sha or "a" * 40, "commit": {
-            "author": {"name": name, "email": email}, "message": message},
-            "author": {"login": login, "type": typ}}
+    def item(name, email, login, account_type, message="feat: test",
+             committer_name="web-flow", committer_email="noreply@github.com",
+             committer_login="web-flow"):
+        return {
+            "sha": "a" * 40,
+            "commit": {
+                "author": {"name": name, "email": email},
+                "committer": {"name": committer_name, "email": committer_email},
+                "message": message,
+            },
+            "author": {"login": login, "type": account_type} if login else None,
+            "committer": {"login": committer_login, "type": "Bot"},
+        }
 
-    empty_pr = {"body": "", "labels": []}
-    assert not validate(empty_pr, [item(NAME, EMAIL, "mojtaba-arvin", "User")])
-    assert not validate(empty_pr, [item("External Human", "x@example.org", "human", "User")])
-    for human_name in ("Claude Dupont", "OpenAI Smith", "GPT Anderson",
-                       "Assistant Jones", "Copilot Lee", "Gemini Patel"):
-        assert not validate(empty_pr, [item(human_name, "human@example.org", "human", "User")])
-    assert validate(empty_pr, [item("Copilot", "bot@example.org", "copilot[bot]", "Bot")])
-    assert validate(empty_pr, [item("AI Assistant", "ai@example.org", None, None)])
-    assert validate(empty_pr, [item("Generic", "assistant@example.org", None, None)])
-    for identity in ("AI Assistant <ai@example.org>", "Assistant <assistant@example.org>"):
-        msg = "feat: test\nCo-authored-by: " + identity
-        assert validate(empty_pr, [item("Human", "h@example.org", "human", "User", msg)])
+    ordinary_pr = {"body": "", "user": {"login": "human"}, "head": {"ref": "feature/test"}}
+    maintainer = item(NAME, EMAIL, "mojtaba-arvin", "User")
+    assert not validate(ordinary_pr, [maintainer])
+    assert validate(ordinary_pr, [item(NAME, "wrong@example.org", "mojtaba-arvin", "User")])
+
+    # External human attribution survives product-like names and web-flow as
+    # committer. The GitHub committer is not the Git author.
+    for human_name in ("External Human", "Claude Dupont", "Copilot Lee", "Gemini Patel"):
+        assert not validate(ordinary_pr, [
+            item(human_name, "human@example.org", "human-account", "User")
+        ])
+
+    # Generic agent names and actual bot accounts are rejected.
+    for name in ("AI Assistant", "Assistant", "AI Agent", "Generic Agent"):
+        assert validate(ordinary_pr, [item(name, "agent@example.org", None, None)])
+    assert validate(ordinary_pr, [
+        item("Copilot", "bot@example.org", "copilot[bot]", "Bot")
+    ])
+    assert validate(ordinary_pr, [
+        item("AI Assistant", "ai@example.org", "human-account", "User")
+    ])
+
+    # Human co-authors remain valid; bot and generic-agent trailers do not.
     human_trailer = "feat: test\nCo-authored-by: Claude Dupont <claude@example.org>"
-    assert not validate(empty_pr, [item("Human", "h@example.org", "human", "User", human_trailer)])
-    assert not validate({"body": MARKER, "labels": []},
-                        [item(NAME, EMAIL, "mojtaba-arvin", "User")])
-    assert not validate({"body": MARKER, "labels": []}, [
-        item(NAME, EMAIL, "mojtaba-arvin", "User"),
-        item("Other Human", "x@example.org", "human", "User")])
-    assert validate({"body": MARKER, "labels": []},
-                    [item("Other Human", "x@example.org", "human", "User")])
-    assert validate(empty_pr, [item(NAME, "wrong@example.org", "mojtaba-arvin", "User")])
-    assert not validate({"body": "", "labels": [{"name": AUTO_LABEL}]}, [
-        item("github-actions[bot]", "bot@users.noreply.github.com",
-             "github-actions[bot]", "Bot")])
+    assert not validate(ordinary_pr, [
+        item("Human", "h@example.org", "human-account", "User", human_trailer)
+    ])
+    for trailer in (
+        "GitHub Actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>",
+        "dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>",
+        "AI Assistant <ai@example.org>",
+        "Assistant <assistant@example.org>",
+    ):
+        assert validate(ordinary_pr, [
+            item("Human", "h@example.org", "human-account", "User",
+                 "feat: test\nCo-authored-by: " + trailer)
+        ])
+
+    maintainer_pr = dict(ordinary_pr, body=MARKER)
+    assert not validate(maintainer_pr, [maintainer])
+    assert validate(maintainer_pr, [
+        item("Other Human", "human@example.org", "human-account", "User")
+    ])
+
+    # Only a Dependabot-authored Dependabot PR with canonical identity is
+    # exempt. A label or a github-actions[bot] identity never grants exemption.
+    dependabot_pr = {
+        "body": "",
+        "user": {"login": DEPENDABOT_LOGIN},
+        "head": {"ref": "dependabot/pip/example-1.2.3"},
+    }
+    assert not validate(dependabot_pr, [
+        item(DEPENDABOT_LOGIN, DEPENDABOT_EMAIL, DEPENDABOT_LOGIN, "Bot")
+    ])
+    labeled_pr = dict(ordinary_pr, labels=[{"name": "allow-automation-commits"}])
+    assert validate(labeled_pr, [
+        item("github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com",
+             "github-actions[bot]", "Bot")
+    ])
+    assert validate(ordinary_pr, [
+        item(DEPENDABOT_LOGIN, DEPENDABOT_EMAIL, DEPENDABOT_LOGIN, "Bot")
+    ])
+
+    # The committer identity does not replace the human author identity.
+    assert not validate(ordinary_pr, [
+        item("External Human", "human@example.org", "human-account", "User",
+             committer_name="github-actions[bot]",
+             committer_email="41898282+github-actions[bot]@users.noreply.github.com",
+             committer_login="github-actions[bot]")
+    ])
 
     def page_fixture(count):
         return [{"sha": f"{i:040x}", "commit": {}} for i in range(count)]
     complete = page_fixture(250)
-    assert len(collect_commits({"commits": 250},
-                               lambda page: complete[(page - 1) * 100:page * 100])) == 250
-    try:
-        collect_commits({"commits": 251},
-                        lambda page: complete[(page - 1) * 100:page * 100])
-        raise AssertionError("251-commit PR must fail closed")
-    except RuntimeError as exc:
-        assert "capped" in str(exc)
-    try:
-        collect_commits({"commits": 101}, lambda page: page_fixture(100) if page == 1 else [])
-        raise AssertionError("incomplete page coverage must fail closed")
-    except RuntimeError as exc:
-        assert "incomplete commit coverage" in str(exc)
-    try:
-        collect_commits({"commits": 1}, lambda page: {"not": "a list"})
-        raise AssertionError("non-list commit response must fail closed")
-    except RuntimeError as exc:
-        assert "non-list commit response" in str(exc)
-    duplicate = page_fixture(1) * 2
-    try:
-        collect_commits({"commits": 2}, lambda page: duplicate if page == 1 else [])
-        raise AssertionError("duplicate commit response must fail closed")
-    except RuntimeError as exc:
-        assert "duplicate commits" in str(exc)
-    try:
-        collect_commits([], lambda page: [])
-        raise AssertionError("non-object PR response must fail closed")
-    except RuntimeError as exc:
-        assert "non-object PR" in str(exc)
+    assert len(collect_commits(
+        {"commits": 250},
+        lambda page: complete[(page - 1) * 100:page * 100],
+    )) == 250
+    for pr, fetch, expected_error in (
+        ({"commits": 251}, lambda page: [], "capped"),
+        ({"commits": 101}, lambda page: page_fixture(100) if page == 1 else [],
+         "incomplete commit coverage"),
+        ({"commits": 1}, lambda page: {"not": "a list"}, "non-list commit response"),
+        ({"commits": 2}, lambda page: page_fixture(1) * 2, "duplicate commits"),
+        ([], lambda page: [], "non-object PR"),
+    ):
+        try:
+            collect_commits(pr, fetch)
+            raise AssertionError("invalid commit pagination fixture must fail closed")
+        except RuntimeError as exc:
+            assert expected_error in str(exc)
+
     for bad_url in (
         "http://api.github.com/repos/owner/repo/pulls/1",
         "https://evil.example/repos/owner/repo/pulls/1",
@@ -245,39 +339,46 @@ def self_test():
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--repository", default=os.getenv("GITHUB_REPOSITORY"))
-    p.add_argument("--pr-number", type=int, default=int(os.getenv("PR_NUMBER", "0")))
-    p.add_argument("--token", default=os.getenv("GITHUB_TOKEN"))
-    p.add_argument("--self-test", action="store_true")
-    args = p.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--repository", default=os.getenv("GITHUB_REPOSITORY"))
+    parser.add_argument("--pr-number", type=int, default=int(os.getenv("PR_NUMBER", "0")))
+    parser.add_argument("--token", default=os.getenv("GITHUB_TOKEN"))
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
     if args.self_test:
         self_test()
         return 0
     if not (args.repository and args.pr_number and args.token):
-        p.error("--repository, --pr-number and --token are required")
+        parser.error("--repository, --pr-number and --token are required")
     if args.pr_number < 1:
-        p.error("--pr-number must be positive")
+        parser.error("--pr-number must be positive")
+
     base = "https://api.github.com/repos/" + args.repository
-    pr = get_json(base + "/pulls/" + str(args.pr_number), args.token, args.repository)
+    pr = get_json(
+        base + "/pulls/" + str(args.pr_number), args.token, args.repository
+    )
     if not isinstance(pr, dict):
         raise RuntimeError("GitHub API returned a non-object PR response")
     commits = collect_commits(
-        pr, lambda page: get_json(
+        pr,
+        lambda page: get_json(
             base + f"/pulls/{args.pr_number}/commits?per_page=100&page={page}",
-            args.token, args.repository))
+            args.token,
+            args.repository,
+        ),
+    )
     errors = validate(pr, commits)
     print(f"Checked {len(commits)} commits in {args.repository}#{args.pr_number}")
     if errors:
-        print("\n".join("ERROR: " + e for e in errors))
+        print("\n".join("ERROR: " + error for error in errors))
         return 1
-    print("PASS: no prohibited bot/agent authors or co-author trailers")
+    print("PASS: no prohibited AI/agent/bot authors or co-author trailers")
     return 0
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (http.client.HTTPException, OSError, TimeoutError, ValueError, RuntimeError) as e:
-        print(f"ERROR: identity validation incomplete: {e}", file=sys.stderr)
+    except (http.client.HTTPException, OSError, TimeoutError, ValueError, RuntimeError) as error:
+        print(f"ERROR: identity validation incomplete: {error}", file=sys.stderr)
         sys.exit(2)
