@@ -36,6 +36,16 @@ dashboard or alert route exists.
 
 ## Alert rules
 
+CI validates the rule file with `promtool check rules` and executes
+`promtool test rules` using
+[`alerts/durable-dispatch.test.yml`](alerts/durable-dispatch.test.yml). The
+fixtures cover a healthy empty queue, oldest-pending threshold breach, lease
+loss and retry pressure, dead-letter rows, stale/missing exporter samples, and
+missing freshness-threshold configuration. These tests validate PromQL rule
+behavior only; they do not prove an Alertmanager route, notification delivery,
+acknowledgement or resolution in staging.
+
+
 The Prometheus rule template at [alerts/durable-dispatch.rules.yml](alerts/durable-dispatch.rules.yml) covers oldest pending age, repeated lease loss, DEAD rows, retry pressure and missing/stale telemetry.
 
 Threshold-driven alerts require baseline-owned series:
