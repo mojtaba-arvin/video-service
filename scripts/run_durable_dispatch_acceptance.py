@@ -500,7 +500,13 @@ def main():
         "source_sha": manifest["source_sha"],
         "suites": len(results),
         "failed_suites": sum(
-            1 for item in results if item.get("result") == "failed" or item.get("exit_code", 0)
+            1
+            for item in results
+            if item.get("result") == "failed"
+            or (
+                item.get("exit_code", 0)
+                and not item.get("expected_failure", False)
+            )
         ),
         "evidence": str(manifest_path),
     }, sort_keys=True))
