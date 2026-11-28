@@ -149,5 +149,8 @@ dmypy.json
 /.docker-compose/rabbitmq/.env
 /.docker-compose/redis/.redis_pass_file
 
+# Local AWS-free durable dispatch acceptance evidence
+/artifacts/durable-dispatch/
+
 # transcoded or downloaded files from the cloud
 /tmp

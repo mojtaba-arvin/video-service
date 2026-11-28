@@ -141,41 +141,69 @@ Stop the rehearsal and keep production dispatch disabled if any of the following
 
 ## 7. AWS-free acceptance path
 
-A paid AWS account is **not a prerequisite** for the repository-level durable-dispatch integration rehearsal. Use the dedicated manual workflow:
+A paid AWS account, static AWS credentials, OIDC role, paid managed database, or externally hosted broker is **not required** for the repository-level durable-dispatch fault/recovery rehearsal.
 
-- Workflow: [Durable dispatch AWS-free acceptance](../../.github/workflows/durable-dispatch-acceptance.yml)
-- Relevant pull requests also run the `AWS-free durable dispatch acceptance (PostgreSQL + Redis/Celery)` job in the existing required CI workflow. After this PR is merged, the dedicated workflow can also be started manually from `Actions → Durable dispatch AWS-free acceptance → Run workflow`.
-- Select the `ops/issue-212-staging-acceptance` branch while reviewing this PR, or the accepted target branch after merge.
-- The runner provisions ephemeral PostgreSQL 17 and Redis 7 service containers. It installs the repository's pinned Python 3.9 integration requirements, applies Alembic migrations, and runs the existing repository/outbox/relay/admin tests, real Redis/Celery duplicate/retry tests, and real OS-process worker-kill/recovery test.
-- The workflow uses no AWS account, AWS credentials, OIDC role, paid hosted database, Neon, Upstash, or Render service. Its environment explicitly keeps `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`; test-only code may explicitly patch the in-process setting inside an isolated test fixture. It cannot change a production or separately deployed staging flag.
-- A redacted evidence artifact includes the exact commit, workflow run/attempt, ephemeral service versions, executed scope and explicit non-claims. Retain the artifact with the Issue's acceptance record.
+### One-command local execution
 
-### What this path proves — and what it does not
+Prerequisites: Docker Engine (or Docker Desktop), Docker Compose v2, and Git. The command must be run from a clean committed worktree:
 
-This is **AWS-free, PostgreSQL-backed and real-broker integration evidence**, not a deployed staging acceptance. It can verify database-backed outbox behavior, lease/fencing, bounded retry/dead-letter behavior, Redis broker acceptance/duplicate delivery, Celery consumer idempotency, and process-kill recovery within the ephemeral runner.
+```sh
+bash scripts/run_durable_dispatch_acceptance.sh
+```
 
-It does **not** prove a separately deployed API/relay/worker topology, immutable production image digests, real S3 publication, AWS IAM/STS/KMS/workload identity, cloud network policy, external operator access controls, or operator sign-off. The artifact manifest records these exclusions explicitly. Do not mark the staging matrix above PASS from this workflow alone.
+The runner:
+- Pulls PostgreSQL 17 and Redis 7 service images and records their local image IDs and registry digests.
+- Builds a Python 3.9 acceptance image from the repository's pinned `requirements-integration-py39.txt`.
+- Starts isolated, ephemeral PostgreSQL and Redis containers on an internal Docker network. PostgreSQL uses tmpfs; Redis persistence is disabled. No host database/broker ports are published.
+- Keeps `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` in the container environment. Tests that need to exercise dispatch explicitly patch the setting only inside their isolated test process.
+- Applies the complete Alembic chain, rehearses upgrade → downgrade-to-base → forward-upgrade on a separate empty PostgreSQL database, and checks the final revision.
+- Executes the PostgreSQL repository/outbox/relay/admin suites, real Redis/Celery acceptance, independent concurrent PostgreSQL relay claims, and real OS-process worker crash/restart.
+- Writes a redacted manifest, per-suite logs, and SHA-256 checksums under `artifacts/durable-dispatch/<run-id>/`.
+- Tears down only the uniquely named Compose project and its ephemeral containers/volumes on success, failure, interrupt, or termination. Evidence remains on the host.
 
-### Optional persistent staging without AWS
+The build context explicitly excludes `.env`, `.env.*` except the tracked `.env.example`, Git metadata, local artifacts, and Python caches. Do not remove these exclusions.
 
-If a persistent externally reachable preview is later required, evaluate a free PostgreSQL/Redis provider only for non-sensitive synthetic data and verify its current terms and limits before use. Neon currently advertises 1 GB storage and 100 CU-hours per project/month on its Free plan; Upstash Redis currently advertises 250 MB, 500K commands and 10 GB monthly bandwidth. These quotas and provider policies can change. They are optional and are not dependencies of the acceptance workflow.
+### GitHub Actions
 
-Do not use Render Free Postgres or Key Value as the durability evidence source: its free Postgres expires after 30 days and free Key Value is in-memory and may lose data on restart. A free-tier hosted Redis/Postgres pair also does not replace the real deployment topology or operator evidence required by the staging matrix.
+- Manual workflow: [Durable dispatch AWS-free acceptance](../../.github/workflows/durable-dispatch-acceptance.yml). Start it from `Actions → Durable dispatch AWS-free acceptance → Run workflow`.
+- Relevant pull requests run the same `bash scripts/run_durable_dispatch_acceptance.sh` command as a required member of the `Quality gates` aggregate.
+- The CI and local runners use the same Compose definition and Python acceptance runner; this avoids separate test implementations drifting.
+- The uploaded artifact contains the exact source SHA, PR head SHA when applicable, tested checkout/merge SHA, run/attempt, Postgres/Redis image IDs and registry digests, acceptance image ID, executed test counts, migration results, timestamps, logs, and explicit non-claims. GitHub artifacts are retained for 14 days; local evidence is retained until the operator removes it.
 
-For reproducible local execution, the same integration tests can be run with Docker Engine and local PostgreSQL/Redis containers using the environment variables and commands in `.github/workflows/durable-dispatch-acceptance.yml`. Do not expose local databases/brokers publicly; use synthetic data and isolated networks.
+### Covered AWS-free matrix
+
+The required runner executes each suite in a separate Python process with a 240-second per-suite timeout. It fails if a suite is missing, discovers fewer tests than its configured minimum, skips a test, fails a test, times out, or does not execute every discovered test.
+
+- PostgreSQL repository, outbox, lease expiry/fencing, concurrent independent relay OS processes, and the bounded private Prometheus exporter contract.
+- Relay publication after a broker connection outage and recovery to the real Redis broker.
+- Relay OS-process termination immediately after real Redis broker acceptance and before PostgreSQL acknowledgement; the recovery relay republishes the same deterministic task ID, both deliveries are consumed, and the Job retains one logical Attempt and one Artifact. A separate lost-ack integration test also covers duplicate publication.
+- Real Celery duplicate delivery and idempotent Attempt ownership.
+- Cancellation before broker publication, plus cancellation racing immediately after the relay's authoritative check; the broker may receive the raced message, but the consumer must refuse to create an Attempt or Artifact for the cancelled Job.
+- Poison dispatch isolation, bounded DEAD state, healthy Job progress, and a durable manual replay event with operator-supplied identity/reason metadata.
+- Actual OS worker-process SIGKILL while an Attempt is owned, followed by recovery of the original unacknowledged Redis message after the configured visibility timeout. The test does not publish a replacement message itself.
+- Full PostgreSQL migration upgrade/downgrade/forward-upgrade, plus a data-bearing rollback-guard rehearsal proving a CANCELLED outbox row, cancellation event and immutable plan fingerprint survive a refused schema downgrade and subsequent forward upgrade; and the existing durable workflow task/admin contracts.
+
+### Evidence classification and limitations
+
+Every manifest is classified `AWS_FREE_EPHEMERAL_INTEGRATION_NOT_STAGING`. This is real PostgreSQL and Redis/Celery integration evidence on ephemeral containers, not a deployed staging acceptance.
+
+It does **not** prove:
+- A separately deployed API/relay/worker topology or immutable deployment component image digests.
+- S3 publication, cloud IAM/STS/KMS, workload identity, cloud network policy, or secret-manager access.
+- External operator access control, change approval, or operator sign-off.
+- Production readiness or exactly-once delivery.
+
+Do not mark any deployed-staging row in the matrix above PASS from CI or local Docker evidence alone. A free-tier hosted PostgreSQL/Redis pair is optional for a persistent synthetic preview, not required for this workflow and not a substitute for the deployed topology evidence.
 
 
 ## 8. Current execution result
 
-**DEPLOYED STAGING ACCEPTANCE: BLOCKED — NOT RUN. AWS-FREE CI REHEARSAL: IMPLEMENTED; EXACT-HEAD CI WILL PROVIDE REPOSITORY INTEGRATION EVIDENCE.**
+**AWS-FREE COMPOSE HARNESS: IMPLEMENTED; EXACT-HEAD CI REHEARSAL PENDING. DEPLOYED STAGING ACCEPTANCE: BLOCKED — NOT RUN.**
 
-The repository includes a manual AWS-free GitHub Actions workflow and a required PR CI job. A complete workflow run passed on commit f11444c84bfaa99d6b4bdc585297959467f5ffdc (run 46140868840): PostgreSQL migrations/repository/outbox/relay/admin, real Redis/Celery duplicate/retry, and OS-process worker-kill/recovery steps all succeeded. The run uploaded artifact durable-dispatch-acceptance-46140868840-1 (SHA-256 fc454a064a2d1f89b6c072e83647436d3582b486c9a83284388de0bb1141e8d2). An earlier run also passed on 79ff80118c3b50eb870bc6798b9d86265a2ee27e (run 46140402799). The current PR head has since removed the duplicate pull_request trigger from the standalone manual workflow and updated this evidence record; its final-head CI is pending, so do not equate the f114 run with a pass on the current PR head. All of this remains CI integration evidence, not deployed staging acceptance.
+PR #245 carries the Docker Compose runner, manual workflow and required PR job. The previous run 46143534997 failed on an earlier head because the migration rehearsal called a missing `cancelled_history_rollback_guard`; that guard is now present on the current PR branch, but no successful run on the current head is claimed yet. The failure artifact was retained and inspected; it classified the run as `AWS_FREE_EPHEMERAL_INTEGRATION_NOT_STAGING`.
 
-No separately deployed staging endpoint, deployment/process control plane, external broker administration access, staging database, immutable deployment image evidence, secret-manager access, or named staging operator evidence was available to this execution. Therefore no deployed-topology broker outage, relay/worker kill, multi-replica deployment rehearsal, poison replay on staging, or rollback/forward rehearsal was performed.
+The repository-side secret-isolation and required Redis/Celery acceptance work was merged separately in PR #246 at develop commit `0aed87f2516d63708a9ab49207e002ba31dccc90`. Its exact-head CI run 46143377981 and Dependency Review 46143377943 passed. The Docker Compose runner is being reconciled with that merged baseline so both the complete fault matrix and the broker/result-backend secret-canary checks remain required.
 
-Cancellation-before-publication hardening is merged in `develop` commit `c60ef43ac03d3ec80c07597f59aae1130e9e4b7c`. The pinned staging candidate must include this commit and rerun the cancellation scenarios.
+No separately deployed staging endpoint, deployment/process control plane, external broker administration access, staging database, immutable deployment image evidence, secret-manager access, or named staging operator evidence was available. Therefore no deployed-topology broker outage, relay/worker kill, multi-replica deployment rehearsal, poison replay on staging, or rollback/forward rehearsal has been performed.
 
-No deployment/image SHA, staging timestamps, non-secret staging configuration, operator identity, or pass result has been invented. Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Do not enable production dispatch or close Issue #212 until all gates have attached evidence and received operator/reviewer sign-off.
-
-
-Umbrella readiness tracking: [Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238).
+No deployment/image SHA, staging timestamps, non-secret staging configuration, operator identity, or pass result has been invented. Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Do not enable production dispatch or close Issue #212 until all deployed-staging gates have immutable evidence and authorized operational approval.

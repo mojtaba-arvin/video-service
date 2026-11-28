@@ -1,0 +1,68 @@
+services:
+  postgres:
+    image: postgres@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_DB: workflows
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      PGDATA: /var/lib/postgresql/data/pgdata
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d workflows"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - durable-acceptance
+
+  redis:
+    image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - durable-acceptance
+
+  acceptance:
+    image: video-service-durable-dispatch-acceptance:local
+    build:
+      context: .
+      dockerfile: .docker-compose/durable-dispatch/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-local}
+      WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@postgres:5432/workflows
+      WORKFLOW_TEST_BROKER_URL: redis://redis:6379/5
+      WORKFLOW_TEST_RESULT_BACKEND: redis://redis:6379/6
+      CELERY_BROKER_URL: redis://redis:6379/5
+      CELERY_RESULT_BACKEND: redis://redis:6379/6
+      WORKFLOW_DURABLE_DISPATCH_ENABLED: "false"
+      AWS_EC2_METADATA_DISABLED: "true"
+      DURABLE_SOURCE_SHA: ${DURABLE_SOURCE_SHA:-local-uncommitted}
+      DURABLE_CHECKOUT_SHA: ${DURABLE_CHECKOUT_SHA:-local}
+      DURABLE_PR_HEAD_SHA: ${DURABLE_PR_HEAD_SHA:-}
+      DURABLE_RUN_ID: ${DURABLE_RUN_ID:-local}
+      DURABLE_RUN_ATTEMPT: ${DURABLE_RUN_ATTEMPT:-1}
+      DURABLE_POSTGRES_IMAGE_ID: ${DURABLE_POSTGRES_IMAGE_ID:-unavailable}
+      DURABLE_POSTGRES_IMAGE_DIGEST: ${DURABLE_POSTGRES_IMAGE_DIGEST:-unavailable}
+      DURABLE_REDIS_IMAGE_ID: ${DURABLE_REDIS_IMAGE_ID:-unavailable}
+      DURABLE_REDIS_IMAGE_DIGEST: ${DURABLE_REDIS_IMAGE_DIGEST:-unavailable}
+      DURABLE_ACCEPTANCE_IMAGE_ID: ${DURABLE_ACCEPTANCE_IMAGE_ID:-unavailable}
+    volumes:
+      - ${DURABLE_EVIDENCE_DIR:-./artifacts/durable-dispatch/local}:/evidence
+    networks:
+      - durable-acceptance
+    init: true
+    restart: "no"
+
+networks:
+  durable-acceptance:
+    internal: true
