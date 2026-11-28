@@ -291,3 +291,9 @@ not implemented by the current key-provider adapter.
 Until all gates have passing evidence and reviewer sign-off, mark Issue #214
 open, keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`, and do not claim staging
 or production acceptance.
+
+## Repository regression progress (2026-11-28)
+
+PR [#231](https://github.com/mojtaba-arvin/video-service/pull/231) is the first executable increment for follow-up Issue #227. It adds fail-closed worker resolver tests and synthetic callback/signing canaries proving plaintext values stay out of immutable execution-plan snapshots and transactional outbox payloads. The outbox retains only bounded dispatch metadata; secret envelopes remain a separate encrypted persistence boundary.
+
+Issue #227 remains open. Additional explicit assertions are still required for Celery body/headers/kwargs/result backend, Redis Job projections, application/worker/broker logs, OpenTelemetry spans/events/exceptions, metric labels, and remaining mismatch/revocation/decrypt-denial cases. These repository tests do not replace review of actual deployed telemetry sinks or live AWS/Redis/Celery evidence.
