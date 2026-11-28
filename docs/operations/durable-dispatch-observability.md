@@ -6,7 +6,7 @@ This is the operational contract for Issue #215, not evidence that a staging
 deployment has been exercised. The durable dispatch flag remains
 `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Do not deploy the relay schedule,
 change CreateJob routing, or enable durable dispatch until every staging row
-below has a retained artifact and operator/reviewer sign-off.
+below has a retained artifact and accountable operator/owner sign-off.
 
 PostgreSQL remains authoritative for Outbox state and append-only workflow
 events. Celery/Redis are transport/projection layers. Delivery is at-least-once;
@@ -30,7 +30,7 @@ The following are not established by those code-level contracts alone:
 - a deployed alert receiver, owner, escalation route or alert delivery test;
 - staging baseline samples, image digest, broker topology and rollback rehearsal;
 - cancellation and lease-loss durable event coverage until the cancellation
-  increment is merged and the relay records the corresponding outcomes.
+  cancellation hardening in PR #236 is merged and the relay records the corresponding outcomes.
 
 Do not convert missing evidence into a zero measurement or a passing check.
 The Prometheus rules in `alerts/durable-dispatch.rules.yml` are templates
@@ -78,9 +78,9 @@ scrape interval, missing-sample coverage, and operator.
 Collect enough representative idle, normal-load, burst, broker-degraded,
 relay-restart and worker-loss periods to describe normal variance and recovery.
 Do not set numeric targets from synthetic CI or an arbitrary rule default.
-The owner and reviewer must derive threshold gauges from the accepted raw
-baseline, document the measurement window and exclusions, and retain the
-source dashboard/export.
+The service owner derives threshold gauges from the accepted raw baseline,
+documents the measurement window and exclusions, and retains the source
+dashboard/export. This is an operational ownership decision, not a code-review gate.
 
 | Signal | Baseline evidence required | Threshold owner decision |
 |---|---|---|
@@ -122,9 +122,10 @@ PYTHONPATH=. python -m video_streaming.workflows.outbox_admin replay <outbox-id>
 
 Replay is only for an inspected DEAD row after root cause is corrected. Verify
 the immutable plan fingerprint and in-flight plan compatibility first.
-Replay must be approved, attributable and auditable; it resets the row's
-delivery attempt budget, so record the previous state and reason in the
-incident record. Never replay PENDING, PROCESSING, PUBLISHED or CANCELLED rows.
+Replay requires an authorized operator action and must be attributable and
+auditable; it resets the row's delivery attempt budget, so record the previous
+state and reason in the incident record. No pull-request reviewer approval is
+part of this operational replay control. Never replay PENDING, PROCESSING, PUBLISHED or CANCELLED rows.
 
 ## Rollback and forward recovery
 
@@ -143,7 +144,7 @@ incident record. Never replay PENDING, PROCESSING, PUBLISHED or CANCELLED rows.
 6. Verify PostgreSQL state, event history, broker redelivery and downstream
    idempotency before resuming the legacy path or any future staged cohort.
 7. Record before/after image digests, migration revisions, row counts, event
-   counts, artifact checksums and operator/reviewer sign-off.
+   counts, artifact checksums and accountable operator/owner sign-off.
 
 A database downgrade that removes outbox history is not an acceptable rollback.
 Prefer application rollback with additive schema retained, or a reviewed
@@ -163,7 +164,7 @@ forward migration.
 | Broker outage / relay crash / worker-loss | Run IDs and redacted logs | Missing |
 | Manual inspection and replay | Operator, incident, durable event ID | Missing |
 | Rollback / forward recovery | Before/after inventory and compatibility evidence | Missing |
-| Operator and independent reviewer | Explicit sign-off | Missing |
+| Responsible operator / service owner | Explicit operational sign-off | Missing |
 
 ## Related procedures
 
