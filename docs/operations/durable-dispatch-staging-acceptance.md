@@ -139,7 +139,7 @@ Stop the rehearsal and keep dispatch disabled if any of the following occurs:
 - rollback requires deleting outbox/workflow history or changing immutable identities.
 
 
-## 8. AWS-free acceptance path
+## 7. AWS-free acceptance path
 
 A paid AWS account is **not a prerequisite** for the repository-level durable-dispatch integration rehearsal. Use the dedicated manual workflow:
 
@@ -165,7 +165,7 @@ Do not use Render Free Postgres or Key Value as the durability evidence source: 
 For reproducible local execution, the same integration tests can be run with Docker Engine and local PostgreSQL/Redis containers using the environment variables and commands in `.github/workflows/durable-dispatch-acceptance.yml`. Do not expose local databases/brokers publicly; use synthetic data and isolated networks.
 
 
-## 7. Current execution result
+## 8. Current execution result
 
 **BLOCKED — NOT RUN.**
 
