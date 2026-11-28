@@ -43,6 +43,7 @@ class SensitiveLoggingTests(unittest.TestCase):
 
     def test_celery_task_arguments_are_not_logged(self):
         secret = "signed-storage-secret"
+        signing_secret = "synthetic-webhook-signing-secret"
         with self.assertLogs(
                 "video_streaming.core.tasks.base", level="INFO") as captured:
             # Test our logging wrapper without depending on a configured
@@ -53,6 +54,7 @@ class SensitiveLoggingTests(unittest.TestCase):
                     webhook_url="https://callback.invalid/hook?token={}".format(
                         secret
                     ),
+                    signing_secret=signing_secret,
                 )
 
         self.assertEqual(result, "ok")
@@ -63,10 +65,13 @@ class SensitiveLoggingTests(unittest.TestCase):
         )
         rendered = "\\n".join(captured.output)
         self.assertNotIn(secret, rendered)
+        self.assertNotIn(signing_secret, rendered)
         self.assertNotIn("webhook_url", rendered)
+        self.assertNotIn("signing_secret", rendered)
 
     def test_webhook_query_credentials_are_not_logged(self):
         secret = "callback-token-secret"
+        signing_secret = "synthetic-callback-signing-secret"
         url = "https://callback.invalid/hook?token={}".format(secret)
         response = Mock()
         response.status = 204
@@ -84,6 +89,7 @@ class SensitiveLoggingTests(unittest.TestCase):
         self.assertEqual(captured.records[0].http_status, 204)
         self.assertEqual(captured.records[0].request_id, "job-123")
         self.assertNotIn(secret, rendered)
+        self.assertNotIn(signing_secret, rendered)
         self.assertNotIn(url, rendered)
         self.assertEqual(transport.call_args.args[0], url)
         response.close.assert_called_once_with()
