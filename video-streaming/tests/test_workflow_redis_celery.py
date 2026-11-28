@@ -14,8 +14,6 @@ from datetime import timedelta
 import uuid
 from unittest.mock import patch
 
-from celery import Celery
-
 if importlib.util.find_spec("celery") and importlib.util.find_spec("redis"):
     from celery.contrib.testing.worker import start_worker
     from video_streaming import settings
@@ -529,6 +527,8 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         """A refused broker connection is retried and later published to Redis."""
         _job_id, _snapshot, outbox_id = self._create_dispatch_job()
         relay_queue = "broker-recovery-" + uuid.uuid4().hex
+        from celery import Celery
+
         unavailable = Celery(
             "durable-outage-test",
             broker="redis://127.0.0.1:1/5",
