@@ -169,7 +169,7 @@ For reproducible local execution, the same integration tests can be run with Doc
 
 **DEPLOYED STAGING ACCEPTANCE: BLOCKED — NOT RUN. AWS-FREE CI REHEARSAL: IMPLEMENTED, AWAITING WORKFLOW EXECUTION.**
 
-The repository now includes a manual AWS-free GitHub Actions workflow that provisions ephemeral PostgreSQL and Redis and exercises the existing database/outbox/relay/Celery/process-recovery integration tests. Its evidence is explicitly classified as CI integration, not deployed staging acceptance. The workflow has not yet been executed on this branch, so no result is claimed.
+The repository includes a manual AWS-free GitHub Actions workflow and a required PR CI job. A complete workflow run passed on commit 79ff80118c3b50eb870bc6798b9d86265a2ee27e (run 46140402799): PostgreSQL migrations/repository/outbox/relay/admin, real Redis/Celery duplicate/retry, and OS-process worker-kill/recovery steps all succeeded. The run uploaded artifact durable-dispatch-acceptance-46140402799-1 (SHA-256 0bc4e6534536305a40f9c56734fcd91a881fa34cd32eeb9072a8b09a89fb9f8d). A later run on the synchronized branch is still in progress; do not treat the earlier run as a pass on the final PR head. All of this remains CI integration evidence, not deployed staging acceptance.
 
 No separately deployed staging endpoint, deployment/process control plane, external broker administration access, staging database, immutable deployment image evidence, secret-manager access, or named staging operator evidence was available to this execution. Therefore no deployed-topology broker outage, relay/worker kill, multi-replica deployment rehearsal, poison replay on staging, or rollback/forward rehearsal was performed.
 
