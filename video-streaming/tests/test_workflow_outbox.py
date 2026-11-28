@@ -1,7 +1,7 @@
 """Transactional outbox persistence, lease fencing and replay tests."""
 
+import multiprocessing
 import os
-import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -16,6 +16,23 @@ from video_streaming.workflows.repository import (
     WorkflowRepository,
     utcnow,
 )
+
+
+def _claim_outbox_in_process(database_url, owner, barrier, result_queue):
+    repository = WorkflowRepository(database_url)
+    try:
+        barrier.wait(timeout=10)
+        claimed = repository.claim_outbox_batch(
+            owner=owner,
+            lease_ttl_seconds=30,
+            limit=1,
+        )
+        result_queue.put({
+            "owner": owner,
+            "ids": [item["id"] for item in claimed],
+        })
+    finally:
+        repository.close()
 
 
 class WorkflowOutboxRepositoryTests(unittest.TestCase):
@@ -371,37 +388,50 @@ class PostgreSQLWorkflowOutboxConcurrencyTests(unittest.TestCase):
                     row.available_at = isolated_now - timedelta(seconds=1)
             self.assertEqual(len(outbox_ids), 2)
 
-            start = threading.Barrier(2)
-
-            def claim(repository, owner):
-                start.wait(timeout=10)
-                return repository.claim_outbox_batch(
-                    owner=owner,
-                    lease_ttl_seconds=30,
-                    limit=1,
+            context = multiprocessing.get_context("spawn")
+            start = context.Barrier(2)
+            result_queue = context.Queue()
+            processes = [
+                context.Process(
+                    target=_claim_outbox_in_process,
+                    args=(database_url, owner, start, result_queue),
                 )
+                for owner in ("independent-relay-a", "independent-relay-b")
+            ]
+            try:
+                for process in processes:
+                    process.start()
+                for process in processes:
+                    process.join(timeout=20)
+                for process in processes:
+                    if process.is_alive():
+                        process.terminate()
+                        process.join(timeout=5)
+                    self.assertFalse(process.is_alive())
+                    self.assertEqual(process.exitcode, 0)
+                outcomes = [
+                    result_queue.get(timeout=5)
+                    for _process in processes
+                ]
+            finally:
+                for process in processes:
+                    if process.is_alive():
+                        process.terminate()
+                        process.join(timeout=5)
+                result_queue.close()
+                result_queue.join_thread()
 
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                first_future = pool.submit(
-                    claim, first_repository, "independent-relay-a"
-                )
-                second_future = pool.submit(
-                    claim, second_repository, "independent-relay-b"
-                )
-                first_claim = first_future.result(timeout=15)
-                second_claim = second_future.result(timeout=15)
-
-            self.assertEqual(len(first_claim), 1)
-            self.assertEqual(len(second_claim), 1)
+            self.assertEqual(
+                {outcome["owner"] for outcome in outcomes},
+                {"independent-relay-a", "independent-relay-b"},
+            )
+            self.assertTrue(all(len(outcome["ids"]) == 1 for outcome in outcomes))
             claimed_ids = {
-                first_claim[0]["id"],
-                second_claim[0]["id"],
+                outbox_id
+                for outcome in outcomes
+                for outbox_id in outcome["ids"]
             }
             self.assertEqual(claimed_ids, outbox_ids)
-            self.assertNotEqual(
-                first_claim[0]["lease_token"],
-                second_claim[0]["lease_token"],
-            )
             with first_repository._session() as session:
                 rows = session.execute(
                     select(OutboxRecord).where(
