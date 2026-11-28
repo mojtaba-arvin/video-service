@@ -8,11 +8,11 @@ permissions:
 
 concurrency:
   group: durable-dispatch-acceptance-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   durable-dispatch:
-    name: PostgreSQL + Redis/Celery fault-recovery integration
+    name: Docker Compose PostgreSQL + Redis/Celery fault-recovery integration
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -21,13 +21,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Run the same isolated Docker acceptance used locally
+      - name: Run the same isolated Docker acceptance used by PR CI
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SHA: ${{ github.sha }}
           DURABLE_SOURCE_SHA: ${{ github.sha }}
           DURABLE_CHECKOUT_SHA: ${{ github.sha }}
-          DURABLE_PR_HEAD_SHA: ""
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: bash scripts/run_durable_dispatch_acceptance.sh
