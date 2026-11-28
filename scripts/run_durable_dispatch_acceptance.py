@@ -1,15 +1,18 @@
 """Run the required AWS-free durable-dispatch integration matrix.
 
-This runner is intentionally strict: absent suites, zero tests, skipped tests,
-discovery errors, migration errors, or test failures produce a failed run and a
-redacted evidence manifest. It never enables the durable-dispatch setting in
-the environment; individual integration tests may patch it only in-process.
+Discovery and test execution are supervised in a bounded child process. The
+runner separates migration commands from test-suite results and writes a
+redacted evidence manifest even when a command times out or discovery hangs.
+It never enables durable dispatch; the feature gate must remain literal false.
 """
+import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import threading
 import traceback
 import unittest
 from datetime import datetime, timezone
@@ -19,125 +22,275 @@ from pathlib import Path
 ROOT = Path("/workspace")
 EVIDENCE = Path("/evidence")
 TESTS = ROOT / "video-streaming" / "tests"
+MAX_LOG_BYTES = 2 * 1024 * 1024
+COMMAND_TIMEOUT_SECONDS = 180
+SUITE_TIMEOUT_SECONDS = 240
 
 SUITES = (
-    ("postgres_repository", "test_workflow_repository.py", 1),
-    ("outbox_repository_and_lease_fencing", "test_workflow_outbox.py", 1),
-    ("relay_and_cancellation", "test_workflow_relay.py", 1),
-    ("operator_admin_and_replay", "test_workflow_outbox_admin.py", 1),
-    ("outbox_metrics_exporter", "test_workflow_outbox_metrics.py", 1),
-    ("real_redis_celery", "test_workflow_redis_celery.py", 12),
-    ("durable_celery_task_contracts", "test_workflow_tasks.py", 1),
-    ("real_worker_process_recovery", "test_workflow_worker_process_recovery.py", 1),
-    ("postgres_migration_guards", "test_migration_downgrade_postgres.py", 1),
+    ("postgres_repository", "test_workflow_repository.py", 1, ()),
+    (
+        "outbox_repository_and_lease_fencing",
+        "test_workflow_outbox.py",
+        1,
+        ("test_two_independent_relays_claim_disjoint_rows_concurrently",),
+    ),
+    ("relay_and_cancellation", "test_workflow_relay.py", 1, ()),
+    ("operator_admin_and_replay", "test_workflow_outbox_admin.py", 1, ()),
+    ("outbox_metrics_exporter", "test_workflow_outbox_metrics.py", 1, ()),
+    ("real_redis_celery", "test_workflow_redis_celery.py", 12, ()),
+    ("durable_celery_task_contracts", "test_workflow_tasks.py", 1, ()),
+    ("real_worker_process_recovery", "test_workflow_worker_process_recovery.py", 1, ()),
+    ("postgres_migration_guards", "test_migration_downgrade_postgres.py", 1, ()),
 )
 
 
-def run_command(name, argv, env, results):
-    log_path = EVIDENCE / (name + ".log")
-    with log_path.open("w", encoding="utf-8") as log:
-        completed = subprocess.run(
-            argv,
-            cwd=str(ROOT),
-            env=env,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
-    results.append({
-        "name": name,
-        "command": argv,
-        "exit_code": completed.returncode,
-        "log": log_path.name,
-    })
-    if completed.returncode:
-        raise RuntimeError("{} failed with exit code {}".format(name, completed.returncode))
-
-
-def run_suite(name, pattern, minimum, results):
-    loader = unittest.TestLoader()
-    suite = loader.discover(str(TESTS), pattern=pattern)
-    if loader.errors:
-        raise RuntimeError(
-            "{} discovery failed: {}".format(name, " | ".join(loader.errors))
-        )
-    discovered = suite.countTestCases()
-    if discovered < minimum:
-        raise RuntimeError(
-            "{} discovered {} tests; at least {} are required".format(
-                name, discovered, minimum
-            )
-        )
-
-    argv = [
-        sys.executable,
-        "-m",
-        "unittest",
-        "discover",
-        "-s",
-        str(TESTS),
-        "-p",
-        pattern,
-        "-v",
-    ]
-    log_path = EVIDENCE / (name + ".log")
-    print(
-        "START {}: discovered={} pattern={}".format(name, discovered, pattern),
-        flush=True,
-    )
-    timed_out = False
+def _terminate_process_group(process):
     try:
-        with log_path.open("w", encoding="utf-8") as log:
-            completed = subprocess.run(
-                argv,
-                cwd=str(ROOT),
-                env=os.environ.copy(),
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                check=False,
-                timeout=240,
-            )
-        exit_code = completed.returncode
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=5)
+
+
+def _run_bounded_process(argv, env, log_path, timeout_seconds):
+    """Run a command in its own process group and retain at most 2 MiB of logs."""
+    log_path = Path(log_path)
+    written = 0
+    truncated = False
+    timed_out = False
+    process = subprocess.Popen(
+        argv,
+        cwd=str(ROOT),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        shell=False,
+        start_new_session=True,
+    )
+
+    def drain_output():
+        nonlocal written, truncated
+        with log_path.open("wb") as log:
+            while True:
+                chunk = process.stdout.read(65536)
+                if not chunk:
+                    break
+                remaining = MAX_LOG_BYTES - written
+                if remaining > 0:
+                    retained = chunk[:remaining]
+                    log.write(retained)
+                    written += len(retained)
+                if len(chunk) > max(remaining, 0):
+                    truncated = True
+            if truncated:
+                log.write(b"\n[diagnostic output truncated at 2097152 bytes]\n")
+            log.flush()
+
+    reader = threading.Thread(target=drain_output, name="acceptance-log-drain", daemon=True)
+    reader.start()
+    try:
+        process.wait(timeout=timeout_seconds)
     except subprocess.TimeoutExpired:
         timed_out = True
-        exit_code = 124
+        _terminate_process_group(process)
+    reader.join(timeout=10)
+    if reader.is_alive():
+        _terminate_process_group(process)
+        reader.join(timeout=5)
+    if reader.is_alive():
+        truncated = True
+    return {
+        "exit_code": 124 if timed_out else process.returncode,
+        "timed_out": timed_out,
+        "log_truncated": truncated,
+        "timeout_seconds": timeout_seconds,
+    }
 
+
+def run_command(name, argv, env, commands, timeout_seconds=COMMAND_TIMEOUT_SECONDS):
+    log_path = EVIDENCE / (name + ".log")
+    outcome = _run_bounded_process(argv, env, log_path, timeout_seconds)
+    passed = not outcome["timed_out"] and outcome["exit_code"] == 0
+    commands.append({
+        "name": name,
+        "command": argv,
+        **outcome,
+        "log": log_path.name,
+        "result": "passed" if passed else "failed",
+    })
+    if not passed:
+        raise RuntimeError(
+            "{} failed or timed out (exit_code={}, timeout={})".format(
+                name, outcome["exit_code"], outcome["timed_out"]
+            )
+        )
+
+
+def run_expected_failure(name, argv, env, expected_text, commands):
+    log_path = EVIDENCE / (name + ".log")
+    outcome = _run_bounded_process(argv, env, log_path, 120)
     output = log_path.read_text(encoding="utf-8", errors="replace")
-    ran_match = re.search(r"Ran (\d+) tests? in ", output)
-    executed = int(ran_match.group(1)) if ran_match else 0
-    skipped_match = re.search(r"skipped=(\d+)", output)
-    skipped = int(skipped_match.group(1)) if skipped_match else 0
-    failures_match = re.search(r"failures=(\d+)", output)
-    failures = int(failures_match.group(1)) if failures_match else 0
-    errors_match = re.search(r"errors=(\d+)", output)
-    errors = int(errors_match.group(1)) if errors_match else 0
-
     passed = (
-        not timed_out
-        and exit_code == 0
+        not outcome["timed_out"]
+        and outcome["exit_code"] != 0
+        and expected_text in output
+    )
+    commands.append({
+        "name": name,
+        "command": argv,
+        **outcome,
+        "expected_failure": True,
+        "expected_output": expected_text,
+        "log": log_path.name,
+        "result": "passed" if passed else "failed",
+    })
+    if not passed:
+        raise RuntimeError(
+            "{} did not fail for the expected safety guard; exit_code={}".format(
+                name, outcome["exit_code"]
+            )
+        )
+
+
+class _TrackingTestResult(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.executed_test_ids = []
+
+    def startTest(self, test):
+        self.executed_test_ids.append(test.id())
+        super().startTest(test)
+
+
+def _run_suite_child(pattern, result_path):
+    """Child entry point: test discovery and imports are covered by parent timeout."""
+    loader = unittest.TestLoader()
+    try:
+        suite = loader.discover(str(TESTS), pattern=pattern)
+        discovery_errors = list(loader.errors)
+        discovered = suite.countTestCases()
+        runner = unittest.TextTestRunner(
+            verbosity=2,
+            resultclass=_TrackingTestResult,
+        )
+        result = runner.run(suite)
+        payload = {
+            "discovered": discovered,
+            "executed": result.testsRun,
+            "executed_test_ids": result.executed_test_ids,
+            "skipped": len(result.skipped),
+            "failures": len(result.failures),
+            "errors": len(result.errors),
+            "discovery_errors": discovery_errors,
+        }
+        passed = (
+            not discovery_errors
+            and discovered > 0
+            and result.testsRun == discovered
+            and not result.skipped
+            and not result.failures
+            and not result.errors
+        )
+    except BaseException as exc:
+        payload = {
+            "discovered": 0,
+            "executed": 0,
+            "executed_test_ids": [],
+            "skipped": 0,
+            "failures": 0,
+            "errors": 1,
+            "discovery_errors": [
+                "{}: {}".format(type(exc).__name__, str(exc)[:500])
+            ],
+        }
+        passed = False
+    Path(result_path).write_text(
+        json.dumps(payload, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return 0 if passed else 1
+
+
+def run_suite(name, pattern, minimum, required_tests, env, suites):
+    log_path = EVIDENCE / (name + ".log")
+    result_path = EVIDENCE / (name + ".result.json")
+    result_path.unlink(missing_ok=True)
+    argv = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--suite-child",
+        pattern,
+        str(result_path),
+    ]
+    print(
+        "START {}: pattern={} minimum={} timeout={}".format(
+            name, pattern, minimum, SUITE_TIMEOUT_SECONDS
+        ),
+        flush=True,
+    )
+    outcome = _run_bounded_process(
+        argv,
+        env,
+        log_path,
+        SUITE_TIMEOUT_SECONDS,
+    )
+    payload = {}
+    if result_path.exists():
+        try:
+            payload = json.loads(result_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = {}
+    executed_ids = payload.get("executed_test_ids", [])
+    missing_required = [
+        required
+        for required in required_tests
+        if not any(test_id.endswith("." + required) for test_id in executed_ids)
+    ]
+    discovered = int(payload.get("discovered", 0))
+    executed = int(payload.get("executed", 0))
+    skipped = int(payload.get("skipped", 0))
+    failures = int(payload.get("failures", 0))
+    errors = int(payload.get("errors", 0))
+    discovery_errors = payload.get("discovery_errors", [])
+    passed = (
+        not outcome["timed_out"]
+        and outcome["exit_code"] == 0
+        and discovered >= minimum
         and executed == discovered
         and skipped == 0
         and failures == 0
         and errors == 0
+        and not discovery_errors
+        and not missing_required
     )
-    item = {
+    suites.append({
         "name": name,
         "pattern": pattern,
+        "minimum_required": minimum,
+        "required_test_id_suffixes": list(required_tests),
+        "missing_required_test_id_suffixes": missing_required,
         "discovered": discovered,
         "executed": executed,
+        "executed_test_ids": executed_ids,
         "skipped": skipped,
         "failures": failures,
         "errors": errors,
-        "exit_code": exit_code,
-        "timed_out": timed_out,
-        "timeout_seconds": 240,
+        "discovery_errors": discovery_errors,
+        **outcome,
         "log": log_path.name,
         "result": "passed" if passed else "failed",
-    }
-    results.append(item)
+    })
+    result_path.unlink(missing_ok=True)
     print(
         "{} {}: discovered={} executed={} skipped={} failures={} errors={} "
-        "exit_code={} timed_out={}".format(
+        "required_missing={} exit_code={} timed_out={} log_truncated={}".format(
             "PASS" if passed else "FAIL",
             name,
             discovered,
@@ -145,47 +298,20 @@ def run_suite(name, pattern, minimum, results):
             skipped,
             failures,
             errors,
-            exit_code,
-            timed_out,
+            len(missing_required),
+            outcome["exit_code"],
+            outcome["timed_out"],
+            outcome["log_truncated"],
         ),
         flush=True,
     )
     if not passed:
         raise RuntimeError(
-            "{} did not execute every discovered test without skips/failures".format(name)
+            "{} did not execute every required test without skips/failures".format(name)
         )
 
 
-def run_expected_failure(name, argv, env, expected_text, results):
-    log_path = EVIDENCE / (name + ".log")
-    with log_path.open("w", encoding="utf-8") as log:
-        completed = subprocess.run(
-            argv,
-            cwd=str(ROOT),
-            env=env,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            check=False,
-            timeout=120,
-        )
-    output = log_path.read_text(encoding="utf-8", errors="replace")
-    results.append({
-        "name": name,
-        "command": argv,
-        "exit_code": completed.returncode,
-        "expected_failure": True,
-        "expected_output": expected_text,
-        "log": log_path.name,
-    })
-    if completed.returncode == 0 or expected_text not in output:
-        raise RuntimeError(
-            "{} did not fail for the expected safety guard; exit_code={}".format(
-                name, completed.returncode
-            )
-        )
-
-
-def cancelled_history_rollback_guard(env, results, database_url):
+def cancelled_history_rollback_guard(env, commands, suites, database_url):
     """Prove schema rollback refuses to erase a real CANCELLED outbox history."""
     from uuid import uuid4
 
@@ -258,6 +384,16 @@ def cancelled_history_rollback_guard(env, results, database_url):
     before = repository.get_outbox_snapshot(outbox_id)
     plan_before = repository.get_execution_plan(job_id)
     fingerprint_before = plan_before["fingerprint"]
+    with repository._session() as session:
+        event_before = session.query(WorkflowEventRecord).filter_by(
+            job_id=job_id,
+            event_type="OUTBOX_CANCELLED_BEFORE_DISPATCH",
+        ).one_or_none()
+        if event_before is None:
+            repository.close()
+            raise RuntimeError("migration guard did not persist cancellation event")
+        event_id_before = str(event_before.id)
+        event_payload_before = json.loads(json.dumps(event_before.payload_json))
     repository.close()
 
     run_expected_failure(
@@ -265,13 +401,13 @@ def cancelled_history_rollback_guard(env, results, database_url):
         ["alembic", "-c", "video-streaming/alembic.ini", "downgrade", "-1"],
         env,
         "Refusing to remove CANCELLED outbox state while cancellation history exists",
-        results,
+        commands,
     )
     run_command(
         "migration-history-forward-upgrade",
         ["alembic", "-c", "video-streaming/alembic.ini", "upgrade", "head"],
         env,
-        results,
+        commands,
     )
 
     repository = WorkflowRepository(database_url)
@@ -280,10 +416,15 @@ def cancelled_history_rollback_guard(env, results, database_url):
         plan_after = repository.get_execution_plan(job_id)
         with repository._session() as session:
             job = session.get(JobRecord, job_id)
-            event = session.query(WorkflowEventRecord).filter_by(
+            event_after = session.query(WorkflowEventRecord).filter_by(
                 job_id=job_id,
                 event_type="OUTBOX_CANCELLED_BEFORE_DISPATCH",
             ).one_or_none()
+        event_preserved = (
+            event_after is not None
+            and str(event_after.id) == event_id_before
+            and event_after.payload_json == event_payload_before
+        )
         if (
             before["state"] != "CANCELLED"
             or after["state"] != "CANCELLED"
@@ -291,37 +432,47 @@ def cancelled_history_rollback_guard(env, results, database_url):
             or plan_after["fingerprint"] != fingerprint_before
             or job is None
             or job.state != "CANCELLED"
-            or event is None
+            or not event_preserved
         ):
             raise RuntimeError(
                 "rollback/forward rehearsal changed durable cancellation history or identity"
             )
-        results.append({
+        event_payload_digest = hashlib.sha256(
+            json.dumps(event_payload_before, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        suites.append({
             "name": "migration_history_rollback_forward_preservation",
+            "discovered": 1,
+            "executed": 1,
+            "skipped": 0,
+            "failures": 0,
+            "errors": 0,
             "result": "passed",
             "outbox_id": outbox_id,
             "job_id": job_id,
             "plan_fingerprint": fingerprint_before,
             "outbox_state_before": before["state"],
             "outbox_state_after": after["state"],
+            "cancellation_event_id": event_id_before,
+            "cancellation_event_payload_sha256": event_payload_digest,
             "cancellation_event_preserved": True,
         })
     finally:
         repository.close()
 
 
-def migration_rehearsal(env, results):
+def migration_rehearsal(env, commands, suites):
     run_command(
         "migrations-upgrade-head",
         ["alembic", "-c", "video-streaming/alembic.ini", "upgrade", "head"],
         env,
-        results,
+        commands,
     )
     run_command(
         "migrations-current",
         ["alembic", "-c", "video-streaming/alembic.ini", "current"],
         env,
-        results,
+        commands,
     )
 
     import psycopg2
@@ -330,12 +481,15 @@ def migration_rehearsal(env, results):
 
     database_url = make_url(env["WORKFLOW_DATABASE_URL"])
     rehearsal_database = "workflow_migration_rehearsal"
+    connection_options = "-c statement_timeout=15000 -c lock_timeout=5000"
     connection = psycopg2.connect(
         host=database_url.host,
         port=database_url.port,
         dbname="postgres",
         user=database_url.username,
         password=database_url.password,
+        connect_timeout=5,
+        options=connection_options,
     )
     connection.autocommit = True
     try:
@@ -364,13 +518,13 @@ def migration_rehearsal(env, results):
         "migration-rehearsal-upgrade-head",
         ["alembic", "-c", "video-streaming/alembic.ini", "upgrade", "head"],
         rehearsal_env,
-        results,
+        commands,
     )
     run_command(
         "migration-rehearsal-downgrade-base",
         ["alembic", "-c", "video-streaming/alembic.ini", "downgrade", "base"],
         rehearsal_env,
-        results,
+        commands,
     )
 
     connection = psycopg2.connect(
@@ -379,6 +533,8 @@ def migration_rehearsal(env, results):
         dbname=rehearsal_database,
         user=database_url.username,
         password=database_url.password,
+        connect_timeout=5,
+        options=connection_options,
     )
     try:
         with connection.cursor() as cursor:
@@ -400,10 +556,10 @@ def migration_rehearsal(env, results):
         "migration-rehearsal-forward-upgrade",
         ["alembic", "-c", "video-streaming/alembic.ini", "upgrade", "head"],
         rehearsal_env,
-        results,
+        commands,
     )
     cancelled_history_rollback_guard(
-        rehearsal_env, results, rehearsal_env["WORKFLOW_DATABASE_URL"]
+        rehearsal_env, commands, suites, rehearsal_env["WORKFLOW_DATABASE_URL"]
     )
     connection = psycopg2.connect(
         host=database_url.host,
@@ -411,6 +567,8 @@ def migration_rehearsal(env, results):
         dbname=rehearsal_database,
         user=database_url.username,
         password=database_url.password,
+        connect_timeout=5,
+        options=connection_options,
     )
     try:
         with connection.cursor() as cursor:
@@ -426,10 +584,23 @@ def migration_rehearsal(env, results):
         connection.close()
 
 
+def _write_failure_log(exc):
+    message = "{}: {}".format(type(exc).__name__, str(exc))
+    message = re.sub(
+        r"(?i)(://[^:/\s]+:)[^@/\s]+@",
+        r"\1[REDACTED]@",
+        message,
+    )
+    log_path = EVIDENCE / "runner-failure.log"
+    text = (message + "\n" + traceback.format_exc())[:MAX_LOG_BYTES]
+    log_path.write_text(text, encoding="utf-8")
+
+
 def main():
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
-    results = []
+    commands = []
+    suites = []
     failures = []
     gate = env.get("WORKFLOW_DURABLE_DISPATCH_ENABLED")
     manifest = {
@@ -452,8 +623,8 @@ def main():
         "feature_gate_environment": gate,
         "aws_account_required": False,
         "aws_credentials_used": False,
-        "test_suites": results,
-        "commands": [],
+        "test_suites": suites,
+        "commands": commands,
         "not_proven": [
             "deployed staging or production topology",
             "AWS IAM, STS, KMS, S3, or cloud workload identity",
@@ -475,21 +646,33 @@ def main():
         )
         missing = [key for key in required if not env.get(key)]
         if missing:
-            raise RuntimeError("missing required integration environment: " + ", ".join(missing))
+            raise RuntimeError(
+                "missing required integration environment: " + ", ".join(missing)
+            )
 
-        migration_rehearsal(env, results)
-        for name, pattern, minimum in SUITES:
-            run_suite(name, pattern, minimum, results)
+        migration_rehearsal(env, commands, suites)
+        for name, pattern, minimum, required_tests in SUITES:
+            run_suite(name, pattern, minimum, required_tests, env, suites)
 
     except Exception as exc:
-        failures.append("{}: {}".format(type(exc).__name__, str(exc)))
-        failures.append(traceback.format_exc())
+        _write_failure_log(exc)
+        failures.append({
+            "type": type(exc).__name__,
+            "message": str(exc)[:500],
+            "log": "runner-failure.log",
+        })
 
     manifest["result"] = "passed" if not failures else "failed"
     manifest["failures"] = failures
     manifest["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
-    manifest["test_suites"] = results
-    manifest["commands"] = results
+    manifest["test_suites"] = suites
+    manifest["commands"] = commands
+    manifest["failed_suites"] = sum(
+        1 for item in suites if item.get("result") != "passed"
+    )
+    manifest["failed_commands"] = sum(
+        1 for item in commands if item.get("result") != "passed"
+    )
     manifest_path = EVIDENCE / "manifest.json"
     manifest_path.write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",
@@ -498,20 +681,15 @@ def main():
     print(json.dumps({
         "result": manifest["result"],
         "source_sha": manifest["source_sha"],
-        "suites": len(results),
-        "failed_suites": sum(
-            1
-            for item in results
-            if item.get("result") == "failed"
-            or (
-                item.get("exit_code", 0)
-                and not item.get("expected_failure", False)
-            )
-        ),
+        "suites": len(suites),
+        "failed_suites": manifest["failed_suites"],
+        "failed_commands": manifest["failed_commands"],
         "evidence": str(manifest_path),
     }, sort_keys=True))
     return 0 if not failures else 1
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--suite-child":
+        sys.exit(_run_suite_child(sys.argv[2], sys.argv[3]))
     sys.exit(main())
