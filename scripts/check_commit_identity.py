@@ -130,9 +130,10 @@ def validate(pr, commits):
         for line in (commit.get("message") or "").splitlines():
             if line.casefold().startswith("co-authored-by:"):
                 trailer = line.split(":", 1)[1].strip()
-                match = re.fullmatch(r'(.+?)\\s*<([^<>]+)>', trailer)
+                match = re.fullmatch(r"(.+?)\s*<([^<>]+)>", trailer)
                 if match:
-                    co_name, co_email = match.group(1).strip().strip('"'), match.group(2).strip()
+                    co_name = match.group(1).strip().strip('"')
+                    co_email = match.group(2).strip()
                 else:
                     co_name, co_email = trailer, ""
                 if is_prohibited_identity(co_name, co_email):
