@@ -3312,7 +3312,7 @@ class WorkflowRepository:
 
     def retry_outbox(
             self, outbox_id, lease_token, error_code,
-            delay_seconds, max_attempts=20, now=None):
+            delay_seconds, max_attempts=20, now=None, return_status=False):
         """Release a failed delivery for bounded exponential retry or dead-letter."""
         if (
                 isinstance(delay_seconds, bool)
@@ -3349,7 +3349,7 @@ class WorkflowRepository:
                     or lease_expires_at is None
                     or lease_expires_at <= now
                     or not hmac.compare_digest(row.lock_token_hash or "", digest)):
-                return False
+                return "LEASE_LOST" if return_status else False
             row.state = "DEAD" if row.attempts >= max_attempts else "PENDING"
             row.available_at = now + timedelta(seconds=float(delay_seconds))
             row.updated_at = now
@@ -3375,7 +3375,8 @@ class WorkflowRepository:
                     "available_at": row.available_at.isoformat(),
                 },
             )
-            return row.state == "PENDING"
+            status = row.state
+            return status if return_status else status == "PENDING"
 
     def list_outbox(self, state="DEAD", limit=100):
         """List bounded non-secret relay records for operator inspection."""
