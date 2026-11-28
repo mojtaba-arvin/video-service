@@ -53,6 +53,10 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         self.repository = WorkflowRepository(
             database_url, create_schema=True, pool_size=2, max_overflow=2
         )
+        # Each broker test owns its outbox fixture. The PostgreSQL suites run
+        # earlier in the same ephemeral database and may leave pending intents.
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
         import redis
         self.redis = redis.Redis.from_url(broker_url)
         self.broker_url = broker_url
@@ -539,16 +543,26 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             broker_connection_max_retries=0,
             broker_connection_timeout=1,
         )
+        with self.assertRaises(Exception):
+            unavailable.connection().connect()
         relay = WorkflowOutboxRelay(
             repository=self.repository,
             publisher=unavailable,
             owner="redis-outage-test",
             queue=relay_queue,
+            batch_size=1,
             retry_base_seconds=1,
             max_attempts=3,
         )
         first = relay.run_once()
-        self.assertEqual(first["retried"], 1)
+        self.assertEqual(first["claimed"], 1, msg="relay result={!r}".format(first))
+        self.assertEqual(
+            first["retried"],
+            1,
+            msg="relay result={!r}; outbox={!r}".format(
+                first, self.repository.get_outbox_snapshot(outbox_id)
+            ),
+        )
         self.assertEqual(
             self.repository.get_outbox_snapshot(outbox_id)["state"],
             "PENDING",
