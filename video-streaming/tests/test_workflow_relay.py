@@ -1,5 +1,6 @@
 """Broker-boundary tests for at-least-once outbox relay behavior."""
 
+import logging
 import unittest
 from uuid import uuid4
 
@@ -218,6 +219,58 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
         snapshot = self.repository.get_outbox_snapshot(self.outbox_id)
         self.assertEqual(snapshot["state"], "PENDING")
         self.assertEqual(snapshot["last_error"], "RuntimeError")
+
+
+    def test_stale_retry_claim_is_not_misreported_as_dead_letter(self):
+        publisher = FakePublisher()
+        publisher.send_task = lambda *args, **kwargs: (_ for _ in ()).throw(
+            ConnectionError("broker unavailable")
+        )
+        original_retry = self.repository.retry_outbox
+        self.repository.retry_outbox = lambda *args, **kwargs: "LEASE_LOST"
+        try:
+            result = self.relay(publisher).run_once()
+        finally:
+            self.repository.retry_outbox = original_retry
+
+        self.assertEqual(result["dead"], 0)
+        self.assertEqual(result["lease_lost"], 1)
+        with self.repository._session() as session:
+            event = session.query(WorkflowEventRecord).filter_by(
+                event_type="OUTBOX_LEASE_LOST"
+            ).one()
+            self.assertEqual(
+                event.payload_json["reason"], "retry_claim_lost"
+            )
+
+
+    def test_structured_failure_log_never_contains_provider_exception_text(self):
+        secret_url = "https://user:supersecret@broker.example/private?token=top-secret"
+        publisher = FakePublisher()
+        publisher.send_task = lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError(secret_url)
+        )
+        records = []
+
+        class CaptureHandler(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        logger = logging.getLogger("video_streaming.workflows.relay")
+        handler = CaptureHandler()
+        logger.addHandler(handler)
+        try:
+            result = self.relay(publisher).run_once()
+        finally:
+            logger.removeHandler(handler)
+
+        self.assertEqual(result["retried"], 1)
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record.error_code, "RuntimeError")
+        self.assertNotIn(secret_url, record.getMessage())
+        self.assertNotIn("supersecret", repr(record.__dict__))
+        self.assertNotIn("top-secret", repr(record.__dict__))
 
 
 if __name__ == "__main__":

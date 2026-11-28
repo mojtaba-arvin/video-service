@@ -9,9 +9,34 @@ from video_streaming.workflows.service import get_workflow_repository
 
 
 def _parser():
+    from video_streaming import settings
+
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("stats", help="show bounded relay health counters")
+    metrics = commands.add_parser(
+        "metrics-server", help="serve private Prometheus outbox metrics"
+    )
+    metrics.add_argument(
+        "--host",
+        default=settings.env_config.get(
+            "WORKFLOW_OUTBOX_METRICS_HOST", default="127.0.0.1", cast=str
+        ),
+    )
+    metrics.add_argument(
+        "--port",
+        type=int,
+        default=settings.env_config.get(
+            "WORKFLOW_OUTBOX_METRICS_PORT", default=9108, cast=int
+        ),
+    )
+    metrics.add_argument(
+        "--query-timeout-ms",
+        type=int,
+        default=settings.env_config.get(
+            "WORKFLOW_OUTBOX_METRICS_QUERY_TIMEOUT_MS", default=2000, cast=int
+        ),
+    )
     dead = commands.add_parser("dead", help="list dead-lettered dispatch rows")
     dead.add_argument("--limit", type=int, default=100)
     inspect = commands.add_parser("inspect", help="inspect one outbox row")
@@ -30,7 +55,27 @@ def main(argv=None):
     repository = get_workflow_repository()
     try:
         if args.command == "stats":
-            output = repository.get_outbox_metrics()
+            output = repository.get_outbox_telemetry()
+        elif args.command == "metrics-server":
+            from video_streaming.workflows.outbox_metrics import (
+                load_thresholds_from_env,
+                serve_metrics,
+            )
+            from video_streaming import settings
+            allow_remote = settings.env_config.get(
+                "WORKFLOW_OUTBOX_METRICS_ALLOW_REMOTE",
+                default=False,
+                cast=bool,
+            )
+            serve_metrics(
+                repository,
+                host=args.host,
+                port=args.port,
+                thresholds=load_thresholds_from_env(settings.env_config),
+                query_timeout_ms=args.query_timeout_ms,
+                allow_remote=allow_remote,
+            )
+            return 0
         elif args.command == "dead":
             output = repository.list_outbox("DEAD", args.limit)
         elif args.command == "inspect":
