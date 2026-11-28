@@ -327,6 +327,80 @@ class PostgreSQLWorkflowOutboxConcurrencyTests(unittest.TestCase):
             competing_repository.close()
             repository.close()
 
+    def test_two_independent_relays_claim_disjoint_rows_concurrently(self):
+        database_url = os.environ["WORKFLOW_DATABASE_URL"]
+        first_repository = WorkflowRepository(database_url)
+        second_repository = WorkflowRepository(database_url)
+        job_ids = [str(uuid4()), str(uuid4())]
+        outbox_ids = set()
+        try:
+            for index, job_id in enumerate(job_ids):
+                first_repository.create_job(
+                    job_id=job_id,
+                    idempotency_key="pg-relay-pair-{}-{}".format(index, job_id),
+                    request_hash="d" * 64,
+                    execution_plan=WorkflowOutboxRepositoryTests.plan(job_id),
+                    enqueue_dispatch=True,
+                )
+            with first_repository._session() as session:
+                outbox_ids = set(session.execute(
+                    select(OutboxRecord.id).where(
+                        OutboxRecord.job_id.in_(job_ids)
+                    )
+                ).scalars().all())
+            self.assertEqual(len(outbox_ids), 2)
+
+            start = threading.Barrier(2)
+
+            def claim(repository, owner):
+                start.wait(timeout=10)
+                return repository.claim_outbox_batch(
+                    owner=owner,
+                    lease_ttl_seconds=30,
+                    limit=1,
+                )
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first_future = pool.submit(
+                    claim, first_repository, "independent-relay-a"
+                )
+                second_future = pool.submit(
+                    claim, second_repository, "independent-relay-b"
+                )
+                first_claim = first_future.result(timeout=15)
+                second_claim = second_future.result(timeout=15)
+
+            self.assertEqual(len(first_claim), 1)
+            self.assertEqual(len(second_claim), 1)
+            claimed_ids = {
+                first_claim[0]["id"],
+                second_claim[0]["id"],
+            }
+            self.assertEqual(claimed_ids, outbox_ids)
+            self.assertNotEqual(
+                first_claim[0]["lease_token"],
+                second_claim[0]["lease_token"],
+            )
+            with first_repository._session() as session:
+                rows = session.execute(
+                    select(OutboxRecord).where(
+                        OutboxRecord.id.in_(outbox_ids)
+                    )
+                ).scalars().all()
+            self.assertEqual({row.state for row in rows}, {"PROCESSING"})
+            self.assertEqual(
+                {row.locked_by for row in rows},
+                {"independent-relay-a", "independent-relay-b"},
+            )
+        finally:
+            with first_repository._session.begin() as session:
+                for job_id in job_ids:
+                    job = session.get(JobRecord, job_id)
+                    if job is not None:
+                        session.delete(job)
+            second_repository.close()
+            first_repository.close()
+
 
 if __name__ == "__main__":
     unittest.main()
