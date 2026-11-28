@@ -97,6 +97,9 @@ class WorkflowOutboxRelay:
                     continue
                 if cancellation == "LEASE_LOST":
                     result["lease_lost"] += 1
+                    self.repository.record_outbox_lease_lost(
+                        outbox_id, "cancellation_claim_lost"
+                    )
                     continue
                 if item["event_type"] != DISPATCH_EVENT_TYPE:
                     raise ValueError("unsupported_outbox_event")
@@ -141,6 +144,9 @@ class WorkflowOutboxRelay:
                     )
                 else:
                     result["lease_lost"] += 1
+                    self.repository.record_outbox_lease_lost(
+                        outbox_id, "publish_ack_claim_lost"
+                    )
             except Exception as exc:
                 error_code = self._safe_error_code(exc)
                 retry_scheduled = self.repository.retry_outbox(
@@ -149,11 +155,19 @@ class WorkflowOutboxRelay:
                     error_code=error_code,
                     delay_seconds=self._retry_delay(item["attempts"]),
                     max_attempts=self.max_attempts,
+                    return_status=True,
                 )
-                if retry_scheduled:
+                lease_lost = False
+                if retry_scheduled == "PENDING":
                     result["retried"] += 1
-                else:
+                elif retry_scheduled == "DEAD":
                     result["dead"] += 1
+                else:
+                    result["lease_lost"] += 1
+                    lease_lost = True
+                    self.repository.record_outbox_lease_lost(
+                        outbox_id, "retry_claim_lost"
+                    )
                 logger.warning(
                     "workflow_outbox_publish_failed",
                     extra={
@@ -161,7 +175,8 @@ class WorkflowOutboxRelay:
                         "job_id": item["job_id"],
                         "attempt": item["attempts"],
                         "error_code": error_code,
-                        "retry_scheduled": retry_scheduled,
+                        "retry_scheduled": retry_scheduled == "PENDING",
+                        "lease_lost": lease_lost,
                     },
                 )
         return result
