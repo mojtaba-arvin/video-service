@@ -82,7 +82,8 @@ class SensitiveLoggingTests(unittest.TestCase):
                 return_value=response) as transport:
             with self.assertLogs("tests.webhook_logging", level="INFO") as captured:
                 result = _WebhookTask().call_webhook(
-                    "job-123", webhook_url=url, signing_secret=signing_secret
+                    "job-123", webhook_url=url, signing_secret=signing_secret,
+                    delivery_stage_key="p0",
                 )
 
         self.assertTrue(result)
