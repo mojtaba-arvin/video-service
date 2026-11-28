@@ -45,7 +45,7 @@ def is_prohibited_identity(name, email, login=None, account_type=None):
     normalized_email = (email or "").strip().casefold()
     if (account_type or "").casefold() == "bot":
         return True
-    if login and login.casefold().endswith("[bot]"):
+    if (login and login.casefold().endswith("[bot]")) or normalized_name.endswith("[bot]"):
         return True
     if normalized_email in GENERIC_AGENT_EMAILS or BOT_EMAIL_RE.search(normalized_email):
         return True
@@ -268,6 +268,8 @@ def self_test():
         "dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>",
         "AI Assistant <ai@example.org>",
         "Assistant <assistant@example.org>",
+        "dependabot[bot]",
+        "GitHub Actions[bot]",
     ):
         assert validate(ordinary_pr, [
             item("Human", "h@example.org", "human-account", "User",
