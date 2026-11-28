@@ -25,6 +25,7 @@ SUITES = (
     ("relay_and_cancellation", "test_workflow_relay.py", 1),
     ("operator_admin_and_replay", "test_workflow_outbox_admin.py", 1),
     ("real_redis_celery", "test_workflow_redis_celery.py", 6),
+    ("durable_celery_task_contracts", "test_workflow_tasks.py", 1),
     ("real_worker_process_recovery", "test_workflow_worker_process_recovery.py", 1),
     ("postgres_migration_guards", "test_migration_downgrade_postgres.py", 1),
 )
@@ -53,7 +54,7 @@ def run_command(name, argv, env, results):
 
 def run_suite(name, pattern, minimum, results):
     loader = unittest.TestLoader()
-    suite = loader.discover(str(TESTS), pattern=pattern, top_level_dir=str(ROOT / "video-streaming"))
+    suite = loader.discover(str(TESTS), pattern=pattern)
     if loader.errors:
         raise RuntimeError(
             "{} discovery failed: {}".format(name, " | ".join(loader.errors))
@@ -105,6 +106,104 @@ def migration_rehearsal(env, results):
         env,
         results,
     )
+
+    import psycopg2
+    from psycopg2 import sql
+    from sqlalchemy.engine import make_url
+
+    database_url = make_url(env["WORKFLOW_DATABASE_URL"])
+    rehearsal_database = "workflow_migration_rehearsal"
+    connection = psycopg2.connect(
+        host=database_url.host,
+        port=database_url.port,
+        dbname="postgres",
+        user=database_url.username,
+        password=database_url.password,
+    )
+    connection.autocommit = True
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT 1 FROM pg_database WHERE datname = %s",
+                (rehearsal_database,),
+            )
+            if cursor.fetchone():
+                raise RuntimeError(
+                    "migration rehearsal database unexpectedly exists"
+                )
+            cursor.execute(
+                sql.SQL("CREATE DATABASE {}").format(
+                    sql.Identifier(rehearsal_database)
+                )
+            )
+    finally:
+        connection.close()
+
+    rehearsal_env = env.copy()
+    rehearsal_env["WORKFLOW_DATABASE_URL"] = database_url.set(
+        database=rehearsal_database
+    ).render_as_string(hide_password=False)
+    run_command(
+        "migration-rehearsal-upgrade-head",
+        ["alembic", "-c", "video-streaming/alembic.ini", "upgrade", "head"],
+        rehearsal_env,
+        results,
+    )
+    run_command(
+        "migration-rehearsal-downgrade-base",
+        ["alembic", "-c", "video-streaming/alembic.ini", "downgrade", "base"],
+        rehearsal_env,
+        results,
+    )
+
+    connection = psycopg2.connect(
+        host=database_url.host,
+        port=database_url.port,
+        dbname=rehearsal_database,
+        user=database_url.username,
+        password=database_url.password,
+    )
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT to_regclass('public.workflow_jobs'), "
+                "to_regclass('public.workflow_outbox')"
+            )
+            remaining = cursor.fetchone()
+            if any(remaining):
+                raise RuntimeError(
+                    "migration downgrade left durable workflow tables: {!r}".format(
+                        remaining
+                    )
+                )
+    finally:
+        connection.close()
+
+    run_command(
+        "migration-rehearsal-forward-upgrade",
+        ["alembic", "-c", "video-streaming/alembic.ini", "upgrade", "head"],
+        rehearsal_env,
+        results,
+    )
+    connection = psycopg2.connect(
+        host=database_url.host,
+        port=database_url.port,
+        dbname=rehearsal_database,
+        user=database_url.username,
+        password=database_url.password,
+    )
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT version_num FROM alembic_version")
+            revisions = [row[0] for row in cursor.fetchall()]
+            if revisions != ["0016_outbox_cancelled_state"]:
+                raise RuntimeError(
+                    "forward migration did not reach expected head: {!r}".format(
+                        revisions
+                    )
+                )
+    finally:
+        connection.close()
 
 
 def main():
