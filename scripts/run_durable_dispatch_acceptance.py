@@ -26,7 +26,7 @@ SUITES = (
     ("relay_and_cancellation", "test_workflow_relay.py", 1),
     ("operator_admin_and_replay", "test_workflow_outbox_admin.py", 1),
     ("outbox_metrics_exporter", "test_workflow_outbox_metrics.py", 1),
-    ("real_redis_celery", "test_workflow_redis_celery.py", 11),
+    ("real_redis_celery", "test_workflow_redis_celery.py", 12),
     ("durable_celery_task_contracts", "test_workflow_tasks.py", 1),
     ("real_worker_process_recovery", "test_workflow_worker_process_recovery.py", 1),
     ("postgres_migration_guards", "test_migration_downgrade_postgres.py", 1),
