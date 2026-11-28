@@ -215,3 +215,6 @@ No separately deployed staging endpoint, deployment/process control plane, exter
 
 No deployment/image SHA, staging timestamps, non-secret staging configuration, operator identity, or pass result has been invented. Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Do not enable production dispatch or close Issue #212 until all deployed-staging gates have immutable evidence and authorized operational approval.
 
+
+
+Umbrella readiness tracking: [Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238).
