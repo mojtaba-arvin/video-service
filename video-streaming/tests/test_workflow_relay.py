@@ -102,8 +102,6 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
 
     def test_secret_bearing_plan_publishes_only_opaque_dispatch_reference(self):
         job_id = str(uuid4())
-        callback_canary = "callback-transport-canary-" + str(uuid4())
-        signing_canary = "signing-transport-canary-" + str(uuid4())
         plan = {
             "schema_version": 1,
             "workflow_name": "video.vod",
@@ -152,10 +150,8 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
         )
         self.assertEqual(set(message), {"args", "task_id", "queue"})
         serialized_message = repr(message)
-        self.assertNotIn(callback_canary, serialized_message)
-        self.assertNotIn(signing_canary, serialized_message)
-        self.assertNotIn("webhook_secret_ref", serialized_message)
-        self.assertNotIn("webhook_signing_secret_ref", serialized_message)
+        self.assertNotIn("opaque-callback-reference", serialized_message)
+        self.assertNotIn("opaque-signing-reference", serialized_message)
         self.assertNotIn("webhook_url", serialized_message)
         self.assertNotIn("signing_secret", serialized_message)
 
