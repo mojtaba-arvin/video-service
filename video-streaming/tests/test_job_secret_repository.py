@@ -290,11 +290,11 @@ class JobSecretRepositoryTests(unittest.TestCase):
         stored_callback = self.repository.get_job_secret_envelope(
             job_id, self.principal, "webhook.callback"
         )
-        stored_signing = self.repository.get_job_secret_envelope(
-            job_id, self.principal, "webhook.signing"
-        )
+        with self.repository._session() as session:
+            stored_signing = session.get(JobSecretRecord, signing.secret_id)
+            self.assertIsNotNone(stored_signing)
+            self.assertNotIn(signing_value, stored_signing.ciphertext)
         self.assertNotIn(callback_value, stored_callback.ciphertext)
-        self.assertNotIn(signing_value, stored_signing.ciphertext)
 
     def test_secret_write_requires_authenticated_owner_and_exact_scope(self):
         job_id = str(uuid4())
