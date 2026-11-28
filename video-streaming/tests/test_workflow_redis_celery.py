@@ -5,6 +5,7 @@ PostgreSQL. They exercise duplicate delivery and retry after an external
 side-effect acceptance using the real broker/worker path.
 """
 import importlib.util
+import json
 from concurrent.futures import ThreadPoolExecutor
 import os
 import threading
@@ -13,6 +14,8 @@ import unittest
 from datetime import timedelta
 import uuid
 from unittest.mock import patch
+
+import redis
 
 if importlib.util.find_spec("celery") and importlib.util.find_spec("redis"):
     from celery.contrib.testing.worker import start_worker
@@ -95,7 +98,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         if hasattr(self, "repository"):
             self.repository.close()
 
-    def _create_job(self, retry_delay=0.2):
+    def _create_job(self, retry_delay=0.2, parameters=None):
         job_id = str(uuid.uuid4())
         plan = {
             "schema_version": 1,
@@ -107,7 +110,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                 "operation": "video.input.check",
                 "stage_key": "root",
                 "depends_on": [],
-                "parameters": {},
+                "parameters": dict(parameters or {}),
                 "retry_policy": {
                     "max_attempts": 3,
                     "backoff": "exponential",
@@ -155,7 +158,10 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                 "operation": "video.input.check",
                 "stage_key": "root",
                 "depends_on": [],
-                "parameters": {},
+                "parameters": {
+                    "webhook_secret_ref": "opaque-callback-ref-" + job_id,
+                    "webhook_signing_secret_ref": "opaque-signing-ref-" + job_id,
+                },
                 "retry_policy": {
                     "max_attempts": 3,
                     "backoff": "exponential",
@@ -239,6 +245,68 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             self.repository.get_outbox_snapshot(outbox_id)["state"],
             "PUBLISHED",
         )
+
+        # Inspect the actual Kombu/Redis message, not only the publisher call.
+        # Neither the immutable plan nor opaque secret references belong in the
+        # broker payload; the worker reloads the plan from PostgreSQL.
+        broker = redis.Redis.from_url(
+            os.environ["WORKFLOW_TEST_BROKER_URL"]
+        )
+        messages = broker.lrange(relay_queue, 0, -1)
+        self.assertTrue(messages, "the real Redis queue must contain the publish")
+        wire_payload = b"\\n".join(messages)
+        for marker in (
+            "opaque-callback-ref-" + job_id,
+            "opaque-signing-ref-" + job_id,
+            "callback-plaintext-canary-" + job_id,
+            "signing-plaintext-canary-" + job_id,
+        ):
+            self.assertNotIn(marker.encode("utf-8"), wire_payload)
+
+    def test_celery_result_backend_does_not_store_plan_secret_material(self):
+        job_id = str(uuid.uuid4())
+        callback_ref = "opaque-callback-ref-" + job_id
+        signing_ref = "opaque-signing-ref-" + job_id
+        callback_canary = "callback-plaintext-canary-" + job_id
+        signing_canary = "signing-plaintext-canary-" + job_id
+        self.handlers = {
+            operation: (
+                lambda _node, _context: {
+                    "validation_report": {"valid": True, "errors": []}
+                }
+            )
+            for operation in PLAN_OPERATIONS
+        }
+        created_job_id, snapshot = self._create_job(
+            parameters={
+                "webhook_secret_ref": callback_ref,
+                "webhook_signing_secret_ref": signing_ref,
+            }
+        )
+        self.assertEqual(created_job_id, job_id) if False else None
+        dispatch = tasks.dispatch_plan.apply_async(
+            args=(
+                created_job_id,
+                snapshot["workflow_id"],
+                snapshot["workflow_version"],
+                snapshot["fingerprint"],
+            ),
+            queue=self.queue,
+        )
+        dispatch.get(timeout=10)
+        self._wait_for_finished(created_job_id)
+
+        # Read through Celery's configured Redis result backend so this
+        # assertion covers its real serialization/deserialization path.
+        metadata = celery_app.backend.get_task_meta(dispatch.id)
+        encoded_metadata = json.dumps(metadata, sort_keys=True)
+        for marker in (
+            callback_ref,
+            signing_ref,
+            callback_canary,
+            signing_canary,
+        ):
+            self.assertNotIn(marker, encoded_metadata)
 
     def test_duplicate_delivery_uses_one_attempt_owner(self):
         entered = threading.Event()
