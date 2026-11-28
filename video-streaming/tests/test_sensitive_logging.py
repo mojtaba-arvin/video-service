@@ -81,7 +81,9 @@ class SensitiveLoggingTests(unittest.TestCase):
                 "video_streaming.ffmpeg.tasks.mixins.call_webhook.request_webhook",
                 return_value=response) as transport:
             with self.assertLogs("tests.webhook_logging", level="INFO") as captured:
-                result = _WebhookTask().call_webhook("job-123", webhook_url=url)
+                result = _WebhookTask().call_webhook(
+                    "job-123", webhook_url=url, signing_secret=signing_secret
+                )
 
         self.assertTrue(result)
         rendered = "\\n".join(captured.output)
