@@ -4,6 +4,7 @@
 !requirements-integration-py39.txt
 !scripts/
 !scripts/run_durable_dispatch_acceptance.py
+**/*.env
 **/.env
 **/.env.*
 !**/.env.example
