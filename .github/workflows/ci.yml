@@ -611,6 +611,66 @@ jobs:
             test_workflow_worker_process_recovery.py \
             1
 
+      - name: Record redacted acceptance provenance
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+          COMMIT_SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          mkdir -p acceptance-evidence
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          manifest = {
+              "classification": "CI_INTEGRATION_ONLY_NOT_STAGING",
+              "result": os.environ["RESULT"],
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "commit_sha": os.environ["COMMIT_SHA"],
+              "ref": os.environ["REF"],
+              "workflow": os.environ["GITHUB_WORKFLOW"],
+              "run_id": os.environ["RUN_ID"],
+              "run_attempt": os.environ["RUN_ATTEMPT"],
+              "runner": "github-hosted ubuntu-24.04",
+              "services": {
+                  "postgres": "postgres:17-alpine",
+                  "broker_and_result_backend": "redis:7-alpine",
+              },
+              "aws_account_required": False,
+              "aws_services_tested": False,
+              "production_feature_gate": "false",
+              "scope": [
+                  "PostgreSQL repository and transactional outbox tests",
+                  "relay retry, lease and fencing tests",
+                  "real Redis/Celery duplicate delivery and retry tests",
+                  "real OS-process worker kill and recovery test",
+              ],
+              "not_proven": [
+                  "deployed staging topology or immutable deployment image digests",
+                  "AWS IAM/STS/KMS/S3/workload identity",
+                  "external operator approval or sign-off",
+                  "production readiness or exactly-once delivery",
+              ],
+          }
+          Path("acceptance-evidence/manifest.json").write_text(
+              json.dumps(manifest, indent=2, sort_keys=True) + "\\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Upload redacted acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: durable-dispatch-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: acceptance-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
   durable-workflow-state:
     name: Durable workflow repository (PostgreSQL, Python 3.12)
     needs: [detect-changes]
