@@ -106,6 +106,67 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
             "PUBLISHED",
         )
 
+    def test_plan_with_secret_references_publishes_only_dispatch_metadata(self):
+        job_id = str(uuid4())
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [{
+                "node_id": "callback",
+                "operation": "video.webhook.deliver",
+                "stage_key": "callback",
+                "depends_on": [],
+                "parameters": {
+                    "enabled": True,
+                    "webhook_secret_ref": "opaque-callback-reference",
+                    "webhook_signing_secret_ref": "opaque-signing-reference",
+                },
+                "retry_policy": {
+                    "max_attempts": 3,
+                    "backoff": "exponential",
+                    "initial_delay_seconds": 1,
+                    "max_delay_seconds": 30,
+                },
+                "resource_profile": "control",
+            }],
+        }
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="secret-relay-" + job_id,
+            request_hash="b" * 64,
+            execution_plan=plan,
+            enqueue_dispatch=True,
+        )
+        publisher = FakePublisher()
+        result = self.relay(publisher, queue="workflow-control").run_once()
+
+        self.assertGreaterEqual(result["published"], 1)
+        matching_messages = [
+            (name, message)
+            for name, message in publisher.messages
+            if message["args"][0] == job_id
+        ]
+        self.assertEqual(len(matching_messages), 1)
+        name, message = matching_messages[0]
+        self.assertEqual(name, DISPATCH_TASK_NAME)
+        self.assertEqual(
+            message["args"],
+            [
+                job_id,
+                self.repository.get_execution_plan(job_id)["workflow_id"],
+                "1",
+                execution_plan_sha256(plan),
+            ],
+        )
+        self.assertEqual(set(message), {"args", "task_id", "queue"})
+        serialized_message = repr(message)
+        self.assertNotIn("opaque-callback-reference", serialized_message)
+        self.assertNotIn("opaque-signing-reference", serialized_message)
+        self.assertNotIn("webhook_url", serialized_message)
+        self.assertNotIn("signing_secret", serialized_message)
+
     def test_crash_after_broker_acceptance_republishes_same_idempotency_reference(self):
         publisher = FakePublisher(fail_after_accept=True)
         relay = self.relay(publisher, retry_base_seconds=1)
