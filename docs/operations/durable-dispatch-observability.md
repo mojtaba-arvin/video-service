@@ -26,7 +26,7 @@ The current repository implementation provides:
   gate off.
 
 The following are not established by those code-level contracts alone:
-- a deployed scrape endpoint/exporter and live dashboard;
+- a Prometheus exposition endpoint/exporter (no exporter implementation is present on the current develop baseline) or live dashboard;
 - a deployed alert receiver, owner, escalation route or alert delivery test;
 - staging baseline samples, image digest, broker topology and rollback rehearsal;
 - cancellation and lease-loss durable event coverage until the cancellation
@@ -44,7 +44,7 @@ Expose only bounded labels:
 - `component`: fixed component names such as `relay`.
 
 Required samples:
-- `video_workflow_outbox_events{state}` — current PostgreSQL row count;
+- `video_workflow_outbox_events{state}` — current PostgreSQL row count; export a zero-valued series for every supported state when its count is zero;
 - `video_workflow_outbox_oldest_pending_age_seconds` — age of oldest PENDING
   row, omitted when no pending row exists (absence is not zero);
 - `video_workflow_outbox_outcomes_total{outcome}` — cumulative durable outcome
@@ -52,9 +52,12 @@ Required samples:
 - `video_workflow_outbox_telemetry_last_success_timestamp_seconds` — last
   successful exporter/database observation;
 - `video_workflow_outbox_alert_threshold_seconds{signal}` — threshold values
-  populated only from the accepted staging baseline;
+  populated only from the accepted staging baseline; the
+  `telemetry_stale_after` signal must also be set from the configured scrape
+  interval/timeout so missing scrapes are detected;
 - `video_workflow_outbox_alert_threshold_total{signal}` — count threshold
-  populated only from the accepted staging baseline.
+  populated only from the accepted staging baseline (including `lease_loss`
+  and `relay_retries`).
 
 Never attach Job, Workflow, Outbox, tenant, operator, URL, filename, exception
 text, plan fingerprint, or broker task IDs as metric labels. Keep correlation
@@ -93,11 +96,11 @@ After baseline approval and after the exporter is deployed, exercise each
 alert through the real staging receiver and record the alert ID, firing and
 resolved timestamps, route, on-call acknowledgement, runbook link and
 redacted evidence:
-1. oldest pending age exceeds its baseline-derived threshold;
+1. oldest pending age exceeds its baseline-derived threshold (an empty queue is a valid zero count; oldest-pending age is absent when there is no PENDING row);
 2. lease-loss/expiry count exceeds its baseline-derived threshold;
 3. a row reaches DEAD / retry exhaustion;
 4. relay publish failures exceed their baseline-derived threshold;
-5. exporter samples disappear or the PostgreSQL observation becomes stale.
+5. exporter samples disappear or the PostgreSQL observation becomes stale; verify this with the last-success timestamp, not absence of a PENDING state series.
 
 A successful unit test of an expression is not proof of alert delivery. Do not
 silence or route these alerts to an unowned destination.
