@@ -175,7 +175,7 @@ The build context explicitly excludes `.env`, `.env.*` except the tracked `.env.
 
 The required runner fails if a suite is missing, discovers fewer tests than its configured minimum, skips a test, fails a test, or does not execute every discovered test.
 
-- PostgreSQL repository, outbox, lease expiry/fencing, and concurrent independent relay claims.
+- PostgreSQL repository, outbox, lease expiry/fencing, concurrent independent relay claims, and the bounded private Prometheus exporter contract.
 - Relay publication after a broker connection outage and recovery to the real Redis broker.
 - Real Redis broker acceptance followed by a simulated lost PostgreSQL publish acknowledgement; repeat publication retains the same stable task ID and immutable plan reference.
 - Real Celery duplicate delivery and idempotent Attempt ownership.
