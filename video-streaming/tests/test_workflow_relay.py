@@ -220,5 +220,28 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
         self.assertEqual(snapshot["last_error"], "RuntimeError")
 
 
+    def test_stale_retry_claim_is_not_misreported_as_dead_letter(self):
+        publisher = FakePublisher()
+        publisher.send_task = lambda *args, **kwargs: (_ for _ in ()).throw(
+            ConnectionError("broker unavailable")
+        )
+        original_retry = self.repository.retry_outbox
+        self.repository.retry_outbox = lambda *args, **kwargs: "LEASE_LOST"
+        try:
+            result = self.relay(publisher).run_once()
+        finally:
+            self.repository.retry_outbox = original_retry
+
+        self.assertEqual(result["dead"], 0)
+        self.assertEqual(result["lease_lost"], 1)
+        with self.repository._session() as session:
+            event = session.query(WorkflowEventRecord).filter_by(
+                event_type="OUTBOX_LEASE_LOST"
+            ).one()
+            self.assertEqual(
+                event.payload_json["reason"], "retry_claim_lost"
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
