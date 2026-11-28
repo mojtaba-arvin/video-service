@@ -159,6 +159,7 @@ tests:
               severity: critical
               service: video-service
               owner: workflow-oncall
+              signal: telemetry_stale_after
             exp_annotations:
               summary: "Durable dispatch exporter is missing, stale, or lacks its scrape freshness configuration"
               runbook: "docs/operations/durable-dispatch-observability.md"
