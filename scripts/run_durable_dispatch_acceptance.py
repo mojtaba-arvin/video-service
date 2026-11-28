@@ -156,6 +156,160 @@ def run_suite(name, pattern, minimum, results):
         )
 
 
+def run_expected_failure(name, argv, env, expected_text, results):
+    log_path = EVIDENCE / (name + ".log")
+    with log_path.open("w", encoding="utf-8") as log:
+        completed = subprocess.run(
+            argv,
+            cwd=str(ROOT),
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=False,
+            timeout=120,
+        )
+    output = log_path.read_text(encoding="utf-8", errors="replace")
+    results.append({
+        "name": name,
+        "command": argv,
+        "exit_code": completed.returncode,
+        "expected_failure": True,
+        "expected_output": expected_text,
+        "log": log_path.name,
+    })
+    if completed.returncode == 0 or expected_text not in output:
+        raise RuntimeError(
+            "{} did not fail for the expected safety guard; exit_code={}".format(
+                name, completed.returncode
+            )
+        )
+
+
+def cancelled_history_rollback_guard(env, results, database_url):
+    """Prove schema rollback refuses to erase a real CANCELLED outbox history."""
+    from uuid import uuid4
+
+    from video_streaming.workflows.repository import (
+        JobRecord,
+        OutboxRecord,
+        WorkflowEventRecord,
+        WorkflowRepository,
+    )
+
+    repository = WorkflowRepository(database_url)
+    job_id = str(uuid4())
+    plan = {
+        "schema_version": 1,
+        "workflow_name": "video.vod",
+        "workflow_version": "1",
+        "job_id": job_id,
+        "nodes": [{
+            "node_id": "root",
+            "operation": "video.input.check",
+            "stage_key": "root",
+            "depends_on": [],
+            "parameters": {},
+            "retry_policy": {
+                "max_attempts": 3,
+                "backoff": "exponential",
+                "initial_delay_seconds": 0,
+                "max_delay_seconds": 1,
+            },
+            "resource_profile": "control",
+        }],
+    }
+    repository.create_job(
+        job_id=job_id,
+        idempotency_key="migration-guard-" + job_id,
+        request_hash="f" * 64,
+        execution_plan=plan,
+        execution_backend="durable_vod_v1",
+        enqueue_dispatch=True,
+    )
+    with repository._session() as session:
+        outbox_id = session.query(OutboxRecord.id).filter_by(
+            job_id=job_id
+        ).scalar()
+    claimed = repository.claim_outbox_batch(
+        owner="migration-rollback-guard",
+        lease_ttl_seconds=30,
+        limit=1,
+    )
+    claim = next(
+        (item for item in claimed if item["id"] == outbox_id),
+        None,
+    )
+    if claim is None:
+        repository.close()
+        raise RuntimeError("migration guard could not claim its synthetic outbox row")
+
+    with repository._session.begin() as session:
+        session.get(JobRecord, job_id).state = "CANCELLED"
+    outcome = repository.cancel_outbox_if_job_cancelled(
+        outbox_id, claim["lease_token"]
+    )
+    if outcome != "CANCELLED":
+        repository.close()
+        raise RuntimeError(
+            "migration guard failed to persist CANCELLED state: {!r}".format(
+                outcome
+            )
+        )
+    before = repository.get_outbox_snapshot(outbox_id)
+    plan_before = repository.get_execution_plan(job_id)
+    fingerprint_before = plan_before["fingerprint"]
+    repository.close()
+
+    run_expected_failure(
+        "migration-history-downgrade-refused",
+        ["alembic", "-c", "video-streaming/alembic.ini", "downgrade", "-1"],
+        env,
+        "Refusing to remove CANCELLED outbox state while cancellation history exists",
+        results,
+    )
+    run_command(
+        "migration-history-forward-upgrade",
+        ["alembic", "-c", "video-streaming/alembic.ini", "upgrade", "head"],
+        env,
+        results,
+    )
+
+    repository = WorkflowRepository(database_url)
+    try:
+        after = repository.get_outbox_snapshot(outbox_id)
+        plan_after = repository.get_execution_plan(job_id)
+        with repository._session() as session:
+            job = session.get(JobRecord, job_id)
+            event = session.query(WorkflowEventRecord).filter_by(
+                job_id=job_id,
+                event_type="OUTBOX_CANCELLED_BEFORE_DISPATCH",
+            ).one_or_none()
+        if (
+            before["state"] != "CANCELLED"
+            or after["state"] != "CANCELLED"
+            or after["plan_fingerprint"] != before["plan_fingerprint"]
+            or plan_after["fingerprint"] != fingerprint_before
+            or job is None
+            or job.state != "CANCELLED"
+            or event is None
+        ):
+            raise RuntimeError(
+                "rollback/forward rehearsal changed durable cancellation history or identity"
+            )
+        results.append({
+            "name": "migration_history_rollback_forward_preservation",
+            "result": "passed",
+            "outbox_id": outbox_id,
+            "job_id": job_id,
+            "plan_fingerprint": fingerprint_before,
+            "outbox_state_before": before["state"],
+            "outbox_state_after": after["state"],
+            "cancellation_event_preserved": True,
+        })
+    finally:
+        repository.close()
+
+
 def migration_rehearsal(env, results):
     run_command(
         "migrations-upgrade-head",
