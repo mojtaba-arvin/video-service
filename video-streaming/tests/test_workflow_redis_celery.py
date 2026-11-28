@@ -14,6 +14,8 @@ from datetime import timedelta
 import uuid
 from unittest.mock import patch
 
+from celery import Celery
+
 if importlib.util.find_spec("celery") and importlib.util.find_spec("redis"):
     from celery.contrib.testing.worker import start_worker
     from video_streaming import settings
@@ -22,7 +24,9 @@ if importlib.util.find_spec("celery") and importlib.util.find_spec("redis"):
     from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
     from video_streaming.workflows.repository import (
         AttemptRecord,
+        JobRecord,
         OutboxRecord,
+        WorkflowEventRecord,
         WorkflowRepository,
         utcnow,
     )
@@ -51,6 +55,9 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         self.repository = WorkflowRepository(
             database_url, create_schema=True, pool_size=2, max_overflow=2
         )
+        import redis
+        self.redis = redis.Redis.from_url(broker_url)
+        self.broker_url = broker_url
         self.queue = "durable-vod-test-{}".format(uuid.uuid4().hex)
         celery_app.conf.update(
             broker_url=broker_url,
@@ -94,6 +101,8 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             self.worker.__exit__(None, None, None)
         if hasattr(self, "repository"):
             self.repository.close()
+        if hasattr(self, "redis"):
+            self.redis.close()
 
     def _create_job(self, retry_delay=0.2):
         job_id = str(uuid.uuid4())
@@ -134,6 +143,42 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                 return snapshot
             time.sleep(0.05)
         self.fail("durable Job did not finish before timeout")
+
+    def _create_dispatch_job(self):
+        job_id = str(uuid.uuid4())
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [{
+                "node_id": "root",
+                "operation": "video.input.check",
+                "stage_key": "root",
+                "depends_on": [],
+                "parameters": {},
+                "retry_policy": {
+                    "max_attempts": 3,
+                    "backoff": "exponential",
+                    "initial_delay_seconds": 0,
+                    "max_delay_seconds": 1,
+                },
+                "resource_profile": "control",
+            }],
+        }
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="redis-dispatch-" + job_id,
+            request_hash="e" * 64,
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
+        )
+        with self.repository._session() as session:
+            outbox_id = session.query(OutboxRecord.id).filter_by(
+                job_id=job_id
+            ).scalar()
+        return job_id, self.repository.get_execution_plan(job_id), outbox_id
 
     def test_outbox_republishes_when_broker_accepts_but_db_ack_fails(self):
         """A real Redis publish followed by a lost DB ack must replay safely."""
@@ -478,6 +523,188 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         self.assertEqual(len(snapshot["attempts"]), 2)
         self.assertEqual(snapshot["attempts"][0]["status"], "RETRYABLE")
         self.assertEqual(snapshot["attempts"][1]["status"], "RUNNING")
+
+
+    def test_broker_connection_outage_retries_then_recovers_to_real_redis(self):
+        """A refused broker connection is retried and later published to Redis."""
+        _job_id, _snapshot, outbox_id = self._create_dispatch_job()
+        relay_queue = "broker-recovery-" + uuid.uuid4().hex
+        unavailable = Celery(
+            "durable-outage-test",
+            broker="redis://127.0.0.1:1/5",
+        )
+        unavailable.conf.update(
+            task_publish_retry=False,
+            broker_connection_retry=False,
+            broker_connection_max_retries=0,
+            broker_connection_timeout=1,
+        )
+        relay = WorkflowOutboxRelay(
+            repository=self.repository,
+            publisher=unavailable,
+            owner="redis-outage-test",
+            queue=relay_queue,
+            retry_base_seconds=1,
+            max_attempts=3,
+        )
+        first = relay.run_once()
+        self.assertEqual(first["retried"], 1)
+        self.assertEqual(
+            self.repository.get_outbox_snapshot(outbox_id)["state"],
+            "PENDING",
+        )
+
+        with self.repository._session.begin() as session:
+            row = session.get(OutboxRecord, outbox_id)
+            row.available_at = utcnow() - timedelta(seconds=1)
+
+        relay.publisher = celery_app
+        second = relay.run_once()
+        self.assertEqual(second["published"], 1)
+        self.assertEqual(
+            self.repository.get_outbox_snapshot(outbox_id)["state"],
+            "PUBLISHED",
+        )
+        self.assertEqual(self.redis.llen(relay_queue), 1)
+        self.redis.delete(relay_queue)
+
+    def test_cancelled_job_is_suppressed_before_real_broker_publish(self):
+        job_id, _snapshot, outbox_id = self._create_dispatch_job()
+        relay_queue = "cancel-before-publish-" + uuid.uuid4().hex
+        with self.repository._session.begin() as session:
+            session.get(JobRecord, job_id).state = "CANCELLED"
+
+        relay = WorkflowOutboxRelay(
+            repository=self.repository,
+            publisher=celery_app,
+            owner="redis-cancel-before-test",
+            queue=relay_queue,
+        )
+        result = relay.run_once()
+        self.assertEqual(result["cancelled"], 1)
+        self.assertEqual(result["published"], 0)
+        self.assertEqual(
+            self.repository.get_outbox_snapshot(outbox_id)["state"],
+            "CANCELLED",
+        )
+        self.assertEqual(self.redis.llen(relay_queue), 0)
+
+    def test_cancellation_racing_after_relay_check_is_suppressed_by_consumer(self):
+        job_id, snapshot, outbox_id = self._create_dispatch_job()
+        self.handlers = {
+            operation: (
+                lambda _node, _context: {
+                    "validation_report": {"valid": True, "errors": []}
+                }
+            )
+            for operation in PLAN_OPERATIONS
+        }
+        original_check = self.repository.cancel_outbox_if_job_cancelled
+
+        def cancel_after_relay_check(row_id, lease_token, **kwargs):
+            outcome = original_check(row_id, lease_token, **kwargs)
+            if outcome == "NOT_CANCELLED":
+                with self.repository._session.begin() as session:
+                    session.get(JobRecord, job_id).state = "CANCELLED"
+            return outcome
+
+        relay = WorkflowOutboxRelay(
+            repository=self.repository,
+            publisher=celery_app,
+            owner="redis-cancel-race-test",
+            queue=self.queue,
+        )
+        with patch.object(
+            self.repository,
+            "cancel_outbox_if_job_cancelled",
+            side_effect=cancel_after_relay_check,
+        ):
+            result = relay.run_once()
+
+        self.assertEqual(result["published"], 1)
+        task_result = celery_app.AsyncResult(
+            "workflow-plan-{}".format(outbox_id)
+        ).get(timeout=15)
+        self.assertEqual(task_result, {"status": "dispatched", "nodes": 0})
+        final = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(final["status"], "CANCELLED")
+        self.assertEqual(final["stages"][0]["attempts"], [])
+        self.assertEqual(final["stages"][0]["artifacts"], [])
+
+    def test_poison_dispatch_isolated_and_manual_replay_is_audited(self):
+        poison_job, _poison_plan, poison_id = self._create_dispatch_job()
+        healthy_job, _healthy_plan, healthy_id = self._create_dispatch_job()
+        relay_queue = "poison-isolation-" + uuid.uuid4().hex
+        with self.repository._session.begin() as session:
+            session.get(OutboxRecord, poison_id).event_type = "UNSUPPORTED_EVENT"
+
+        relay = WorkflowOutboxRelay(
+            repository=self.repository,
+            publisher=celery_app,
+            owner="redis-poison-test",
+            queue=relay_queue,
+            batch_size=1,
+            max_attempts=1,
+        )
+        poison_result = relay.run_once()
+        self.assertEqual(poison_result["dead"], 1)
+        self.assertEqual(
+            self.repository.get_outbox_snapshot(poison_id)["state"],
+            "DEAD",
+        )
+        healthy_result = relay.run_once()
+        self.assertEqual(healthy_result["published"], 1)
+        self.assertEqual(
+            self.repository.get_outbox_snapshot(healthy_id)["state"],
+            "PUBLISHED",
+        )
+        self.assertEqual(self.redis.llen(relay_queue), 1)
+
+        replay_job, _replay_plan, replay_id = self._create_dispatch_job()
+        claim = self.repository.claim_outbox_batch(
+            owner="operator-replay-test",
+            lease_ttl_seconds=30,
+            limit=1,
+            max_attempts=1,
+        )
+        self.assertEqual(len(claim), 1)
+        self.assertEqual(claim[0]["id"], replay_id)
+        self.assertFalse(self.repository.retry_outbox(
+            replay_id,
+            claim[0]["lease_token"],
+            error_code="SyntheticPoison",
+            delay_seconds=1,
+            max_attempts=1,
+        ))
+        self.assertEqual(
+            self.repository.get_outbox_snapshot(replay_id)["state"],
+            "DEAD",
+        )
+        self.assertTrue(self.repository.replay_dead_outbox(
+            replay_id,
+            operator_id="ci-operator@example.invalid",
+            reason="Issue #239 synthetic audited replay acceptance",
+        ))
+        with self.repository._session() as session:
+            event = session.query(WorkflowEventRecord).filter_by(
+                event_type="OUTBOX_MANUAL_REPLAY_REQUESTED",
+                job_id=replay_job,
+            ).one()
+        self.assertEqual(
+            event.payload_json["operator_id"],
+            "ci-operator@example.invalid",
+        )
+        self.assertIn("Issue #239", event.payload_json["reason"])
+
+        replay_result = relay.run_once()
+        self.assertEqual(replay_result["published"], 1)
+        self.assertEqual(
+            self.repository.get_outbox_snapshot(replay_id)["state"],
+            "PUBLISHED",
+        )
+        self.assertEqual(self.redis.llen(relay_queue), 2)
+        self.redis.delete(relay_queue)
+
 
 
 if __name__ == "__main__":
