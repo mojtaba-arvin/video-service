@@ -7,7 +7,6 @@ import os
 import re
 import sys
 import urllib.parse
-from email.utils import parseaddr
 
 NAME = "Mojtaba Arvin"
 EMAIL = "m.arvin@live.com"
@@ -130,7 +129,12 @@ def validate(pr, commits):
 
         for line in (commit.get("message") or "").splitlines():
             if line.casefold().startswith("co-authored-by:"):
-                co_name, co_email = parseaddr(line.split(":", 1)[1].strip())
+                trailer = line.split(":", 1)[1].strip()
+                match = re.fullmatch(r'(.+?)\\s*<([^<>]+)>', trailer)
+                if match:
+                    co_name, co_email = match.group(1).strip().strip('"'), match.group(2).strip()
+                else:
+                    co_name, co_email = trailer, ""
                 if is_prohibited_identity(co_name, co_email):
                     errors.append(
                         f"{sha}: prohibited AI/bot Co-authored-by trailer: "
