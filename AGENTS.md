@@ -80,3 +80,8 @@ media pipeline engineer can implement and test changes, the security auditor
 is read-only, and the orchestration/MCP architect focuses on contracts and
 state design. Keep reviewer profiles read-only and grant execute/edit access
 only to agents that must change code or run tests.
+
+
+## Commit identity and attribution
+
+Read `COMMIT_IDENTITY.md` before creating, amending, or reviewing commits. Maintainer-directed AI-assisted implementation uses the verified maintainer author identity and discloses AI assistance in the PR description. Preserve external human authorship; never rewrite historical commits or use AI/bot author identities or co-author trailers. The read-only `Commit identity` job runs inside the CI workflow and is a dependency of the required `Quality gates` aggregate on every pull request. The aggregate fails if identity validation fails; no separate repository-ruleset edit or additional owner approval is required. The validator is loaded from the trusted PR base once installed there, with an unprivileged bootstrap only for its introduction PR.
