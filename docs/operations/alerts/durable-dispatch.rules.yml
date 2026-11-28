@@ -43,27 +43,32 @@ groups:
           summary: "Durable workflow outbox contains dead-lettered rows"
           runbook: "docs/operations/workflow-outbox-relay.md"
 
-      - alert: WorkflowOutboxRelayPublishFailures
+      - alert: WorkflowOutboxRelayRetryPressure
         expr: |
           increase(video_workflow_outbox_outcomes_total{outcome="retry"}[5m])
             > on() group_left()
-          video_workflow_outbox_alert_threshold_total{signal="relay_publish_failures"}
+          video_workflow_outbox_alert_threshold_total{signal="relay_retries"}
         labels:
           severity: warning
           service: video-service
           owner: workflow-oncall
         annotations:
-          summary: "Outbox relay publish failures exceeded their measured baseline threshold"
+          summary: "Outbox relay retries exceeded their measured baseline threshold"
           runbook: "docs/operations/durable-dispatch-observability.md"
 
       - alert: WorkflowOutboxTelemetryMissing
         expr: |
-          absent(video_workflow_outbox_events{state="pending"})
-          or absent(video_workflow_outbox_telemetry_last_success_timestamp_seconds)
+          absent(video_workflow_outbox_telemetry_last_success_timestamp_seconds)
+          or (
+            time() - video_workflow_outbox_telemetry_last_success_timestamp_seconds
+              > on() group_left()
+            video_workflow_outbox_alert_threshold_seconds{signal="telemetry_stale_after"}
+          )
+          or absent(video_workflow_outbox_alert_threshold_seconds{signal="telemetry_stale_after"})
         labels:
           severity: critical
           service: video-service
           owner: workflow-oncall
         annotations:
-          summary: "Durable dispatch telemetry is missing"
+          summary: "Durable dispatch exporter is missing, stale, or lacks its scrape freshness configuration"
           runbook: "docs/operations/durable-dispatch-observability.md"
