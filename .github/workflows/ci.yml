@@ -55,6 +55,7 @@ jobs:
             echo "No changed paths were returned; running all checks defensively."
             echo "runtime=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "durable_dispatch=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -63,9 +64,8 @@ jobs:
           durable_dispatch_changed=false
           while IFS= read -r -d '' path; do
             case "$path" in
-              .github/workflows/ci.yml|.github/workflows/durable-dispatch-acceptance.yml|docker-compose.durable-dispatch.yml|.docker-compose/durable-dispatch/*|scripts/run_durable_dispatch_acceptance.*|video-streaming/video_streaming/workflows/*|video-streaming/tests/test_workflow_*.py|video-streaming/migrations/versions/0016_outbox_cancelled_state.py|requirements-integration-py39.txt)
+              .github/workflows/ci.yml|.github/workflows/durable-dispatch-acceptance.yml|docker-compose.durable-dispatch.yml|.docker-compose/durable-dispatch/*|.dockerignore|.gitignore|scripts/run_durable_dispatch_acceptance.*|video-streaming/video_streaming/workflows/*|video-streaming/tests/test_workflow_*.py|video-streaming/alembic/*|requirements-integration-py39.txt)
                 durable_dispatch_changed=true
-                runtime_changed=true
                 ;;
               docs/*|README*|CHANGELOG*|CONTRIBUTING*|CODE_OF_CONDUCT*|SECURITY*|LICENSE*|AGENTS.md|.agents/skills/*|.github/agents/*|.github/copilot-instructions.md|.github/pull_request_template.md|.github/ISSUE_TEMPLATE/*)
                 docs_changed=true
@@ -110,6 +110,11 @@ jobs:
           else
             python3 scripts/check_markdown_links.py --all
           fi
+
+      - name: Validate Prometheus rules and alert behavior
+        run: |
+          docker run --rm --pull=always --volume "$GITHUB_WORKSPACE:/work:ro" --entrypoint=/bin/promtool prom/prometheus:v3.0.1 check rules /work/docs/operations/alerts/durable-dispatch.rules.yml
+          docker run --rm --pull=always --volume "$GITHUB_WORKSPACE:/work:ro" --entrypoint=/bin/promtool prom/prometheus:v3.0.1 test rules /work/docs/operations/alerts/durable-dispatch.test.yml
 
   unit-tests:
     name: Legacy runtime regression (Python 3.9)
@@ -485,6 +490,39 @@ jobs:
             -p 'test_secret_store.py' \
             -v
 
+  durable-dispatch-pr-acceptance:
+    name: AWS-free durable dispatch acceptance (Docker Compose)
+    needs: [detect-changes]
+    if: github.event_name == 'pull_request' && needs.detect-changes.outputs.durable_dispatch == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - name: Check out pull request merge candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the same isolated Docker acceptance used locally
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          DURABLE_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+          DURABLE_CHECKOUT_SHA: ${{ github.sha }}
+          DURABLE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: bash scripts/run_durable_dispatch_acceptance.sh
+
+      - name: Upload redacted acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: durable-dispatch-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/durable-dispatch/
+          if-no-files-found: warn
+          retention-days: 14
+
+
   durable-workflow-state:
     name: Durable workflow repository (PostgreSQL, Python 3.12)
     needs: [detect-changes]
@@ -801,38 +839,6 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: python3 "$IDENTITY_VALIDATOR"
 
-  durable-dispatch-acceptance:
-    name: AWS-free durable dispatch acceptance (Docker Compose)
-    needs: [detect-changes]
-    if: github.event_name == 'pull_request' && needs.detect-changes.outputs.durable_dispatch == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 50
-    steps:
-      - name: Check out pull request merge candidate
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Run the same isolated Docker acceptance used locally
-        env:
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_SHA: ${{ github.sha }}
-          DURABLE_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
-          DURABLE_CHECKOUT_SHA: ${{ github.sha }}
-          DURABLE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          GITHUB_RUN_ID: ${{ github.run_id }}
-          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: bash scripts/run_durable_dispatch_acceptance.sh
-
-      - name: Upload redacted acceptance evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: durable-dispatch-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/durable-dispatch/
-          if-no-files-found: warn
-          retention-days: 14
-
   quality-gates:
     name: Quality gates
     if: always()
@@ -843,7 +849,7 @@ jobs:
       - compatibility
       - vod-e2e
       - durable-workflow-state
-      - durable-dispatch-acceptance
+      - durable-dispatch-pr-acceptance
       - container-runtime
       - cgroup-v2-linux-acceptance
       - commit-identity
@@ -859,8 +865,8 @@ jobs:
       PY312_RESULT: ${{ needs.compatibility.result }}
       VOD_E2E_RESULT: ${{ needs.vod-e2e.result }}
       PG312_RESULT: ${{ needs.durable-workflow-state.result }}
-      DURABLE_DISPATCH_RESULT: ${{ needs.durable-dispatch-acceptance.result }}
       DURABLE_DISPATCH_CHANGED: ${{ needs.detect-changes.outputs.durable_dispatch }}
+      DURABLE_DISPATCH_RESULT: ${{ needs.durable-dispatch-pr-acceptance.result }}
       CONTAINER_RESULT: ${{ needs.container-runtime.result }}
       CGROUP_RESULT: ${{ needs.cgroup-v2-linux-acceptance.result }}
       IDENTITY_RESULT: ${{ needs.commit-identity.result }}
