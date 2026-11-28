@@ -240,8 +240,8 @@ def create_metrics_server(
     """Build the private scrape server; non-loopback binds require explicit opt-in."""
     if not isinstance(host, str) or not host.strip():
         raise ValueError("host is required")
-    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-        raise ValueError("port must be between 1 and 65535")
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+        raise ValueError("port must be between 0 and 65535")
     normalized_host = host.strip()
     is_loopback = normalized_host.lower() == "localhost"
     try:
