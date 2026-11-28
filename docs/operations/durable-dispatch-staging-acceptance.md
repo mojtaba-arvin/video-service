@@ -138,6 +138,33 @@ Stop the rehearsal and keep dispatch disabled if any of the following occurs:
 - secrets/customer data leak into logs, broker messages, metrics or evidence;
 - rollback requires deleting outbox/workflow history or changing immutable identities.
 
+
+## 8. AWS-free acceptance path
+
+A paid AWS account is **not a prerequisite** for the repository-level durable-dispatch integration rehearsal. Use the dedicated manual workflow:
+
+- Workflow: [Durable dispatch AWS-free acceptance](../../.github/workflows/durable-dispatch-acceptance.yml)
+- GitHub Actions page: `Actions → Durable dispatch AWS-free acceptance → Run workflow`
+- Select the `ops/issue-212-staging-acceptance` branch while reviewing this PR, or the accepted target branch after merge.
+- The runner provisions ephemeral PostgreSQL 17 and Redis 7 service containers. It installs the repository's pinned Python 3.9 integration requirements, applies Alembic migrations, and runs the existing repository/outbox/relay/admin tests, real Redis/Celery duplicate/retry tests, and real OS-process worker-kill/recovery test.
+- The workflow uses no AWS account, AWS credentials, OIDC role, paid hosted database, Neon, Upstash, or Render service. Its environment explicitly keeps `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`; test-only code may explicitly patch the in-process setting inside an isolated test fixture. It cannot change a production or separately deployed staging flag.
+- A redacted evidence artifact includes the exact commit, workflow run/attempt, ephemeral service versions, executed scope and explicit non-claims. Retain the artifact with the Issue's acceptance record.
+
+### What this path proves — and what it does not
+
+This is **AWS-free, PostgreSQL-backed and real-broker integration evidence**, not a deployed staging acceptance. It can verify database-backed outbox behavior, lease/fencing, bounded retry/dead-letter behavior, Redis broker acceptance/duplicate delivery, Celery consumer idempotency, and process-kill recovery within the ephemeral runner.
+
+It does **not** prove a separately deployed API/relay/worker topology, immutable production image digests, real S3 publication, AWS IAM/STS/KMS/workload identity, cloud network policy, external operator access controls, or operator sign-off. The artifact manifest records these exclusions explicitly. Do not mark the staging matrix above PASS from this workflow alone.
+
+### Optional persistent staging without AWS
+
+If a persistent externally reachable preview is later required, evaluate a free PostgreSQL/Redis provider only for non-sensitive synthetic data and verify its current terms and limits before use. Neon currently advertises 1 GB storage and 100 CU-hours per project/month on its Free plan; Upstash Redis currently advertises 250 MB, 500K commands and 10 GB monthly bandwidth. These quotas and provider policies can change. They are optional and are not dependencies of the acceptance workflow.
+
+Do not use Render Free Postgres or Key Value as the durability evidence source: its free Postgres expires after 30 days and free Key Value is in-memory and may lose data on restart. A free-tier hosted Redis/Postgres pair also does not replace the real deployment topology or operator evidence required by the staging matrix.
+
+For reproducible local execution, the same integration tests can be run with Docker Engine and local PostgreSQL/Redis containers using the environment variables and commands in `.github/workflows/durable-dispatch-acceptance.yml`. Do not expose local databases/brokers publicly; use synthetic data and isolated networks.
+
+
 ## 7. Current execution result
 
 **BLOCKED — NOT RUN.**
