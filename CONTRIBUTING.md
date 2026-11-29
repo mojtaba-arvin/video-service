@@ -5,7 +5,7 @@
 - Work on a focused issue-linked branch using `<type>/issue-<number>-<lowercase-kebab-slug>`; do not push feature work directly to the integration/default branch. The only human-authored exception is `main`.
 - Keep each pull request to one independently reviewable behavior or vertical increment.
 - A behavior change must include regression tests that fail before the fix and pass after it.
-- Pull requests targeting `develop` must have all required CI checks green before merge.
+- Pull requests must have all required CI checks green before merge; the default-branch migration to `main` is pending GitHub administrator action.
 - Do not merge while checks are pending, failing, or unavailable. A green check is evidence for the commands it actually ran, not for untested runtime or production behavior.
 - Record material architecture or compatibility decisions in a short ADR under `docs/decisions/`.
 - Do not claim performance, cost, or quality improvements without a reproducible benchmark and its workload definition.
@@ -22,7 +22,7 @@ python video-streaming/tests/fixtures/synthetic-vod-v1/generate.py --output-dir 
 PYTHONPATH=video-streaming python -m unittest discover -s video-streaming/tests -v
 ```
 
-GitHub Actions runs this command for pull requests targeting `develop` and for pushes to `develop`. A separate Python 3.12 job runs the same regression suite.
+GitHub Actions runs the PR checks for every target branch and runs push checks on `develop` and `main` during the default-branch migration. A separate Python 3.12 job runs the same regression suite.
 
 The CI job now validates configuration, environment-file tracking rules, and thumbnail rendering/output validation through real FFmpeg and FFprobe executions. It still does not validate Celery orchestration, Redis, RabbitMQ, S3 publication, container builds, gRPC authentication, webhook security, or a complete VOD job. The legacy service baseline is Python 3.9, which reached end of life on 2025-10-31. CI keeps a Python 3.9 backward-compatibility job and separately runs the regression suite on Python 3.12. The Python 3.12 job covers only the current tests; it does not prove that the full service and all runtime requirements are compatible. Upgrade the production/runtime baseline in a dedicated, tested dependency and container migration.
 
