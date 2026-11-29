@@ -2,7 +2,7 @@
 
 ## Change policy
 
-- Work on a focused branch; do not push feature work directly to `develop`.
+- Work on a focused issue-linked branch using `<type>/issue-<number>-<lowercase-kebab-slug>`; do not push feature work directly to the integration/default branch. The only human-authored exception is `main`.
 - Keep each pull request to one independently reviewable behavior or vertical increment.
 - A behavior change must include regression tests that fail before the fix and pass after it.
 - Pull requests targeting `develop` must have all required CI checks green before merge.
@@ -51,3 +51,17 @@ No separate status-check rule or additional owner-only ruleset change is needed.
 ## Commit identity and attribution
 
 Follow [COMMIT_IDENTITY.md](COMMIT_IDENTITY.md) for maintainer-directed AI-assisted commits, external human authorship, prohibited AI/bot identities and the narrow Dependabot exception. Disclose AI assistance in PR descriptions. Never rewrite historical commits or use bot co-author trailers. The read-only `Commit identity` job is a dependency of the required `Quality gates` aggregate, so identity-policy failures block merge without requiring a second owner-managed ruleset check.
+
+
+## Human-authored branch naming
+
+Create or reuse a real, relevant GitHub Issue before creating a task branch. New human-authored branches must match the canonical pattern in [the branch naming policy](docs/engineering/branch-naming.md), for example `feat/issue-123-add-audio-ingestion`. Allowed prefixes are exactly `feat`, `fix`, `test`, `docs`, `refactor`, `perf`, `ci`, `build`, `chore`, `audit`, and `quality`; `main` is the only human-authored exception. Do not create new `develop`, `experiment/*`, `ops/*`, `work/*`, or agent/session-named branches.
+
+Validate locally before pushing:
+
+```sh
+python3 scripts/validate_branch_name.py "$(git branch --show-current)"
+python3 -m unittest discover -s scripts -p 'test_validate_branch_name.py' -v
+```
+
+The required `Quality gates` aggregate validates the actual PR head name after branch creation. This CI check is not a ref-creation hook. Existing nonconforming PR heads are inventoried and preserved; see the [legacy branch audit](docs/engineering/branch-naming-legacy-audit.md). The repository's default-branch migration to `main` remains an administrative blocker until GitHub confirms the rename and protection.
