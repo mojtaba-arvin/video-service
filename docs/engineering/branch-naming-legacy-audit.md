@@ -8,7 +8,7 @@
 **Open PRs:** 13  
 **Active ruleset:** `Protect develop` (ID `27483712`)
 
-This is a read-only snapshot. All 26 branch refs and all 13 open PR heads/bases were preserved. No existing branch was renamed, deleted, force-updated or retargeted.
+This is a read-only baseline snapshot taken before the policy implementation branch `chore/issue-252-enforce-branch-naming` was created. All 26 pre-existing branch refs and all 13 open PR heads/bases were preserved. No existing branch was renamed, deleted, force-updated or retargeted.
 
 ## Complete current branch inventory
 
@@ -32,7 +32,7 @@ This is a read-only snapshot. All 26 branch refs and all 13 open PR heads/bases 
 | `feat/job-status-application-service` | `14c34e292c2b9e84a17365e14d8f12d2014860e7` | no | #198 open; base of #208 and #221 | Nonconforming open PR head and active base; preserve |
 | `feat/mcp-typed-video-operations` | `659be8cd0b00defa1b0a3c356becdbcf9de2aed3` | no | #221 open | Nonconforming open PR head; missing Issue marker; preserve |
 | `fix/issue-71-suppress-cancelled-outbox` | `bdc148e63012c9074d3412f86898f222f342fb62` | no | #210 closed, unmerged | Preserve as legacy |
-| `ops/durable-dispatch-readiness-latest-base` | `28e60d80a6f4c7af90b9a9c9304645365e157c` | no | #244 closed, unmerged | Preserve as legacy |
+| `ops/durable-dispatch-readiness-latest-base` | `28e60d80a6f4c7af90b9a9a8c9304645365e157c` | no | #244 closed, unmerged | Preserve as legacy |
 | `ops/issue-212-aws-free-current-base` | `2951095350e35ba8683c5147881dffe19d5991f2` | no | #240 closed, unmerged | Preserve as legacy |
 | `ops/issue-212-aws-free-latest-base` | `f3eef1e155a488badaea6e509f0c8adad98b9218` | no | #241 closed, unmerged | Preserve as legacy |
 | `ops/issue-212-staging-acceptance` | `1c1889dad5a13595cecca5df615d2306b1554577` | no | #222 closed, unmerged | Preserve as legacy |
