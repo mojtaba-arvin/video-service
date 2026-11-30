@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import (
-    BatchSpanProcessor,
     SimpleSpanProcessor,
     SpanExporter,
     SpanExportResult,
@@ -136,8 +135,9 @@ class WorkflowTracingTests(unittest.TestCase):
         exporter = _FailingExporter()
         provider = TracerProvider()
         provider.add_span_processor(
-            BatchSpanProcessor(
-                exporter, schedule_delay_millis=1, export_timeout_millis=1000
+            tracing._BoundedBatchSpanProcessor(
+                exporter, schedule_delay_millis=1, max_queue_size=8,
+                max_export_batch_size=4,
             )
         )
         tracing._PROVIDER = provider
@@ -155,7 +155,7 @@ class WorkflowTracingTests(unittest.TestCase):
         tracing.reset_tracing_for_tests()
         exporter = _BlockingExporter()
         provider = TracerProvider()
-        processor = BatchSpanProcessor(
+        processor = tracing._BoundedBatchSpanProcessor(
             exporter,
             schedule_delay_millis=10,
             max_queue_size=8,
@@ -180,9 +180,10 @@ class WorkflowTracingTests(unittest.TestCase):
         elapsed = time.perf_counter() - started
 
         self.assertLess(elapsed, 0.5)
-        self.assertLessEqual(len(processor._queue), 8)
+        self.assertLessEqual(processor.queue_size, 8)
+        self.assertGreater(processor.dropped_spans, 0)
         self.assertTrue(
-            any("Queue is full" in record.getMessage() for record in captured.records),
+            any("workflow telemetry span queue full" in record.getMessage() for record in captured.records),
             "queue overflow must be observable without exporting identifiers",
         )
         self.assertFalse(
@@ -199,7 +200,7 @@ class WorkflowTracingTests(unittest.TestCase):
         exporter = _BlockingExporter()
         provider = TracerProvider()
         provider.add_span_processor(
-            BatchSpanProcessor(
+            tracing._BoundedBatchSpanProcessor(
                 exporter,
                 schedule_delay_millis=10,
                 max_queue_size=8,
@@ -228,7 +229,7 @@ class WorkflowTracingTests(unittest.TestCase):
         script = r'''
 import threading
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
+from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from video_streaming.workflows import tracing
 
 started = threading.Event()
@@ -241,7 +242,7 @@ class BlockingExporter(SpanExporter):
         return SpanExportResult.SUCCESS
 
 provider = TracerProvider()
-provider.add_span_processor(BatchSpanProcessor(
+provider.add_span_processor(tracing._BoundedBatchSpanProcessor(
     BlockingExporter(),
     schedule_delay_millis=10,
     max_queue_size=8,
