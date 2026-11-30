@@ -7,6 +7,7 @@ import atexit
 import logging
 import os
 import queue
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -39,6 +40,29 @@ _ALLOWED_ATTRIBUTES = frozenset({
     "outbox.event_type",
     "dispatch.outcome",
     "error.type",
+})
+_UUID_ATTRIBUTE_KEYS = frozenset({
+    "job.id", "workflow.id", "attempt.id",
+})
+_UUID_VALUE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+)
+_STAGE_VALUE = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
+_VERSION_VALUE = re.compile(r"^[0-9][A-Za-z0-9._+-]{0,31}$")
+_ERROR_TYPE_VALUE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}$")
+_ALLOWED_OUTBOX_EVENT_TYPES = frozenset({"WORKFLOW_PLAN_DISPATCH"})
+_ALLOWED_DISPATCH_OUTCOMES = frozenset({
+    "published", "retry", "dead", "cancelled", "lease_lost",
+    "dispatched", "completed", "retryable_failure",
+    "already_completed", "already_running",
+})
+_ALLOWED_SPAN_NAMES = frozenset({
+    "workflow.operation",
+    "workflow.outbox.publish",
+    "workflow.stage.execute",
+    "workflow.dispatch_plan",
+    "workflow.execute_node",
+    "workflow.relay_outbox",
 })
 
 
@@ -301,19 +325,80 @@ def inject_trace_context():
     }
 
 
+def _safe_attribute_value(key, value):
+    if key in _UUID_ATTRIBUTE_KEYS:
+        return isinstance(value, str) and bool(_UUID_VALUE.fullmatch(value))
+    if key == "stage.id":
+        return isinstance(value, str) and bool(_STAGE_VALUE.fullmatch(value))
+    if key == "workflow.version":
+        return (
+            isinstance(value, (str, int))
+            and not isinstance(value, bool)
+            and bool(_VERSION_VALUE.fullmatch(str(value)))
+        )
+    if key == "outbox.event_type":
+        return value in _ALLOWED_OUTBOX_EVENT_TYPES
+    if key == "dispatch.outcome":
+        return value in _ALLOWED_DISPATCH_OUTCOMES
+    if key == "error.type":
+        return isinstance(value, str) and bool(_ERROR_TYPE_VALUE.fullmatch(value))
+    return False
+
+
 def _safe_attributes(attributes):
     safe = {}
     for key, value in (attributes or {}).items():
-        if key not in _ALLOWED_ATTRIBUTES:
-            continue
-        if isinstance(value, (str, int, float, bool)):
+        if key in _ALLOWED_ATTRIBUTES and _safe_attribute_value(key, value):
             safe[key] = value
     return safe
 
 
+def _safe_event_attributes(attributes):
+    value = (attributes or {}).get("exception.type")
+    if isinstance(value, str) and _ERROR_TYPE_VALUE.fullmatch(value):
+        return {"exception.type": value}
+    return {}
+
+
+class _SafeSpan:
+    """Narrow span facade that cannot export caller-controlled event data."""
+
+    def __init__(self, span):
+        self._span = span
+
+    def set_attribute(self, key, value):
+        safe = _safe_attributes({key: value})
+        if key in safe:
+            self._span.set_attribute(key, safe[key])
+
+    def add_event(self, name, attributes=None, timestamp=None):
+        if name != "exception":
+            return
+        self._span.add_event(
+            "exception",
+            _safe_event_attributes(attributes),
+            timestamp=timestamp,
+        )
+
+    def record_exception(self, exception, attributes=None, timestamp=None, escaped=False):
+        # Exception messages, stack traces and arbitrary exception attributes
+        # are intentionally never recorded.
+        return None
+
+    def set_status(self, status, description=None):
+        status_code = getattr(status, "status_code", StatusCode.UNSET)
+        self._span.set_status(Status(status_code))
+
+    def get_span_context(self):
+        return self._span.get_span_context()
+
+    def is_recording(self):
+        return self._span.is_recording()
+
+
 @contextmanager
 def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
-    """Create a span with a fixed caller-owned name and strictly allowlisted data."""
+    """Create a span using fixed names, typed IDs and redacted event/status data."""
     if not tracing_enabled():
         yield None
         return
@@ -326,9 +411,10 @@ def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
         if carrier:
             context = _PROPAGATOR.extract(carrier)
             kind = SpanKind.CONSUMER
+    safe_name = name if name in _ALLOWED_SPAN_NAMES else "workflow.operation"
     tracer = _provider().get_tracer("video_streaming.durable_workflows", "1.0")
     with tracer.start_as_current_span(
-        name,
+        safe_name,
         context=context,
         kind=kind,
         record_exception=False,
@@ -337,7 +423,7 @@ def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
         for key, value in _safe_attributes(attributes).items():
             span.set_attribute(key, value)
         try:
-            yield span
+            yield _SafeSpan(span)
         except Exception as exc:
             # Do not call record_exception: provider messages/tracebacks may
             # contain callback URLs, credentials or arbitrary customer data.
