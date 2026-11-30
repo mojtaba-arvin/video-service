@@ -11,15 +11,20 @@ remain in the cloud.
 The first permitted public workload is the 52-second, 1920x1080 Sintel trailer
 published by the Blender Foundation and hosted by Wikimedia Commons:
 
-- Source page: https://commons.wikimedia.org/wiki/File:Sintel_trailer-1080p.ogv
+- Source page (pinned Commons revision): https://commons.wikimedia.org/w/index.php?title=File:Sintel_trailer-1080p.ogv&oldid=1212980014
 - Direct media: https://upload.wikimedia.org/wikipedia/commons/0/06/Sintel_trailer-1080p.ogv
 - Rights: Creative Commons Attribution 3.0 Unported (CC BY 3.0).
 - Required credit: © copyright Blender Foundation | www.sintel.org
 - Changes: keyframes are extracted; source media is not modified.
 
-The source page reports a 52-second, 1920x1080, 42.39 MB file and identifies
-the Blender Foundation as author and CC BY 3.0 as its license. The workflow
-records the downloaded source SHA-256 with every report. This one animated
+The pinned source-page revision reports a 52-second, 1920x1080, 42.39 MB file
+and identifies the Durian Open Movie project as author and CC BY 3.0 as its
+license. The harness rejects source ID, page URL, license identifier or
+attribution values that differ from this fixed workload; it records the
+canonical media URL and downloaded source SHA-256 in every manifest. The SHA-256
+identifies the exact bytes used and enforces paired-run identity; it is not a
+cryptographic attestation from Wikimedia. The CI workflow downloads the media
+from the canonical HTTPS URL above. This one animated
 trailer is a real, permitted pilot input, but it is not representative of
 sports, user-generated content, long-form VOD, live media, other codecs or
 edge hardware.
@@ -27,7 +32,9 @@ edge hardware.
 ## Compared paths
 
 Both paths use the same source hash, FFprobe inspection, sampling policy
-(keyframes-v1), frame-count bound, width cap and FFmpeg parameters.
+(keyframes-v1), frame-count bound, width cap, FFmpeg/FFprobe versions and
+complete recorded parameter fingerprint. The report fails if source, output
+frame hashes, toolchain versions or parameter fingerprints differ.
 
 1. Cloud-only reference: the complete source is transferred to the cloud
    boundary; FFprobe and sampled-keyframe extraction run in the cloud.
@@ -57,7 +64,7 @@ curl -fL --retry 3 \
 python scripts/benchmark_edge_preprocessing.py \
   --input /tmp/sintel-trailer-1080p.ogv \
   --output-dir /tmp/edge-pilot-results \
-  --source-url 'https://commons.wikimedia.org/wiki/File:Sintel_trailer-1080p.ogv' \
+  --source-url 'https://commons.wikimedia.org/w/index.php?title=File:Sintel_trailer-1080p.ogv&oldid=1212980014' \
   --license 'CC-BY-3.0' \
   --attribution '© copyright Blender Foundation | www.sintel.org' \
   --repetitions 3 \
