@@ -35,7 +35,8 @@
     "approval_reference": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 512
+      "maxLength": 512,
+      "pattern": "^[A-Za-z0-9._:/#-]{1,512}$"
     },
     "sources": {
       "type": "array",
@@ -140,7 +141,8 @@
         "approval_reference": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 512
+          "maxLength": 512,
+          "pattern": "^[A-Za-z0-9._:/#-]{1,512}$"
         },
         "duration_seconds": {
           "type": "number",
