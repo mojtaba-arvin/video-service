@@ -194,6 +194,7 @@ class DeliveryTelemetryRepositoryTests(unittest.TestCase):
             session_id=None,
             asset_version=None,
             delivery_config_id=None,
+            edge_region=None,
             cache_status="UNKNOWN",
             http_status=None,
             response_time_ms=None,
