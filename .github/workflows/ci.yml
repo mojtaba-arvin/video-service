@@ -1077,6 +1077,7 @@ jobs:
             'https://upload.wikimedia.org/wikipedia/commons/0/06/Sintel_trailer-1080p.ogv' \
             --output /tmp/sintel-trailer-1080p.ogv
           sha256sum /tmp/sintel-trailer-1080p.ogv | tee /tmp/source.sha256
+          echo '771882048f062ab5668d34a2f1383a9d59b3bd87ee9247e5da6dd2d68f1f3236  /tmp/sintel-trailer-1080p.ogv' | sha256sum --check
           ffprobe -v error -show_entries format=duration,size -of json /tmp/sintel-trailer-1080p.ogv
       - name: Run paired cloud and edge-preprocessing measurements
         run: |
