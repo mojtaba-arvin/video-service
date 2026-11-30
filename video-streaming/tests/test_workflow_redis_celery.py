@@ -653,6 +653,87 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         ):
             self.assertNotIn(marker, encoded_metadata)
 
+    def test_trace_context_propagates_through_real_redis_celery_tasks(self):
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+            InMemorySpanExporter,
+        )
+        from video_streaming.workflows import tracing
+
+        tracing.reset_tracing_for_tests()
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        tracing._PROVIDER = provider
+        try:
+            with patch.dict(os.environ, {"WORKFLOW_TRACING_ENABLED": "true"}):
+                self.handlers = {
+                    operation: (
+                        lambda _node, _context: {
+                            "validation_report": {"valid": True, "errors": []}
+                        }
+                    )
+                    for operation in PLAN_OPERATIONS
+                }
+                job_id, _snapshot, outbox_id = self._create_dispatch_job()
+                relay = WorkflowOutboxRelay(
+                    repository=self.repository,
+                    publisher=celery_app,
+                    owner="trace-propagation-integration",
+                    queue=self.queue,
+                )
+                with tracing.workflow_span("workflow.test.root"):
+                    result = relay.run_once()
+                self.assertEqual(result["published"], 1)
+                self._wait_for_finished(job_id, timeout=30)
+
+            spans = {
+                span.name: span
+                for span in exporter.get_finished_spans()
+                if span.name in {
+                    "workflow.test.root",
+                    "workflow.outbox.publish",
+                    "workflow.dispatch_plan",
+                    "workflow.execute_node",
+                    "workflow.stage.execute",
+                }
+            }
+            expected = {
+                "workflow.test.root",
+                "workflow.outbox.publish",
+                "workflow.dispatch_plan",
+                "workflow.execute_node",
+                "workflow.stage.execute",
+            }
+            self.assertTrue(expected.issubset(set(spans)), sorted(spans))
+            trace_ids = {span.context.trace_id for span in spans.values()}
+            self.assertEqual(len(trace_ids), 1)
+            self.assertEqual(
+                spans["workflow.outbox.publish"].parent.span_id,
+                spans["workflow.test.root"].context.span_id,
+            )
+            self.assertEqual(
+                spans["workflow.dispatch_plan"].parent.span_id,
+                spans["workflow.outbox.publish"].context.span_id,
+            )
+            self.assertEqual(
+                spans["workflow.execute_node"].parent.span_id,
+                spans["workflow.dispatch_plan"].context.span_id,
+            )
+            self.assertEqual(
+                spans["workflow.stage.execute"].parent.span_id,
+                spans["workflow.execute_node"].context.span_id,
+            )
+            self.assertEqual(
+                spans["workflow.stage.execute"].attributes["job.id"], job_id
+            )
+            self.assertIn(
+                "attempt.id", spans["workflow.stage.execute"].attributes
+            )
+        finally:
+            tracing.reset_tracing_for_tests()
+
     def test_duplicate_delivery_uses_one_attempt_owner(self):
         entered = threading.Event()
         release = threading.Event()

@@ -398,7 +398,7 @@ def cancelled_history_rollback_guard(env, commands, suites, database_url):
 
     run_expected_failure(
         "migration-history-downgrade-refused",
-        ["alembic", "-c", "video-streaming/alembic.ini", "downgrade", "-1"],
+        ["alembic", "-c", "video-streaming/alembic.ini", "downgrade", "0015_asset_provenance"],
         env,
         "Refusing to remove CANCELLED outbox state while cancellation history exists",
         commands,
@@ -574,10 +574,19 @@ def migration_rehearsal(env, commands, suites):
         with connection.cursor() as cursor:
             cursor.execute("SELECT version_num FROM alembic_version")
             revisions = [row[0] for row in cursor.fetchall()]
-            if revisions != ["0016_outbox_cancelled_state"]:
+            from alembic.config import Config
+            from alembic.script import ScriptDirectory
+
+            expected_heads = set(
+                ScriptDirectory.from_config(
+                    Config("video-streaming/alembic.ini")
+                ).get_heads()
+            )
+            if set(revisions) != expected_heads:
                 raise RuntimeError(
-                    "forward migration did not reach expected head: {!r}".format(
-                        revisions
+                    "forward migration did not reach all current heads: "
+                    "actual={!r}, expected={!r}".format(
+                        revisions, sorted(expected_heads)
                     )
                 )
     finally:

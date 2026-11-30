@@ -59,3 +59,16 @@ Follow [COMMIT_IDENTITY.md](COMMIT_IDENTITY.md) for maintainer-directed AI-assis
 ## GitHub Issue title convention
 
 Follow the repository's [canonical GitHub Issue title convention](docs/engineering/issue-title-convention.md).
+
+## Human-authored branch naming
+
+Create or reuse a real, relevant GitHub Issue before creating a task branch. New human-authored branches must match the canonical pattern in [the branch naming policy](docs/engineering/branch-naming.md), for example `feat/issue-123-add-audio-ingestion`. Allowed prefixes are exactly `feat`, `fix`, `test`, `docs`, `refactor`, `perf`, `ci`, `build`, `chore`, `audit`, and `quality`; `main` is the only human-authored exception. Do not create new `develop`, `experiment/*`, `ops/*`, `work/*`, or agent/session-named branches.
+
+Validate locally before pushing:
+
+```sh
+python3 scripts/validate_branch_name.py "$(git branch --show-current)"
+python3 -m unittest discover -s scripts -p 'test_validate_branch_name.py' -v
+```
+
+The required `Quality gates` aggregate validates the actual PR head name after branch creation. This CI check is not a ref-creation hook. Existing nonconforming PR heads are inventoried and preserved; see the [legacy branch audit](docs/engineering/branch-naming-legacy-audit.md). The repository's default-branch migration to `main` remains an administrative blocker until GitHub confirms the rename and protection.

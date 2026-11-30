@@ -46,7 +46,7 @@ a required ruleset status check. Do not silently change this contract.
 
 ## Additional recommended repository settings (not verified in this ruleset audit)
 
-1. Keep develop as the default branch.
+1. Migrate the default branch from `develop` to `main` through the supported GitHub Settings operation tracked in [Issue #292](https://github.com/mojtaba-arvin/video-service/issues/292); keep `develop` protected during the transition.
 2. Enable automatic deletion of head branches after PR merge.
 3. Allow squash merging and disable merge commits. Rebase can be disabled too
    unless contributors have a demonstrated need for it.
@@ -141,3 +141,8 @@ Other repository-level settings (security switches, default token permissions,
 automatic head-branch deletion, and allowed Actions) remain administrative
 settings. Do not create owner-only follow-up tasks for a check that can be
 enforced through the existing required `Quality gates` aggregate.
+
+
+## Default-branch migration blocker
+
+The canonical branch policy requires `main` as the default branch. The current repository default remains `develop`; the active `Protect develop` ruleset must be retargeted to `main` without weakening strict `Quality gates`, review-thread resolution, deletion protection or non-fast-forward protection. This integration can read the ruleset but cannot change repository settings. Complete the supported administrator migration and record post-change verification in [Issue #292](https://github.com/mojtaba-arvin/video-service/issues/292). Until then, `develop` remains the protected integration branch and the repository is not fully compliant with the default-branch policy.
