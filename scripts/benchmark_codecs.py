@@ -245,9 +245,10 @@ def run_command(command, timeout_seconds):
 
 
 def discover_environment(ffmpeg_path, ffprobe_path, vmaf_model):
-    version = run_command(
+    version_output = run_command(
         [ffmpeg_path, "-version"], timeout_seconds=30
-    ).stdout.splitlines()[0]
+    ).stdout
+    version = version_output.splitlines()[0]
     build_config = run_command(
         [ffmpeg_path, "-buildconf"], timeout_seconds=30
     ).stdout
@@ -256,6 +257,9 @@ def discover_environment(ffmpeg_path, ffprobe_path, vmaf_model):
     ).stdout
     filters = run_command(
         [ffmpeg_path, "-hide_banner", "-filters"], timeout_seconds=30
+    ).stdout
+    ffprobe_version_output = run_command(
+        [ffprobe_path, "-version"], timeout_seconds=30
     ).stdout
     if "libvmaf" not in filters:
         raise BenchmarkError(
@@ -287,10 +291,20 @@ def discover_environment(ffmpeg_path, ffprobe_path, vmaf_model):
     build_hash = hashlib.sha256(build_config.encode("utf-8")).hexdigest()
     return {
         "ffmpeg_version": version,
+        "ffmpeg_version_output_sha256": hashlib.sha256(
+            version_output.encode("utf-8")
+        ).hexdigest(),
         "ffmpeg_build_config_sha256": build_hash,
-        "ffprobe_version": run_command(
-            [ffprobe_path, "-version"], timeout_seconds=30
-        ).stdout.splitlines()[0],
+        "ffmpeg_encoder_registry_sha256": hashlib.sha256(
+            encoders.encode("utf-8")
+        ).hexdigest(),
+        "ffmpeg_filter_registry_sha256": hashlib.sha256(
+            filters.encode("utf-8")
+        ).hexdigest(),
+        "ffprobe_version": ffprobe_version_output.splitlines()[0],
+        "ffprobe_version_output_sha256": hashlib.sha256(
+            ffprobe_version_output.encode("utf-8")
+        ).hexdigest(),
         "vmaf_filter": "libvmaf",
         "vmaf_model": vmaf_model,
         "cpu": {
@@ -496,6 +510,7 @@ def run_benchmark(args):
             })
             raw.write(json.dumps(payload, sort_keys=True) + "\n")
             raw.flush()
+            os.fsync(raw.fileno())
 
         for source in manifest["sources"]:
             source_info = probe_media(
@@ -679,6 +694,8 @@ def run_benchmark(args):
     }
     with report_path.open("x", encoding="utf-8") as report_file:
         report_file.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        report_file.flush()
+        os.fsync(report_file.fileno())
     return report_path, raw_path, summaries
 
 
