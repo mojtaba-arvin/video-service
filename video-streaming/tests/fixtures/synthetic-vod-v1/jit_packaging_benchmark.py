@@ -387,14 +387,17 @@ def build_package(source, output_dir, protocol, ffmpeg="ffmpeg", segment_seconds
     output_dir.mkdir(parents=True, exist_ok=True)
     if protocol == "hls":
         manifest = output_dir / MANIFESTS[protocol]
+        variant_manifest = output_dir / "variant_%v.m3u8"
         command = [
             ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(source),
             "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
             "-f", "hls", "-hls_time", str(segment_seconds),
             "-hls_playlist_type", "vod", "-hls_segment_type", "fmp4",
             "-hls_fmp4_init_filename", "init.mp4",
+            "-master_pl_name", manifest.name,
+            "-var_stream_map", "v:0,a:0",
             "-hls_segment_filename", str(output_dir / "segment_%05d.m4s"),
-            "-y", str(manifest),
+            "-y", str(variant_manifest),
         ]
     else:
         manifest = output_dir / MANIFESTS[protocol]
