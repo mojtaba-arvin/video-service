@@ -7,6 +7,8 @@ import unittest
 from threading import Event
 from unittest.mock import patch
 
+from secret_canary_assertions import assert_canary_absent
+
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import (
     SimpleSpanProcessor,
@@ -103,7 +105,7 @@ class WorkflowTracingTests(unittest.TestCase):
             headers = tracing.inject_trace_context()
 
         self.assertEqual(headers, {"traceparent": traceparent})
-        self.assertNotIn("CALLBACK_SECRET_CANARY", repr(headers))
+        assert_canary_absent(self, "CALLBACK_SECRET_CANARY", repr(headers), "trace propagation headers")
 
     def test_trace_name_values_events_and_status_are_redacted(self):
         secret = "CALLBACK_SECRET_CANARY_6f9a"
@@ -150,7 +152,7 @@ class WorkflowTracingTests(unittest.TestCase):
             {"exception.type": "RuntimeError"},
         )
         self.assertIsNone(exported.status.description)
-        self.assertNotIn(secret, repr(exported))
+        assert_canary_absent(self, secret, repr(exported), "exported span/event/status")
 
     def test_w3c_trace_context_propagates_without_baggage(self):
         from opentelemetry import baggage, context
@@ -221,8 +223,8 @@ class WorkflowTracingTests(unittest.TestCase):
             provider.force_flush(timeout_millis=2000)
             self.assertTrue(exporter.called.wait(2))
         rendered_logs = "\n".join(record.getMessage() for record in captured.records)
-        self.assertNotIn("CALLBACK_SECRET_CANARY_exporter_message", rendered_logs)
-        self.assertNotIn("synthetic exporter outage", rendered_logs)
+        assert_canary_absent(self, "CALLBACK_SECRET_CANARY_exporter_message", rendered_logs, "exporter logs")
+        assert_canary_absent(self, "synthetic exporter outage", rendered_logs, "exporter logs")
         tracing.shutdown_tracing()
         self.assertIsNone(tracing._PROVIDER)
 
