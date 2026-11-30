@@ -173,7 +173,7 @@ class WorkflowTracingTests(unittest.TestCase):
         spans = {span.name: span for span in self.exporter.get_finished_spans()}
         self.assertEqual(
             spans["workflow.execute_node"].parent.span_id,
-            spans["workflow.parent"].context.span_id,
+            spans["workflow.dispatch_plan"].context.span_id,
         )
         self.assertNotIn("baggage-canary", repr(spans["workflow.child"]))
 
