@@ -15,3 +15,6 @@ Use the specialist profiles under .github/agents/ for focused media-pipeline,
 read-only security-review, or orchestration/MCP design tasks when appropriate.
 
 For multi-role work, follow `docs/engineering/agent-engineering-standard.md` and load `.agents/skills/agent-task-orchestration/SKILL.md`. Use `.github/agents/orchestrator.agent.md` to plan and integrate. Assign one writer per shared file/interface and require evidence-based handoffs. Do not claim independent subagents or hooks unless the active runtime supports and verifies them.
+
+
+Human-authored branches must follow the exact issue-linked contract in `docs/engineering/branch-naming.md`. Create/reuse a real Issue before branch creation, use `<type>/issue-<number>-<lowercase-kebab-slug>`, and run `python3 scripts/validate_branch_name.py "$(git branch --show-current)"` before pushing. `main` is the only human-authored exception. Preserve legacy branches and open PR heads; do not rename them casually.
