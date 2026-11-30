@@ -20,9 +20,14 @@ cancellation request.
 
 The current gRPC revoke adapter authorizes a Job, writes a Redis force-stop
 marker, and sends a best-effort Celery revoke. It does not atomically update
-durable Job state, cancel pending Stages, or suppress durable outbox dispatch.
-The existing outbox has `PENDING`, `PROCESSING`, `PUBLISHED`, and `DEAD`
-states. Redis and Celery are transports/projections, not cancellation authority.
+durable Job state or cancel pending Stages. The outbox already supports
+`PENDING`, `PROCESSING`, `PUBLISHED`, `DEAD`, and `CANCELLED` through
+migration `0016_outbox_cancelled_state`. The relay already has a
+lease-fenced pre-publish check (`cancel_outbox_if_job_cancelled()`) that
+suppresses dispatch when the durable Job is `CANCELLED`; the missing Job-level
+request means the current gRPC revoke path does not activate that protection.
+The new request path must extend the check to `CANCEL_REQUESTED` as well.
+Redis and Celery remain transports/projections, not cancellation authority.
 
 Issue #73 remains open. Production OIDC issuer/audience/JWKS configuration,
 complete tenant admission/quota policy provisioning, and operational security
@@ -41,7 +46,7 @@ The public cancellation use case is idempotent and distinct from
 | Current Job state | Cancellation request | Durable result |
 |---|---|---|
 | `QUEUED`, no active Attempts | Accepted | Cancel pending Stages and undispatched outbox rows; finalize Job/Workflow as `CANCELLED` in the same transaction |
-| `RUNNING` | Accepted | Set Job/Workflow to `CANCEL_REQUESTED`; cancel pending Stages and suppress pending dispatch; leave active Attempts leased until acknowledged or recovered |
+| `RUNNING` | Accepted | Set Job/Workflow to `CANCEL_REQUESTED`; cancel pending Stages and suppress pending dispatch; if no active Attempts remain, finalize as `CANCELLED` in the same transaction, otherwise leave active Attempts leased until acknowledged or recovered |
 | `CANCEL_REQUESTED` | Repeated request | Return the existing cancellation state; do not append duplicate request events or re-run side effects |
 | `CANCELLED` | Repeated request | Return an already-terminal result |
 | `FINISHED` or `FAILED` | Request | Do not rewrite the authoritative terminal outcome; return an already-terminal result |
@@ -59,25 +64,27 @@ retain the same non-enumerating denial behavior.
 
 ### 2. Locking, claims, and cancellation races
 
-Keep the existing Stage -> Attempt -> Job lock order used by worker
-acknowledgement and lease-fenced mutations. A Job-level cancellation transaction
-must acquire affected Stage rows and their active Attempt rows in deterministic
-key/ID order before locking the Job row. Outbox rows are locked before these
-workflow rows when they are part of the same transaction, matching the relay's
-outbox-first claim boundary. All claim, completion, recovery, and cancellation
-paths must be reviewed together before implementation; no path may introduce
-an inverse lock order.
+Preserve the existing worker-mutation order Stage -> Attempt -> Job and the
+relay's Outbox -> Job order. A Job-level cancellation transaction that updates
+dispatch rows must lock affected Outbox rows first, then affected Stage rows
+and active Attempt rows in deterministic key/ID order, then the Job row. Audit
+claim, completion, recovery, relay, and cancellation paths together for lock
+cycles before implementation; no path may introduce an inverse lock order.
 
-Every `claim_attempt()` must check the Job state while holding the Job lock,
-not only when `require_dependencies` is enabled. A claim that serializes after
-`CANCEL_REQUESTED` must fail before creating an Attempt or allowing an
-operation side effect. A claim that commits before the cancellation transaction
-is an active Attempt and must be included in the cancellation fan-out.
+Every `claim_attempt()` must lock and check the Job state on every claim path,
+not only when `require_dependencies` is enabled. The current implementation
+only checks terminal Job state on the dependency-enforced path and does not
+take that Job lock there; this is a required change, not existing protection.
+A claim that serializes after `CANCEL_REQUESTED` must fail before creating an
+Attempt or allowing an operation side effect. A claim that commits before the
+cancellation transaction is an active Attempt and must be included in the
+cancellation fan-out.
 
 A completion that commits before the cancellation request may win and preserve
-its terminal outcome. If cancellation commits first, the worker must observe
-the durable cancellation signal before validation, artifact registration,
-publication, or another externally visible side effect. Cancellation must not
+its terminal outcome. If cancellation commits first, the executor's `is_cancelled`/terminal
+checks and every operation handler must treat `CANCEL_REQUESTED` as a
+cancellation signal before validation, artifact registration, publication, or
+another externally visible side effect. Cancellation must not
 make an already-published Artifact disappear or rewrite a successful/failed
 terminal Job.
 
@@ -103,12 +110,15 @@ terminal Job.
 
 ### 4. Outbox and legacy Celery behavior
 
-Extend the durable outbox state constraint with an explicit `CANCELLED`
-state through a forward-only migration. In the cancellation transaction,
-pending rows are cancelled and processing rows are fenced by clearing their
-lease fields and moving them to `CANCELLED`; published rows remain historical
-facts and dead rows remain dead. The relay must reject a publish/ack attempt
-whose row is no longer in its claimed state with the same lease token.
+Do not add a second migration for the outbox `CANCELLED` state: migration
+`0016_outbox_cancelled_state` and the model constraint already provide it.
+In the cancellation transaction, pending rows are cancelled and processing
+rows are fenced by clearing their lease fields and moving them to
+`CANCELLED`; published rows remain historical facts and dead rows remain
+dead. Extend the existing relay pre-publish Job-state check to suppress both
+`CANCEL_REQUESTED` and `CANCELLED`, while retaining its lease-token and
+expiry checks. A stale relay must not publish or acknowledge a row after the
+cancellation transaction has fenced it.
 
 A relay may already have handed a message to the broker when cancellation
 commits. This unavoidable in-flight race is safe only if the worker's durable
@@ -216,7 +226,9 @@ requires all of the following evidence:
 ## Required test matrix
 
 - Cancellation before dispatch: pending Stages and outbox rows become
-  cancelled; no Attempt is claimed.
+  cancelled; no Attempt is claimed. A RUNNING Job with no active Attempts
+  finalizes immediately rather than remaining indefinitely
+  `CANCEL_REQUESTED`.
 - Concurrent claim/cancel: either claim commits first and is acknowledged as
   active, or cancellation commits first and claim is rejected; no third state.
 - Concurrent cancellation requests: one request event and one terminal event.
