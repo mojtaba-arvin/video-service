@@ -331,7 +331,7 @@ def validate_package_files(directory, manifest):
                         if referenced.suffix.lower() == ".m3u8":
                             media_references += validate_hls(referenced)
                         else:
-                            media_references += 1
+                            record_media_reference()
                 elif line.startswith("#EXT-X-I-FRAME-STREAM-INF:"):
                     match = re.search(r'URI="([^"]+)"', line)
                     if match:
@@ -339,7 +339,7 @@ def validate_package_files(directory, manifest):
                         if referenced.suffix.lower() == ".m3u8":
                             media_references += validate_hls(referenced)
                         else:
-                            media_references += 1
+                            record_media_reference()
                 elif line and not line.startswith("#"):
                     referenced = local_file(line, playlist.parent)
                     if referenced.suffix.lower() == ".m3u8":
@@ -405,6 +405,16 @@ def validate_package_files(directory, manifest):
         return base_directory
 
     media_references = 0
+
+    def record_media_reference():
+        nonlocal media_references
+        media_references += 1
+        if media_references > _MAX_DASH_TIMELINE_SEGMENTS:
+            raise ValueError(
+                "DASH package exceeds the {} media reference limit".format(
+                    _MAX_DASH_TIMELINE_SEGMENTS
+                )
+            )
 
     def timeline_points(template):
         timeline = next(
