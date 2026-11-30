@@ -55,7 +55,7 @@ Deterministic requirements:
   non-empty BREAKING CHANGE: footer in the commit message. For squash PRs,
   the PR description must contain that footer when its title includes !.
 
-A generated merge commit is the only subject-format exception. It is accepted
+A real multi-parent merge commit is the only subject-format exception. It is accepted
 only when GitHub reports at least two parents and its subject exactly matches
 one of these forms:
 
