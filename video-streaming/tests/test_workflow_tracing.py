@@ -1,4 +1,5 @@
 """Opt-in workflow tracing redaction and W3C propagation tests."""
+import os
 import unittest
 from unittest.mock import patch
 from threading import Event
@@ -22,8 +23,8 @@ class _FailingExporter(SpanExporter):
 class WorkflowTracingTests(unittest.TestCase):
     def setUp(self):
         tracing.reset_tracing_for_tests()
-        self.enabled = patch.object(
-            tracing.settings, "WORKFLOW_TRACING_ENABLED", True
+        self.enabled = patch.dict(
+            os.environ, {"WORKFLOW_TRACING_ENABLED": "true"}
         )
         self.enabled.start()
         self.exporter = InMemorySpanExporter()
@@ -105,7 +106,7 @@ class WorkflowTracingTests(unittest.TestCase):
         self.assertNotIn("callback.invalid", repr(span))
 
     def test_disabled_tracing_emits_no_headers_or_spans(self):
-        with patch.object(tracing.settings, "WORKFLOW_TRACING_ENABLED", False):
+        with patch.dict(os.environ, {"WORKFLOW_TRACING_ENABLED": "false"}):
             self.assertEqual(tracing.inject_trace_context(), {})
             with tracing.workflow_span("workflow.disabled"):
                 pass
