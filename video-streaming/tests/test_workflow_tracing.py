@@ -59,7 +59,8 @@ class WorkflowTracingTests(unittest.TestCase):
         parent_context = baggage.set_baggage(
             "callback_secret", "baggage-canary"
         )
-        with context.attach(parent_context):
+        token = context.attach(parent_context)
+        try:
             with tracing.workflow_span("workflow.parent"):
                 headers = tracing.inject_trace_context()
                 self.assertIn("traceparent", headers)
@@ -68,7 +69,8 @@ class WorkflowTracingTests(unittest.TestCase):
                     "workflow.child", headers=headers
                 ):
                     pass
-            context.detach(context.get_current()) if False else None
+        finally:
+            context.detach(token)
         spans = {span.name: span for span in self.exporter.get_finished_spans()}
         self.assertEqual(
             spans["workflow.child"].parent.span_id,
