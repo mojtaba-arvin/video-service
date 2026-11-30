@@ -4,12 +4,17 @@ Only W3C trace context is propagated. Baggage, arbitrary headers, exception
 messages, plans, callback URLs and secret references are never exported.
 """
 import atexit
+import logging
 import os
+import queue
 from contextlib import contextmanager
 from functools import wraps
 import threading
+import time
 
 from opentelemetry import trace
+from opentelemetry.sdk.trace import SpanProcessor
+from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import (
     TraceContextTextMapPropagator,
@@ -22,6 +27,7 @@ _OTLP_MAX_QUEUE_SIZE = 256
 _OTLP_MAX_EXPORT_BATCH_SIZE = 64
 _OTLP_SCHEDULE_DELAY_MILLIS = 500
 _PROCESS_SHUTDOWN_TIMEOUT_SECONDS = 1.0
+_LOGGER = logging.getLogger(__name__)
 _ALLOWED_ATTRIBUTES = frozenset({
     "job.id",
     "workflow.id",
@@ -48,6 +54,137 @@ def _otlp_timeout_seconds():
     return timeout if 0 < timeout <= 5 else 1.0
 
 
+class _BoundedBatchSpanProcessor(SpanProcessor):
+    """Bounded, non-blocking span queue with a daemon exporter worker."""
+
+    def __init__(
+        self,
+        exporter,
+        max_queue_size=256,
+        max_export_batch_size=64,
+        schedule_delay_millis=500,
+    ):
+        self._exporter = exporter
+        self._max_queue_size = int(max_queue_size)
+        self._max_export_batch_size = int(max_export_batch_size)
+        self._schedule_delay_seconds = max(0, int(schedule_delay_millis)) / 1000.0
+        if (
+            self._max_queue_size < 1
+            or self._max_export_batch_size < 1
+            or self._max_export_batch_size > self._max_queue_size
+        ):
+            raise ValueError("telemetry queue and batch bounds are invalid")
+        self._queue = queue.Queue(maxsize=self._max_queue_size)
+        self._shutdown_event = threading.Event()
+        self._condition = threading.Condition()
+        self._pending = 0
+        self._dropped_spans = 0
+        self._worker = threading.Thread(
+            target=self._run,
+            name="workflow-telemetry-export",
+            daemon=True,
+        )
+        self._worker.start()
+
+    @property
+    def dropped_spans(self):
+        with self._condition:
+            return self._dropped_spans
+
+    @property
+    def queue_size(self):
+        return self._queue.qsize()
+
+    def on_start(self, span, parent_context=None):
+        return None
+
+    def on_end(self, span):
+        if not span.context.trace_flags.sampled:
+            return
+        dropped = 0
+        with self._condition:
+            try:
+                self._queue.put_nowait(span)
+            except queue.Full:
+                self._dropped_spans += 1
+                dropped = self._dropped_spans
+            else:
+                self._pending += 1
+                self._condition.notify_all()
+                return
+        # Emit a bounded-cardinality warning without span attributes, IDs,
+        # exception messages, callback URLs or other caller-controlled data.
+        if dropped == 1 or dropped % 100 == 0:
+            _LOGGER.warning(
+                "workflow telemetry span queue full; dropped_spans=%d",
+                dropped,
+            )
+
+    def _run(self):
+        while not self._shutdown_event.is_set() or not self._queue.empty():
+            try:
+                first = self._queue.get(timeout=self._schedule_delay_seconds or 0.01)
+            except queue.Empty:
+                continue
+            batch = [first]
+            deadline = time.monotonic() + self._schedule_delay_seconds
+            while len(batch) < self._max_export_batch_size:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    batch.append(self._queue.get(timeout=remaining))
+                except queue.Empty:
+                    break
+            try:
+                result = self._exporter.export(batch)
+                if result != SpanExportResult.SUCCESS:
+                    _LOGGER.warning("workflow telemetry exporter returned failure")
+            except Exception as exc:
+                _LOGGER.warning(
+                    "workflow telemetry export failed (exception_type=%s)",
+                    type(exc).__name__,
+                )
+            finally:
+                for _ in batch:
+                    self._queue.task_done()
+                with self._condition:
+                    self._pending -= len(batch)
+                    self._condition.notify_all()
+
+    def force_flush(self, timeout_millis=30000):
+        deadline = time.monotonic() + max(0, timeout_millis) / 1000.0
+        with self._condition:
+            while self._pending:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._condition.wait(remaining)
+        return True
+
+    def shutdown(self):
+        self._shutdown_event.set()
+        # The worker is daemonized and the join is bounded even if export is
+        # blocked. A stuck collector must never keep the interpreter alive.
+        self._worker.join(timeout=max(0.1, self._schedule_delay_seconds + 0.1))
+        if not self._worker.is_alive():
+            shutdown_thread = threading.Thread(
+                target=self._shutdown_exporter,
+                name="workflow-telemetry-exporter-shutdown",
+                daemon=True,
+            )
+            shutdown_thread.start()
+
+    def _shutdown_exporter(self):
+        try:
+            self._exporter.shutdown()
+        except Exception as exc:
+            _LOGGER.warning(
+                "workflow telemetry exporter shutdown failed (exception_type=%s)",
+                type(exc).__name__,
+            )
+
+
 def _provider():
     global _PROVIDER
     if _PROVIDER is not None:
@@ -59,7 +196,6 @@ def _provider():
         provider = TracerProvider()
         endpoint = os.environ.get("WORKFLOW_OTLP_ENDPOINT", "").strip()
         if tracing_enabled() and endpoint:
-            from opentelemetry.sdk.trace.export import BatchSpanProcessor
             from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
                 OTLPSpanExporter,
             )
@@ -68,14 +204,11 @@ def _provider():
                 timeout=_otlp_timeout_seconds(),
             )
             provider.add_span_processor(
-                BatchSpanProcessor(
+                _BoundedBatchSpanProcessor(
                     exporter,
                     schedule_delay_millis=_OTLP_SCHEDULE_DELAY_MILLIS,
                     max_queue_size=_OTLP_MAX_QUEUE_SIZE,
                     max_export_batch_size=_OTLP_MAX_EXPORT_BATCH_SIZE,
-                    export_timeout_millis=int(
-                        _otlp_timeout_seconds() * 1000
-                    ),
                 )
             )
         _PROVIDER = provider
