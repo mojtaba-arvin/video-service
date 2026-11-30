@@ -329,9 +329,26 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
         self.assertEqual(len(records), 1)
         record = records[0]
         self.assertEqual(record.error_code, "RuntimeError")
-        self.assertNotIn(secret_url, record.getMessage())
-        self.assertNotIn("supersecret", repr(record.__dict__))
-        self.assertNotIn("top-secret", repr(record.__dict__))
+        rendered_record = record.getMessage() + repr(record.__dict__)
+        for marker in (secret_url, "supersecret", "top-secret"):
+            self.assertFalse(
+                marker in rendered_record,
+                "provider exception material leaked into relay log record",
+            )
+        snapshot = self.repository.get_outbox_snapshot(self.outbox_id)
+        self.assertEqual(snapshot["last_error"], "RuntimeError")
+        with self.repository._session() as session:
+            events = session.query(WorkflowEventRecord).filter_by(
+                job_id=self.job_id
+            ).all()
+            event_text = repr([
+                (event.event_type, event.payload_json) for event in events
+            ])
+        for marker in (secret_url, "supersecret", "top-secret"):
+            self.assertFalse(
+                marker in event_text,
+                "provider exception material leaked into workflow event",
+            )
 
 
 if __name__ == "__main__":
