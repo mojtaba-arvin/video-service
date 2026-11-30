@@ -776,7 +776,6 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                             schedule_delay_millis=20,
                             max_queue_size=64,
                             max_export_batch_size=16,
-                            export_timeout_millis=250,
                         )
                     )
                     tracing._PROVIDER = provider
