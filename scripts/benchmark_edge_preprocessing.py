@@ -36,7 +36,7 @@ MAX_FRAME_BYTES = 2 * 1024 * 1024
 MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 MEMORY_LIMIT_BYTES = 1024 * 1024 * 1024
 SOURCE_LICENSE_URL = "https://creativecommons.org/licenses/by/3.0/"
-SOURCE_PAGE_URL = "https://commons.wikimedia.org/wiki/File:Sintel_trailer-1080p.ogv"
+SOURCE_PAGE_URL = "https://commons.wikimedia.org/w/index.php?title=File:Sintel_trailer-1080p.ogv&oldid=1212980014"
 SOURCE_MEDIA_URL = "https://upload.wikimedia.org/wikipedia/commons/0/06/Sintel_trailer-1080p.ogv"
 SOURCE_LICENSE = "CC-BY-3.0"
 SOURCE_ATTRIBUTION = "© copyright Blender Foundation | www.sintel.org"
