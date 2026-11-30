@@ -331,7 +331,7 @@ def validate_package_files(directory, manifest):
                         if referenced.suffix.lower() == ".m3u8":
                             media_references += validate_hls(referenced)
                         else:
-                            record_media_reference()
+                            media_references += 1
                 elif line.startswith("#EXT-X-I-FRAME-STREAM-INF:"):
                     match = re.search(r'URI="([^"]+)"', line)
                     if match:
@@ -339,13 +339,13 @@ def validate_package_files(directory, manifest):
                         if referenced.suffix.lower() == ".m3u8":
                             media_references += validate_hls(referenced)
                         else:
-                            record_media_reference()
+                            media_references += 1
                 elif line and not line.startswith("#"):
                     referenced = local_file(line, playlist.parent)
                     if referenced.suffix.lower() == ".m3u8":
                         media_references += validate_hls(referenced)
                     else:
-                        record_media_reference()
+                        media_references += 1
             visiting_playlists.remove(playlist)
             if media_references < 1:
                 raise ValueError(
