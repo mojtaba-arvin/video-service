@@ -38,8 +38,10 @@ def upgrade():
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("id", "job_id", name="uq_workflow_ingestion_job_identity"),
         sa.ForeignKeyConstraint(
-            ["final_artifact_id"], ["workflow_artifacts.id"],
-            name="fk_workflow_ingestion_final_artifact", ondelete="RESTRICT",
+            ["final_artifact_id", "job_id"],
+            ["workflow_artifacts.id", "workflow_artifacts.job_id"],
+            name="fk_workflow_ingestion_final_artifact_job",
+            ondelete="RESTRICT",
         ),
         sa.CheckConstraint("chunk_size_bytes > 0", name="ck_workflow_ingestion_chunk_size"),
         sa.CheckConstraint("max_pending_chunks > 0", name="ck_workflow_ingestion_pending_limit"),
