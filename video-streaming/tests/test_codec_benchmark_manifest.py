@@ -149,7 +149,7 @@ class CodecBenchmarkManifestTests(unittest.TestCase):
         )
         self.assertEqual(
             environment["ffmpeg_encoder_registry_sha256"],
-            __import__("hashlib").sha256(outputs[2].encode("utf-8")).hexdigest(),
+            hashlib.sha256(outputs[2].encode("utf-8")).hexdigest(),
         )
         self.assertEqual(
             environment["ffmpeg_filter_registry_sha256"],
