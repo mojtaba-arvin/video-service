@@ -82,6 +82,29 @@ class WorkflowTracingTests(unittest.TestCase):
         ):
             self.assertNotIn(marker, rendered)
 
+    def test_trace_context_exports_only_traceparent(self):
+        traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+
+        def inject_with_untrusted_metadata(carrier):
+            carrier.update(
+                {
+                    "traceparent": traceparent,
+                    "tracestate": "vendor=CALLBACK_SECRET_CANARY",
+                    "baggage": "callback.secret=CALLBACK_SECRET_CANARY",
+                    "authorization": "Bearer CALLBACK_SECRET_CANARY",
+                }
+            )
+
+        with patch.object(
+            tracing._PROPAGATOR,
+            "inject",
+            side_effect=inject_with_untrusted_metadata,
+        ):
+            headers = tracing.inject_trace_context()
+
+        self.assertEqual(headers, {"traceparent": traceparent})
+        self.assertNotIn("CALLBACK_SECRET_CANARY", repr(headers))
+
     def test_trace_name_values_events_and_status_are_redacted(self):
         secret = "CALLBACK_SECRET_CANARY_6f9a"
         with tracing.workflow_span(
