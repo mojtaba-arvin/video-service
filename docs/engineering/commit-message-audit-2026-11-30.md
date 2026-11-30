@@ -2,7 +2,8 @@
 
 Repository: `mojtaba-arvin/video-service`  
 Default branch: `develop`  
-Default HEAD audited: `0aed87f2516d63708a9ab49207e002ba31dccc90`
+Default HEAD audited: `0aed87f2516d63708a9ab49207e002ba31dccc90`  
+PR/branch inventory snapshot head: `4de3527b1012a1ba76dd92be272ea1c4e561ff5d` (the audit report commits added afterward are excluded from the 563-entry PR snapshot and are themselves checked by CI).
 
 ## Scope and coverage
 
