@@ -374,6 +374,10 @@ def _safe_event_attributes(attributes):
     return {}
 
 
+class SafeTaskError(RuntimeError):
+    """Trusted constant-message task error that is safe to expose in worker logs."""
+
+
 class _SafeSpan:
     """Narrow span facade that cannot export caller-controlled event data."""
 
@@ -492,7 +496,8 @@ def traced_task(span_name, attributes_builder=None):
                 with workflow_span(span_name, attributes, headers=headers):
                     return function(*args, **kwargs)
             except Exception as exc:
-                _redact_task_exception(exc)
+                if not isinstance(exc, SafeTaskError):
+                    _redact_task_exception(exc)
                 raise
         return wrapped
     return decorate
