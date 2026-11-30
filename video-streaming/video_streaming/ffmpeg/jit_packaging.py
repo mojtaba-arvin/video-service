@@ -408,7 +408,7 @@ def validate_package_files(directory, manifest):
 
     def record_media_reference():
         nonlocal media_references
-        record_media_reference()
+        media_references += 1
         if media_references > _MAX_DASH_TIMELINE_SEGMENTS:
             raise ValueError(
                 "DASH package exceeds the {} media reference limit".format(
