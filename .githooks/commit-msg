@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+if [ "$#" -ne 1 ]; then
+  echo "usage: commit-msg <message-file>" >&2
+  exit 2
+fi
+repo_root=$(git rev-parse --show-toplevel)
+exec python3 "$repo_root/scripts/check_commit_message.py" --message-file "$1"

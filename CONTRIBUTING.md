@@ -26,6 +26,7 @@ GitHub Actions runs this command for pull requests targeting `develop` and for p
 
 The CI job now validates configuration, environment-file tracking rules, and thumbnail rendering/output validation through real FFmpeg and FFprobe executions. It still does not validate Celery orchestration, Redis, RabbitMQ, S3 publication, container builds, gRPC authentication, webhook security, or a complete VOD job. The legacy service baseline is Python 3.9, which reached end of life on 2025-10-31. CI keeps a Python 3.9 backward-compatibility job and separately runs the regression suite on Python 3.12. The Python 3.12 job covers only the current tests; it does not prove that the full service and all runtime requirements are compatible. Upgrade the production/runtime baseline in a dedicated, tested dependency and container migration.
 
+
 ## Agent-assisted development
 
 Read the repository-root AGENTS.md before using an AI coding agent. It defines
@@ -41,9 +42,19 @@ CodeQL and dependency review provide additional security feedback; Dependabot
 proposes dependency and Actions updates. See
 docs/engineering/github-governance.md for the recommended repository settings.
 
-The current workflow's green check is not itself branch protection. The
-develop branch must have an active ruleset requiring the Unit tests
-(Python 3.9) check before GitHub technically blocks an unverified merge.
+The active `Protect develop` ruleset requires pull requests and the aggregate
+`Quality gates` check. `Quality gates` includes the PR-only `Commit identity`
+job as a required dependency, so an identity-policy failure blocks the merge.
+No separate status-check rule or additional owner-only ruleset change is needed.
+
+
+## Commit messages
+
+Follow [docs/commit-message-policy.md](docs/commit-message-policy.md) for the canonical subject grammar, allowed types, breaking-change syntax and generated merge-commit exception. Validate a message with `python3 scripts/check_commit_message.py --message-file <path>`. Install the optional local hook with `git config core.hooksPath .githooks`; local hooks are convenience only. The PR-only `Commit message` CI job checks the squash PR title and every PR commit subject and is included in the required `Quality gates` aggregate.
+
+## Commit identity and attribution
+
+Follow [COMMIT_IDENTITY.md](COMMIT_IDENTITY.md) for maintainer-directed AI-assisted commits, external human authorship, prohibited AI/bot identities and the narrow Dependabot exception. Disclose AI assistance in PR descriptions. Never rewrite historical commits or use bot co-author trailers. The read-only `Commit identity` job is a dependency of the required `Quality gates` aggregate, so identity-policy failures block merge without requiring a second owner-managed ruleset check.
 
 ## GitHub Issue title convention
 

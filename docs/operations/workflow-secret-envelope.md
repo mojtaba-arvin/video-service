@@ -66,3 +66,18 @@ For signed callbacks, the worker needs `kms:Decrypt` to be constrained to the
 `webhook.signing` encryption context as well as the existing
 `webhook.callback` purpose. Keep purpose conditions explicit; do not widen the
 role to arbitrary Job secret purposes.
+
+## Supported KMS rotation policy
+
+**Policy: use AWS KMS automatic rotation of the existing symmetric customer-managed KMS key; do not implement cross-key envelope migration unless a concrete requirement is raised and separately accepted.**
+
+This matches the current adapter, which calls `GenerateDataKey` and `Decrypt` for one configured KMS key. For KMS-generated symmetric key material, automatic rotation changes the backing material within the same logical KMS key. New encryption operations use the current material; KMS automatically chooses the historical material needed to decrypt existing ciphertext. Existing application ciphertext and encrypted data keys are not rewritten by rotation.
+
+Operational requirements:
+
+- Keep the same KMS key resource/ARN configured for every envelope created under it. Do not repoint an alias to a different key and assume old envelopes will follow it.
+- Retain the KMS key resource for at least as long as any Job envelope, retry, audit, backup or recovery copy can require decryption. Do not disable or schedule deletion while retained envelopes depend on it.
+- Validate rotation status and policy through KMS configuration/CloudTrail. In staging, after a real rotation event, prove that both pre-rotation and post-rotation envelopes decrypt. A setting toggle is not evidence that a rotation occurred.
+- If a future requirement demands a different key ARN (for example, account/region migration, compromised key, ownership boundary change, or policy-driven key replacement), implement a separate migration using an audited and bounded KMS `ReEncrypt`/envelope rewrap design. Preserve encryption context and scope, switch the stored envelope atomically only after verification, make retries idempotent, retain the previous envelope/key through rollback, and test interrupted/unauthorized migrations. Do not improvise this as an alias change.
+
+This is a deliberate scope boundary, not a claim that cross-key migration is impossible: AWS KMS provides `ReEncrypt` for supported KMS ciphertexts, but the application adapter and lifecycle workflow do not currently implement it. Sources: [AWS KMS automatic key rotation](https://docs.aws.amazon.com/kms/latest/developerguide/rotate-keys.html), [AWS KMS ReEncrypt API](https://docs.aws.amazon.com/kms/latest/APIReference/API_ReEncrypt.html), [AWS KMS manual key rotation guidance](https://docs.aws.amazon.com/kms/latest/developerguide/rotate-keys-manually.html).
