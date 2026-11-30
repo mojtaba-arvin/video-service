@@ -1,12 +1,22 @@
 """Opt-in workflow tracing redaction and W3C propagation tests."""
 import unittest
 from unittest.mock import patch
+from threading import Event
 
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor, SpanExporter
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from video_streaming.workflows import tracing
+
+
+class _FailingExporter(SpanExporter):
+    def __init__(self):
+        self.called = Event()
+
+    def export(self, spans):
+        self.called.set()
+        raise RuntimeError("synthetic exporter outage")
 
 
 class WorkflowTracingTests(unittest.TestCase):
@@ -100,6 +110,31 @@ class WorkflowTracingTests(unittest.TestCase):
             with tracing.workflow_span("workflow.disabled"):
                 pass
         self.assertEqual(self.exporter.get_finished_spans(), ())
+
+    def test_exporter_failure_does_not_change_workflow_outcome(self):
+        tracing.reset_tracing_for_tests()
+        exporter = _FailingExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(
+            BatchSpanProcessor(
+                exporter, schedule_delay_millis=1, export_timeout_millis=1000
+            )
+        )
+        tracing._PROVIDER = provider
+        completed = []
+        with tracing.workflow_span("workflow.exporter_outage"):
+            completed.append("business-operation-completed")
+        self.assertEqual(completed, ["business-operation-completed"])
+        provider.force_flush(timeout_millis=2000)
+        self.assertTrue(exporter.called.wait(2))
+        tracing.shutdown_tracing()
+        self.assertIsNone(tracing._PROVIDER)
+
+    def test_shutdown_flush_is_best_effort_and_resets_provider(self):
+        with tracing.workflow_span("workflow.shutdown"):
+            pass
+        tracing.shutdown_tracing()
+        self.assertIsNone(tracing._PROVIDER)
 
 
 if __name__ == "__main__":
