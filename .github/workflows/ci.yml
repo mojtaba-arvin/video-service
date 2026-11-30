@@ -58,6 +58,7 @@ jobs:
             echo "runtime=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
             echo "durable_dispatch=true" >> "$GITHUB_OUTPUT"
+            echo "jit_cmaf=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
