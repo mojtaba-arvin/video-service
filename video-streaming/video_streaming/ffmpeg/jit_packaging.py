@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import fcntl
-import glob
 import hashlib
 import json
 import os
@@ -22,6 +21,7 @@ import xml.etree.ElementTree as ET
 import threading
 import time
 from typing import Callable, Optional, Union
+from urllib.parse import urlsplit
 
 
 @dataclass(frozen=True)
@@ -271,87 +271,199 @@ def validate_track_timing(streams, tolerance_seconds=0.25):
 def validate_package_files(directory, manifest):
     """Validate local HLS/DASH references before an immutable cache publish."""
     root = Path(directory).resolve()
+    manifest = Path(manifest).resolve()
+    try:
+        manifest.relative_to(root)
+    except ValueError as err:
+        raise ValueError("package manifest escapes its root") from err
 
-    def local_file(reference):
-        if not reference or "://" in reference or reference.startswith("/"):
+    def local_file(reference, base_directory=None):
+        if not isinstance(reference, str) or not reference.strip():
+            raise ValueError("package contains an empty media reference")
+        parsed = urlsplit(reference.strip())
+        if parsed.scheme or parsed.netloc or not parsed.path:
             raise ValueError("package contains a non-local media reference")
-        candidate = (root / reference.split("?", 1)[0]).resolve()
-        if root not in candidate.parents:
-            raise ValueError("package reference escapes its root")
+        if Path(parsed.path).is_absolute():
+            raise ValueError("package contains an absolute media reference")
+        base = Path(base_directory or root).resolve()
+        candidate = (base / parsed.path).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError as err:
+            raise ValueError("package reference escapes its root") from err
         if not candidate.is_file() or candidate.stat().st_size == 0:
             raise ValueError("package reference is missing or empty: {}".format(reference))
         return candidate
 
-    if Path(manifest).suffix.lower() == ".m3u8":
+    def tag_name(node):
+        return node.tag.rsplit("}", 1)[-1]
+
+    if manifest.suffix.lower() == ".m3u8":
         visited = set()
 
         def validate_hls(playlist):
             playlist = Path(playlist).resolve()
+            try:
+                playlist.relative_to(root)
+            except ValueError as err:
+                raise ValueError("HLS playlist escapes its package root") from err
             if playlist in visited:
-                return
+                return 0
             visited.add(playlist)
+            media_references = 0
             for raw in playlist.read_text(encoding="utf-8").splitlines():
                 line = raw.strip()
                 if line.startswith("#EXT-X-MAP:"):
                     match = re.search(r'URI="([^"]+)"', line)
                     if not match:
                         raise ValueError("HLS map tag has no URI")
-                    local_file(match.group(1))
+                    local_file(match.group(1), playlist.parent)
+                elif line.startswith("#EXT-X-MEDIA:"):
+                    # URI is optional for CLOSED-CAPTIONS and some rendition
+                    # declarations. When present it must resolve inside this
+                    # package and playlist references must be traversed.
+                    match = re.search(r'URI="([^"]+)"', line)
+                    if match:
+                        referenced = local_file(match.group(1), playlist.parent)
+                        if referenced.suffix.lower() == ".m3u8":
+                            media_references += validate_hls(referenced)
+                        else:
+                            media_references += 1
+                elif line.startswith("#EXT-X-I-FRAME-STREAM-INF:"):
+                    match = re.search(r'URI="([^"]+)"', line)
+                    if match:
+                        referenced = local_file(match.group(1), playlist.parent)
+                        if referenced.suffix.lower() == ".m3u8":
+                            media_references += validate_hls(referenced)
+                        else:
+                            media_references += 1
                 elif line and not line.startswith("#"):
-                    referenced = local_file(line)
+                    referenced = local_file(line, playlist.parent)
                     if referenced.suffix.lower() == ".m3u8":
-                        validate_hls(referenced)
-        validate_hls(manifest)
+                        media_references += validate_hls(referenced)
+                    else:
+                        media_references += 1
+            return media_references
+
+        if validate_hls(manifest) < 1:
+            raise ValueError("HLS package contains no media segment references")
         return True
 
-    if Path(manifest).suffix.lower() != ".mpd":
+    if manifest.suffix.lower() != ".mpd":
         raise ValueError("unsupported package manifest")
     tree = ET.parse(str(manifest))
     mpd = tree.getroot()
     parent = {child: node for node in mpd.iter() for child in node}
-    templates = [node for node in mpd.iter()
-                 if node.tag.rsplit("}", 1)[-1] == "SegmentTemplate"]
+    templates = [
+        node for node in mpd.iter() if tag_name(node) == "SegmentTemplate"
+    ]
+    media_references = 0
+
+    def timeline_points(template):
+        timeline = next(
+            (child for child in template if tag_name(child) == "SegmentTimeline"),
+            None,
+        )
+        if timeline is None:
+            return None
+        number = int(template.attrib.get("startNumber", "1"))
+        current_time = None
+        points = []
+        for segment in timeline:
+            if tag_name(segment) != "S":
+                continue
+            duration = int(segment.attrib.get("d", "0"))
+            repeat = int(segment.attrib.get("r", "0"))
+            if duration <= 0 or repeat < 0:
+                # An open-ended negative repeat needs Period-boundary
+                # expansion. Reject it rather than silently accepting a
+                # partial segment set.
+                raise ValueError("DASH timeline has an unsupported duration or repeat")
+            if "t" in segment.attrib:
+                current_time = int(segment.attrib["t"])
+            elif current_time is None:
+                current_time = 0
+            for _ in range(repeat + 1):
+                points.append((number, current_time))
+                number += 1
+                current_time += duration
+        return points
+
+    def substitute_template(value, representation_id, bandwidth, number=None, time_value=None):
+        value = value.replace("$RepresentationID$", representation_id)
+        value = value.replace("$Bandwidth$", bandwidth)
+
+        def replace_number(match):
+            if number is None:
+                raise ValueError("DASH Number template has no finite timeline")
+            width = match.group(1)
+            return str(number).zfill(int(width)) if width else str(number)
+
+        value = re.sub(r"\$Number(?:%0(\d+)d)?\$", replace_number, value)
+        if "$Time$" in value:
+            if time_value is None:
+                raise ValueError("DASH Time template has no finite timeline")
+            value = value.replace("$Time$", str(time_value))
+        if "$" in value:
+            raise ValueError("DASH template contains an unsupported placeholder")
+        return value
+
     for template in templates:
         scope = parent.get(template)
-        while scope is not None and scope.tag.rsplit("}", 1)[-1] not in (
-                "Representation", "AdaptationSet"):
+        while scope is not None and tag_name(scope) not in (
+            "Representation", "AdaptationSet"
+        ):
             scope = parent.get(scope)
-        if scope is not None and scope.tag.rsplit("}", 1)[-1] == "Representation":
+        if scope is not None and tag_name(scope) == "Representation":
             representations = [scope]
         elif scope is not None:
             representations = [
-                node for node in scope.iter()
-                if node.tag.rsplit("}", 1)[-1] == "Representation"
+                node for node in scope.iter() if tag_name(node) == "Representation"
             ]
         else:
             representations = [
-                node for node in mpd.iter()
-                if node.tag.rsplit("}", 1)[-1] == "Representation"
+                node for node in mpd.iter() if tag_name(node) == "Representation"
             ]
         if not representations:
             representations = [None]
-        for item in representations:
-            rep_id = item.attrib.get("id", "") if item is not None else ""
-            bandwidth = item.attrib.get("bandwidth", "") if item is not None else ""
+
+        points = timeline_points(template)
+        for representation in representations:
+            rep_id = representation.attrib.get("id", "") if representation is not None else ""
+            bandwidth = representation.attrib.get("bandwidth", "") if representation is not None else ""
             initialization = template.attrib.get("initialization")
             media = template.attrib.get("media")
-            for value in (initialization, media):
-                if not value:
-                    continue
-                value = value.replace("$RepresentationID$", rep_id)
-                value = value.replace("$Bandwidth$", bandwidth)
-                value = re.sub(r"\$Number(?:%0\d+d)?\$", "*", value)
-                value = value.replace("$Time$", "*")
-                if "*" in value:
-                    matches = glob.glob(str(root / value))
-                    if not matches or not all(Path(match).is_file() and Path(match).stat().st_size for match in matches):
-                        raise ValueError("DASH template has no complete media objects")
+            if initialization:
+                init_reference = substitute_template(
+                    initialization, rep_id, bandwidth
+                )
+                local_file(init_reference, manifest.parent)
+            if media:
+                if re.search(r"\$(?:Number(?:%0\d+d)?|Time)\$", media):
+                    if not points:
+                        raise ValueError(
+                            "DASH media template requires a finite SegmentTimeline"
+                        )
+                    for number, time_value in points:
+                        reference = substitute_template(
+                            media, rep_id, bandwidth, number, time_value
+                        )
+                        local_file(reference, manifest.parent)
+                        media_references += 1
                 else:
-                    local_file(value)
+                    reference = substitute_template(media, rep_id, bandwidth)
+                    local_file(reference, manifest.parent)
+                    media_references += 1
+
     for node in mpd.iter():
-        tag = node.tag.rsplit("}", 1)[-1]
+        tag = tag_name(node)
         if tag in ("Initialization", "SegmentURL"):
             reference = node.attrib.get("sourceURL") or node.attrib.get("media")
             if reference:
-                local_file(reference)
+                local_file(reference, manifest.parent)
+                if tag == "SegmentURL":
+                    media_references += 1
+
+    if media_references < 1:
+        raise ValueError("DASH package contains no media segment references")
     return True
