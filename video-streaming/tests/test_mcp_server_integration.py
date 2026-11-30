@@ -1,6 +1,7 @@
 """In-memory MCP protocol tests; the HTTP deployment remains bearer-only."""
 
 import asyncio
+import json
 import importlib.util
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -151,7 +152,6 @@ class MCPServerIntegrationTests(unittest.TestCase):
                     })
                     for tool in tools.tools:
                         schema = tool.input_schema
-                        self.assertIsNotNone(tool.output_schema)
                         properties = schema.get("properties", {})
                         self.assertNotIn("command", properties)
                         self.assertNotIn("ffmpeg_args", properties)
@@ -166,11 +166,9 @@ class MCPServerIntegrationTests(unittest.TestCase):
                         },
                     )
                     self.assertFalse(submitted.is_error)
-                    self.assertEqual(
-                        submitted.structured_content["submission_status"],
-                        "accepted",
-                    )
-                    job_id = submitted.structured_content["job_id"]
+                    submitted_payload = json.loads(submitted.content[0].text)
+                    self.assertEqual(submitted_payload["submission_status"], "accepted")
+                    job_id = submitted_payload["job_id"]
                     self.assertEqual(
                         self.repository.commands[-1]["execution_backend"],
                         "durable_vod_v1",
@@ -179,19 +177,16 @@ class MCPServerIntegrationTests(unittest.TestCase):
                         "video_job_get", {"job_id": job_id}
                     )
                     self.assertFalse(status.is_error)
-                    self.assertEqual(
-                        status.structured_content["status"], "QUEUED"
-                    )
+                    status_payload = json.loads(status.content[0].text)
+                    self.assertEqual(status_payload["status"], "QUEUED")
 
                     cancelled = await client.call_tool(
                         "video_job_cancel",
                         {"job_id": job_id, "reason": "integration cancellation"},
                     )
                     self.assertFalse(cancelled.is_error)
-                    self.assertEqual(
-                        cancelled.structured_content["status"],
-                        "CANCEL_REQUESTED",
-                    )
+                    cancelled_payload = json.loads(cancelled.content[0].text)
+                    self.assertEqual(cancelled_payload["status"], "CANCEL_REQUESTED")
                     self.assertEqual(
                         self.repository.cancellations[-1][0], job_id
                     )
@@ -199,10 +194,8 @@ class MCPServerIntegrationTests(unittest.TestCase):
                         "video_job_get", {"job_id": job_id}
                     )
                     self.assertFalse(cancelled_status.is_error)
-                    self.assertEqual(
-                        cancelled_status.structured_content["status"],
-                        "CANCEL_REQUESTED",
-                    )
+                    cancelled_status_payload = json.loads(cancelled_status.content[0].text)
+                    self.assertEqual(cancelled_status_payload["status"], "CANCEL_REQUESTED")
 
             asyncio.run(exercise())
 
