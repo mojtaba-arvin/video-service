@@ -122,20 +122,19 @@ class CodecBenchmarkManifestTests(unittest.TestCase):
         self.assertTrue(fields["resource_coverage"]["output_storage_bytes"])
         self.assertEqual(fields["output_storage_bytes"], 2048)
 
-    @patch("scripts.benchmark_codecs.run_command")
     @patch("scripts.benchmark_codecs.shutil.which", return_value=None)
     @patch("scripts.benchmark_codecs.run_command")
     def test_environment_fingerprint_inputs_include_full_toolchain_registries(
         self, run_command, _which
     ):
         outputs = [
-            "ffmpeg version 7.1\\nlibavcodec 61.19.100\\n",
-            "configuration: --enable-libvmaf --enable-libx264\\n",
-            " V..... libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10\\n"
-            " V..... libx265 H.265 / HEVC\\n"
-            " V..... libsvtav1 AV1\\n",
-            " ... libvmaf VMAF filter\\n",
-            "ffprobe version 7.1\\nlibavcodec 61.19.100\\n",
+            "ffmpeg version 7.1\nlibavcodec 61.19.100\n",
+            "configuration: --enable-libvmaf --enable-libx264\n",
+            " V..... libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10\n"
+            " V..... libx265 H.265 / HEVC\n"
+            " V..... libsvtav1 AV1\n",
+            " ... libvmaf VMAF filter\n",
+            "ffprobe version 7.1\nlibavcodec 61.19.100\n",
         ]
         run_command.side_effect = [
             Mock(stdout=output) for output in outputs
@@ -161,6 +160,7 @@ class CodecBenchmarkManifestTests(unittest.TestCase):
             __import__("hashlib").sha256(outputs[4].encode("utf-8")).hexdigest(),
         )
 
+    @patch("scripts.benchmark_codecs.run_command")
     def test_probe_media_returns_container_bitrate(self, run_command):
         run_command.return_value = Mock(stdout=json.dumps({
             "streams": [{
