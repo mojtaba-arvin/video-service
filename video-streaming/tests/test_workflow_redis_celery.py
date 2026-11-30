@@ -223,7 +223,11 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             for operation in PLAN_OPERATIONS
         }
         publish_ids_key = "relay-crash-publish-ids-" + uuid.uuid4().hex
-        context = multiprocessing.get_context("spawn")
+        # The acceptance runner may execute unittest from stdin; spawn cannot
+        # re-import that <stdin> main module in its child process. This
+        # Linux-only Redis/Celery integration suite uses fork for the relay
+        # crash simulation so the child reaches its deliberate exit point.
+        context = multiprocessing.get_context("fork")
         process = context.Process(
             target=_relay_publish_then_exit,
             args=(
@@ -688,49 +692,34 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                 self.assertEqual(result["published"], 1)
                 self._wait_for_finished(job_id, timeout=30)
 
-            spans = {
-                span.name: span
-                for span in exporter.get_finished_spans()
-                if span.name in {
-                    "workflow.test.root",
-                    "workflow.outbox.publish",
-                    "workflow.dispatch_plan",
-                    "workflow.execute_node",
-                    "workflow.stage.execute",
-                }
-            }
-            expected = {
-                "workflow.test.root",
-                "workflow.outbox.publish",
-                "workflow.dispatch_plan",
-                "workflow.execute_node",
-                "workflow.stage.execute",
-            }
-            self.assertTrue(expected.issubset(set(spans)), sorted(spans))
-            trace_ids = {span.context.trace_id for span in spans.values()}
-            self.assertEqual(len(trace_ids), 1)
-            self.assertEqual(
-                spans["workflow.outbox.publish"].parent.span_id,
-                spans["workflow.test.root"].context.span_id,
+            finished_spans = exporter.get_finished_spans()
+            root = next(
+                span for span in finished_spans
+                if span.name == "workflow.test.root"
             )
-            self.assertEqual(
-                spans["workflow.dispatch_plan"].parent.span_id,
-                spans["workflow.outbox.publish"].context.span_id,
-            )
-            self.assertEqual(
-                spans["workflow.execute_node"].parent.span_id,
-                spans["workflow.dispatch_plan"].context.span_id,
-            )
-            self.assertEqual(
-                spans["workflow.stage.execute"].parent.span_id,
-                spans["workflow.execute_node"].context.span_id,
-            )
-            self.assertEqual(
-                spans["workflow.stage.execute"].attributes["job.id"], job_id
-            )
-            self.assertIn(
-                "attempt.id", spans["workflow.stage.execute"].attributes
-            )
+
+            def child_span(name, parent):
+                matches = [
+                    span for span in finished_spans
+                    if span.name == name
+                    and span.parent is not None
+                    and span.parent.span_id == parent.context.span_id
+                    and span.context.trace_id == root.context.trace_id
+                ]
+                self.assertTrue(
+                    matches,
+                    "missing {} child of span {}".format(
+                        name, parent.context.span_id
+                    ),
+                )
+                return matches[0]
+
+            publish = child_span("workflow.outbox.publish", root)
+            dispatch = child_span("workflow.dispatch_plan", publish)
+            execute = child_span("workflow.execute_node", dispatch)
+            stage = child_span("workflow.stage.execute", execute)
+            self.assertEqual(stage.attributes["job.id"], job_id)
+            self.assertIn("attempt.id", stage.attributes)
         finally:
             tracing.reset_tracing_for_tests()
 
