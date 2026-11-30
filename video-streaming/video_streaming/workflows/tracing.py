@@ -3,6 +3,7 @@
 Only W3C trace context is propagated. Baggage, arbitrary headers, exception
 messages, plans, callback URLs and secret references are never exported.
 """
+import atexit
 from contextlib import contextmanager
 from functools import wraps
 import threading
@@ -52,7 +53,17 @@ def _provider():
                 endpoint=endpoint,
                 timeout=settings.WORKFLOW_OTLP_TIMEOUT_SECONDS,
             )
-            provider.add_span_processor(BatchSpanProcessor(exporter))
+            provider.add_span_processor(
+                BatchSpanProcessor(
+                    exporter,
+                    schedule_delay_millis=500,
+                    max_queue_size=256,
+                    max_export_batch_size=64,
+                    export_timeout_millis=int(
+                        settings.WORKFLOW_OTLP_TIMEOUT_SECONDS * 1000
+                    ),
+                )
+            )
         _PROVIDER = provider
         return _PROVIDER
 
@@ -81,6 +92,24 @@ def reset_tracing_for_tests():
         if _PROVIDER is not None:
             _PROVIDER.shutdown()
         _PROVIDER = None
+
+def shutdown_tracing():
+    """Best-effort bounded flush for API and worker process termination."""
+    global _PROVIDER
+    with _PROVIDER_LOCK:
+        provider = _PROVIDER
+        _PROVIDER = None
+    if provider is None:
+        return
+    try:
+        provider.force_flush(timeout_millis=1000)
+    except Exception:
+        pass
+    try:
+        provider.shutdown()
+    except Exception:
+        # Telemetry shutdown must never prevent process termination.
+        pass
 
 
 def inject_trace_context():
@@ -162,3 +191,6 @@ def traced_task(span_name, attributes_builder=None):
                 return function(*args, **kwargs)
         return wrapped
     return decorate
+
+
+atexit.register(shutdown_tracing)
