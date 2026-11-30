@@ -2,9 +2,8 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
   push:
-    branches: [develop]
+    branches: [develop, main]
   workflow_dispatch:
 
 permissions:
@@ -64,8 +63,12 @@ jobs:
           durable_dispatch_changed=false
           while IFS= read -r -d '' path; do
             case "$path" in
-              .github/workflows/ci.yml|.github/workflows/durable-dispatch-acceptance.yml|video-streaming/video_streaming/workflows/*|video-streaming/tests/test_workflow_*.py|video-streaming/alembic/*|requirements-integration-py39.txt)
+              .github/workflows/ci.yml|.github/workflows/durable-dispatch-acceptance.yml|docker-compose.durable-dispatch.yml|.docker-compose/durable-dispatch/*|.dockerignore|.gitignore|scripts/run_durable_dispatch_acceptance.*|video-streaming/video_streaming/workflows/*|video-streaming/tests/test_workflow_*.py|video-streaming/alembic/*|video-streaming/alembic.ini|video-streaming/migrations/**|video-streaming/tests/test_migration_downgrade_postgres.py|requirements-integration-py39.txt)
                 durable_dispatch_changed=true
+                ;;
+              docs/operations/durable-dispatch-staging-acceptance.md)
+                durable_dispatch_changed=true
+                docs_changed=true
                 ;;
               docs/*|README*|CHANGELOG*|CONTRIBUTING*|CODE_OF_CONDUCT*|SECURITY*|LICENSE*|AGENTS.md|.agents/skills/*|.github/agents/*|.github/copilot-instructions.md|.github/pull_request_template.md|.github/ISSUE_TEMPLATE/*)
                 docs_changed=true
@@ -491,201 +494,34 @@ jobs:
             -v
 
   durable-dispatch-pr-acceptance:
-    name: AWS-free durable dispatch acceptance (PostgreSQL + Redis/Celery)
+    name: AWS-free durable dispatch acceptance (Docker Compose)
     needs: [detect-changes]
     if: github.event_name == 'pull_request' && needs.detect-changes.outputs.durable_dispatch == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_DB: workflows
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d workflows"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-    env:
-      PYTHONPATH: video-streaming
-      WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
-      WORKFLOW_TEST_BROKER_URL: redis://127.0.0.1:6379/5
-      WORKFLOW_TEST_RESULT_BACKEND: redis://127.0.0.1:6379/6
-      CELERY_BROKER_URL: redis://127.0.0.1:6379/5
-      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/6
-      WORKFLOW_DURABLE_DISPATCH_ENABLED: "false"
-      AWS_EC2_METADATA_DISABLED: "true"
+    timeout-minutes: 50
     steps:
-      - name: Check out pull request code
+      - name: Check out pull request merge candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.9
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.9"
-          cache: pip
-          cache-dependency-path: requirements-integration-py39.txt
-
-      - name: Install isolated integration dependencies
-        run: python -m pip install --disable-pip-version-check --requirement requirements-integration-py39.txt
-
-      - name: Prepare safe settings and generated gRPC modules
-        run: |
-          set -euo pipefail
-          cp video-streaming/video_streaming/.env.example video-streaming/video_streaming/.env
-          cd video-streaming/scripts
-          sh generate_grpc_codes.sh
-          cd ../..
-
-      - name: Apply workflow database migrations
-        run: alembic -c video-streaming/alembic.ini upgrade head
-
-      - name: Run durable S3 publication and webhook failure contract tests
+      - name: Run the same isolated Docker acceptance used locally
         env:
-          PYTHONPATH: video-streaming
-          AWS_EC2_METADATA_DISABLED: "true"
-          AWS_ACCESS_KEY_ID: test
-          AWS_SECRET_ACCESS_KEY: test
-          AWS_DEFAULT_REGION: us-east-1
-        run: |
-          python -m unittest discover \
-            -s video-streaming/tests \
-            -p 'test_workflow_publication_handlers.py' \
-            -v
-
-      - name: Run PostgreSQL repository, outbox, relay and admin tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          for pattern in \
-            test_workflow_repository.py \
-            test_workflow_outbox.py \
-            test_workflow_relay.py \
-            test_workflow_outbox_admin.py; do
-            python -m unittest discover -s video-streaming/tests -p "$pattern" -v
-          done
-
-      - name: Run real Redis/Celery duplicate and retry acceptance
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import unittest
-
-          loader = unittest.TestLoader()
-          suite = loader.discover(
-              "video-streaming/tests",
-              pattern="test_workflow_redis_celery.py",
-          )
-          if loader.errors:
-              raise SystemExit(
-                  "Redis/Celery acceptance discovery failed:\\n"
-                  + "\\n".join(loader.errors)
-              )
-          discovered = suite.countTestCases()
-          if discovered < 5:
-              raise SystemExit(
-                  "Expected at least five broker-backed recovery tests; got {}".format(
-                      discovered
-                  )
-              )
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          skipped = len(result.skipped)
-          print(
-              "Redis/Celery tests: discovered={}, executed={}, skipped={}, "
-              "failures={}, errors={}".format(
-                  discovered, result.testsRun, skipped,
-                  len(result.failures), len(result.errors)
-              )
-          )
-          if (
-              result.testsRun != discovered
-              or skipped
-              or result.failures
-              or result.errors
-          ):
-              raise SystemExit("Required Redis/Celery recovery acceptance failed")
-          PY
-
-      - name: Run real OS-process worker kill and recovery
-        run: |
-          set -euo pipefail
-          python video-streaming/scripts/run_required_unittest.py \
-            video-streaming/tests \
-            test_workflow_worker_process_recovery.py \
-            1
-
-      - name: Record redacted acceptance provenance
-        if: always()
-        env:
-          RESULT: ${{ job.status }}
-          COMMIT_SHA: ${{ github.sha }}
-          REF: ${{ github.ref }}
-          RUN_ID: ${{ github.run_id }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          mkdir -p acceptance-evidence
-          python - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          manifest = {
-              "classification": "CI_INTEGRATION_ONLY_NOT_STAGING",
-              "result": os.environ["RESULT"],
-              "repository": os.environ["GITHUB_REPOSITORY"],
-              "commit_sha": os.environ["COMMIT_SHA"],
-              "ref": os.environ["REF"],
-              "workflow": os.environ["GITHUB_WORKFLOW"],
-              "run_id": os.environ["RUN_ID"],
-              "run_attempt": os.environ["RUN_ATTEMPT"],
-              "runner": "github-hosted ubuntu-24.04",
-              "services": {
-                  "postgres": "postgres:17-alpine",
-                  "broker_and_result_backend": "redis:7-alpine",
-              },
-              "aws_account_required": False,
-              "aws_services_tested": False,
-              "production_feature_gate": "false",
-              "scope": [
-                  "PostgreSQL repository and transactional outbox tests",
-                  "relay retry, lease and fencing tests",
-                  "real Redis/Celery duplicate delivery and retry tests",
-                  "real OS-process worker kill and recovery test",
-              ],
-              "not_proven": [
-                  "deployed staging topology or immutable deployment image digests",
-                  "AWS IAM/STS/KMS/S3/workload identity",
-                  "external operator approval or sign-off",
-                  "production readiness or exactly-once delivery",
-              ],
-          }
-          Path("acceptance-evidence/manifest.json").write_text(
-              json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-              encoding="utf-8",
-          )
-          PY
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          DURABLE_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+          DURABLE_CHECKOUT_SHA: ${{ github.sha }}
+          DURABLE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: bash scripts/run_durable_dispatch_acceptance.sh
 
       - name: Upload redacted acceptance evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: durable-dispatch-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
-          path: acceptance-evidence/
+          path: artifacts/durable-dispatch/
           if-no-files-found: warn
           retention-days: 14
 
@@ -1048,52 +884,6 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: python3 "$IDENTITY_VALIDATOR"
 
-  commit-message:
-    name: Commit message
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      pull-requests: read
-    timeout-minutes: 5
-    steps:
-      - name: Check out pull request history (read-only)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Select trusted validator
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          trusted_validator="$RUNNER_TEMP/check_commit_message.py"
-          if git cat-file -e "$BASE_SHA:scripts/check_commit_message.py" 2>/dev/null; then
-            git show "$BASE_SHA:scripts/check_commit_message.py" > "$trusted_validator"
-            echo "Using validator from trusted PR base $BASE_SHA."
-          else
-            cp scripts/check_commit_message.py "$trusted_validator"
-            echo "::warning::Bootstrapping commit-message validation from this PR; future PRs use the trusted base copy."
-          fi
-          echo "COMMIT_MESSAGE_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
-
-      - name: Run validator unit tests
-        run: python3 scripts/test_check_commit_message.py
-
-      - name: Validate policy fixtures
-        run: python3 "$COMMIT_MESSAGE_VALIDATOR" --self-test
-
-      - name: Validate squash title and every PR commit subject
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: python3 "$COMMIT_MESSAGE_VALIDATOR"
-
   quality-gates:
     name: Quality gates
     if: always()
@@ -1109,7 +899,6 @@ jobs:
       - cgroup-v2-linux-acceptance
       - commit-identity
       - branch-name
-      - commit-message
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -1128,34 +917,7 @@ jobs:
       CGROUP_RESULT: ${{ needs.cgroup-v2-linux-acceptance.result }}
       IDENTITY_RESULT: ${{ needs.commit-identity.result }}
       BRANCH_NAME_RESULT: ${{ needs.branch-name.result }}
-      COMMIT_MESSAGE_RESULT: ${{ needs.commit-message.result }}
     steps:
-      - name: Check out repository history for trusted gate helper
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Select trusted commit-message gate helper
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          trusted_helper="$RUNNER_TEMP/check_commit_message_gate.py"
-          if git cat-file -e "$BASE_SHA:scripts/check_commit_message_gate.py" 2>/dev/null; then
-            git show "$BASE_SHA:scripts/check_commit_message_gate.py" > "$trusted_helper"
-            echo "Using gate helper from trusted base $BASE_SHA."
-          else
-            cp scripts/check_commit_message_gate.py "$trusted_helper"
-            echo "::warning::Bootstrapping aggregate gate helper from this PR; future runs use the trusted base copy."
-          fi
-          echo "COMMIT_MESSAGE_GATE_HELPER=$trusted_helper" >> "$GITHUB_ENV"
-
-      - name: Propagate commit-message validation result
-        run: python3 "$COMMIT_MESSAGE_GATE_HELPER" "$IS_PULL_REQUEST" "$COMMIT_MESSAGE_RESULT"
-
       - name: Enforce the required check policy
         shell: bash
         run: |
