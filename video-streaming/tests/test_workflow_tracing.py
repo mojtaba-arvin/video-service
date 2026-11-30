@@ -1,5 +1,6 @@
 """Opt-in workflow tracing redaction and W3C propagation tests."""
 import os
+import time
 import unittest
 from threading import Event
 from unittest.mock import patch
@@ -9,6 +10,7 @@ from opentelemetry.sdk.trace.export import (
     BatchSpanProcessor,
     SimpleSpanProcessor,
     SpanExporter,
+    SpanExportResult,
 )
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
@@ -22,6 +24,17 @@ class _FailingExporter(SpanExporter):
     def export(self, spans):
         self.called.set()
         raise RuntimeError("synthetic exporter outage")
+
+
+class _BlockingExporter(SpanExporter):
+    def __init__(self):
+        self.started = Event()
+        self.release = Event()
+
+    def export(self, spans):
+        self.started.set()
+        self.release.wait(timeout=10)
+        return SpanExportResult.SUCCESS
 
 
 class WorkflowTracingTests(unittest.TestCase):
@@ -134,6 +147,70 @@ class WorkflowTracingTests(unittest.TestCase):
         self.assertTrue(exporter.called.wait(2))
         tracing.shutdown_tracing()
         self.assertIsNone(tracing._PROVIDER)
+
+
+    def test_batch_processor_queue_is_bounded_and_span_creation_is_nonblocking(self):
+        tracing.reset_tracing_for_tests()
+        exporter = _BlockingExporter()
+        provider = TracerProvider()
+        processor = BatchSpanProcessor(
+            exporter,
+            schedule_delay_millis=10,
+            max_queue_size=8,
+            max_export_batch_size=1,
+            export_timeout_millis=100,
+        )
+        provider.add_span_processor(processor)
+        tracing._PROVIDER = provider
+
+        with tracing.workflow_span("workflow.queue.blocking"):
+            pass
+        self.assertTrue(exporter.started.wait(2))
+
+        started = time.perf_counter()
+        for index in range(50):
+            with tracing.workflow_span(
+                "workflow.queue.saturation", {"job.id": "synthetic-{}".format(index)}
+            ):
+                pass
+        elapsed = time.perf_counter() - started
+
+        self.assertLess(elapsed, 0.5)
+        self.assertLessEqual(len(processor._queue), 8)
+        exporter.release.set()
+        self.assertTrue(provider.force_flush(timeout_millis=3000))
+        provider.shutdown()
+        tracing._PROVIDER = None
+
+    def test_shutdown_returns_within_deadline_when_exporter_is_blocked(self):
+        tracing.reset_tracing_for_tests()
+        exporter = _BlockingExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(
+            BatchSpanProcessor(
+                exporter,
+                schedule_delay_millis=10,
+                max_queue_size=8,
+                max_export_batch_size=1,
+                export_timeout_millis=100,
+            )
+        )
+        tracing._PROVIDER = provider
+
+        with tracing.workflow_span("workflow.shutdown.blocked"):
+            pass
+        self.assertTrue(exporter.started.wait(2))
+
+        started = time.perf_counter()
+        tracing.shutdown_tracing()
+        elapsed = time.perf_counter() - started
+        self.assertLess(elapsed, 1.5)
+        self.assertIsNone(tracing._PROVIDER)
+
+        # Let the daemon shutdown worker finish after the simulated collector
+        # recovers; it must not be required for the caller's bounded return.
+        exporter.release.set()
+        time.sleep(0.05)
 
     def test_shutdown_flush_is_best_effort_and_resets_provider(self):
         with tracing.workflow_span("workflow.shutdown"):
