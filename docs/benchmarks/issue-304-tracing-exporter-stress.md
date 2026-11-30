@@ -12,12 +12,12 @@ The OTLP implementation uses these explicit bounds:
 | Setting | Value |
 |---|---:|
 | Export timeout | 1 second by default; accepted configuration is capped at 5 seconds |
-| Batch processor queue | 256 spans |
+| Custom processor queue | 256 spans |
 | Export batch | 64 spans |
 | Scheduled export delay | 500 ms |
 | Process-exit telemetry wait | 1 second |
 
-The bounded batch processor is asynchronous. A full queue may drop diagnostic spans; it must not block span creation, PostgreSQL commits, outbox acknowledgements, Celery task execution, retry or cancellation. Trace loss is not workflow loss. The trace pipeline is not the source of truth for Job/Workflow state.
+The custom bounded processor is asynchronous. A full queue drops the newest diagnostic span, increments the process-local counter exposed by `tracing.tracing_dropped_span_count()`, and emits a rate-limited warning with only the count (no span/Job identifiers or exception message). Regression tests verify the queue bound, counter and redacted warning. It must not block span creation, PostgreSQL commits, outbox acknowledgements, Celery task execution, retry or cancellation. Trace loss is not workflow loss. The trace pipeline is not the source of truth for Job/Workflow state.
 
 ## Reproduction
 
