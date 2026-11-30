@@ -80,6 +80,20 @@ class CodecCorpusManifestTests(unittest.TestCase):
             errors,
         )
 
+    def test_non_finite_duration_is_rejected(self):
+        source = dict(self.manifest["sources"][0], duration_seconds=float("nan"))
+        manifest = dict(self.manifest, sources=[source])
+        errors = validate_manifest(manifest)
+        self.assertIn("sources[0].duration_seconds must be positive", errors)
+
+    def test_approval_reference_rejects_query_like_credentials(self):
+        marker = "CALLBACK_SECRET_CANARY"
+        manifest = dict(self.manifest, approval_reference="https://example.invalid/approval?token=" + marker)
+        errors = validate_manifest(manifest)
+        rendered = "\\n".join(errors)
+        self.assertTrue(errors)
+        self.assertFalse(marker in rendered, "validator errors must not echo approval references")
+
     def test_duplicate_source_ids_are_rejected(self):
         source = self.manifest["sources"][0]
         manifest = dict(self.manifest, sources=[source, dict(source)])
