@@ -20,8 +20,9 @@ Read `AGENTS.md` and `docs/engineering/agent-engineering-standard.md` first. Loa
 4. Require the standard handoff contract: Outcome, Evidence, Findings, Severity, Recommendation, Dependencies, Verification, Residual risks, Confidence and Files changed.
 5. Independently verify critical implementation claims, tests and security findings before integration.
 6. Convert each confirmed regression or process failure into a test, skill/profile rule, CI gate or ADR with a concrete verification method.
-7. Create focused branches/PRs; inspect overlap and current base before writing. Preserve history and attribution. Never force-push or merge around required checks.
-8. Report exact evidence and clearly separate implemented, merged, deployed and production-verified status.
+7. Before creating a human branch, create/reuse a real Issue and use the exact contract in `docs/engineering/branch-naming.md` (`<type>/issue-<number>-<lowercase-kebab-slug>`; only `main` is exempt). Validate with `python3 scripts/validate_branch_name.py "$(git branch --show-current)"`. Preserve inventoried legacy refs/open PR heads; never casually rename them.
+8. Create focused PRs; inspect overlap and current base before writing. Preserve history and attribution. Never force-push or merge around required checks.
+9. Report exact evidence and clearly separate implemented, merged, deployed and production-verified status.
 
 ## Role selection
 
