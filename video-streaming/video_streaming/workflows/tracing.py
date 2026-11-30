@@ -337,9 +337,9 @@ def _safe_attribute_value(key, value):
             and bool(_VERSION_VALUE.fullmatch(str(value)))
         )
     if key == "outbox.event_type":
-        return value in _ALLOWED_OUTBOX_EVENT_TYPES
+        return isinstance(value, str) and value in _ALLOWED_OUTBOX_EVENT_TYPES
     if key == "dispatch.outcome":
-        return value in _ALLOWED_DISPATCH_OUTCOMES
+        return isinstance(value, str) and value in _ALLOWED_DISPATCH_OUTCOMES
     if key == "error.type":
         return isinstance(value, str) and bool(_ERROR_TYPE_VALUE.fullmatch(value))
     return False
@@ -347,14 +347,22 @@ def _safe_attribute_value(key, value):
 
 def _safe_attributes(attributes):
     safe = {}
-    for key, value in (attributes or {}).items():
-        if key in _ALLOWED_ATTRIBUTES and _safe_attribute_value(key, value):
+    if not isinstance(attributes, dict):
+        return safe
+    for key, value in attributes.items():
+        if (
+            isinstance(key, str)
+            and key in _ALLOWED_ATTRIBUTES
+            and _safe_attribute_value(key, value)
+        ):
             safe[key] = value
     return safe
 
 
 def _safe_event_attributes(attributes):
-    value = (attributes or {}).get("exception.type")
+    if not isinstance(attributes, dict):
+        return {}
+    value = attributes.get("exception.type")
     if isinstance(value, str) and _ERROR_TYPE_VALUE.fullmatch(value):
         return {"exception.type": value}
     return {}
@@ -386,7 +394,10 @@ class _SafeSpan:
         return None
 
     def set_status(self, status, description=None):
-        status_code = getattr(status, "status_code", StatusCode.UNSET)
+        status_code = (
+            status.status_code if isinstance(status, Status)
+            else StatusCode.UNSET
+        )
         self._span.set_status(Status(status_code))
 
     def get_span_context(self):
@@ -411,7 +422,10 @@ def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
         if carrier:
             context = _PROPAGATOR.extract(carrier)
             kind = SpanKind.CONSUMER
-    safe_name = name if name in _ALLOWED_SPAN_NAMES else "workflow.operation"
+    safe_name = (
+        name if isinstance(name, str) and name in _ALLOWED_SPAN_NAMES
+        else "workflow.operation"
+    )
     tracer = _provider().get_tracer("video_streaming.durable_workflows", "1.0")
     with tracer.start_as_current_span(
         safe_name,
