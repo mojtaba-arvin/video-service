@@ -207,6 +207,36 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(decision.pool_id, "lower-total-cost")
         self.assertIn("MEASURED_COST_PER_SUCCESSFUL_OUTPUT", decision.reason_codes)
 
+    def test_measured_economics_are_never_ranked_across_currencies(self):
+        euro = PoolEconomics(
+            Decimal("0.01"), 10, 20, 100, "cohort-eur", NOW, currency="EUR"
+        )
+        usd = PoolEconomics(
+            Decimal("0.20"), 12, 25, 100, "cohort-usd", NOW, currency="USD"
+        )
+        decision = select_capacity(
+            self.requirements(), [
+                cpu_pool("misleading-euro-price", economics=euro),
+                cpu_pool("usd-measured-price", economics=usd),
+            ], budget(), TenantConcurrencyUsage(), 8, NOW,
+        )
+        self.assertEqual(decision.status, AdmissionStatus.ADMITTED)
+        self.assertEqual(decision.pool_id, "usd-measured-price")
+        self.assertEqual(
+            decision.estimated_cost_per_successful_output, Decimal("0.20")
+        )
+
+    def test_mismatched_currency_without_budget_is_still_unavailable(self):
+        euro = PoolEconomics(
+            Decimal("0.01"), 10, 20, 100, "cohort-eur", NOW, currency="EUR"
+        )
+        decision = select_capacity(
+            self.requirements(), [cpu_pool(economics=euro)], budget(),
+            TenantConcurrencyUsage(), 8, NOW,
+        )
+        self.assertEqual(decision.status, AdmissionStatus.DEFERRED)
+        self.assertIn("COST_ESTIMATE_UNAVAILABLE", decision.reason_codes)
+
     def test_fair_queue_round_robins_tenants_and_respects_tenant_deadlines(self):
         requests = [
             Request("tenant-a", "a1", NOW - timedelta(seconds=60)),
