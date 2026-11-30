@@ -1,8 +1,14 @@
 """Tests for licensed codec corpus manifest governance."""
 
+import importlib.util
 import unittest
+from pathlib import Path
 
-from video_streaming.tools.validate_codec_corpus_manifest import validate_manifest
+_VALIDATOR_PATH = Path(__file__).resolve().parents[1] / "tools" / "validate_codec_corpus_manifest.py"
+_SPEC = importlib.util.spec_from_file_location("validate_codec_corpus_manifest", _VALIDATOR_PATH)
+_VALIDATOR = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_VALIDATOR)
+validate_manifest = _VALIDATOR.validate_manifest
 
 
 class CodecCorpusManifestTests(unittest.TestCase):
@@ -60,7 +66,7 @@ class CodecCorpusManifestTests(unittest.TestCase):
         errors = validate_manifest(manifest)
         rendered = "\n".join(errors)
         self.assertTrue(errors)
-        self.assertNotIn(marker, rendered)
+        self.assertFalse(marker in rendered, "validator errors must not echo source URI values")
 
     def test_custom_license_requires_pinned_license_text(self):
         source = dict(self.manifest["sources"][0], license_spdx_id="LicenseRef-Private")
