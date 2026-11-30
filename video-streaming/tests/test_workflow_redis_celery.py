@@ -663,7 +663,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         # Read through Celery's configured Redis result backend so this
         # assertion covers its real serialization/deserialization path.
         metadata = celery_app.backend.get_task_meta(dispatch.id)
-        encoded_metadata = json.dumps(metadata, sort_keys=True)
+        encoded_metadata = repr(metadata)
         for marker in (
             callback_ref,
             signing_ref,
