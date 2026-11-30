@@ -18,6 +18,8 @@ from datetime import timedelta
 import uuid
 from unittest.mock import patch
 
+from secret_canary_assertions import assert_canary_absent
+
 
 if importlib.util.find_spec("celery") and importlib.util.find_spec("redis"):
     from celery.contrib.testing.worker import start_worker
@@ -610,7 +612,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             "callback-plaintext-canary-" + job_id,
             "signing-plaintext-canary-" + job_id,
         ):
-            self.assertNotIn(marker.encode("utf-8"), wire_payload)
+            assert_canary_absent(self, marker, wire_payload, "Redis broker message")
 
     def test_celery_result_backend_does_not_store_plan_secret_material(self):
         job_id = str(uuid.uuid4())
@@ -657,7 +659,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             callback_canary,
             signing_canary,
         ):
-            self.assertNotIn(marker, encoded_metadata)
+            assert_canary_absent(self, marker, encoded_metadata, "Celery result backend")
 
     def test_trace_context_propagates_through_real_redis_celery_tasks(self):
         from opentelemetry.sdk.trace import TracerProvider
