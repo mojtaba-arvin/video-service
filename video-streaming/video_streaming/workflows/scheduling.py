@@ -7,6 +7,7 @@ observations. Missing measurements remain unknown; they are never treated as
 zero. Production dispatch must pair this policy with an atomic reservation.
 """
 
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -48,8 +49,8 @@ def _positive_int(value, name, allow_zero=False):
 def _decimal(value, name):
     try:
         result = Decimal(str(value))
-    except (InvalidOperation, TypeError, ValueError):
-        raise ValueError("{} must be a finite decimal".format(name))
+    except (InvalidOperation, TypeError, ValueError) as err:
+        raise ValueError("{} must be a finite decimal".format(name)) from err
     if not result.is_finite() or result < 0:
         raise ValueError("{} must be a finite non-negative decimal".format(name))
     return result
@@ -296,9 +297,12 @@ def select_capacity(
         if reasons:
             rejected_reasons.update(reasons)
             continue
+        economics = pool.economics
+        if economics is not None and economics.currency != requirements.cost_currency:
+            rejected_reasons.add("COST_ESTIMATE_UNAVAILABLE")
+            continue
         if requirements.max_cost is not None:
-            economics = pool.economics
-            if economics is None or economics.currency != requirements.cost_currency:
+            if economics is None:
                 rejected_reasons.add("COST_ESTIMATE_UNAVAILABLE")
                 continue
             if economics.cost_per_successful_output > requirements.max_cost:
@@ -393,6 +397,7 @@ def fair_queue_order(requests):
             item.enqueued_at,
             getattr(item, "job_id", ""),
         ))
+        grouped[tenant] = deque(grouped[tenant])
     tenant_order = sorted(
         grouped,
         key=lambda tenant: (
@@ -403,7 +408,7 @@ def fair_queue_order(requests):
     while tenant_order:
         next_round = []
         for tenant in tenant_order:
-            ordered.append(grouped[tenant].pop(0))
+            ordered.append(grouped[tenant].popleft())
             if grouped[tenant]:
                 next_round.append(tenant)
         tenant_order = next_round
@@ -414,7 +419,7 @@ def _nearest_rank(values, percentile):
     if not values:
         return None
     ordered = sorted(values)
-    return ordered[max(0, int(ceil(percentile * len(ordered))) - 1)]
+    return ordered[max(0, ceil(percentile * len(ordered)) - 1)]
 
 
 def summarize_workload_economics(observations):
