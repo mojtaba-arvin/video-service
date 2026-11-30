@@ -1,0 +1,205 @@
+"""Real PostgreSQL + S3-compatible acceptance for incremental ingestion.
+
+This suite is intentionally opt-in: CI supplies a migrated PostgreSQL database
+and a S3-compatible endpoint. The SQLite/unit fake remains a fast logic test only.
+"""
+import hashlib
+import os
+import tempfile
+import unittest
+from uuid import uuid4
+
+import boto3
+from botocore.config import Config
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from video_streaming.workflows.artifact_store import ArtifactNotFound, S3ArtifactStore
+from video_streaming.workflows.incremental_ingestion import (
+    IncrementalIngestionService,
+    InputContract,
+)
+from video_streaming.workflows.repository import ArtifactRecord, JobRecord
+
+
+@unittest.skipUnless(
+    os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql")
+    and os.environ.get("WORKFLOW_TEST_S3_ENDPOINT"),
+    "PostgreSQL + S3-compatible integration services are not configured",
+)
+class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        database_url = os.environ.get("WORKFLOW_DATABASE_URL")
+        endpoint = os.environ.get("WORKFLOW_TEST_S3_ENDPOINT")
+        if not database_url or not database_url.startswith("postgresql"):
+            raise RuntimeError("WORKFLOW_DATABASE_URL must point to PostgreSQL")
+        if not endpoint:
+            raise RuntimeError("WORKFLOW_TEST_S3_ENDPOINT is required")
+        cls.database_url = database_url
+        cls.endpoint = endpoint
+
+    def setUp(self):
+        self.engine = create_engine(self.database_url, future=True, pool_pre_ping=True)
+        self.sessions = sessionmaker(bind=self.engine, future=True)
+        self.bucket = "video-ingestion-" + uuid4().hex[:16]
+        self.s3 = boto3.client(
+            "s3",
+            endpoint_url=self.endpoint,
+            aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
+            aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
+            region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
+            config=Config(s3={"addressing_style": "path"}),
+        )
+        self.s3.create_bucket(Bucket=self.bucket)
+        self.store = S3ArtifactStore(self.s3, self.bucket)
+        self.job_id = str(uuid4())
+        with self.sessions.begin() as session:
+            session.add(JobRecord(
+                id=self.job_id,
+                idempotency_key="incremental-ingestion-" + self.job_id,
+                request_hash="a" * 64,
+                reference_id="incremental-ingestion-integration",
+            ))
+        self.service = IncrementalIngestionService(
+            artifact_store=self.store,
+            engine=self.engine,
+            max_chunk_size_bytes=1024,
+            max_concurrent_uploads=2,
+        )
+
+    def tearDown(self):
+        try:
+            response = self.s3.list_objects_v2(Bucket=self.bucket)
+            objects = [{"Key": item["Key"]} for item in response.get("Contents", [])]
+            if objects:
+                self.s3.delete_objects(
+                    Bucket=self.bucket,
+                    Delete={"Objects": objects, "Quiet": True},
+                )
+            self.s3.delete_bucket(Bucket=self.bucket)
+        finally:
+            self.service.close()
+            self.engine.dispose()
+
+    def test_postgres_resume_s3_immutability_and_final_artifact_boundary(self):
+        source = b"postgres-s3-incremental-source"
+        chunk_size = 12
+        ingestion = self.service.create(
+            self.job_id,
+            "source.mp4",
+            chunk_size,
+            expected_size_bytes=len(source),
+            expected_sha256=hashlib.sha256(source).hexdigest(),
+        )
+        ingestion_id = ingestion["id"]
+        first = source[:chunk_size]
+        first_id = str(uuid4())
+        first_hash = hashlib.sha256(first).hexdigest()
+        accepted = self.service.accept_chunk(
+            ingestion_id, first_id, 0, 0, first, first_hash
+        )
+        self.assertFalse(accepted["replayed"])
+        self.assertTrue(self.service.accept_chunk(
+            ingestion_id, first_id, 0, 0, first, first_hash
+        )["replayed"])
+
+        provisional = self.service.progressive_view(ingestion_id)
+        self.assertEqual(provisional["status"], "PROVISIONAL")
+        self.assertIsNone(provisional["final_artifact_uri"])
+        self.assertTrue(self.service.input_contract_satisfied(
+            ingestion_id, InputContract(min_bytes=chunk_size)
+        ))
+        with self.sessions() as session:
+            self.assertEqual(
+                session.query(ArtifactRecord).filter_by(job_id=self.job_id).count(),
+                0,
+                "provisional chunks must not become workflow Artifacts",
+            )
+
+        # A fresh service instance must resume from PostgreSQL, not process memory.
+        restarted = IncrementalIngestionService(
+            artifact_store=self.store,
+            engine=self.engine,
+            max_chunk_size_bytes=1024,
+            max_concurrent_uploads=2,
+        )
+        second = source[chunk_size:chunk_size * 2]
+        restarted.accept_chunk(
+            ingestion_id,
+            str(uuid4()),
+            1,
+            chunk_size,
+            second,
+            hashlib.sha256(second).hexdigest(),
+        )
+        third = source[chunk_size * 2:]
+        restarted.accept_chunk(
+            ingestion_id,
+            str(uuid4()),
+            2,
+            chunk_size * 2,
+            third,
+            hashlib.sha256(third).hexdigest(),
+        )
+        final = restarted.finalize(ingestion_id)
+        self.assertEqual(final["state"], "COMPLETE")
+        self.assertEqual(final["final_size_bytes"], len(source))
+        self.assertEqual(final["final_sha256"], hashlib.sha256(source).hexdigest())
+        with tempfile.TemporaryDirectory() as directory:
+            destination = os.path.join(directory, "final-source.mp4")
+            readback = self.store.download_file(
+                final["final_artifact_uri"],
+                destination,
+                expected_sha256=final["final_sha256"],
+            )
+            self.assertEqual(readback["size_bytes"], len(source))
+            with open(destination, "rb") as stream:
+                self.assertEqual(stream.read(), source)
+        with self.sessions() as session:
+            artifact = session.get(ArtifactRecord, final["final_artifact_id"])
+            self.assertIsNotNone(artifact)
+            self.assertEqual(artifact.job_id, self.job_id)
+            self.assertEqual(artifact.status, "AVAILABLE")
+            self.assertEqual(artifact.uri, final["final_artifact_uri"])
+            self.assertEqual(
+                session.query(ArtifactRecord).filter_by(job_id=self.job_id).count(),
+                1,
+            )
+        restarted.close()
+
+    def test_postgres_cancellation_removes_only_its_own_s3_chunks(self):
+        other_job_id = str(uuid4())
+        with self.sessions.begin() as session:
+            session.add(JobRecord(
+                id=other_job_id,
+                idempotency_key="incremental-ingestion-" + other_job_id,
+                request_hash="b" * 64,
+                reference_id="incremental-ingestion-isolation",
+            ))
+        first = self.service.create(
+            self.job_id, "first.mp4", 4,
+            expected_size_bytes=4,
+        )["id"]
+        second = self.service.create(
+            other_job_id, "second.mp4", 4,
+            expected_size_bytes=4,
+        )["id"]
+        payload = b"data"
+        checksum = hashlib.sha256(payload).hexdigest()
+        self.service.accept_chunk(first, str(uuid4()), 0, 0, payload, checksum)
+        self.service.accept_chunk(second, str(uuid4()), 0, 0, payload, checksum)
+        first_uri = self.service.progressive_view(first)["chunks"][0]["artifact_uri"]
+        second_uri = self.service.progressive_view(second)["chunks"][0]["artifact_uri"]
+
+        self.service.cancel(first)
+
+        with self.assertRaises(ArtifactNotFound):
+            self.store.head(first_uri)
+        self.assertEqual(self.store.head(second_uri)["size_bytes"], len(payload))
+        self.assertEqual(self.service.progressive_view(first)["status"], "UNAVAILABLE")
+        self.assertEqual(self.service.progressive_view(first)["chunks"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
