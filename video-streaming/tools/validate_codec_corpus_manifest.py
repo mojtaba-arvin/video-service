@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 import re
 import sys
 from datetime import date
@@ -141,6 +142,7 @@ def validate_manifest(manifest):
         if (
             isinstance(duration, bool)
             or not isinstance(duration, (int, float))
+            or not math.isfinite(duration)
             or duration <= 0
         ):
             errors.append(prefix + ".duration_seconds must be positive")
