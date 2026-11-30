@@ -19,6 +19,7 @@ from video_streaming.workflows.domain import (
 )
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
 from video_streaming.workflows.operation_contracts import OPERATION_CONTRACTS
+from video_streaming.workflows.tracing import workflow_span
 
 
 @dataclass(frozen=True)
@@ -236,7 +237,16 @@ class WorkflowNodeExecutor:
                         raise OperationContractVersionMismatch(
                             "persisted Stage operation contract version is not supported by this worker"
                         )
-                    result = self.handlers[operation](node, context)
+                    with workflow_span(
+                        "workflow.stage.execute",
+                        {
+                            "job.id": job_id,
+                            "workflow.id": snapshot["workflow_id"],
+                            "stage.id": stage_key,
+                            "attempt.id": attempt_id,
+                        },
+                    ):
+                        result = self.handlers[operation](node, context)
                 finally:
                     # Read kernel counters before the scope removes its cgroup.
                     # Capture on failure too, so failed/retried Attempts retain

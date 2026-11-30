@@ -15,6 +15,12 @@ from video_streaming.celery import celery_app
 from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.relay import WorkflowOutboxRelay
+from video_streaming.workflows.tracing import inject_trace_context, traced_task
+
+
+def _trace_headers_kwargs():
+    headers = inject_trace_context()
+    return {"headers": headers} if headers else {}
 
 DISPATCH_TASK = "video_streaming.workflows.dispatch_plan"
 EXECUTE_NODE_TASK = "video_streaming.workflows.execute_node"
@@ -86,6 +92,14 @@ def _assert_dispatch_identity(repository, job_id, workflow_id, plan_version,
     acks_late=True,
     reject_on_worker_lost=True,
 )
+@traced_task(
+    "workflow.dispatch_plan",
+    lambda job_id, workflow_id, plan_version, plan_fingerprint: {
+        "job.id": job_id,
+        "workflow.id": workflow_id,
+        "workflow.version": plan_version,
+    },
+)
 def dispatch_plan(job_id, workflow_id, plan_version, plan_fingerprint):
     """Fan out idempotent node references for one immutable plan."""
     if not settings.WORKFLOW_DURABLE_DISPATCH_ENABLED:
@@ -101,6 +115,7 @@ def dispatch_plan(job_id, workflow_id, plan_version, plan_fingerprint):
         execute_node.apply_async(
             args=(job_id, node_id, workflow_id, plan_version,
                   plan_fingerprint),
+            **_trace_headers_kwargs()
         )
     return {"status": "dispatched", "nodes": len(ready_node_ids)}
 
@@ -109,6 +124,15 @@ def dispatch_plan(job_id, workflow_id, plan_version, plan_fingerprint):
     name=EXECUTE_NODE_TASK,
     acks_late=True,
     reject_on_worker_lost=True,
+)
+@traced_task(
+    "workflow.execute_node",
+    lambda job_id, node_id, workflow_id, plan_version, plan_fingerprint: {
+        "job.id": job_id,
+        "stage.id": node_id,
+        "workflow.id": workflow_id,
+        "workflow.version": plan_version,
+    },
 )
 def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
     """Execute one node and re-drive the immutable plan after progress."""
@@ -122,12 +146,14 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
     outcome = executor.execute(job_id, node_id)
     if outcome["status"] in ("completed", "already_completed"):
         dispatch_plan.apply_async(
-            args=(job_id, workflow_id, plan_version, plan_fingerprint)
+            args=(job_id, workflow_id, plan_version, plan_fingerprint),
+            **_trace_headers_kwargs()
         )
     elif outcome["status"] == "retryable_failure":
         execute_node.apply_async(
             args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
             countdown=outcome["retry_after_seconds"],
+            **_trace_headers_kwargs()
         )
     elif outcome["status"] in ("already_running", "lease_lost"):
         # A duplicate delivery must not acquire a second lease. Recheck after
@@ -135,6 +161,7 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
         execute_node.apply_async(
             args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
             countdown=settings.WORKFLOW_ATTEMPT_LEASE_TTL_SECONDS + 1,
+            **_trace_headers_kwargs()
         )
     return outcome
 
@@ -144,6 +171,7 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
     acks_late=True,
     reject_on_worker_lost=True,
 )
+@traced_task("workflow.relay_outbox")
 def relay_workflow_outbox():
     """Publish committed outbox rows only after the full handler registry loads."""
     if not settings.WORKFLOW_DURABLE_DISPATCH_ENABLED:
@@ -166,6 +194,7 @@ def relay_workflow_outbox():
     acks_late=True,
     reject_on_worker_lost=True,
 )
+@traced_task("workflow.reconcile_expired_attempts")
 def reconcile_expired_workflow_attempts():
     """Re-dispatch durable Jobs with expired worker leases.
 
