@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_commit_message as policy
+import check_commit_message_gate as gate
 
 
 class CommitMessageTests(unittest.TestCase):
@@ -60,6 +61,13 @@ class CommitMessageTests(unittest.TestCase):
     def test_invalid_pr_title_fails(self):
         commits = [{"sha": "a" * 40, "commit": {"message": "feat(api): add endpoint"}}]
         self.assertTrue(policy.validate_pr("Add endpoint", "", commits))
+
+    def test_aggregate_gate_propagates_commit_message_failure(self):
+        self.assertIsNone(gate.validate_gate_result(True, "success"))
+        for result in ("failure", "cancelled", "skipped", "timed_out", "action_required"):
+            with self.subTest(result=result):
+                self.assertIsNotNone(gate.validate_gate_result(True, result))
+        self.assertIsNone(gate.validate_gate_result(False, "skipped"))
 
     def test_complete_pagination_and_fail_closed_cases(self):
         commits = [{"sha": f"{i:040x}", "commit": {"message": "feat: add item"}}

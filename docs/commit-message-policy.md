@@ -100,8 +100,9 @@ Invalid:
   squash PR title and every PR commit subject using complete GitHub API
   pagination. It uses read-only permissions and the validator from the trusted
   PR base once available.
-- Commit message is a dependency of Quality gates. The aggregate must fail
-  when this job fails. The active Protect develop ruleset requires Quality
+- Commit message is a dependency of Quality gates. The aggregate uses
+  scripts/check_commit_message_gate.py to fail on failed, skipped or cancelled
+  PR validation results; tests cover this failure propagation. The active Protect develop ruleset requires Quality
   gates, so this is required-at-merge enforcement for PRs targeting develop.
 - The PR workflow validates only after a PR exists; it does not prevent
   arbitrary branch/ref creation. Local hooks are not server-side enforcement.
