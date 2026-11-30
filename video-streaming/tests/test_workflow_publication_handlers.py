@@ -8,6 +8,12 @@ import unittest
 from video_streaming.workflows.errors import (
     PermanentOperationError, RetryableOperationError,
 )
+from video_streaming.security.secret_store import (
+    SecretContextMismatch, SecretDecryptionError,
+)
+from video_streaming.ffmpeg.webhook_transport import (
+    WebhookDestinationError, WebhookTransportError,
+)
 from video_streaming.workflows.publication_handlers import (
     build_publication_handlers,
 )
@@ -364,6 +370,179 @@ class DurablePublicationHandlerTests(unittest.TestCase):
                 "http_status": 503,
             },
         )
+
+
+    def test_webhook_destination_policy_rejection_is_terminal_and_redacted(self):
+        destination_secret = "callback-destination-canary"
+        url = "https://callback.invalid/hook?token=" + destination_secret
+
+        def reject_destination(*_args, **_kwargs):
+            raise WebhookDestinationError("blocked " + url)
+
+        handlers = self.build(
+            webhook_secret_resolver=lambda *_args: url,
+            webhook_requester=reject_destination,
+        )
+        context = _Context()
+        with self.assertRaises(PermanentOperationError) as raised:
+            handlers["video.webhook.deliver"](
+                {"parameters": {
+                    "enabled": True,
+                    "webhook_secret_ref": "opaque-callback-ref",
+                }},
+                context,
+            )
+
+        self.assertNotIn(destination_secret, str(raised.exception))
+        self.assertNotIn(url, str(raised.exception))
+        self.assertEqual(
+            [event["event_type"] for event in self.repository.webhook_events],
+            [
+                "WEBHOOK_DELIVERY_ATTEMPT_STARTED",
+                "WEBHOOK_DELIVERY_ATTEMPT_FAILED",
+            ],
+        )
+        self.assertEqual(self.repository.webhook_events[-1]["payload"], {
+            "delivery_id": context.idempotency_key,
+            "failure_code": "DESTINATION_REJECTED",
+        })
+        self.assertNotIn(destination_secret, json.dumps(self.repository.webhook_events))
+
+    def test_webhook_transport_failure_is_retryable_and_redacted(self):
+        transport_canary = "transport-error-canary"
+        url = "https://callback.invalid/hook?token=" + transport_canary
+
+        def fail_transport(*_args, **_kwargs):
+            raise WebhookTransportError("connect failed for " + url)
+
+        handlers = self.build(
+            webhook_secret_resolver=lambda *_args: url,
+            webhook_requester=fail_transport,
+        )
+        context = _Context()
+        with self.assertRaises(RetryableOperationError) as raised:
+            handlers["video.webhook.deliver"](
+                {"parameters": {
+                    "enabled": True,
+                    "webhook_secret_ref": "opaque-callback-ref",
+                }},
+                context,
+            )
+
+        self.assertNotIn(transport_canary, str(raised.exception))
+        self.assertNotIn(url, str(raised.exception))
+        self.assertEqual(
+            self.repository.webhook_events[-1]["payload"],
+            {
+                "delivery_id": context.idempotency_key,
+                "failure_code": "TRANSPORT_ERROR",
+            },
+        )
+        self.assertNotIn(transport_canary, json.dumps(self.repository.webhook_events))
+
+    def test_webhook_redirect_and_client_errors_are_terminal_and_close_response(self):
+        for status, failure_code in ((302, "HTTP_3XX"), (429, "HTTP_4XX")):
+            with self.subTest(status=status):
+                self.repository.webhook_events.clear()
+                response = _Response()
+                response.status = status
+                handlers = self.build(
+                    webhook_secret_resolver=lambda *_args: "https://callback.invalid/hook",
+                    webhook_requester=lambda *_args, **_kwargs: response,
+                )
+                context = _Context()
+                with self.assertRaises(PermanentOperationError):
+                    handlers["video.webhook.deliver"](
+                        {"parameters": {
+                            "enabled": True,
+                            "webhook_secret_ref": "opaque-callback-ref",
+                        }},
+                        context,
+                    )
+                self.assertTrue(response.closed)
+                self.assertEqual(
+                    self.repository.webhook_events[-1]["payload"],
+                    {
+                        "delivery_id": context.idempotency_key,
+                        "failure_code": failure_code,
+                        "http_status": status,
+                    },
+                )
+                self.assertFalse(any(
+                    event["event_type"] == "WEBHOOK_DELIVERY_ATTEMPT_SUCCEEDED"
+                    for event in self.repository.webhook_events
+                ))
+
+    def test_callback_secret_context_mismatch_fails_before_delivery(self):
+        secret_canary = "callback-secret-context-canary"
+        calls = []
+
+        def invalid_context(*_args):
+            raise SecretContextMismatch(secret_canary)
+
+        handlers = self.build(
+            webhook_secret_resolver=invalid_context,
+            webhook_requester=lambda *args, **kwargs: calls.append((args, kwargs)),
+        )
+        with self.assertRaises(PermanentOperationError) as raised:
+            handlers["video.webhook.deliver"](
+                {"parameters": {
+                    "enabled": True,
+                    "webhook_secret_ref": "opaque-callback-ref",
+                }},
+                _Context(),
+            )
+        self.assertNotIn(secret_canary, str(raised.exception))
+        self.assertEqual(calls, [])
+        self.assertEqual(self.repository.webhook_events, [])
+
+    def test_callback_secret_decryption_failure_is_retryable_before_delivery(self):
+        secret_canary = "callback-secret-decryption-canary"
+        calls = []
+
+        def unavailable_secret(*_args):
+            raise SecretDecryptionError(secret_canary)
+
+        handlers = self.build(
+            webhook_secret_resolver=unavailable_secret,
+            webhook_requester=lambda *args, **kwargs: calls.append((args, kwargs)),
+        )
+        with self.assertRaises(RetryableOperationError) as raised:
+            handlers["video.webhook.deliver"](
+                {"parameters": {
+                    "enabled": True,
+                    "webhook_secret_ref": "opaque-callback-ref",
+                }},
+                _Context(),
+            )
+        self.assertNotIn(secret_canary, str(raised.exception))
+        self.assertEqual(calls, [])
+        self.assertEqual(self.repository.webhook_events, [])
+
+    def test_signing_secret_decryption_failure_is_retryable_before_delivery(self):
+        secret_canary = "signing-secret-decryption-canary"
+        calls = []
+
+        def unavailable_signing_secret(*_args):
+            raise SecretDecryptionError(secret_canary)
+
+        handlers = self.build(
+            webhook_secret_resolver=lambda *_args: "https://callback.invalid/hook",
+            webhook_signing_secret_resolver=unavailable_signing_secret,
+            webhook_requester=lambda *args, **kwargs: calls.append((args, kwargs)),
+        )
+        with self.assertRaises(RetryableOperationError) as raised:
+            handlers["video.webhook.deliver"](
+                {"parameters": {
+                    "enabled": True,
+                    "webhook_secret_ref": "opaque-callback-ref",
+                    "webhook_signing_secret_ref": "opaque-signing-ref",
+                }},
+                _Context(),
+            )
+        self.assertNotIn(secret_canary, str(raised.exception))
+        self.assertEqual(calls, [])
+        self.assertEqual(self.repository.webhook_events, [])
 
     def test_signed_webhook_uses_distinct_key_and_exact_transmitted_body(self):
         calls = []
