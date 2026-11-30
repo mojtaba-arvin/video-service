@@ -7,6 +7,10 @@ SQLAlchemy==2.0.58
 alembic==1.16.5
 psycopg2-binary==2.9.12
 
+# Authenticated MCP Streamable HTTP adapter tests.
+mcp>=2.2,<3
+httpx2>=2.5,<3
+
 # Opt-in workflow tracing and in-memory exporter regression coverage.
 opentelemetry-api==1.36.0
 opentelemetry-sdk==1.36.0
