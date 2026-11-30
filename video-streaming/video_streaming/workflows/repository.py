@@ -4323,6 +4323,10 @@ class WorkflowRepository:
             attempt = session.get(AttemptRecord, attempt_id)
             if attempt is None or attempt.stage_id != stage.id:
                 raise ValueError("Attempt does not belong to workflow stage")
+            active_stage_ids = {
+                item.stage_id for item in attempts
+                if item.state == AttemptState.RUNNING.value
+            }
             self._assert_attempt_lease(attempt, lease_token)
             if stage.status != StageState.PROCESSING.value:
                 raise InvalidStateTransition(
@@ -5784,8 +5788,8 @@ class WorkflowRepository:
     def request_job_cancellation(self, job_id, principal, reason="CANCELLED"):
         """Durably request cancellation and suppress not-yet-started work.
 
-        Stage rows are locked in ordinal order before the Job row, matching the
-        Stage -> Job lock order used by claims and worker acknowledgements.
+        Lock order is Outbox -> Stage -> Attempt -> Job. This matches the
+        relay's outbox-before-Job cancellation check and prevents lock inversion.
         Active Attempts retain their lease and must acknowledge cancellation.
         """
         from video_streaming.security import (
@@ -5811,12 +5815,33 @@ class WorkflowRepository:
             ).scalar_one_or_none()
             if workflow is None:
                 raise AuthorizationError("Resource not found or access denied")
+            outbox_rows = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == job_id,
+                    OutboxRecord.state.in_(("PENDING", "PROCESSING")),
+                ).order_by(OutboxRecord.id).with_for_update()
+            ).scalars().all()
             stages = session.execute(
                 select(StageRecord).where(
                     StageRecord.workflow_id == workflow.id
                 ).order_by(StageRecord.ordinal, StageRecord.id)
                 .with_for_update()
             ).scalars().all()
+            attempts = session.execute(
+                select(AttemptRecord)
+                .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
+                .where(StageRecord.workflow_id == workflow.id)
+                .order_by(
+                    StageRecord.ordinal,
+                    AttemptRecord.attempt_number,
+                    AttemptRecord.id,
+                )
+                .with_for_update(of=AttemptRecord)
+            ).scalars().all()
+            active_stage_ids = {
+                attempt.stage_id for attempt in attempts
+                if attempt.state == AttemptState.RUNNING.value
+            }
             job = session.execute(
                 select(JobRecord).where(
                     JobRecord.id == job_id
@@ -5863,13 +5888,7 @@ class WorkflowRepository:
             )
 
             for stage in stages:
-                active_attempt = session.execute(
-                    select(AttemptRecord.id).where(
-                        AttemptRecord.stage_id == stage.id,
-                        AttemptRecord.state == AttemptState.RUNNING.value,
-                    ).limit(1)
-                ).scalar_one_or_none()
-                if active_attempt is not None:
+                if stage.id in active_stage_ids:
                     # Only the lease owner may terminate and acknowledge it.
                     continue
                 current = StageState(stage.status)
@@ -5895,14 +5914,8 @@ class WorkflowRepository:
             # Invalidate even in-flight relay leases. A relay that already
             # published may deliver a duplicate message, but the worker's
             # durable claim is fenced by CANCEL_REQUESTED and cannot start.
-            outbox_rows = session.execute(
-                select(OutboxRecord).where(
-                    OutboxRecord.job_id == job_id,
-                    OutboxRecord.state.in_(("PENDING", "PROCESSING")),
-                ).with_for_update()
-            ).scalars().all()
             for row in outbox_rows:
-                row.state = "DEAD"
+                row.state = "CANCELLED"
                 row.locked_by = None
                 row.lock_token_hash = None
                 row.lease_expires_at = None
@@ -5948,6 +5961,12 @@ class WorkflowRepository:
             ).scalar_one_or_none()
             if workflow is None:
                 raise InvalidStateTransition("Workflow Job no longer exists")
+            outbox_rows = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == job_id,
+                    OutboxRecord.state.in_(("PENDING", "PROCESSING")),
+                ).order_by(OutboxRecord.id).with_for_update()
+            ).scalars().all()
             stages = session.execute(
                 select(StageRecord).where(
                     StageRecord.workflow_id == workflow.id
@@ -5960,7 +5979,21 @@ class WorkflowRepository:
             )
             if stage is None:
                 raise InvalidStateTransition("Workflow stage does not exist")
-            attempt = session.get(AttemptRecord, attempt_id)
+            attempts = session.execute(
+                select(AttemptRecord)
+                .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
+                .where(StageRecord.workflow_id == workflow.id)
+                .order_by(
+                    StageRecord.ordinal,
+                    AttemptRecord.attempt_number,
+                    AttemptRecord.id,
+                )
+                .with_for_update(of=AttemptRecord)
+            ).scalars().all()
+            attempt = next(
+                (item for item in attempts if item.id == attempt_id),
+                None,
+            )
             if attempt is None or attempt.stage_id != stage.id:
                 raise ValueError("Attempt does not belong to workflow stage")
             self._assert_attempt_lease(attempt, lease_token)
@@ -5999,13 +6032,7 @@ class WorkflowRepository:
                 for candidate in stages:
                     if candidate.id == stage.id:
                         continue
-                    active = session.execute(
-                        select(AttemptRecord.id).where(
-                            AttemptRecord.stage_id == candidate.id,
-                            AttemptRecord.state == AttemptState.RUNNING.value,
-                        ).limit(1)
-                    ).scalar_one_or_none()
-                    if active is not None:
+                    if candidate.id in active_stage_ids:
                         continue
                     current = StageState(candidate.status)
                     if (
@@ -6026,14 +6053,8 @@ class WorkflowRepository:
                             stage_id=candidate.id,
                             payload={"reason": reason[:500]},
                         )
-                outbox_rows = session.execute(
-                    select(OutboxRecord).where(
-                        OutboxRecord.job_id == job_id,
-                        OutboxRecord.state.in_(("PENDING", "PROCESSING")),
-                    ).with_for_update()
-                ).scalars().all()
                 for row in outbox_rows:
-                    row.state = "DEAD"
+                    row.state = "CANCELLED"
                     row.locked_by = None
                     row.lock_token_hash = None
                     row.lease_expires_at = None
