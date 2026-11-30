@@ -2,6 +2,9 @@
 """Unit tests for the commit-message validator."""
 import sys
 import unittest
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,6 +35,9 @@ class CommitMessageTests(unittest.TestCase):
 
     def test_breaking_marker_requires_footer(self):
         self.assertTrue(policy.validate_message("feat(api)!: remove field"))
+        self.assertTrue(policy.validate_message(
+            "feat(api)!: remove field\nBREAKING CHANGE: not separated as a footer"
+        ))
         self.assertEqual([], policy.validate_message(
             "feat(api)!: remove field\n\nBREAKING CHANGE: use replacement"
         ))
@@ -69,6 +75,40 @@ class CommitMessageTests(unittest.TestCase):
             policy.collect_commits(251, lambda page: [])
         with self.assertRaisesRegex(RuntimeError, "malformed"):
             policy.collect_commits(1, lambda page: {"bad": "page"})
+
+    def test_local_commit_msg_hook_in_disposable_repository(self):
+        source_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            (repo / ".githooks").mkdir()
+            (repo / "scripts").mkdir()
+            shutil.copy2(source_root / ".githooks" / "commit-msg",
+                         repo / ".githooks" / "commit-msg")
+            shutil.copy2(source_root / "scripts" / "check_commit_message.py",
+                         repo / "scripts" / "check_commit_message.py")
+            subprocess.run(["git", "config", "user.name", "Hook Test"],
+                           cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "hook@example.org"],
+                           cwd=repo, check=True)
+            subprocess.run(["git", "config", "core.hooksPath", ".githooks"],
+                           cwd=repo, check=True)
+            (repo / "first.txt").write_text("valid\\n", encoding="utf-8")
+            subprocess.run(["git", "add", "first.txt"], cwd=repo, check=True)
+            valid = subprocess.run(
+                ["git", "commit", "-m", "feat(test): exercise hook acceptance"],
+                cwd=repo, capture_output=True, text=True,
+            )
+            self.assertEqual(0, valid.returncode, valid.stderr)
+            (repo / "second.txt").write_text("invalid\\n", encoding="utf-8")
+            subprocess.run(["git", "add", "second.txt"], cwd=repo, check=True)
+            invalid = subprocess.run(
+                ["git", "commit", "-m", "bad subject"],
+                cwd=repo, capture_output=True, text=True,
+            )
+            self.assertNotEqual(0, invalid.returncode)
+            self.assertIn("expected", invalid.stderr)
 
 
 if __name__ == "__main__":

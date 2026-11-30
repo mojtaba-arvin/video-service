@@ -26,8 +26,12 @@ VAGUE = {"updates", "update", "work", "misc", "fix stuff", "wip"}
 
 
 def has_breaking_footer(message):
-    return any(re.match(r"^BREAKING CHANGE: \S.*$", line)
-               for line in (message or "").splitlines())
+    lines = (message or "").splitlines()
+    return any(
+        index > 0 and not lines[index - 1].strip()
+        and re.match(r"^BREAKING CHANGE: \S.*$", line)
+        for index, line in enumerate(lines)
+    )
 
 
 def validate_message(message, label="message", parents=None, footer_source=None):
