@@ -4,6 +4,7 @@ Only W3C trace context is propagated. Baggage, arbitrary headers, exception
 messages, plans, callback URLs and secret references are never exported.
 """
 import atexit
+import os
 from contextlib import contextmanager
 from functools import wraps
 import threading
@@ -11,9 +12,6 @@ import threading
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-
-from video_streaming import settings
-
 
 _PROPAGATOR = TraceContextTextMapPropagator()
 _PROVIDER = None
@@ -31,7 +29,17 @@ _ALLOWED_ATTRIBUTES = frozenset({
 
 
 def tracing_enabled():
-    return bool(settings.WORKFLOW_TRACING_ENABLED)
+    return os.environ.get("WORKFLOW_TRACING_ENABLED", "false").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+
+
+def _otlp_timeout_seconds():
+    try:
+        timeout = float(os.environ.get("WORKFLOW_OTLP_TIMEOUT_SECONDS", "1.0"))
+    except (TypeError, ValueError):
+        return 1.0
+    return timeout if 0 < timeout <= 5 else 1.0
 
 
 def _provider():
@@ -43,7 +51,7 @@ def _provider():
             return _PROVIDER
         from opentelemetry.sdk.trace import TracerProvider
         provider = TracerProvider()
-        endpoint = settings.WORKFLOW_OTLP_ENDPOINT.strip()
+        endpoint = os.environ.get("WORKFLOW_OTLP_ENDPOINT", "").strip()
         if tracing_enabled() and endpoint:
             from opentelemetry.sdk.trace.export import BatchSpanProcessor
             from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
@@ -51,7 +59,7 @@ def _provider():
             )
             exporter = OTLPSpanExporter(
                 endpoint=endpoint,
-                timeout=settings.WORKFLOW_OTLP_TIMEOUT_SECONDS,
+                timeout=_otlp_timeout_seconds(),
             )
             provider.add_span_processor(
                 BatchSpanProcessor(
@@ -60,7 +68,7 @@ def _provider():
                     max_queue_size=256,
                     max_export_batch_size=64,
                     export_timeout_millis=int(
-                        settings.WORKFLOW_OTLP_TIMEOUT_SECONDS * 1000
+                        _otlp_timeout_seconds() * 1000
                     ),
                 )
             )
