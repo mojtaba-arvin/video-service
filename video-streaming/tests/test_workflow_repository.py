@@ -3042,7 +3042,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 event_type="STAGE_PUBLICATION_ATTEMPT_CLAIMED",
             ).one()
 
-        assert_canary_absent(self, publication_token, repr(event.payload_json), "workflow event payload")
+        assert_canary_absent(
+            self, publication_token, repr(event.payload_json), "workflow event payload"
+        )
         self.assertNotIn("lease_token", event.payload_json)
         self.assertEqual(
             event.payload_json["lease_owner"], "worker-event-redaction"
