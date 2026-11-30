@@ -1,3 +1,4 @@
+import os
 """
 settings
 """
@@ -505,3 +506,13 @@ WORKFLOW_OTLP_TIMEOUT_SECONDS = env_config.get(
 )
 if WORKFLOW_OTLP_TIMEOUT_SECONDS <= 0 or WORKFLOW_OTLP_TIMEOUT_SECONDS > 5:
     raise ValueError("WORKFLOW_OTLP_TIMEOUT_SECONDS must be between 0 and 5")
+
+# Expose parsed .env settings to the lazy tracing module without importing
+# settings from low-level workflow/executor modules.
+os.environ["WORKFLOW_TRACING_ENABLED"] = (
+    "true" if WORKFLOW_TRACING_ENABLED else "false"
+)
+os.environ["WORKFLOW_OTLP_ENDPOINT"] = WORKFLOW_OTLP_ENDPOINT
+os.environ["WORKFLOW_OTLP_TIMEOUT_SECONDS"] = str(
+    WORKFLOW_OTLP_TIMEOUT_SECONDS
+)
