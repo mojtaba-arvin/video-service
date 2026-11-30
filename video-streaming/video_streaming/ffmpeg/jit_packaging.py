@@ -345,7 +345,7 @@ def validate_package_files(directory, manifest):
                     if referenced.suffix.lower() == ".m3u8":
                         media_references += validate_hls(referenced)
                     else:
-                        media_references += 1
+                        record_media_reference()
             visiting_playlists.remove(playlist)
             if media_references < 1:
                 raise ValueError(
@@ -408,7 +408,7 @@ def validate_package_files(directory, manifest):
 
     def record_media_reference():
         nonlocal media_references
-        media_references += 1
+        record_media_reference()
         if media_references > _MAX_DASH_TIMELINE_SEGMENTS:
             raise ValueError(
                 "DASH package exceeds the {} media reference limit".format(
@@ -522,13 +522,13 @@ def validate_package_files(directory, manifest):
                             media, rep_id, bandwidth, number, time_value
                         )
                         local_file(reference, reference_base)
-                        media_references += 1
+                        record_media_reference()
                     if not found_segment:
                         raise ValueError("DASH SegmentTimeline contains no segments")
                 else:
                     reference = substitute_template(media, rep_id, bandwidth)
                     local_file(reference, reference_base)
-                    media_references += 1
+                    record_media_reference()
 
     for node in mpd.iter():
         tag = tag_name(node)
@@ -537,7 +537,7 @@ def validate_package_files(directory, manifest):
             if reference:
                 local_file(reference, effective_base_directory(node))
                 if tag == "SegmentURL":
-                    media_references += 1
+                    record_media_reference()
 
     if media_references < 1:
         raise ValueError("DASH package contains no media segment references")
