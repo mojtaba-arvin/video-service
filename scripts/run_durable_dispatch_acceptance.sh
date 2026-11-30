@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-ROOT="$(cd "$(dirname "\${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 command -v docker >/dev/null 2>&1 || {
@@ -26,11 +26,11 @@ if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then
   exit 2
 fi
 
-SOURCE_SHA="\${DURABLE_SOURCE_SHA:-$(git rev-parse HEAD)}"
-CHECKOUT_SHA="\${GITHUB_SHA:-$SOURCE_SHA}"
-PR_HEAD_SHA="\${DURABLE_PR_HEAD_SHA:-}"
-RUN_ID="\${GITHUB_RUN_ID:-local-$(date -u +%Y%m%dT%H%M%SZ)}"
-RUN_ATTEMPT="\${GITHUB_RUN_ATTEMPT:-1}"
+SOURCE_SHA="${DURABLE_SOURCE_SHA:-$(git rev-parse HEAD)}"
+CHECKOUT_SHA="${GITHUB_SHA:-$SOURCE_SHA}"
+PR_HEAD_SHA="${DURABLE_PR_HEAD_SHA:-}"
+RUN_ID="${GITHUB_RUN_ID:-local-$(date -u +%Y%m%dT%H%M%SZ)}"
+RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-1}"
 RUN_KEY="$(printf '%s-%s' "$RUN_ID" "$RUN_ATTEMPT" | tr -c 'A-Za-z0-9._-' '-')"
 EVIDENCE_ROOT="$ROOT/artifacts/durable-dispatch"
 PROJECT="video-durable-dispatch-$(id -u)-$$"
@@ -51,7 +51,7 @@ export DURABLE_ACCEPTANCE_IMAGE
 compose=(docker compose --project-directory "$ROOT" --project-name "$PROJECT" -f docker-compose.durable-dispatch.yml)
 
 cleanup() {
-  "\${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
+  "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
 }
 
 write_host_failure_manifest() {
@@ -170,7 +170,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 FAILED_PHASE="pull"
-"\${compose[@]}" pull postgres redis
+"${compose[@]}" pull postgres redis
 
 image_id() {
   docker image inspect --format '{{.Id}}' "$1"
@@ -198,7 +198,7 @@ export DURABLE_REDIS_IMAGE_ID="$REDIS_IMAGE_ID"
 export DURABLE_REDIS_IMAGE_DIGEST="$REDIS_IMAGE"
 
 FAILED_PHASE="build_acceptance_image"
-"\${compose[@]}" build --pull acceptance
+"${compose[@]}" build --pull acceptance
 FAILED_PHASE="inspect_acceptance_image"
 DURABLE_ACCEPTANCE_IMAGE_ID="$(image_id "$DURABLE_ACCEPTANCE_IMAGE")"
 [[ -n "$DURABLE_ACCEPTANCE_IMAGE_ID" ]] || {
@@ -213,7 +213,7 @@ echo "Evidence directory: $EVIDENCE_DIR"
 
 FAILED_PHASE="compose_acceptance"
 set +e
-"\${compose[@]}" up --no-build --abort-on-container-exit --exit-code-from acceptance
+"${compose[@]}" up --no-build --abort-on-container-exit --exit-code-from acceptance
 status=$?
 set -e
 exit "$status"
