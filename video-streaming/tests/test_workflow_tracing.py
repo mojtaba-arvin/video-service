@@ -84,6 +84,31 @@ class WorkflowTracingTests(unittest.TestCase):
         ):
             self.assertNotIn(marker, rendered)
 
+    def test_traced_task_redacts_exception_before_worker_logging(self):
+        secret = "CALLBACK_SECRET_CANARY_task_exception"
+
+        @tracing.traced_task("workflow.execute_node")
+        def failing_task():
+            raise RuntimeError(secret)
+
+        with self.assertRaises(RuntimeError) as raised:
+            failing_task()
+
+        exception = raised.exception
+        self.assertEqual(exception.args, ("RuntimeError",))
+        self.assertTrue(exception.__suppress_context__)
+        rendered_traceback = "".join(
+            traceback.format_exception(
+                type(exception), exception, exception.__traceback__
+            )
+        )
+        assert_canary_absent(
+            self, secret, str(exception), "Celery task exception message"
+        )
+        assert_canary_absent(
+            self, secret, rendered_traceback, "Celery task traceback"
+        )
+
     def test_trace_context_exports_only_traceparent(self):
         traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
 
@@ -305,6 +330,7 @@ class WorkflowTracingTests(unittest.TestCase):
     def test_process_exit_is_not_held_by_a_blocked_exporter(self):
         script = r'''
 import threading
+import traceback
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from video_streaming.workflows import tracing
