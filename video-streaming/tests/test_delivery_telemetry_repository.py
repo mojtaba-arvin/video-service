@@ -272,6 +272,23 @@ class DeliveryTelemetryRepositoryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.telemetry.query(self.job_id, **kwargs)
 
+    def test_expired_events_are_hidden_before_the_purge_task_runs(self):
+        self.telemetry.ingest(self.event())
+        with self.workflow._session.begin() as session:
+            record = session.execute(
+                select(DeliveryEventRecord).where(
+                    DeliveryEventRecord.source_event_id == "request-1"
+                )
+            ).scalar_one()
+            record.expires_at = utcnow() - timedelta(seconds=1)
+
+        report = self.telemetry.query(self.job_id)
+        self.assertEqual(report["observed_events"], [])
+        self.assertEqual(report["derived_aggregates"], [])
+        self.assertEqual(report["coverage"]["delivery_event_count"], 0)
+        self.assertEqual(report["coverage"]["sessions_with_delivery_signals"], 0)
+        self.assertEqual(report["coverage"]["sessions_without_delivery_signals"], 2)
+
     def test_retention_purge_is_bounded_and_repeatable(self):
         self.telemetry.ingest(self.event())
         self.telemetry.ingest(self.event(source_event_id="request-2"))
