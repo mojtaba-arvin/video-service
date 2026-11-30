@@ -98,6 +98,10 @@ the source SHA, FFmpeg build, runner hardware or parameters differ.
   state or public artifact.
 - Non-disconnection errors fail closed. They do not silently become cloud
   fallback, hiding corrupt input or a broken FFmpeg installation.
+- This harness has no Workflow executor, remote agent or durable state mutation.
+  It therefore does not prove end-to-end Workflow state preservation across an
+  edge-agent loss; that Issue #83 acceptance criterion remains open until an
+  integration test exercises the durable execution path.
 - Unit tests cover disconnect fallback and unrelated failures.
 
 ## Evidence and Go/No-Go
