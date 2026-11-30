@@ -425,7 +425,7 @@ def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
     if isinstance(headers, dict):
         carrier = {
             key: value for key, value in headers.items()
-            if key in ("traceparent", "tracestate") and isinstance(value, str)
+            if key == "traceparent" and isinstance(value, str)
         }
         if carrier:
             context = _PROPAGATOR.extract(carrier)
@@ -455,8 +455,24 @@ def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
             raise
 
 
+def _redact_task_exception(exception):
+    """Remove exception messages/chains before Celery can log or serialize them.
+
+    The exception class is preserved so Celery autoretry classification keeps
+    working; only its user-controlled message and chained context are removed.
+    """
+    try:
+        exception.args = (type(exception).__name__,)
+        exception.__cause__ = None
+        exception.__context__ = None
+        exception.__suppress_context__ = True
+    except Exception:
+        # Never replace the original exception type or change task retry policy.
+        pass
+
+
 def traced_task(span_name, attributes_builder=None):
-    """Wrap a Celery task; consume only W3C context from Celery message headers."""
+    """Wrap a Celery task; consume only traceparent and redact failure messages."""
     def decorate(function):
         @wraps(function)
         def wrapped(*args, **kwargs):
@@ -472,8 +488,12 @@ def traced_task(span_name, attributes_builder=None):
                 attributes_builder(*args, **kwargs)
                 if attributes_builder is not None else {}
             )
-            with workflow_span(span_name, attributes, headers=headers):
-                return function(*args, **kwargs)
+            try:
+                with workflow_span(span_name, attributes, headers=headers):
+                    return function(*args, **kwargs)
+            except Exception as exc:
+                _redact_task_exception(exc)
+                raise
         return wrapped
     return decorate
 
