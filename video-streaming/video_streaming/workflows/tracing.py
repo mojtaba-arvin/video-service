@@ -268,7 +268,10 @@ def tracing_dropped_span_count():
 
 
 def reset_tracing_for_tests():
-    """Reset only this module's provider and test counters; never call from application code."""
+    """Reset this module's provider and test counters.
+
+    Never call from application code.
+    """
     global _PROVIDER, _DROPPED_SPANS
     with _DROPPED_SPANS_LOCK:
         _DROPPED_SPANS = 0
@@ -314,7 +317,10 @@ def shutdown_tracing():
 
 
 def inject_trace_context():
-    """Return only the validated W3C traceparent; vendor state and baggage are excluded."""
+    """Return only the validated W3C traceparent.
+
+    Vendor state and baggage are excluded.
+    """
     if not tracing_enabled():
         return {}
     carrier = {}
@@ -388,7 +394,9 @@ class _SafeSpan:
             timestamp=timestamp,
         )
 
-    def record_exception(self, exception, attributes=None, timestamp=None, escaped=False):
+    def record_exception(
+        self, exception, attributes=None, timestamp=None, escaped=False
+    ):
         # Exception messages, stack traces and arbitrary exception attributes
         # are intentionally never recorded.
         return None
