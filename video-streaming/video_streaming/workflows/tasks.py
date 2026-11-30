@@ -15,7 +15,11 @@ from video_streaming.celery import celery_app
 from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.relay import WorkflowOutboxRelay
-from video_streaming.workflows.tracing import SafeTaskError, inject_trace_context, traced_task
+from video_streaming.workflows.tracing import (
+    SafeTaskError,
+    inject_trace_context,
+    traced_task,
+)
 
 
 def _trace_headers_kwargs():
