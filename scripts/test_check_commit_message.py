@@ -17,6 +17,7 @@ class CommitMessageTests(unittest.TestCase):
         for message in (
             "feat(api): add endpoint",
             "security(webhooks): reject unsafe redirects",
+            "ops: consolidate durable dispatch readiness",
             "feat(ops,security)!: remove legacy secret transport\n\n"
             "BREAKING CHANGE: clients must use encrypted references",
             "merge: sync develop into feature branch",
@@ -49,6 +50,10 @@ class CommitMessageTests(unittest.TestCase):
             subject, parents=[{"sha": "a"}, {"sha": "b"}]
         ))
         self.assertTrue(policy.validate_message(subject, parents=[{"sha": "a"}]))
+        self.assertEqual([], policy.validate_message(
+            "Merge develop and complete acceptance harness",
+            parents=[{"sha": "a"}, {"sha": "b"}],
+        ))
 
     def test_invalid_non_head_commit_fails_pr(self):
         commits = [

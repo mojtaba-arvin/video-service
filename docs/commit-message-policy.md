@@ -36,6 +36,7 @@ Allowed types:
 - build — packaging, dependencies and build infrastructure.
 - chore — maintenance not covered by a more specific type.
 - security — security controls and remediation (repository-specific).
+- ops — operational workflows, acceptance harnesses and repository operations (repository-specific).
 - merge — intentional non-merge-commit branch synchronization record.
 - revert — revert a prior change.
 
@@ -60,6 +61,7 @@ one of these forms:
 
     Merge branch '<source>' into <target>
     Merge pull request #<number> from <owner>/<branch>
+    Merge develop and <short description>
 
 A subject that merely begins with Merge but is not a real multi-parent merge
 commit is not exempt. Keep merge commits rare; squash merging remains the

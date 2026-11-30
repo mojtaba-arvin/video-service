@@ -12,7 +12,7 @@ API_HOST = "api.github.com"
 MAX_SUBJECT_LENGTH = 100
 MAX_PR_COMMITS = 250
 TYPES = {"feat", "fix", "docs", "test", "refactor", "style", "perf", "ci",
-         "build", "chore", "security", "merge", "revert"}
+         "build", "chore", "security", "ops", "merge", "revert"}
 SCOPE = r"[a-z0-9]+(?:-[a-z0-9]+)*(?:,[a-z0-9]+(?:-[a-z0-9]+)*)*"
 HEADER_RE = re.compile(
     r"^(?P<type>[a-z]+)(?:\((?P<scope>" + SCOPE + r")\))?(?P<breaking>!)?: "
@@ -21,6 +21,7 @@ HEADER_RE = re.compile(
 MERGE_SUBJECTS = (
     re.compile(r"^Merge branch '[^'\r\n]+' into [^\r\n]+$"),
     re.compile(r"^Merge pull request #[1-9][0-9]* from [A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+$"),
+    re.compile(r"^Merge develop and [a-z0-9][^\r\n]*$"),
 )
 VAGUE = {"updates", "update", "work", "misc", "fix stuff", "wip"}
 
@@ -143,6 +144,7 @@ def self_test():
     valid = (
         "feat(api): add endpoint",
         "security(webhooks): reject unsafe redirects",
+        "ops: consolidate durable dispatch readiness",
         "feat(ops,security)!: remove legacy secret transport\n\n"
         "BREAKING CHANGE: clients must use encrypted references",
         "merge: sync develop into feature branch",
@@ -158,6 +160,7 @@ def self_test():
         assert validate_message(message), message
     merge = "Merge branch 'develop' into feature/example"
     assert not validate_message(merge, parents=[{"sha": "a"}, {"sha": "b"}])
+    assert not validate_message("Merge develop and complete acceptance harness", parents=[{"sha": "a"}, {"sha": "b"}])
     assert validate_message(merge, parents=[{"sha": "a"}])
     commits = [
         {"sha": "a" * 40, "commit": {"message": "feat(api): add endpoint"}},
