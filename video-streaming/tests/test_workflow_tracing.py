@@ -170,15 +170,21 @@ class WorkflowTracingTests(unittest.TestCase):
         self.assertTrue(exporter.started.wait(2))
 
         started = time.perf_counter()
-        for index in range(50):
-            with tracing.workflow_span(
-                "workflow.queue.saturation", {"job.id": "synthetic-{}".format(index)}
-            ):
-                pass
+        with self.assertLogs(level="WARNING") as captured:
+            for index in range(50):
+                with tracing.workflow_span(
+                    "workflow.queue.saturation",
+                    {"job.id": "synthetic-{}".format(index)},
+                ):
+                    pass
         elapsed = time.perf_counter() - started
 
         self.assertLess(elapsed, 0.5)
         self.assertLessEqual(len(processor._queue), 8)
+        self.assertTrue(
+            any("Queue is full" in record.getMessage() for record in captured.records),
+            "queue overflow must be observable without exporting identifiers",
+        )
         exporter.release.set()
         self.assertTrue(provider.force_flush(timeout_millis=3000))
         provider.shutdown()
