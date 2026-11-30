@@ -1,7 +1,7 @@
 """Persist privacy-minimized CDN delivery telemetry with bounded retention.
 
-Revision ID: 0017_cdn_delivery_telemetry
-Revises: 0016_outbox_cancelled_state
+Revision ID: 0018_cdn_delivery_telemetry
+Revises: 0017_incremental_ingestion
 """
 from alembic import op
 import sqlalchemy as sa
