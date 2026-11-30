@@ -22,7 +22,7 @@ class EdgePreprocessingBenchmarkTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     benchmark.sampling_rate(*values)
 
-    def test_source_provenance_rejects_unrelated_or_mislabelled_input(self):
+    def test_source_provenance_rejects_mislabelled_metadata(self):
         args = SimpleNamespace(
             source_id="sintel-trailer-1080p",
             source_url=benchmark.SOURCE_PAGE_URL,
@@ -33,6 +33,11 @@ class EdgePreprocessingBenchmarkTests(unittest.TestCase):
         args.license = "unknown"
         with self.assertRaises(benchmark.BenchmarkError):
             benchmark.validate_source_provenance(args)
+
+    def test_source_identity_requires_the_pinned_media_digest(self):
+        benchmark.validate_source_identity(benchmark.SOURCE_SHA256)
+        with self.assertRaises(benchmark.BenchmarkError):
+            benchmark.validate_source_identity("0" * 64)
 
     def test_limited_binary_wrapper_uses_real_newlines(self):
         with tempfile.TemporaryDirectory() as directory:
