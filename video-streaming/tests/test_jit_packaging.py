@@ -176,14 +176,102 @@ class JitPackageCacheTests(unittest.TestCase):
         manifest = package / "manifest.mpd"
         manifest.write_text(
             '<MPD><Period>'
-            '<AdaptationSet><SegmentTemplate initialization="init-video.m4s" media="video-$Number%05d$.m4s"/>'
+            '<AdaptationSet><SegmentTemplate initialization="init-video.m4s" media="video-$Number%05d$.m4s">'
+            '<SegmentTimeline><S d="4" r="0"/></SegmentTimeline></SegmentTemplate>'
             '<Representation id="video"/></AdaptationSet>'
-            '<AdaptationSet><SegmentTemplate initialization="init-audio.m4s" media="audio-$Number%05d$.m4s"/>'
+            '<AdaptationSet><SegmentTemplate initialization="init-audio.m4s" media="audio-$Number%05d$.m4s">'
+            '<SegmentTimeline><S d="4" r="0"/></SegmentTimeline></SegmentTemplate>'
             '<Representation id="audio"/></AdaptationSet>'
             '</Period></MPD>',
             encoding="utf-8",
         )
         self.assertTrue(validate_package_files(package, manifest))
+
+    def test_hls_nested_renditions_resolve_references_from_each_playlist(self):
+        package = self.root / "hls-nested"
+        (package / "video").mkdir(parents=True)
+        (package / "audio").mkdir(parents=True)
+        (package / "video" / "init.mp4").write_bytes(b"video-init")
+        (package / "video" / "segment.m4s").write_bytes(b"video-segment")
+        (package / "audio" / "segment.aac").write_bytes(b"audio-segment")
+        (package / "audio" / "index.m3u8").write_text(
+            "#EXTM3U\n#EXTINF:4.0,\nsegment.aac\n#EXT-X-ENDLIST\n",
+            encoding="utf-8",
+        )
+        (package / "video" / "index.m3u8").write_text(
+            '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:4.0,\nsegment.m4s\n#EXT-X-ENDLIST\n',
+            encoding="utf-8",
+        )
+        manifest = package / "master.m3u8"
+        manifest.write_text(
+            '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",URI="audio/index.m3u8"\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"\nvideo/index.m3u8\n',
+            encoding="utf-8",
+        )
+        self.assertTrue(validate_package_files(package, manifest))
+
+    def test_hls_rejects_empty_manifest_and_package_escape(self):
+        package = self.root / "hls-invalid"
+        package.mkdir()
+        manifest = package / "master.m3u8"
+        manifest.write_text("#EXTM3U\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "no media segment"):
+            validate_package_files(package, manifest)
+
+        (package / "nested").mkdir()
+        (package / "nested" / "index.m3u8").write_text(
+            "#EXTM3U\n#EXTINF:4.0,\n../../outside.m4s\n",
+            encoding="utf-8",
+        )
+        manifest.write_text(
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nnested/index.m3u8\n",
+            encoding="utf-8",
+        )
+        with self.assertRaises(ValueError):
+            validate_package_files(package, manifest)
+
+    def test_dash_rejects_missing_timeline_segment(self):
+        package = self.root / "dash-missing"
+        package.mkdir()
+        (package / "init.m4s").write_bytes(b"init")
+        (package / "segment-00001.m4s").write_bytes(b"one")
+        (package / "segment-00003.m4s").write_bytes(b"three")
+        manifest = package / "manifest.mpd"
+        manifest.write_text(
+            '<MPD><Period><AdaptationSet><SegmentTemplate startNumber="1" '
+            'initialization="init.m4s" media="segment-$Number%05d$.m4s">'
+            '<SegmentTimeline><S d="4000" r="2"/></SegmentTimeline>'
+            '</SegmentTemplate><Representation id="v" bandwidth="1000"/>'
+            '</AdaptationSet></Period></MPD>',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "missing or empty"):
+            validate_package_files(package, manifest)
+
+    def test_dash_wildcard_template_cannot_escape_package_root(self):
+        package = self.root / "dash-escape"
+        package.mkdir()
+        (package / "init.m4s").write_bytes(b"init")
+        (self.root / "external-00001.m4s").write_bytes(b"outside")
+        manifest = package / "manifest.mpd"
+        manifest.write_text(
+            '<MPD><Period><AdaptationSet><SegmentTemplate '
+            'initialization="init.m4s" media="../external-$Number%05d$.m4s">'
+            '<SegmentTimeline><S d="4000" r="0"/></SegmentTimeline>'
+            '</SegmentTemplate><Representation id="v"/>'
+            '</AdaptationSet></Period></MPD>',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "escapes its root"):
+            validate_package_files(package, manifest)
+
+    def test_dash_rejects_manifest_without_media_references(self):
+        package = self.root / "dash-empty"
+        package.mkdir()
+        manifest = package / "manifest.mpd"
+        manifest.write_text("<MPD><Period/></MPD>", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "no media segment"):
+            validate_package_files(package, manifest)
 
     def test_manifest_path_cannot_escape_staging_directory(self):
         with self.assertRaises(ValueError):
