@@ -201,7 +201,7 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 "SELECT to_regclass('pg_temp.workflow_stage_dependencies') IS NULL",
             ),
             (
-                "0016_cdn_delivery_telemetry.py",
+                "0017_cdn_delivery_telemetry.py",
                 [
                     """CREATE TEMP TABLE cdn_delivery_events (
                         id varchar(36) PRIMARY KEY,
