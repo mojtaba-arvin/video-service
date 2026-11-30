@@ -275,6 +275,83 @@ class JitPackageCacheTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no media segment"):
             validate_package_files(package, manifest)
 
+    def test_hls_empty_rendition_playlist_cannot_be_masked_by_another(self):
+        package = self.root / "hls-empty-rendition"
+        (package / "video").mkdir(parents=True)
+        (package / "audio").mkdir(parents=True)
+        (package / "audio" / "segment.aac").write_bytes(b"audio")
+        (package / "audio" / "index.m3u8").write_text(
+            "#EXTM3U\n#EXTINF:4.0,\nsegment.aac\n",
+            encoding="utf-8",
+        )
+        (package / "video" / "index.m3u8").write_text(
+            "#EXTM3U\n#EXT-X-ENDLIST\n",
+            encoding="utf-8",
+        )
+        manifest = package / "master.m3u8"
+        manifest.write_text(
+            '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",URI="audio/index.m3u8"\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=1000\nvideo/index.m3u8\n',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "HLS playlist contains no media"):
+            validate_package_files(package, manifest)
+
+    def test_dash_timeline_expansion_is_bounded_before_allocating_points(self):
+        package = self.root / "dash-huge-timeline"
+        package.mkdir()
+        (package / "init.m4s").write_bytes(b"init")
+        manifest = package / "manifest.mpd"
+        manifest.write_text(
+            '<MPD><Period><AdaptationSet><SegmentTemplate '
+            'initialization="init.m4s" media="segment-$Number$.m4s">'
+            '<SegmentTimeline><S d="1" r="1000000000"/></SegmentTimeline>'
+            '</SegmentTemplate><Representation id="v"/>'
+            '</AdaptationSet></Period></MPD>',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "expansion limit"):
+            validate_package_files(package, manifest)
+
+    def test_dash_baseurl_ancestry_resolves_inside_package_and_rejects_escape(self):
+        package = self.root / "dash-baseurl"
+        media_dir = package / "media" / "video"
+        media_dir.mkdir(parents=True)
+        (media_dir / "init.m4s").write_bytes(b"init")
+        (media_dir / "segment-00001.m4s").write_bytes(b"segment")
+        manifest = package / "manifest.mpd"
+        manifest.write_text(
+            '<MPD><BaseURL>media/</BaseURL><Period><AdaptationSet>'
+            '<SegmentTemplate initialization="init.m4s" media="segment-$Number%05d$.m4s">'
+            '<SegmentTimeline><S d="4000" r="0"/></SegmentTimeline>'
+            '</SegmentTemplate><Representation id="v"><BaseURL>video/</BaseURL></Representation>'
+            '</AdaptationSet></Period></MPD>',
+            encoding="utf-8",
+        )
+        self.assertTrue(validate_package_files(package, manifest))
+
+        manifest.write_text(
+            '<MPD><BaseURL>../outside/</BaseURL><Period><AdaptationSet>'
+            '<SegmentTemplate initialization="init.m4s" media="segment-$Number$.m4s">'
+            '<SegmentTimeline><S d="4000" r="0"/></SegmentTimeline>'
+            '</SegmentTemplate><Representation id="v"/>'
+            '</AdaptationSet></Period></MPD>',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "BaseURL escapes"):
+            validate_package_files(package, manifest)
+
+        manifest.write_text(
+            '<MPD><BaseURL>https://cdn.invalid/</BaseURL><Period><AdaptationSet>'
+            '<SegmentTemplate initialization="init.m4s" media="segment-$Number$.m4s">'
+            '<SegmentTimeline><S d="4000" r="0"/></SegmentTimeline>'
+            '</SegmentTemplate><Representation id="v"/>'
+            '</AdaptationSet></Period></MPD>',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "unsupported DASH BaseURL"):
+            validate_package_files(package, manifest)
+
     def test_manifest_path_cannot_escape_staging_directory(self):
         with self.assertRaises(ValueError):
             self.cache.get_or_create(
