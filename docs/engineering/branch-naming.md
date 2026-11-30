@@ -58,3 +58,7 @@ The policy requires GitHub's default branch to be `main`. At the 2026-11-29 audi
 ## Ownership and changes
 
 This document and `scripts/validate_branch_name.py` are the canonical policy sources. Any future policy change must update the validator, tests, this document, agent/contributor guidance and PR gate together.
+
+## Legacy pull-request transition
+
+The required PR branch-name gate is enforced for pull requests created on or after `2026-11-30T00:00:00Z`. PR heads created before that cutoff are grandfathered only for the branch-name check so existing work can be preserved without renaming or rewriting refs. They remain listed in the legacy audit and must not be used as templates for new work. Any replacement PR or new PR created at/after the cutoff must use the canonical issue-linked name. This temporal transition is not an additional valid branch-name prefix or a permanent exception for new branches.
