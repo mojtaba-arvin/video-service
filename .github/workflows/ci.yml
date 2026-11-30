@@ -674,7 +674,7 @@ jobs:
               connection.close()
           PY
 
-       - name: Start and wait for S3-compatible Silo
+      - name: Start and wait for S3-compatible Silo
         env:
           WORKFLOW_TEST_S3_ENDPOINT: http://127.0.0.1:9000
         run: |
