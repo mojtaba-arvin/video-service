@@ -7,6 +7,6 @@ psycopg2-binary==2.9.12
 cryptography==50.0.2
 
 # Opt-in, vendor-neutral durable workflow tracing (Python 3.9 compatible).
-opentelemetry-api==1.28.2
-opentelemetry-sdk==1.28.2
-opentelemetry-exporter-otlp-proto-http==1.28.2
+opentelemetry-api==1.36.0
+opentelemetry-sdk==1.36.0
+opentelemetry-exporter-otlp-proto-http==1.36.0
