@@ -2,8 +2,7 @@
 
 ## Verified current state
 
-As of 28 November 2026, the repository has an active repository ruleset named
-`Protect develop` (ID 27483712) targeting the default branch. The ruleset
+As of 29 November 2026, GitHub reports `develop` as the default branch. The active repository ruleset named `Protect develop` (ID 27483712) targets that branch. The mandatory branch-name policy now requires the default branch to be `main`; the connected GitHub integration cannot perform the repository-settings rename or read branch protection (403), so this is an outstanding administrator action. The ruleset
 requires pull requests, strict `Quality gates`, resolved review conversations,
 blocks branch deletion and non-fast-forward updates, and permits squash merges
 only. It has no bypass actors and intentionally requires zero approving
@@ -44,9 +43,13 @@ leaf job.
 Dependency Review remains a separate PR security signal and is not currently
 a required ruleset status check. Do not silently change this contract.
 
+## Default-branch migration blocker
+
+The branch naming policy in [branch-naming.md](branch-naming.md) requires `main` as the default branch. Do not treat `develop` as a regex exception. A repository administrator must use GitHub's supported default-branch rename, verify `main` is default, and ensure the `Protect develop` ruleset is updated to protect `main`. The connected integration has read-only repository/ruleset access and cannot perform this settings mutation; the branch-protection endpoint returns 403. The open PR base dependency chain is recorded in [branch-naming-legacy-audit.md](branch-naming-legacy-audit.md). Until verified, the repository is not fully compliant.
+
 ## Additional recommended repository settings (not verified in this ruleset audit)
 
-1. Keep develop as the default branch.
+1. Set `main` as the default branch after the controlled migration and keep it protected.
 2. Enable automatic deletion of head branches after PR merge.
 3. Allow squash merging and disable merge commits. Rebase can be disabled too
    unless contributors have a demonstrated need for it.
@@ -87,11 +90,12 @@ human feedback can be handled asynchronously as follow-up work.
 
 ## Branch cleanup
 
-Delete only after checking open PRs and comparing the branch with develop.
+Delete only after checking open PRs and comparing the branch with the repository's current default branch.
 Merged PR branches, abandoned experiments superseded by merged changes, and
-historical branches with zero unique commits are candidates. Never delete
-develop, an open PR head, or a branch with unique work not yet integrated. Prefer the
-GitHub automatic head-branch deletion setting for future merges.
+historical branches with zero unique commits are candidates. Never delete the
+current default branch, an open PR head, or a branch with unique work not yet
+integrated. Prefer the GitHub automatic head-branch deletion setting for future
+merges.
 
 ## CI execution policy and cost controls
 
