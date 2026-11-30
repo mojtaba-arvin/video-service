@@ -11,6 +11,8 @@ import time
 import unittest
 from pathlib import Path
 
+from tools.benchmark_jit_packaging import probe_media, validate_packaged_media
+
 from video_streaming.ffmpeg.jit_packaging import (
     AtomicPackageCache,
     PackageIdentity,
@@ -366,6 +368,12 @@ class JitFfmpegIntegrationTests(unittest.TestCase):
                             (repeated_output / manifest_name).read_bytes(),
                         )
                     self.assertTrue(manifest.is_file())
+                    source_streams, source_duration = probe_media(
+                        self.ffprobe, self.source
+                    )
+                    validate_packaged_media(
+                        self.ffprobe, manifest, source_streams, source_duration
+                    )
                     self.assertGreater(manifest.stat().st_size, 0)
                     self.assertGreater(len(list(output.glob("*.m4s"))), 0)
                     self.assertIn("-c", metrics["command"])
