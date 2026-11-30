@@ -185,6 +185,10 @@ class WorkflowTracingTests(unittest.TestCase):
             any("Queue is full" in record.getMessage() for record in captured.records),
             "queue overflow must be observable without exporting identifiers",
         )
+        self.assertFalse(
+            any("synthetic-" in record.getMessage() for record in captured.records),
+            "queue overflow logs must not include Job identifiers",
+        )
         exporter.release.set()
         self.assertTrue(provider.force_flush(timeout_millis=3000))
         provider.shutdown()
