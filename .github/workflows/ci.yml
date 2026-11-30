@@ -824,15 +824,15 @@ jobs:
               connection.close()
           PY
 
-      - name: Start and wait for S3-compatible MinIO
+      - name: Start and wait for S3-compatible Silo
         env:
           WORKFLOW_TEST_S3_ENDPOINT: http://127.0.0.1:9000
         run: |
-          docker run --detach --rm --name incremental-ingestion-minio \
+          docker run --detach --rm --name incremental-ingestion-silo \
             --publish 9000:9000 \
             --env MINIO_ROOT_USER=minioadmin \
             --env MINIO_ROOT_PASSWORD=minioadmin \
-            minio/minio:RELEASE.2025-04-22T22-12-26Z \
+            pgsty/silo@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329 \
             server /data --console-address ":9001"
           for attempt in {1..30}; do
             if curl --fail --silent "$WORKFLOW_TEST_S3_ENDPOINT/minio/health/ready" >/dev/null; then
@@ -840,7 +840,7 @@ jobs:
             fi
             sleep 2
           done
-          docker logs incremental-ingestion-minio
+          docker logs incremental-ingestion-silo
           echo "MinIO did not become ready" >&2
           exit 1
 
