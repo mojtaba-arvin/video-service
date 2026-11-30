@@ -41,7 +41,7 @@ python -m unittest discover -s video-streaming/tests \
   -p 'test_workflow_redis_celery.py' -v
 ```
 
-The integration test records five raw outbox-to-terminal latency samples for each mode: tracing disabled, healthy in-memory exporter, and failing exporter. It prints a JSON `WORKFLOW_TRACING_LATENCY_REPORT` containing raw samples plus p50/p95. The failing mode also exercises one outbox retry, a cancelled Job that must not publish, and successful Celery task completion. These measurements are diagnostic CI samples, not production SLOs or a throughput claim.
+The integration test records three raw outbox-to-terminal latency samples for each mode: tracing disabled, healthy in-memory exporter, and failing exporter. It prints a JSON `WORKFLOW_TRACING_LATENCY_REPORT` containing raw samples plus p50/p95. The failing mode also exercises one outbox retry, a cancelled Job that must not publish, and successful Celery task completion. These measurements are diagnostic CI samples, not production SLOs or a throughput claim.
 
 The tracing unit tests saturate a deliberately small queue while an exporter is blocked, assert span creation remains non-blocking and the queue stays within its configured capacity, and verify bounded shutdown. A subprocess test confirms a blocked exporter cannot hold interpreter exit beyond the test deadline.
 
