@@ -273,6 +273,11 @@ class IncrementalIngestionService:
                 existing = session.query(IngestionChunkRecord).filter_by(
                     ingestion_id=ingestion_id, chunk_index=chunk_index
                 ).one_or_none()
+                identity = session.query(IngestionChunkRecord).filter_by(
+                    ingestion_id=ingestion_id, chunk_id=chunk_id
+                ).one_or_none()
+                if identity is not None and identity.chunk_index != chunk_index:
+                    raise IngestionConflict("chunk identity was already committed at a different index")
                 if existing:
                     same = (
                         existing.chunk_id == chunk_id and existing.byte_offset == byte_offset
@@ -316,10 +321,17 @@ class IncrementalIngestionService:
                         same = (
                             existing.chunk_id == chunk_id and existing.checksum_sha256 == actual
                             and existing.byte_offset == byte_offset and existing.size_bytes == len(payload)
+                            and existing.start_seconds == start_seconds
+                            and existing.end_seconds == end_seconds
                         )
                         if same:
                             return {"accepted": True, "replayed": True, "chunk_id": chunk_id}
                         raise IngestionConflict("concurrent chunk writer committed a conflicting chunk")
+                    identity = session.query(IngestionChunkRecord).filter_by(
+                        ingestion_id=ingestion_id, chunk_id=chunk_id
+                    ).one_or_none()
+                    if identity is not None:
+                        raise IngestionConflict("chunk identity was concurrently committed at a different index")
                     ordered = session.query(IngestionChunkRecord).filter_by(
                         ingestion_id=ingestion_id
                     ).order_by(IngestionChunkRecord.chunk_index).all()
@@ -355,6 +367,14 @@ class IncrementalIngestionService:
 
     def progressive_view(self, ingestion_id):
         snapshot = self.get(ingestion_id)
+        if snapshot["state"] in ("CANCELLED", "FAILED"):
+            return {
+                "status": "UNAVAILABLE",
+                "chunks": [],
+                "contiguous_bytes": 0,
+                "duration_seconds": None,
+                "final_artifact_uri": None,
+            }
         chunks = snapshot["chunks"]
         with self._sessions() as session:
             uris = {c.chunk_index: c.object_uri for c in session.query(IngestionChunkRecord).filter_by(ingestion_id=ingestion_id).all()}
@@ -500,6 +520,8 @@ class IncrementalIngestionService:
                 metadata_json={"ingestion_id": ingestion_id, "publication_state": "VALIDATED"},
                 created_at=utcnow(),
             ))
+            # The ingestion row has an immediate FK to the new Artifact.
+            session.flush()
             row.final_artifact_id = artifact_id
             row.final_artifact_uri = published["uri"]
             row.final_size_bytes = total
