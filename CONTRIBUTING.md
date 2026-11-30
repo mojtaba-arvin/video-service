@@ -55,3 +55,7 @@ Follow [docs/commit-message-policy.md](docs/commit-message-policy.md) for the ca
 ## Commit identity and attribution
 
 Follow [COMMIT_IDENTITY.md](COMMIT_IDENTITY.md) for maintainer-directed AI-assisted commits, external human authorship, prohibited AI/bot identities and the narrow Dependabot exception. Disclose AI assistance in PR descriptions. Never rewrite historical commits or use bot co-author trailers. The read-only `Commit identity` job is a dependency of the required `Quality gates` aggregate, so identity-policy failures block merge without requiring a second owner-managed ruleset check.
+
+## GitHub Issue title convention
+
+Follow the repository's [canonical GitHub Issue title convention](docs/engineering/issue-title-convention.md).
