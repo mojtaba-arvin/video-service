@@ -281,7 +281,9 @@ class DeliveryTelemetryRepositoryTests(unittest.TestCase):
                     DeliveryEventRecord.source_event_id == "request-1"
                 )
             ).scalar_one()
-            record.expires_at = utcnow() - timedelta(seconds=1)
+            expired_at = utcnow()
+            record.ingested_at = expired_at - timedelta(seconds=2)
+            record.expires_at = expired_at - timedelta(seconds=1)
 
         report = self.telemetry.query(self.job_id)
         self.assertEqual(report["observed_events"], [])
