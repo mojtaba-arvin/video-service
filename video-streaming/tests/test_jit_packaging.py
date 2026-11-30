@@ -155,12 +155,12 @@ class JitPackageCacheTests(unittest.TestCase):
         (package / "segment.m4s").write_bytes(b"segment")
         manifest = package / "master.m3u8"
         manifest.write_text(
-            '#EXTM3U\\n#EXT-X-MAP:URI="init.mp4"\\nsegment.m4s\\n',
+            '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\nsegment.m4s\n',
             encoding="utf-8",
         )
         self.assertTrue(validate_package_files(package, manifest))
         manifest.write_text(
-            '#EXTM3U\\n#EXT-X-MAP:URI="missing.mp4"\\nsegment.m4s\\n',
+            '#EXTM3U\n#EXT-X-MAP:URI="missing.mp4"\nsegment.m4s\n',
             encoding="utf-8",
         )
         with self.assertRaises(ValueError):
