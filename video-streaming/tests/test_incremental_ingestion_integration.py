@@ -1,7 +1,7 @@
 """Real PostgreSQL + S3-compatible acceptance for incremental ingestion.
 
 This suite is intentionally opt-in: CI supplies a migrated PostgreSQL database
-and a MinIO endpoint. The SQLite/unit fake remains a fast logic test only.
+and a S3-compatible endpoint. The SQLite/unit fake remains a fast logic test only.
 """
 import hashlib
 import os
@@ -82,8 +82,8 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             self.service.close()
             self.engine.dispose()
 
-    def test_postgres_resume_minio_immutability_and_final_artifact_boundary(self):
-        source = b"postgres-minio-incremental-source"
+    def test_postgres_resume_s3_immutability_and_final_artifact_boundary(self):
+        source = b"postgres-s3-incremental-source"
         chunk_size = 12
         ingestion = self.service.create(
             self.job_id,
