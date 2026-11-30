@@ -131,7 +131,7 @@ This is the live follow-up snapshot after PR #285 and PR #287 merged. GitHub rep
 | `feat/job-status-application-service` | `2761547661705142ccff15e0ce7b8631ed7bc2b8` | PR #198 closed; identical service patch merged via #276 |
 | `feat/mcp-typed-video-operations` | `659be8cd0b00defa1b0a3c356becdbcf9de2aed3` | PR #221 open; legacy nonconforming head; diverged/conflicting |
 | `fix/issue-71-suppress-cancelled-outbox` | `bdc148e63012c9074d3412f86898f222f342fb62` | historical; no open PR |
-| `ops/durable-dispatch-readiness-latest-base` | `28e60d80a6f4c7af90b9a9c8a9304645365e157c` | historical; no open PR |
+| `ops/durable-dispatch-readiness-latest-base` | `28e60d80a6f4c7af90b9a9a8c9304645365e157c` | historical; no open PR |
 | `ops/issue-212-aws-free-current-base` | `2951095350e35ba8683c5147881dffe19d5991f2` | historical; no open PR |
 | `ops/issue-212-aws-free-latest-base` | `f3eef1e155a488badaea6e509f0c8adad98b9218` | historical; no open PR |
 | `ops/issue-212-staging-acceptance` | `1c1889dad5a13595cecca5df615d2306b1554577` | historical; no open PR |
