@@ -24,7 +24,7 @@ The current allowlist is limited to:
 
 Never add plan payloads/fingerprints, task arguments, tenant/customer metadata, callback URLs, signed URLs, bearer tokens, secret references, ciphertext, wrapped DEKs, or arbitrary exception text. The instrumentation deliberately does not call `record_exception`; it emits only a bounded exception-class event and error status.
 
-The current implementation wraps durable outbox relay, plan dispatch, node execution and expired-attempt reconciliation Celery task boundaries. Relay publication propagates the active trace context to the dispatch task; dispatch and node retries propagate it to child tasks.
+The current implementation wraps durable outbox relay, plan dispatch, node execution and expired-attempt reconciliation Celery task boundaries. It adds nested Stage/Attempt execution spans plus separate webhook destination-secret resolution, signing-secret resolution and webhook transport spans. Relay publication propagates the active trace context to the dispatch task; dispatch and node retries propagate it to child tasks.
 
 ## Exporter failure and lifecycle
 
