@@ -17,7 +17,9 @@ from scripts.benchmark_codecs import (
     canonical_sha256,
     ensure_output_paths_available,
     load_manifest,
+    maximum_available,
     probe_media,
+    resource_measurement_coverage,
     resource_measurement_fields,
     sha256_file,
 )
@@ -57,6 +59,43 @@ class CodecBenchmarkManifestTests(unittest.TestCase):
                 (output_dir / "measurements.jsonl").read_text(encoding="utf-8"),
                 '{"prior":"evidence"}\n',
             )
+
+    def test_maximum_available_ignores_unknown_samples_and_preserves_zero(self):
+        self.assertEqual(maximum_available([None, 0, 3, None]), 3)
+        self.assertEqual(maximum_available([None, 0, None]), 0)
+        self.assertIsNone(maximum_available([None, None]))
+
+    def test_resource_coverage_reflects_full_partial_and_missing_observations(self):
+        coverage = resource_measurement_coverage([
+            {
+                "encode_wall_seconds": 1.0,
+                "encode_cpu_seconds": 0.0,
+                "encode_peak_memory_bytes": 100,
+                "output_bytes": 200,
+                "output_bitrate": None,
+            },
+            {
+                "encode_wall_seconds": 1.2,
+                "encode_cpu_seconds": None,
+                "encode_peak_memory_bytes": None,
+                "output_bytes": 210,
+                "output_bitrate": 5000,
+            },
+        ])
+
+        self.assertEqual(coverage["encode_wall_seconds"]["status"], "fully_measured")
+        self.assertEqual(coverage["encode_cpu_seconds"]["status"], "partially_measured")
+        self.assertEqual(coverage["encode_cpu_seconds"]["measured_observations"], 1)
+        self.assertEqual(coverage["encode_peak_memory_bytes"]["status"], "partially_measured")
+        self.assertEqual(coverage["output_storage_bytes"]["status"], "fully_measured")
+        self.assertEqual(coverage["output_bitrate"]["status"], "partially_measured")
+
+        unavailable = resource_measurement_coverage([
+            {"encode_wall_seconds": None, "encode_cpu_seconds": None,
+             "encode_peak_memory_bytes": None, "output_bytes": None,
+             "output_bitrate": None}
+        ])
+        self.assertEqual(unavailable["output_bitrate"]["status"], "unavailable")
 
     def test_unmeasured_gpu_and_scratch_resources_remain_unknown(self):
         fields = resource_measurement_fields(
