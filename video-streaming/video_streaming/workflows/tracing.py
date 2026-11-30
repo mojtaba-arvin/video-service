@@ -28,6 +28,8 @@ _OTLP_MAX_EXPORT_BATCH_SIZE = 64
 _OTLP_SCHEDULE_DELAY_MILLIS = 500
 _PROCESS_SHUTDOWN_TIMEOUT_SECONDS = 1.0
 _LOGGER = logging.getLogger(__name__)
+_DROPPED_SPANS = 0
+_DROPPED_SPANS_LOCK = threading.Lock()
 _ALLOWED_ATTRIBUTES = frozenset({
     "job.id",
     "workflow.id",
@@ -108,6 +110,9 @@ class _BoundedBatchSpanProcessor(SpanProcessor):
             except queue.Full:
                 self._dropped_spans += 1
                 dropped = self._dropped_spans
+                global _DROPPED_SPANS
+                with _DROPPED_SPANS_LOCK:
+                    _DROPPED_SPANS += 1
             else:
                 self._pending += 1
                 self._condition.notify_all()
@@ -232,9 +237,17 @@ def configure_tracing(exporter=None):
     return True
 
 
+def tracing_dropped_span_count():
+    """Return this process's bounded-queue span-drop counter."""
+    with _DROPPED_SPANS_LOCK:
+        return _DROPPED_SPANS
+
+
 def reset_tracing_for_tests():
-    """Reset only this module's provider; never call from application code."""
-    global _PROVIDER
+    """Reset only this module's provider and test counters; never call from application code."""
+    global _PROVIDER, _DROPPED_SPANS
+    with _DROPPED_SPANS_LOCK:
+        _DROPPED_SPANS = 0
     with _PROVIDER_LOCK:
         if _PROVIDER is not None:
             _PROVIDER.shutdown()
