@@ -36,6 +36,10 @@ MAX_FRAME_BYTES = 2 * 1024 * 1024
 MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 MEMORY_LIMIT_BYTES = 1024 * 1024 * 1024
 SOURCE_LICENSE_URL = "https://creativecommons.org/licenses/by/3.0/"
+SOURCE_PAGE_URL = "https://commons.wikimedia.org/wiki/File:Sintel_trailer-1080p.ogv"
+SOURCE_MEDIA_URL = "https://upload.wikimedia.org/wikipedia/commons/0/06/Sintel_trailer-1080p.ogv"
+SOURCE_LICENSE = "CC-BY-3.0"
+SOURCE_ATTRIBUTION = "© copyright Blender Foundation | www.sintel.org"
 
 
 class BenchmarkError(RuntimeError):
@@ -44,6 +48,19 @@ class BenchmarkError(RuntimeError):
 
 class EdgeDisconnectedError(RuntimeError):
     pass
+
+
+def validate_source_provenance(args):
+    """Reject caller-supplied license metadata that does not match the fixed pilot source."""
+    expected = {
+        "source_id": "sintel-trailer-1080p",
+        "source_url": SOURCE_PAGE_URL,
+        "license": SOURCE_LICENSE,
+        "attribution": SOURCE_ATTRIBUTION,
+    }
+    for field, value in expected.items():
+        if getattr(args, field) != value:
+            raise BenchmarkError("{} must match the documented licensed pilot source".format(field))
 
 
 def sha256_file(path):
@@ -80,12 +97,12 @@ def _limited_binary(binary, wrapper_path):
         raise BenchmarkError("required media binary was not found: {}".format(binary))
     wrapper_path = Path(wrapper_path)
     wrapper_path.write_text(
-        "#!/usr/bin/env python3\\n"
-        "import os, resource, sys\\n"
-        "resource.setrlimit(resource.RLIMIT_AS, ({memory}, {memory}))\\n"
-        "resource.setrlimit(resource.RLIMIT_CPU, (180, 180))\\n"
-        "resource.setrlimit(resource.RLIMIT_FSIZE, ({file_size}, {file_size}))\\n"
-        "binary = {binary}\\n"
+        "#!/usr/bin/env python3\n"
+        "import os, resource, sys\n"
+        "resource.setrlimit(resource.RLIMIT_AS, ({memory}, {memory}))\n"
+        "resource.setrlimit(resource.RLIMIT_CPU, (180, 180))\n"
+        "resource.setrlimit(resource.RLIMIT_FSIZE, ({file_size}, {file_size}))\n"
+        "binary = {binary}\n"
         "os.execv(binary, [binary] + sys.argv[1:])\\n".format(
             memory=MEMORY_LIMIT_BYTES,
             file_size=MAX_FRAME_BYTES,
@@ -160,7 +177,8 @@ def run_preprocessing(input_path, output_dir, mode, args):
         "policy_version": POLICY_VERSION,
         "mode": mode,
         "source": {
-            "id": args.source_id, "url": args.source_url, "sha256": source_hash,
+            "id": args.source_id, "url": args.source_url, "media_url": SOURCE_MEDIA_URL,
+            "sha256": source_hash,
             "size_bytes": source_bytes, "license": args.license,
             "license_url": SOURCE_LICENSE_URL, "attribution": args.attribution,
         },
@@ -202,6 +220,8 @@ def run_preprocessing(input_path, output_dir, mode, args):
         "completion_latency_ms": (time.monotonic() - started) * 1000,
         "cpu_seconds": metrics["cpu_seconds"], "peak_rss_bytes": metrics["peak_memory_bytes"],
         "frame_count": len(records), "frame_hashes": [item["sha256"] for item in records],
+        "ffmpeg_version": ffmpeg_version, "ffprobe_version": ffprobe_version,
+        "parameters_fingerprint": hashlib.sha256(json.dumps(manifest["parameters"], sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
         "manifest": str(manifest_path), "network_transfer_time_ms": None,
     }
 
@@ -215,6 +235,7 @@ def run_with_cloud_fallback(edge_operation, cloud_operation):
 
 
 def benchmark(args):
+    validate_source_provenance(args)
     source = Path(args.input).resolve()
     if not source.is_file():
         raise BenchmarkError("input file does not exist")
@@ -234,18 +255,27 @@ def benchmark(args):
             "run": index + 1, "order": list(order), "cloud": cloud, "edge": edge,
             "same_source": cloud["source_sha256"] == edge["source_sha256"],
             "frame_hash_parity": cloud["frame_hashes"] == edge["frame_hashes"],
+            "toolchain_parity": cloud["ffmpeg_version"] == edge["ffmpeg_version"] and cloud["ffprobe_version"] == edge["ffprobe_version"],
+            "parameters_parity": cloud["parameters_fingerprint"] == edge["parameters_fingerprint"],
             "transfer_bytes_delta": cloud["transfer_bytes"] - edge["transfer_bytes"],
         })
     fallback = None
     if args.exercise_disconnection:
         test_root = root / "disconnection-test"
+        edge_attempts = []
         def disconnect():
-            run_preprocessing(source, test_root / "edge", "edge", args)
+            edge_attempts.append(run_preprocessing(source, test_root / "edge", "edge", args))
             raise EdgeDisconnectedError("simulated disconnect before hand-off")
         fallback = run_with_cloud_fallback(
             disconnect,
             lambda: run_preprocessing(source, test_root / "cloud-fallback", "cloud", args),
         )
+        fallback["edge_attempt"] = edge_attempts[0]
+        fallback["edge_preprocessing_completed_before_disconnect"] = bool(edge_attempts)
+        if fallback["edge_attempt"]["source_sha256"] != sha256_file(source):
+            raise BenchmarkError("edge attempt did not preserve source identity")
+        if fallback["edge_attempt"]["frame_hashes"] != runs[0]["cloud"]["frame_hashes"]:
+            raise BenchmarkError("edge attempt output did not match cloud reference")
         if fallback["result"]["source_sha256"] != sha256_file(source):
             raise BenchmarkError("fallback did not preserve source identity")
         fallback["frame_hash_parity"] = (
@@ -278,6 +308,8 @@ def benchmark(args):
         "summary": {
             "all_source_hashes_match": all(run["same_source"] for run in runs),
             "all_frame_hashes_match": all(run["frame_hash_parity"] for run in runs),
+            "all_toolchains_match": all(run["toolchain_parity"] for run in runs),
+            "all_parameters_match": all(run["parameters_parity"] for run in runs),
             "cloud_completion_latency_median_ms": median_known([r["cloud"]["completion_latency_ms"] for r in runs]),
             "edge_completion_latency_median_ms": median_known([r["edge"]["completion_latency_ms"] for r in runs]),
             "cloud_time_to_first_result_median_ms": median_known([r["cloud"]["time_to_first_result_ms"] for r in runs]),
@@ -312,6 +344,10 @@ def benchmark(args):
         raise BenchmarkError("cloud/edge source identity parity failed")
     if not report["summary"]["all_frame_hashes_match"]:
         raise BenchmarkError("cloud/edge frame output parity failed")
+    if not report["summary"]["all_toolchains_match"]:
+        raise BenchmarkError("cloud/edge FFmpeg or FFprobe version parity failed")
+    if not report["summary"]["all_parameters_match"]:
+        raise BenchmarkError("cloud/edge preprocessing parameter parity failed")
     return report
 
 
