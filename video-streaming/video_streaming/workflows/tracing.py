@@ -102,7 +102,7 @@ class _BoundedBatchSpanProcessor(SpanProcessor):
 
     def on_end(self, span):
         global _DROPPED_SPANS
-        if not span.context.trace_flags.sampled:
+        if self._shutdown_event.is_set() or not span.context.trace_flags.sampled:
             return
         dropped = 0
         with self._condition:
