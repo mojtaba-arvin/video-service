@@ -7,9 +7,7 @@ from contextlib import contextmanager
 from functools import wraps
 import threading
 
-from opentelemetry import context as otel_context
 from opentelemetry import trace
-from opentelemetry.context.propagation import set_global_textmap
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
@@ -17,7 +15,6 @@ from video_streaming import settings
 
 
 _PROPAGATOR = TraceContextTextMapPropagator()
-set_global_textmap(_PROPAGATOR)
 _PROVIDER = None
 _PROVIDER_LOCK = threading.Lock()
 _ALLOWED_ATTRIBUTES = frozenset({
