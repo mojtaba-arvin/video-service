@@ -59,7 +59,7 @@ This is a read-only baseline snapshot taken before the policy implementation bra
 | [#203](https://github.com/mojtaba-arvin/video-service/pull/203) | `docs/issue-85-issue-title-contract` | `f7b8474a95175f420f80c9127b2f8f6089aef60a` | `develop` | conforms |
 | [#198](https://github.com/mojtaba-arvin/video-service/pull/198) | `feat/job-status-application-service` | `14c34e292c2b9e84a17365e14d8f12d2014860e7` | `develop` | nonconforming: missing Issue marker |
 
-**Summary:** 7 of 13 open PR heads conform; 6 are legacy nonconforming heads. Preserve every PR and its current base unchanged. Two open PRs (#208 and #221) target the feature branch `feat/job-status-application-service`, which is itself the head of open PR #198; do not retarget this dependency chain during the naming rollout.
+**Summary:** 7 of 13 open PR heads conform; 6 are legacy nonconforming heads. Preserve every PR head SHA and review history. A supported GitHub rename of the default branch from `develop` to `main` will automatically update the base of each open PR that targets `develop` to `main`; that expected base-name change is not a manual retarget. Preserve all other base relationships, especially the dependency chain in which PRs #208 and #221 target `feat/job-status-application-service`, the head branch of PR #198. Do not retarget or otherwise alter that feature-branch dependency chain.
 
 ## Default branch and protection
 

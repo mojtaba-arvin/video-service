@@ -985,13 +985,13 @@ jobs:
       - name: Validate trusted policy fixtures
         run: python3 "$BRANCH_NAME_VALIDATOR" --self-test
 
-      - name: Run branch-name unit tests
-        run: python3 -m unittest discover -s scripts -p 'test_validate_branch_name.py' -v
-
       - name: Validate actual pull request head
         env:
           BRANCH_NAME: ${{ github.head_ref }}
         run: python3 "$BRANCH_NAME_VALIDATOR" "$BRANCH_NAME"
+
+      - name: Run branch-name unit tests
+        run: python3 -m unittest discover -s scripts -p 'test_validate_branch_name.py' -v
 
   commit-identity:
     name: Commit identity

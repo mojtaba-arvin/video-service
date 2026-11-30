@@ -5,7 +5,7 @@
 ## Scope
 
 - [ ] One independently reviewable behavior or vertical increment
-- [ ] Human PR head follows the issue-linked branch naming contract (or is an inventoried legacy PR)
+- [ ] Human PR head follows the issue-linked branch naming contract ([legacy migration guidance](../docs/engineering/branch-naming-legacy-audit.md))
 - [ ] No unrelated dependency upgrade or architecture rewrite
 - [ ] Implemented capabilities remain distinct from roadmap items
 

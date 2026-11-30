@@ -90,11 +90,12 @@ human feedback can be handled asynchronously as follow-up work.
 
 ## Branch cleanup
 
-Delete only after checking open PRs and comparing the branch with develop.
+Delete only after checking open PRs and comparing the branch with the repository's current default branch.
 Merged PR branches, abandoned experiments superseded by merged changes, and
-historical branches with zero unique commits are candidates. Never delete
-develop, an open PR head, or a branch with unique work not yet integrated. Prefer the
-GitHub automatic head-branch deletion setting for future merges.
+historical branches with zero unique commits are candidates. Never delete the
+current default branch, an open PR head, or a branch with unique work not yet
+integrated. Prefer the GitHub automatic head-branch deletion setting for future
+merges.
 
 ## CI execution policy and cost controls
 
