@@ -1,0 +1,3 @@
+# Python 3.12 real PostgreSQL + Redis/Celery integration acceptance.
+# Keep this aligned with the full supported Python 3.12 regression runtime.
+-r requirements-test-py312.txt
