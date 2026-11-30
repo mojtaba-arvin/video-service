@@ -8,3 +8,9 @@ boto3==1.35.99
 
 # AES-GCM envelope encryption tests and secret-store primitives.
 cryptography==50.0.2
+
+# Settings and opt-in durable workflow tracing tests.
+python-decouple==3.8
+opentelemetry-api==1.36.0
+opentelemetry-sdk==1.36.0
+opentelemetry-exporter-otlp-proto-http==1.36.0
