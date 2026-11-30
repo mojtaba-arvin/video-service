@@ -8,6 +8,7 @@ description: Use when planning multi-role coding work, delegating repository tas
 Read `AGENTS.md` and `docs/engineering/agent-engineering-standard.md`.
 
 ## Before assigning work
+- Before creating any human-authored branch, create or reuse a relevant Issue in this repository and validate the name against `docs/engineering/branch-naming.md`. Use only `<type>/issue-<number>-<lowercase-kebab-slug>` with the canonical allowed type; `main` is the only human-authored exception. Run `python3 scripts/validate_branch_name.py "$(git branch --show-current)"` before push. Never use agent/session/date/run identifiers or legacy prefixes. Preserve inventoried legacy refs/open PR heads; do not rename them casually.
 - Inspect the latest base, open PRs, branches, issues, ADRs and overlapping files.
 - Define one outcome, acceptance criteria, non-goals, risk, dependencies and verification.
 - Choose the smallest relevant role/profile and skill set.

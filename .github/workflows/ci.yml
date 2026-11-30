@@ -843,6 +843,57 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: python3 "$IDENTITY_VALIDATOR"
 
+  branch-name:
+    name: Branch name policy
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Check out pull request history (read-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select trusted branch-name validator
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          trusted_validator="$RUNNER_TEMP/validate_branch_name.py"
+          if git cat-file -e "$BASE_SHA:scripts/validate_branch_name.py" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/validate_branch_name.py" > "$trusted_validator"
+            echo "Using validator from trusted PR base $BASE_SHA."
+          else
+            cp scripts/validate_branch_name.py "$trusted_validator"
+            echo "::warning::Bootstrapping branch-name validation from this introduction PR."
+          fi
+          echo "BRANCH_NAME_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
+
+      - name: Validate trusted policy fixtures
+        run: python3 "$BRANCH_NAME_VALIDATOR" --self-test
+
+      - name: Validate actual pull request head
+        env:
+          BRANCH_NAME: ${{ github.head_ref }}
+          PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
+          POLICY_CUTOFF: "2026-11-30T00:00:00Z"
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$PR_CREATED_AT" < "$POLICY_CUTOFF" ]]; then
+            echo "Pre-policy PR head is grandfathered; do not rename or rewrite the existing ref."
+            exit 0
+          fi
+          python3 "$BRANCH_NAME_VALIDATOR" "$BRANCH_NAME"
+
+      - name: Run branch-name unit tests
+        run: python3 -m unittest discover -s scripts -p 'test_validate_branch_name.py' -v
+
   quality-gates:
     name: Quality gates
     if: always()
@@ -857,6 +908,7 @@ jobs:
       - container-runtime
       - cgroup-v2-linux-acceptance
       - commit-identity
+      - branch-name
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -874,6 +926,7 @@ jobs:
       CONTAINER_RESULT: ${{ needs.container-runtime.result }}
       CGROUP_RESULT: ${{ needs.cgroup-v2-linux-acceptance.result }}
       IDENTITY_RESULT: ${{ needs.commit-identity.result }}
+      BRANCH_NAME_RESULT: ${{ needs.branch-name.result }}
     steps:
       - name: Enforce the required check policy
         shell: bash
@@ -890,6 +943,7 @@ jobs:
           # On push/dispatch events the PR-only identity job is intentionally skipped.
           if [[ "$IS_PULL_REQUEST" == "true" ]]; then
             [[ "$IDENTITY_RESULT" == "success" ]] || fail "Commit identity validation did not pass."
+            [[ "$BRANCH_NAME_RESULT" == "success" ]] || fail "Branch-name policy validation did not pass."
           fi
 
           if [[ "$DOCS_CHANGED" == "true" ]]; then
