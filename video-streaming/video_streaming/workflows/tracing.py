@@ -314,14 +314,14 @@ def shutdown_tracing():
 
 
 def inject_trace_context():
-    """Return only traceparent/tracestate; baggage and arbitrary headers are excluded."""
+    """Return only the validated W3C traceparent; vendor state and baggage are excluded."""
     if not tracing_enabled():
         return {}
     carrier = {}
     _PROPAGATOR.inject(carrier)
     return {
         key: value for key, value in carrier.items()
-        if key in ("traceparent", "tracestate") and isinstance(value, str)
+        if key == "traceparent" and isinstance(value, str)
     }
 
 
