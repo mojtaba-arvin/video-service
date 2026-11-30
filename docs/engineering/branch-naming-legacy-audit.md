@@ -95,3 +95,80 @@ PR #259 replaces the stale-base implementation in #209; PR #260 replaces the sta
 ### Current issue/PR counts at follow-up
 
 At this follow-up snapshot GitHub returned 20 open Issues and 18 open PRs (including the three replacement PRs above). Issues #261 and #262 were subsequently created to separate the customer/legal retention decision from #79 and licensed-corpus/GPU benchmark acceptance from #75. Re-query GitHub before treating these counts as current.
+
+
+## Current inventory — 2026-11-30
+
+This is the live follow-up snapshot after PR #285 and PR #287 merged. GitHub reports **52 branch refs**, **10 open PRs**, and default branch `develop` at `d21689a3064fc9e1f4d7ae2edb2d0812bfeb401f`. The two merged PR heads (#285 and #287) were automatically deleted. This table records the current head SHA and disposition for every remaining ref; it supplements rather than rewrites the 2026-11-29 baseline above.
+
+| Branch | Current SHA | PR / disposition |
+|---|---|---|
+| `chore/issue-204-commit-identity-policy` | `209f4a888d3e01756699c47a0efadaf57519a2fb` | historical; PR #205 closed |
+| `chore/issue-204-policy-docs` | `52c61a22d3877ec423934ae22c58be11b477abc9` | historical; PR #234 closed |
+| `chore/issue-252-enforce-branch-naming` | `5adb2bdc073c43c325f91a05e75ca3a7486664bb` | PR #253 closed; superseded |
+| `chore/issue-252-enforce-branch-naming-current` | `49effe4bd730696ee5246175eddab078e1669a14` | PR #263 closed; superseded |
+| `chore/issue-252-enforce-branch-naming-current-develop` | `7c1dfb09ca04acfbc7dc25e5ca2189a8dcf6f880` | PR #280 closed; patch duplicate |
+| `chore/issue-252-enforce-branch-naming-develop-d26b71c` | `adeaad4a79ce74f760e6a120486218e671e0062c` | PR #284 open; current candidate; requires branch update and exact-head CI |
+| `develop` | `d21689a3064fc9e1f4d7ae2edb2d0812bfeb401f` | default branch |
+| `docs/issue-85-issue-title-contract` | `5556b63173f26890a703f41967bad77d477ef8fa` | historical; no open PR |
+| `docs/issue-202-issue-title-convention-current` | `520edda8b581ffff381ca8e5cba88184d841e77c` | historical; no open PR |
+| `experiment/issue-81-jit-cmaf-packaging` | `552ee1852932c6085bd8469e4c98b22337124134` | PR #216 open Draft; legacy nonconforming head |
+| `experiment/issue-81-jit-cmaf-packaging-prototype` | `cd9576c0a5c6550c2261746c9167ace77363096f` | PR #81 open; legacy nonconforming head |
+| `feat/codec-benchmark-reproducibility` | `f5a1d905c70315581eb61428c50a6a4ce9fb6508` | historical; no open PR |
+| `feat/issue-76-durable-cancellation-contract` | `788ff7de5994325f0f6747afe7cb548c30f7eee1` | PR #208 closed; replaced by merged PR #287 documentation |
+| `feat/issue-79-workflow-version-pinning` | `18dd2cabc8bd193fd1f5c97dfb9bd8ba6ac9f988` | PR #209 closed; superseded |
+| `feat/issue-80-explainable-cpu-scheduling` | `1ed995dddc4280f2899017952401ab1056622bce` | PR #211 open Draft |
+| `feat/issue-82-cdn-qoe` | `72e36716c9d7d58484921682b092ff30887f3ff0` | PR #217 closed; historical |
+| `feat/issue-82-cdn-qoe-final` | `dd0d399b2be9a8775698d01a8a92e6b1406acafa` | PR #220 open |
+| `feat/issue-83-edge-preprocessing-pilot` | `b20346ab0f7fdc16dcbe9538ca00c4d3db2d7ade` | historical; PR #219 closed |
+| `feat/issue-83-edge-preprocessing-pilot-v2` | `f7e2a40025fbefbcd9a122418c0c1cfd0e2f7cf7` | historical; PR #219 closed |
+| `feat/issue-84-incremental-ingestion` | `cde65bf47776093d1d8adc109b2bf41181cc4d08` | PR #218 closed; superseded |
+| `feat/issue-84-incremental-ingestion-current` | `072850de48528220d38a8228d869e854976d6c15` | PR #264 closed; superseded |
+| `feat/issue-84-incremental-ingestion-current-develop` | `a47acd6604ae0d01be95c656bb332f0e787248ec` | PR #275 closed; superseded |
+| `feat/issue-84-incremental-ingestion-current-develop-2` | `b8600d56c8de098204dfe438e795762808f6abb1` | PR #279 closed; superseded |
+| `feat/issue-84-incremental-ingestion-develop-d26b71c` | `210f61fc611ec12a14c6ec5acadffe4c7ea1af6d` | PR #283 open; ready; required checks need refresh |
+| `feat/issue-249-redacted-otel-tracing` | `138c4c570e53667fb4e5a0b4820caa838e85cd68` | no PR; 0 ahead / 5 behind develop |
+| `feat/job-status-application-service` | `2761547661705142ccff15e0ce7b8631ed7bc2b8` | PR #198 closed; identical service patch merged via #276 |
+| `feat/mcp-typed-video-operations` | `659be8cd0b00defa1b0a3c356becdbcf9de2aed3` | PR #221 open; legacy nonconforming head; diverged/conflicting |
+| `fix/issue-71-suppress-cancelled-outbox` | `bdc148e63012c9074d3412f86898f222f342fb62` | historical; no open PR |
+| `ops/durable-dispatch-readiness-latest-base` | `28e60d80a6f4c7af90b9a9c8a9304645365e157c` | historical; no open PR |
+| `ops/issue-212-aws-free-current-base` | `2951095350e35ba8683c5147881dffe19d5991f2` | historical; no open PR |
+| `ops/issue-212-aws-free-latest-base` | `f3eef1e155a488badaea6e509f0c8adad98b9218` | historical; no open PR |
+| `ops/issue-212-staging-acceptance` | `1c1889dad5a13595cecca5df615d2306b1554577` | historical; no open PR |
+| `ops/issue-215-exporter-current-base` | `fd1871314d159251f3c3ed2386181541f258f41c` | historical; no open PR |
+| `ops/issue-239-aws-free-fault-harness` | `9ea1f3e90b7fe7403ed5bbedcc0eb79161d98ec3` | historical; no open PR |
+| `ops/issue-239-aws-free-fault-harness-final` | `03c8ef97d634875e802c4f048e0de95413389f73` | PR #251 closed; superseded by merged #285 |
+| `refactor/issue-198-job-status-application-service` | `fa1986ad2277ebc1d4cb03a34781553f9b9efb40` | PR #258 closed; superseded by merged #276 |
+| `refactor/issue-198-job-status-application-service-atomic` | `0db69969a1618c57d82c9efc2a6ab5320256aab6` | PR #270 closed; superseded by merged #276 |
+| `refactor/issue-198-job-status-application-service-current-develop` | `d175ed1ea46dba1783abf9522c17b7bf7e988109` | PR #272 closed; superseded by merged #276 |
+| `refactor/issue-198-job-status-application-service-single-commit` | `4b9b6827bdd01cec1e5f6ecaeefbc6cab0b74f23` | historical; no open PR |
+| `test/issue-75-codec-benchmark-evidence` | `83b51ffc3c9074f1ad2f46753743026353e6cecc` | no open PR |
+| `test/issue-79-workflow-version-pinning-current` | `fefa391cf1d2909dde0d332f89156600e6936aa1` | PR #259 closed; superseded |
+| `test/issue-79-workflow-version-pinning-current-develop` | `0263d61cf1a3a3be44f17063f722dc562cd5169e` | PR #273 closed; superseded |
+| `test/issue-79-workflow-version-pinning-current-develop-2` | `ca76019f44190a7e4532e9a49450ba522072e773` | PR #278 closed; superseded |
+| `test/issue-79-workflow-version-pinning-develop-d26b71c` | `7e84b2ed34ec064925afa154572857e63b7e1257` | PR #282 open; required checks need refresh |
+| `test/issue-83-edge-preprocessing-pilot-current-develop` | `39d737bd4d609464fbf789958a25d0dda175948f` | PR #286 open Draft; manual benchmark not run |
+| `test/issue-227-secret-boundary-canaries` | `bd2f03c9b8cfa413b81ffc15fb3015109cfb226d` | PR #256 closed; duplicate of #281 |
+| `test/issue-227-secret-boundary-canaries-atomic` | `87d6158932549ab4b34667eeffae3536df2ae179` | PR #268 closed; superseded |
+| `test/issue-227-secret-boundary-canaries-current` | `142982f271acf77bc3e3af2d5e0f449546e1c726` | PR #265 closed; superseded |
+| `test/issue-227-secret-boundary-canaries-current-develop` | `46e37ea81e025f6bc35dbe6287dcbee6638c9f87` | PR #271 closed; superseded |
+| `test/issue-227-secret-boundary-canaries-current-develop-2` | `efa3a7320e28cc3631cf4ff5d9809256050c9901` | PR #277 closed; superseded |
+| `test/issue-227-secret-boundary-canaries-develop-d26b71c` | `283b36404eef7bbdd74bd6c72eb7a38fd0ba4987` | PR #281 open; required checks need refresh |
+| `test/issue-227-secret-runtime-fail-closed` | `f408a7cc9b741e5e6a7206e78cceeefe05ae6b47` | no open PR |
+
+### Active open PR heads and policy implications
+
+| PR | Head branch | Current disposition |
+|---:|---|---|
+| #81 | `experiment/issue-81-jit-cmaf-packaging-prototype` | Open; legacy nonconforming branch name |
+| #211 | `feat/issue-80-explainable-cpu-scheduling` | Open Draft |
+| #216 | `experiment/issue-81-jit-cmaf-packaging` | Open Draft; legacy nonconforming branch name |
+| #220 | `feat/issue-82-cdn-qoe-final` | Open; not mergeable |
+| #221 | `feat/mcp-typed-video-operations` | Open; legacy nonconforming branch name; diverged/conflicting after retarget to develop |
+| #281 | `test/issue-227-secret-boundary-canaries-develop-d26b71c` | Open; exact-head CI passed before #285; required check now needs branch synchronization |
+| #282 | `test/issue-79-workflow-version-pinning-develop-d26b71c` | Open; exact-head CI passed before #285; required check now needs branch synchronization |
+| #283 | `feat/issue-84-incremental-ingestion-develop-d26b71c` | Open, ready; exact-head CI passed before #285; required check now needs branch synchronization |
+| #284 | `chore/issue-252-enforce-branch-naming-develop-d26b71c` | Open; CI policy merge conflict manually reconciled in a new head commit; no new exact-head CI observed yet; branch synchronization still required |
+| #286 | `test/issue-83-edge-preprocessing-pilot-current-develop` | Open Draft; CI passed; manual benchmark not run |
+
+The policy validator intentionally checks new human-authored branches. Three active legacy heads (#81, #216, #221) do not satisfy the canonical pattern; preserve their historical refs, but create compliant replacement branches before merging them under the new required gate. Do not silently rename their refs. The audit is a branch-ref snapshot, not evidence that every branch is mergeable or that every PR has passed current CI.
