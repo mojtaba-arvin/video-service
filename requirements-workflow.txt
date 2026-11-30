@@ -3,5 +3,8 @@ SQLAlchemy==2.0.58
 alembic==1.16.5
 psycopg2-binary==2.9.12
 
+# S3-compatible incremental-ingestion integration tests.
+boto3==1.35.99
+
 # AES-GCM envelope encryption tests and secret-store primitives.
 cryptography==50.0.2
