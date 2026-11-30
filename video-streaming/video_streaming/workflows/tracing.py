@@ -49,7 +49,7 @@ _UUID_VALUE = re.compile(
 )
 _STAGE_VALUE = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
 _VERSION_VALUE = re.compile(r"^[0-9][A-Za-z0-9._+-]{0,31}$")
-_ERROR_TYPE_VALUE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}$")
+_ERROR_TYPE_VALUE = re.compile(r"^[A-Z][A-Za-z0-9]*(?:Error|Exception)$")
 _ALLOWED_OUTBOX_EVENT_TYPES = frozenset({"WORKFLOW_PLAN_DISPATCH"})
 _ALLOWED_DISPATCH_OUTCOMES = frozenset({
     "published", "retry", "dead", "cancelled", "lease_lost",
