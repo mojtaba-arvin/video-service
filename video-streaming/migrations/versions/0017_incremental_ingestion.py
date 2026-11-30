@@ -8,7 +8,7 @@ import sqlalchemy as sa
 
 
 revision = "0017_incremental_ingestion"
-down_revision = "0015_asset_provenance"
+down_revision = "0016_outbox_cancelled_state"
 branch_labels = None
 depends_on = None
 
