@@ -588,7 +588,7 @@ class GetResultsMixin(object):
                 request_ids, get_request_principal()
             )
         except AuthorizationError:
-            raise exceptions.ResourceNotFoundOrDeniedException(context=context)
+            raise exceptions.ResourceNotFoundOrDeniedException(context=context) from None
         results: list[streaming_pb2.ResultDetails] = []
         for request_id in request_ids:
             result = self._get_result(
