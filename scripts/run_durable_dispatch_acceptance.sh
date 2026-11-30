@@ -311,7 +311,7 @@ export DURABLE_ACCEPTANCE_IMAGE_ID="$PY39_ACCEPTANCE_IMAGE_ID"
 FAILED_PHASE="reset_between_python_lanes"
 "${compose[@]}" down --volumes --remove-orphans
 FAILED_PHASE="start_python312_dependencies"
-"${compose[@]}" up -d postgres redis
+"${compose[@]}" up -d --wait postgres redis
 FAILED_PHASE="python312_acceptance"
 export DURABLE_EVIDENCE_DIR="$EVIDENCE_DIR/py312"
 export DURABLE_ACCEPTANCE_IMAGE_ID="$PY312_ACCEPTANCE_IMAGE_ID"
