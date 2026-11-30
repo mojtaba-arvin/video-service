@@ -21,7 +21,7 @@ Invalid for new human work: `develop`, `master`, `feature/*`, `experiment/*`, `o
 
 ## Issue linkage and slug
 
-Create or reuse a real, relevant GitHub Issue in this repository before creating a human task branch. The decimal number in `issue-<number>` must identify that Issue. The slug is lowercase ASCII kebab-case and describes the work; it must not encode an agent, command, session, date, or opaque run identifier.
+Create or reuse a real, relevant GitHub Issue in this repository before creating a human task branch. The decimal number in `issue-<number>` must identify that Issue. The slug is lowercase ASCII kebab-case and describes the work; it must not encode an agent, command, session, date, or opaque run identifier. The validator checks the branch-name syntax only; maintainers and contributors must verify that the referenced Issue exists in this repository and is relevant before creating the branch. CI does not query the GitHub Issues API to establish Issue existence or relevance.
 
 ## Local validation
 
