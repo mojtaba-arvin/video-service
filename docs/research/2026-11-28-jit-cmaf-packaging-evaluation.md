@@ -37,6 +37,15 @@ origin or CDN implementation.
   cold packaging wall/CPU time, warm cache lookup latency/hit ratio, and
   loopback HTTP first-byte latency.
 
+The package validator resolves HLS references relative to each containing
+playlist, recursively validates every referenced rendition (an empty child
+playlist cannot be masked by a different valid rendition), and rejects
+playlist cycles. DASH references honor relative `BaseURL` ancestry while
+remaining inside the package root; remote, absolute, query-bearing, fragment,
+multiple-alternative and escaping base URLs are rejected. DASH timeline
+expansion and total media references are capped at 100,000 per manifest, and
+open-ended negative timeline repeats fail closed.
+
 The prototype currently produces protocol-specific HLS or DASH packages.
 It does **not** yet prove that one identical CMAF segment set can be referenced
 by both HLS and DASH manifests. That shared-object optimization requires
