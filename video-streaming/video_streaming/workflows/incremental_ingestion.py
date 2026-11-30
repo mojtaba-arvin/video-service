@@ -523,7 +523,6 @@ class IncrementalIngestionService:
                 return self._snapshot(row, chunks)
             if row.state != "FINALIZING":
                 raise IngestionCancelled("ingestion state changed during finalization")
-            row.state = "COMPLETE"
             artifact_id = new_id()
             session.add(ArtifactRecord(
                 id=artifact_id, job_id=row.job_id, stage_id=None, attempt_id=None,
@@ -539,6 +538,7 @@ class IncrementalIngestionService:
             row.final_artifact_uri = published["uri"]
             row.final_size_bytes = total
             row.final_sha256 = final_hash
+            row.state = "COMPLETE"
             row.updated_at = utcnow()
         return self.get(ingestion_id)
 
