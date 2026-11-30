@@ -66,11 +66,12 @@ as media deliverables.
 ## Run identity and evidence safety
 
 Each invocation records a unique run ID, a canonical SHA-256 fingerprint of
-the complete benchmark configuration (dataset/manifest and source hashes,
-quality target/model, repetitions, search budget, timeout, encoder settings,
-FFmpeg/FFprobe build identity and host metadata), and a separate environment
-fingerprint on every raw JSONL record and in the report. JSON key ordering
-does not affect the configuration fingerprint.
+the benchmark configuration (dataset/manifest and source hashes, quality
+target/model, repetitions, search budget, timeout and encoder settings), plus
+a separate environment fingerprint (FFmpeg/FFprobe build identity and host
+metadata) on every raw JSONL record and in the report. Environment changes do
+not alter the configuration fingerprint; each fingerprint is independently
+canonicalized, so JSON key ordering does not affect either value.
 
 The harness refuses to reuse an output directory containing either
 `measurements.jsonl` or `benchmark-report.json`. Use a fresh directory for
