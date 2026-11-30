@@ -99,7 +99,7 @@ class WorkflowTracingTests(unittest.TestCase):
             self.assertEqual(tracing.inject_trace_context(), {})
             with tracing.workflow_span("workflow.disabled"):
                 pass
-        self.assertEqual(self.exporter.get_finished_spans(), [])
+        self.assertEqual(self.exporter.get_finished_spans(), ())
 
 
 if __name__ == "__main__":
