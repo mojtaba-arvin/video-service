@@ -2,6 +2,13 @@ name: Edge preprocessing pilot
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - develop
+    paths:
+      - .github/workflows/edge-preprocessing-pilot.yml
+      - scripts/benchmark_edge_preprocessing.py
+      - video-streaming/tests/test_edge_preprocessing_benchmark.py
 
 permissions:
   contents: read
