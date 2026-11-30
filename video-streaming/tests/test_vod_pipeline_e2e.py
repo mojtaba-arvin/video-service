@@ -554,8 +554,12 @@ class GrpcCeleryVodEndToEndTests(unittest.TestCase):
             ),
             options=options,
         )
+        signing_secret_canary = (
+            "synthetic-webhook-signing-secret-canary-2026"
+        )
         request = self.pb2.JobRequest(
             webhook_url=self.webhook_url,
+            webhook_signing_secret=signing_secret_canary,
             reference_id="vod-e2e-reference",
             idempotency_key="vod-e2e-idempotency-key",
             video=self.pb2.Video(
@@ -596,23 +600,32 @@ class GrpcCeleryVodEndToEndTests(unittest.TestCase):
             )
         )
         self.assertNotIn(self.webhook_url, repr(cached_details))
+        self.assertNotIn(signing_secret_canary, repr(cached_details))
         from video_streaming.workflows.repository import JobSecretRecord
         from video_streaming.workflows.service import get_workflow_repository
         repository = get_workflow_repository()
         with repository._session() as session:
             envelopes = session.query(JobSecretRecord).filter_by(
                 job_id=accepted.tracking_id,
-                purpose="webhook.callback",
                 status="ACTIVE",
             ).all()
-            self.assertEqual(len(envelopes), 1)
-            self.assertNotIn(self.webhook_url, repr(envelopes[0]))
-            self.assertTrue(envelopes[0].ciphertext)
-            self.assertTrue(envelopes[0].wrapped_dek)
+            self.assertEqual(
+                {envelope.purpose for envelope in envelopes},
+                {"webhook.callback", "webhook.signing"},
+            )
+            for envelope in envelopes:
+                self.assertNotIn(self.webhook_url, repr(envelope))
+                self.assertNotIn(signing_secret_canary, repr(envelope))
+                self.assertTrue(envelope.ciphertext)
+                self.assertTrue(envelope.wrapped_dek)
         snapshot = repository.get_job_snapshot(accepted.tracking_id)
         persisted_plan = repository.get_execution_plan(accepted.tracking_id)
         self.assertIsNotNone(snapshot)
+        self.assertNotIn(self.webhook_url, repr(snapshot))
+        self.assertNotIn(signing_secret_canary, repr(snapshot))
         self.assertIsNotNone(persisted_plan)
+        self.assertNotIn(self.webhook_url, repr(persisted_plan))
+        self.assertNotIn(signing_secret_canary, repr(persisted_plan))
         plan_nodes = persisted_plan["plan"]["nodes"]
         self.assertEqual(len(snapshot["stages"]), len(plan_nodes))
         self.assertEqual(
