@@ -296,6 +296,43 @@ class JobSecretRepositoryTests(unittest.TestCase):
             self.assertNotIn(signing_value, stored_signing.ciphertext)
         self.assertNotIn(callback_value, stored_callback.ciphertext)
 
+        worker = WorkflowWorkerIdentity(
+            account_id="123456789012",
+            arn=(
+                "arn:aws:sts::123456789012:assumed-role/"
+                "video-workflow-worker/canary-audit"
+            ),
+            role_arn_prefix=(
+                "arn:aws:sts::123456789012:assumed-role/"
+                "video-workflow-worker/"
+            ),
+        )
+        self.repository.get_job_secret_envelope_for_worker(
+            job_id, worker, "webhook.callback", callback.secret_id
+        )
+        with self.repository._session() as session:
+            audit_events = session.query(WorkflowEventRecord).filter_by(
+                job_id=job_id
+            ).all()
+            audit_payloads = repr([
+                (event.event_type, event.payload_json)
+                for event in audit_events
+            ])
+            self.assertTrue(audit_events, "secret access must create an audit event")
+            for marker in (callback_value, signing_value):
+                self.assertFalse(
+                    marker in audit_payloads,
+                    "secret plaintext leaked into PostgreSQL workflow events",
+                )
+            for envelope_material in (
+                stored_callback.ciphertext, stored_callback.wrapped_dek,
+            ):
+                self.assertFalse(
+                    str(envelope_material) in audit_payloads,
+                    "encrypted envelope material leaked into PostgreSQL workflow events",
+                )
+            self.assertIn(callback.secret_id, audit_payloads)
+
     def test_secret_write_requires_authenticated_owner_and_exact_scope(self):
         job_id = str(uuid4())
         with self.assertRaises(ValueError):
