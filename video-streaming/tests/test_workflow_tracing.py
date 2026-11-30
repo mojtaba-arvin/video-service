@@ -182,6 +182,7 @@ class WorkflowTracingTests(unittest.TestCase):
         self.assertLess(elapsed, 0.5)
         self.assertLessEqual(processor.queue_size, 8)
         self.assertGreater(processor.dropped_spans, 0)
+        self.assertGreater(tracing.tracing_dropped_span_count(), 0)
         self.assertTrue(
             any("workflow telemetry span queue full" in record.getMessage() for record in captured.records),
             "queue overflow must be observable without exporting identifiers",
