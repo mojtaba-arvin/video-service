@@ -151,6 +151,7 @@ class MCPServerIntegrationTests(unittest.TestCase):
                     })
                     for tool in tools.tools:
                         schema = tool.input_schema
+                        self.assertIsNotNone(tool.output_schema)
                         properties = schema.get("properties", {})
                         self.assertNotIn("command", properties)
                         self.assertNotIn("ffmpeg_args", properties)
