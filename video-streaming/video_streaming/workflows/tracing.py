@@ -18,6 +18,10 @@ from opentelemetry.trace.propagation.tracecontext import (
 _PROPAGATOR = TraceContextTextMapPropagator()
 _PROVIDER = None
 _PROVIDER_LOCK = threading.Lock()
+_OTLP_MAX_QUEUE_SIZE = 256
+_OTLP_MAX_EXPORT_BATCH_SIZE = 64
+_OTLP_SCHEDULE_DELAY_MILLIS = 500
+_PROCESS_SHUTDOWN_TIMEOUT_SECONDS = 1.0
 _ALLOWED_ATTRIBUTES = frozenset({
     "job.id",
     "workflow.id",
@@ -66,9 +70,9 @@ def _provider():
             provider.add_span_processor(
                 BatchSpanProcessor(
                     exporter,
-                    schedule_delay_millis=500,
-                    max_queue_size=256,
-                    max_export_batch_size=64,
+                    schedule_delay_millis=_OTLP_SCHEDULE_DELAY_MILLIS,
+                    max_queue_size=_OTLP_MAX_QUEUE_SIZE,
+                    max_export_batch_size=_OTLP_MAX_EXPORT_BATCH_SIZE,
                     export_timeout_millis=int(
                         _otlp_timeout_seconds() * 1000
                     ),
@@ -104,22 +108,38 @@ def reset_tracing_for_tests():
         _PROVIDER = None
 
 def shutdown_tracing():
-    """Best-effort bounded flush for API and worker process termination."""
+    """Attempt a best-effort flush without holding process exit on an exporter."""
     global _PROVIDER
     with _PROVIDER_LOCK:
         provider = _PROVIDER
         _PROVIDER = None
     if provider is None:
         return
-    try:
-        provider.force_flush(timeout_millis=1000)
-    except Exception:
-        pass
-    try:
-        provider.shutdown()
-    except Exception:
-        # Telemetry shutdown must never prevent process termination.
-        pass
+
+    def flush_and_shutdown():
+        try:
+            provider.force_flush(
+                timeout_millis=int(_PROCESS_SHUTDOWN_TIMEOUT_SECONDS * 1000)
+            )
+        except Exception:
+            pass
+        try:
+            provider.shutdown()
+        except Exception:
+            # Telemetry shutdown must never prevent process termination.
+            pass
+
+    # BatchSpanProcessor exporters run on a worker thread and a collector can
+    # remain blocked even after force_flush times out. Run both operations on a
+    # daemon thread and bound the caller's wait; daemonization ensures atexit
+    # cannot keep the API/worker process alive when the collector is unhealthy.
+    shutdown_thread = threading.Thread(
+        target=flush_and_shutdown,
+        name="workflow-telemetry-shutdown",
+        daemon=True,
+    )
+    shutdown_thread.start()
+    shutdown_thread.join(timeout=_PROCESS_SHUTDOWN_TIMEOUT_SECONDS)
 
 
 def inject_trace_context():
