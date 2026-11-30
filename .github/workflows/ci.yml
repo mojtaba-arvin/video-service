@@ -970,6 +970,8 @@ jobs:
             [[ "$PY312_RESULT" == "success" ]] || fail "Python 3.12 regression suite did not pass."
             [[ "$PG312_RESULT" == "success" ]] || fail "PostgreSQL compatibility tests on Python 3.12 did not pass."
 
+            [[ "$JIT_CMAF_RESULT" == "success" ]] || fail "Synthetic JIT CMAF benchmark did not pass."
+
             # PRs receive fast deterministic/runtime/database gates. The complete
             # media, broker/process, container and kernel acceptance remains
             # mandatory on develop pushes and explicit integration dispatches.
