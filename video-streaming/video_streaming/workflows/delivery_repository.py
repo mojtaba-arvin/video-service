@@ -350,9 +350,11 @@ class DeliveryTelemetryRepository:
         if start_time and end_time and start_time >= end_time:
             raise ValueError("start_time must be earlier than end_time")
 
+        query_now = utcnow()
         with self._session() as session:
             query = select(DeliveryEventRecord).where(
-                DeliveryEventRecord.job_id == job_id
+                DeliveryEventRecord.job_id == job_id,
+                DeliveryEventRecord.expires_at > query_now,
             )
             if stage_key:
                 query = query.join(
@@ -441,6 +443,7 @@ class DeliveryTelemetryRepository:
                 DeliveryEventRecord.session_id == PlaybackSessionRecord.id,
             ).where(
                 DeliveryEventRecord.job_id == job_id,
+                DeliveryEventRecord.expires_at > query_now,
                 PlaybackSessionRecord.job_id == job_id,
             )
             if stage_key:
