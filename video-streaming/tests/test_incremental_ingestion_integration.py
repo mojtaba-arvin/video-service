@@ -124,14 +124,23 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             max_chunk_size_bytes=1024,
             max_concurrent_uploads=2,
         )
-        remainder = source[chunk_size:]
+        second = source[chunk_size:chunk_size * 2]
         restarted.accept_chunk(
             ingestion_id,
             str(uuid4()),
             1,
             chunk_size,
-            remainder,
-            hashlib.sha256(remainder).hexdigest(),
+            second,
+            hashlib.sha256(second).hexdigest(),
+        )
+        third = source[chunk_size * 2:]
+        restarted.accept_chunk(
+            ingestion_id,
+            str(uuid4()),
+            2,
+            chunk_size * 2,
+            third,
+            hashlib.sha256(third).hexdigest(),
         )
         final = restarted.finalize(ingestion_id)
         self.assertEqual(final["state"], "COMPLETE")
