@@ -21,6 +21,11 @@ from video_streaming.workflows.incremental_ingestion import (
 from video_streaming.workflows.repository import ArtifactRecord, JobRecord
 
 
+@unittest.skipUnless(
+    os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql")
+    and os.environ.get("WORKFLOW_TEST_S3_ENDPOINT"),
+    "PostgreSQL + S3-compatible integration services are not configured",
+)
 class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
