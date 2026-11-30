@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 _SHA256 = re.compile(r"^[a-fA-F0-9]{64}$")
 _IDENTIFIER = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
 _SPDX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$")
+_SAFE_APPROVAL_REFERENCE = re.compile(r"^[A-Za-z0-9._:/#-]{1,512}$")
 _REJECTED_LICENSES = frozenset({"NOASSERTION", "NONE", "UNLICENSED", "UNKNOWN"})
 _ASSET_TYPES = frozenset({"video", "audio", "subtitle"})
 
@@ -66,8 +67,10 @@ def validate_manifest(manifest):
         errors.append("approved_for_ci must be true")
     if not _nonempty_string(manifest.get("approved_by")):
         errors.append("corpus approved_by is required")
-    if not _nonempty_string(manifest.get("approval_reference")):
-        errors.append("corpus approval_reference is required")
+    if not _nonempty_string(manifest.get("approval_reference")) or not _SAFE_APPROVAL_REFERENCE.fullmatch(
+        manifest.get("approval_reference", "")
+    ):
+        errors.append("corpus approval_reference must be a safe reference")
 
     sources = manifest.get("sources")
     if not isinstance(sources, list) or not sources:
@@ -115,9 +118,16 @@ def validate_manifest(manifest):
             ):
                 errors.append(prefix + ".license_text_sha256 is required for LicenseRef licenses")
 
-        for key in ("rights_holder", "attribution", "approved_by", "approval_reference"):
+        for key in ("rights_holder", "attribution", "approved_by"):
             if not _nonempty_string(source.get(key)):
                 errors.append(prefix + "." + key + " is required")
+        if (
+            not _nonempty_string(source.get("approval_reference"))
+            or not _SAFE_APPROVAL_REFERENCE.fullmatch(
+                source.get("approval_reference", "")
+            )
+        ):
+            errors.append(prefix + ".approval_reference must be a safe reference")
         if not _valid_date(source.get("acquired_at")):
             errors.append(prefix + ".acquired_at must be an ISO date")
         if source.get("expires_at") is not None and not _valid_date(source.get("expires_at")):
