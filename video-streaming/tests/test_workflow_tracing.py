@@ -24,7 +24,7 @@ class _FailingExporter(SpanExporter):
 
     def export(self, spans):
         self.called.set()
-        raise RuntimeError("synthetic exporter outage")
+        raise RuntimeError("CALLBACK_SECRET_CANARY_exporter_message")
 
 
 class _BlockingExporter(SpanExporter):
@@ -56,9 +56,9 @@ class WorkflowTracingTests(unittest.TestCase):
 
     def test_only_allowlisted_attributes_are_exported(self):
         with tracing.workflow_span(
-            "workflow.test",
+            "workflow.dispatch_plan",
             {
-                "job.id": "job-123",
+                "job.id": "550e8400-e29b-41d4-a716-446655440000",
                 "workflow.version": "7",
                 "callback.secret": "callback-canary",
                 "secret_ref": "opaque-reference-canary",
@@ -71,7 +71,7 @@ class WorkflowTracingTests(unittest.TestCase):
         self.assertEqual(len(spans), 1)
         self.assertEqual(
             spans[0].attributes,
-            {"job.id": "job-123", "workflow.version": "7"},
+            {"job.id": "550e8400-e29b-41d4-a716-446655440000", "workflow.version": "7"},
         )
         rendered = repr(spans[0])
         for marker in (
@@ -82,6 +82,53 @@ class WorkflowTracingTests(unittest.TestCase):
         ):
             self.assertNotIn(marker, rendered)
 
+    def test_trace_name_values_events_and_status_are_redacted(self):
+        secret = "CALLBACK_SECRET_CANARY_6f9a"
+        with tracing.workflow_span(
+            secret,
+            {
+                "job.id": secret,
+                "workflow.id": secret,
+                "stage.id": secret,
+                "attempt.id": secret,
+                "workflow.version": secret,
+                "outbox.event_type": secret,
+                "dispatch.outcome": secret,
+                "error.type": secret,
+            },
+        ) as span:
+            span.add_event(
+                secret,
+                {
+                    "exception.type": secret,
+                    "exception.message": secret,
+                    "callback.secret": secret,
+                },
+            )
+            span.add_event(
+                "exception",
+                {
+                    "exception.type": "RuntimeError",
+                    "exception.message": secret,
+                },
+            )
+            from opentelemetry.trace import Status, StatusCode
+
+            span.set_status(Status(StatusCode.ERROR, secret))
+            span.record_exception(RuntimeError(secret))
+
+        exported = self.exporter.get_finished_spans()[0]
+        self.assertEqual(exported.name, "workflow.operation")
+        self.assertEqual(dict(exported.attributes), {})
+        self.assertEqual(len(exported.events), 1)
+        self.assertEqual(exported.events[0].name, "exception")
+        self.assertEqual(
+            dict(exported.events[0].attributes),
+            {"exception.type": "RuntimeError"},
+        )
+        self.assertIsNone(exported.status.description)
+        self.assertNotIn(secret, repr(exported))
+
     def test_w3c_trace_context_propagates_without_baggage(self):
         from opentelemetry import baggage, context
 
@@ -90,12 +137,12 @@ class WorkflowTracingTests(unittest.TestCase):
         )
         token = context.attach(parent_context)
         try:
-            with tracing.workflow_span("workflow.parent"):
+            with tracing.workflow_span("workflow.dispatch_plan"):
                 headers = tracing.inject_trace_context()
                 self.assertIn("traceparent", headers)
                 self.assertNotIn("baggage", headers)
                 with tracing.workflow_span(
-                    "workflow.child", headers=headers
+                    "workflow.execute_node", headers=headers
                 ):
                     pass
         finally:
@@ -109,7 +156,7 @@ class WorkflowTracingTests(unittest.TestCase):
 
     def test_exception_message_and_traceback_are_not_recorded(self):
         try:
-            with tracing.workflow_span("workflow.failure"):
+            with tracing.workflow_span("workflow.stage.execute"):
                 raise RuntimeError("https://callback.invalid/?token=canary-secret")
         except RuntimeError:
             pass
@@ -126,7 +173,7 @@ class WorkflowTracingTests(unittest.TestCase):
     def test_disabled_tracing_emits_no_headers_or_spans(self):
         with patch.dict(os.environ, {"WORKFLOW_TRACING_ENABLED": "false"}):
             self.assertEqual(tracing.inject_trace_context(), {})
-            with tracing.workflow_span("workflow.disabled"):
+            with tracing.workflow_span("workflow.dispatch_plan"):
                 pass
         self.assertEqual(self.exporter.get_finished_spans(), ())
 
@@ -142,11 +189,15 @@ class WorkflowTracingTests(unittest.TestCase):
         )
         tracing._PROVIDER = provider
         completed = []
-        with tracing.workflow_span("workflow.exporter_outage"):
+        with tracing.workflow_span("workflow.dispatch_plan"):
             completed.append("business-operation-completed")
         self.assertEqual(completed, ["business-operation-completed"])
-        provider.force_flush(timeout_millis=2000)
-        self.assertTrue(exporter.called.wait(2))
+        with self.assertLogs("video_streaming.workflows.tracing", level="WARNING") as captured:
+            provider.force_flush(timeout_millis=2000)
+            self.assertTrue(exporter.called.wait(2))
+        rendered_logs = "\n".join(record.getMessage() for record in captured.records)
+        self.assertNotIn("CALLBACK_SECRET_CANARY_exporter_message", rendered_logs)
+        self.assertNotIn("synthetic exporter outage", rendered_logs)
         tracing.shutdown_tracing()
         self.assertIsNone(tracing._PROVIDER)
 
@@ -164,7 +215,7 @@ class WorkflowTracingTests(unittest.TestCase):
         provider.add_span_processor(processor)
         tracing._PROVIDER = provider
 
-        with tracing.workflow_span("workflow.queue.blocking"):
+        with tracing.workflow_span("workflow.stage.execute"):
             pass
         self.assertTrue(exporter.started.wait(2))
 
@@ -172,7 +223,7 @@ class WorkflowTracingTests(unittest.TestCase):
         with self.assertLogs(level="WARNING") as captured:
             for index in range(50):
                 with tracing.workflow_span(
-                    "workflow.queue.saturation",
+                    "workflow.stage.execute",
                     {"job.id": "synthetic-{}".format(index)},
                 ):
                     pass
@@ -209,7 +260,7 @@ class WorkflowTracingTests(unittest.TestCase):
         )
         tracing._PROVIDER = provider
 
-        with tracing.workflow_span("workflow.shutdown.blocked"):
+        with tracing.workflow_span("workflow.dispatch_plan"):
             pass
         self.assertTrue(exporter.started.wait(2))
 
@@ -248,7 +299,7 @@ provider.add_span_processor(tracing._BoundedBatchSpanProcessor(
     max_export_batch_size=1,
 ))
 tracing._PROVIDER = provider
-with tracing.workflow_span("workflow.process-exit.blocked"):
+with tracing.workflow_span("workflow.dispatch_plan"):
     pass
 if not started.wait(2):
     raise SystemExit("blocking exporter did not start")
@@ -269,7 +320,7 @@ tracing.shutdown_tracing()
         )
 
     def test_shutdown_flush_is_best_effort_and_resets_provider(self):
-        with tracing.workflow_span("workflow.shutdown"):
+        with tracing.workflow_span("workflow.dispatch_plan"):
             pass
         tracing.shutdown_tracing()
         self.assertIsNone(tracing._PROVIDER)
