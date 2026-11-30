@@ -7,10 +7,10 @@ import atexit
 import logging
 import os
 import queue
-from contextlib import contextmanager
-from functools import wraps
 import threading
 import time
+from contextlib import contextmanager
+from functools import wraps
 
 from opentelemetry import trace
 from opentelemetry.sdk.trace import SpanProcessor
@@ -253,6 +253,7 @@ def reset_tracing_for_tests():
             _PROVIDER.shutdown()
         _PROVIDER = None
 
+
 def shutdown_tracing():
     """Attempt a best-effort flush without holding process exit on an exporter."""
     global _PROVIDER
@@ -275,7 +276,7 @@ def shutdown_tracing():
             # Telemetry shutdown must never prevent process termination.
             pass
 
-    # BatchSpanProcessor exporters run on a worker thread and a collector can
+    # The span exporter runs on a worker thread and a collector can
     # remain blocked even after force_flush times out. Run both operations on a
     # daemon thread and bound the caller's wait; daemonization ensures atexit
     # cannot keep the API/worker process alive when the collector is unhealthy.
