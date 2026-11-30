@@ -81,7 +81,7 @@ class RevokeJobsMixin(object):
         results: list[streaming_pb2.RevokeDetails] = []
         for request_id in request.tracking_ids:
             outcome = cancellation.execute(
-                request_id, principal, reason="grpc_revoke_requested"
+                request_id, principal, "grpc_revoke_requested"
             )
             if outcome.status not in ("CANCEL_REQUESTED", "CANCELLED"):
                 results.append(self.pb2.RevokeDetails(
