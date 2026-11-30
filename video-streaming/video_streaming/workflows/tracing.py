@@ -25,6 +25,7 @@ _ALLOWED_ATTRIBUTES = frozenset({
     "attempt.id",
     "outbox.event_type",
     "dispatch.outcome",
+    "error.type",
 })
 
 
