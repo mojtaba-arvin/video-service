@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 import unittest
+import traceback
 from threading import Event
 from unittest.mock import patch
 
