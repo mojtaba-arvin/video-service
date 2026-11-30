@@ -36,7 +36,7 @@ jobs:
           python scripts/benchmark_edge_preprocessing.py \
             --input /tmp/sintel-trailer-1080p.ogv \
             --output-dir /tmp/edge-pilot-results \
-            --source-url 'https://commons.wikimedia.org/wiki/File:Sintel_trailer-1080p.ogv' \
+            --source-url 'https://commons.wikimedia.org/w/index.php?title=File:Sintel_trailer-1080p.ogv&oldid=1212980014' \
             --license 'CC-BY-3.0' \
             --attribution '© copyright Blender Foundation | www.sintel.org' \
             --repetitions 3 \
