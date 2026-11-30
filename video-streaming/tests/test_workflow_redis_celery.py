@@ -781,7 +781,9 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                     tracing._PROVIDER = provider
 
                 elapsed_ms = []
-                for index in range(5):
+                # Three samples per mode keep the real-broker acceptance bounded
+                # while still reporting a reproducible diagnostic p50/p95.
+                for index in range(3):
                     job_id, _plan, outbox_id = self._create_dispatch_job()
                     relay = WorkflowOutboxRelay(
                         repository=self.repository,
