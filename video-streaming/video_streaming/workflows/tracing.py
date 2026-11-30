@@ -122,7 +122,11 @@ def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
             kind = SpanKind.CONSUMER
     tracer = _provider().get_tracer("video_streaming.durable_workflows", "1.0")
     with tracer.start_as_current_span(
-        name, context=context, kind=kind
+        name,
+        context=context,
+        kind=kind,
+        record_exception=False,
+        set_status_on_exception=False,
     ) as span:
         for key, value in _safe_attributes(attributes).items():
             span.set_attribute(key, value)
