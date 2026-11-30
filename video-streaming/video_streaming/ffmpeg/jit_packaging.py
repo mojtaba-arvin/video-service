@@ -299,7 +299,8 @@ def validate_package_files(directory, manifest):
         return node.tag.rsplit("}", 1)[-1]
 
     if manifest.suffix.lower() == ".m3u8":
-        visited = set()
+        validated_playlists = {}
+        visiting_playlists = set()
 
         def validate_hls(playlist):
             playlist = Path(playlist).resolve()
@@ -307,9 +308,11 @@ def validate_package_files(directory, manifest):
                 playlist.relative_to(root)
             except ValueError as err:
                 raise ValueError("HLS playlist escapes its package root") from err
-            if playlist in visited:
-                return 0
-            visited.add(playlist)
+            if playlist in validated_playlists:
+                return validated_playlists[playlist]
+            if playlist in visiting_playlists:
+                raise ValueError("HLS package contains a cyclic playlist reference")
+            visiting_playlists.add(playlist)
             media_references = 0
             for raw in playlist.read_text(encoding="utf-8").splitlines():
                 line = raw.strip()
@@ -320,8 +323,8 @@ def validate_package_files(directory, manifest):
                     local_file(match.group(1), playlist.parent)
                 elif line.startswith("#EXT-X-MEDIA:"):
                     # URI is optional for CLOSED-CAPTIONS and some rendition
-                    # declarations. When present it must resolve inside this
-                    # package and playlist references must be traversed.
+                    # declarations. When present, validate that rendition on
+                    # its own rather than letting another playlist mask it.
                     match = re.search(r'URI="([^"]+)"', line)
                     if match:
                         referenced = local_file(match.group(1), playlist.parent)
@@ -343,6 +346,14 @@ def validate_package_files(directory, manifest):
                         media_references += validate_hls(referenced)
                     else:
                         media_references += 1
+            visiting_playlists.remove(playlist)
+            if media_references < 1:
+                raise ValueError(
+                    "HLS playlist contains no media segment references: {}".format(
+                        playlist.relative_to(root)
+                    )
+                )
+            validated_playlists[playlist] = media_references
             return media_references
 
         if validate_hls(manifest) < 1:
@@ -357,6 +368,42 @@ def validate_package_files(directory, manifest):
     templates = [
         node for node in mpd.iter() if tag_name(node) == "SegmentTemplate"
     ]
+
+    def effective_base_directory(node):
+        """Resolve relative DASH BaseURL ancestry inside the package only."""
+        chain = []
+        current = node
+        while current is not None:
+            chain.append(current)
+            current = parent.get(current)
+        base_directory = root
+        for ancestor in reversed(chain):
+            base_urls = [
+                child for child in ancestor if tag_name(child) == "BaseURL"
+            ]
+            if len(base_urls) > 1:
+                raise ValueError("multiple DASH BaseURL alternatives are unsupported")
+            if not base_urls:
+                continue
+            value = (base_urls[0].text or "").strip()
+            parsed = urlsplit(value)
+            if (
+                not parsed.path
+                or parsed.scheme
+                or parsed.netloc
+                or parsed.query
+                or parsed.fragment
+                or Path(parsed.path).is_absolute()
+                or "$" in parsed.path
+            ):
+                raise ValueError("unsupported DASH BaseURL form")
+            base_directory = (base_directory / parsed.path).resolve()
+            try:
+                base_directory.relative_to(root)
+            except ValueError as err:
+                raise ValueError("DASH BaseURL escapes the package root") from err
+        return base_directory
+
     media_references = 0
 
     def timeline_points(template):
@@ -366,28 +413,39 @@ def validate_package_files(directory, manifest):
         )
         if timeline is None:
             return None
-        number = int(template.attrib.get("startNumber", "1"))
-        current_time = None
-        points = []
-        for segment in timeline:
-            if tag_name(segment) != "S":
-                continue
-            duration = int(segment.attrib.get("d", "0"))
-            repeat = int(segment.attrib.get("r", "0"))
-            if duration <= 0 or repeat < 0:
-                # An open-ended negative repeat needs Period-boundary
-                # expansion. Reject it rather than silently accepting a
-                # partial segment set.
-                raise ValueError("DASH timeline has an unsupported duration or repeat")
-            if "t" in segment.attrib:
-                current_time = int(segment.attrib["t"])
-            elif current_time is None:
-                current_time = 0
-            for _ in range(repeat + 1):
-                points.append((number, current_time))
-                number += 1
-                current_time += duration
-        return points
+
+        def expand():
+            number = int(template.attrib.get("startNumber", "1"))
+            current_time = None
+            expanded = 0
+            for segment in timeline:
+                if tag_name(segment) != "S":
+                    continue
+                duration = int(segment.attrib.get("d", "0"))
+                repeat = int(segment.attrib.get("r", "0"))
+                if duration <= 0 or repeat < 0:
+                    # An open-ended negative repeat needs Period-boundary
+                    # expansion. Reject it rather than silently accepting a
+                    # partial segment set.
+                    raise ValueError("DASH timeline has an unsupported duration or repeat")
+                count = repeat + 1
+                if expanded + count > _MAX_DASH_TIMELINE_SEGMENTS:
+                    raise ValueError(
+                        "DASH timeline exceeds the {} segment expansion limit".format(
+                            _MAX_DASH_TIMELINE_SEGMENTS
+                        )
+                    )
+                if "t" in segment.attrib:
+                    current_time = int(segment.attrib["t"])
+                elif current_time is None:
+                    current_time = 0
+                for _ in range(count):
+                    yield number, current_time
+                    number += 1
+                    current_time += duration
+                expanded += count
+
+        return expand
 
     def substitute_template(value, representation_id, bandwidth, number=None, time_value=None):
         value = value.replace("$RepresentationID$", representation_id)
@@ -427,32 +485,39 @@ def validate_package_files(directory, manifest):
         if not representations:
             representations = [None]
 
-        points = timeline_points(template)
+        points_factory = timeline_points(template)
         for representation in representations:
             rep_id = representation.attrib.get("id", "") if representation is not None else ""
             bandwidth = representation.attrib.get("bandwidth", "") if representation is not None else ""
+            reference_base = effective_base_directory(
+                representation if representation is not None else template
+            )
             initialization = template.attrib.get("initialization")
             media = template.attrib.get("media")
             if initialization:
                 init_reference = substitute_template(
                     initialization, rep_id, bandwidth
                 )
-                local_file(init_reference, manifest.parent)
+                local_file(init_reference, reference_base)
             if media:
                 if re.search(r"\$(?:Number(?:%0\d+d)?|Time)\$", media):
-                    if not points:
+                    if points_factory is None:
                         raise ValueError(
                             "DASH media template requires a finite SegmentTimeline"
                         )
-                    for number, time_value in points:
+                    found_segment = False
+                    for number, time_value in points_factory():
+                        found_segment = True
                         reference = substitute_template(
                             media, rep_id, bandwidth, number, time_value
                         )
-                        local_file(reference, manifest.parent)
+                        local_file(reference, reference_base)
                         media_references += 1
+                    if not found_segment:
+                        raise ValueError("DASH SegmentTimeline contains no segments")
                 else:
                     reference = substitute_template(media, rep_id, bandwidth)
-                    local_file(reference, manifest.parent)
+                    local_file(reference, reference_base)
                     media_references += 1
 
     for node in mpd.iter():
@@ -460,7 +525,7 @@ def validate_package_files(directory, manifest):
         if tag in ("Initialization", "SegmentURL"):
             reference = node.attrib.get("sourceURL") or node.attrib.get("media")
             if reference:
-                local_file(reference, manifest.parent)
+                local_file(reference, effective_base_directory(node))
                 if tag == "SegmentURL":
                     media_references += 1
 
