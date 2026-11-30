@@ -20,11 +20,12 @@ published by the Blender Foundation and hosted by Wikimedia Commons:
 The pinned source-page revision reports a 52-second, 1920x1080, 42.39 MB file
 and identifies the Durian Open Movie project as author and CC BY 3.0 as its
 license. The harness rejects source ID, page URL, license identifier or
-attribution values that differ from this fixed workload; it records the
-canonical media URL and downloaded source SHA-256 in every manifest. The SHA-256
-identifies the exact bytes used and enforces paired-run identity; it is not a
-cryptographic attestation from Wikimedia. The CI workflow downloads the media
-from the canonical HTTPS URL above. This one animated
+attribution values that differ from this fixed workload. It also pins the
+canonical media bytes to SHA-256
+`771882048f062ab5668d34a2f1383a9d59b3bd87ee9247e5da6dd2d68f1f3236`, captured
+from the canonical HTTPS download in the original CI run, and rejects any
+input with a different digest. This identifies the exact permitted file but
+is not a Wikimedia-signed attestation. This one animated
 trailer is a real, permitted pilot input, but it is not representative of
 sports, user-generated content, long-form VOD, live media, other codecs or
 edge hardware.
@@ -60,6 +61,7 @@ as a workflow artifact.
 curl -fL --retry 3 \
   'https://upload.wikimedia.org/wikipedia/commons/0/06/Sintel_trailer-1080p.ogv' \
   -o /tmp/sintel-trailer-1080p.ogv
+echo '771882048f062ab5668d34a2f1383a9d59b3bd87ee9247e5da6dd2d68f1f3236  /tmp/sintel-trailer-1080p.ogv' | sha256sum --check
 
 python scripts/benchmark_edge_preprocessing.py \
   --input /tmp/sintel-trailer-1080p.ogv \
