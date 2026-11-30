@@ -219,6 +219,13 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
+      minio:
+        image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+        env:
+          MINIO_ROOT_USER: minioadmin
+          MINIO_ROOT_PASSWORD: minioadmin
+        ports:
+          - 9000:9000
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -616,6 +623,34 @@ jobs:
           finally:
               connection.close()
           PY
+
+      - name: Wait for S3-compatible MinIO
+        env:
+          WORKFLOW_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+        run: |
+          for attempt in {1..30}; do
+            if curl --fail --silent "$WORKFLOW_TEST_S3_ENDPOINT/minio/health/ready" >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "MinIO did not become ready" >&2
+          exit 1
+
+      - name: Run incremental ingestion PostgreSQL and S3-compatible acceptance
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+          WORKFLOW_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          AWS_ACCESS_KEY_ID: minioadmin
+          AWS_SECRET_ACCESS_KEY: minioadmin
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: |
+          python -m unittest discover \\
+            -s video-streaming/tests \\
+            -p 'test_incremental_ingestion_integration.py' \\
+            -v
 
       - name: Run durable workflow repository tests
         env:
