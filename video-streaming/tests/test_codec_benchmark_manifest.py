@@ -44,6 +44,13 @@ class CodecBenchmarkManifestTests(unittest.TestCase):
         self.assertEqual(first, reordered)
         self.assertNotEqual(first, changed)
 
+        environment = {"ffmpeg_version": "build-a", "cpu": "host-a"}
+        changed_environment = {"ffmpeg_version": "build-b", "cpu": "host-b"}
+        self.assertEqual(canonical_sha256(configuration), first)
+        self.assertNotEqual(
+            canonical_sha256(environment), canonical_sha256(changed_environment)
+        )
+
     def test_benchmark_output_never_overwrites_prior_evidence(self):
         with tempfile.TemporaryDirectory(prefix="codec-benchmark-output-") as directory:
             output_dir = Path(directory)
