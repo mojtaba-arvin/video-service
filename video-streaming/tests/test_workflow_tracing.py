@@ -215,7 +215,9 @@ class WorkflowTracingTests(unittest.TestCase):
         with tracing.workflow_span("workflow.dispatch_plan"):
             completed.append("business-operation-completed")
         self.assertEqual(completed, ["business-operation-completed"])
-        with self.assertLogs("video_streaming.workflows.tracing", level="WARNING") as captured:
+        with self.assertLogs(
+            "video_streaming.workflows.tracing", level="WARNING"
+        ) as captured:
             provider.force_flush(timeout_millis=2000)
             self.assertTrue(exporter.called.wait(2))
         rendered_logs = "\n".join(record.getMessage() for record in captured.records)
