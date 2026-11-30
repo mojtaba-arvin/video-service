@@ -101,6 +101,7 @@ class _BoundedBatchSpanProcessor(SpanProcessor):
         return None
 
     def on_end(self, span):
+        global _DROPPED_SPANS
         if not span.context.trace_flags.sampled:
             return
         dropped = 0
@@ -110,7 +111,6 @@ class _BoundedBatchSpanProcessor(SpanProcessor):
             except queue.Full:
                 self._dropped_spans += 1
                 dropped = self._dropped_spans
-                global _DROPPED_SPANS
                 with _DROPPED_SPANS_LOCK:
                     _DROPPED_SPANS += 1
             else:
