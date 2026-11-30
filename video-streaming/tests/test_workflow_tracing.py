@@ -160,7 +160,6 @@ class WorkflowTracingTests(unittest.TestCase):
             schedule_delay_millis=10,
             max_queue_size=8,
             max_export_batch_size=1,
-            export_timeout_millis=100,
         )
         provider.add_span_processor(processor)
         tracing._PROVIDER = provider
@@ -206,7 +205,6 @@ class WorkflowTracingTests(unittest.TestCase):
                 schedule_delay_millis=10,
                 max_queue_size=8,
                 max_export_batch_size=1,
-                export_timeout_millis=100,
             )
         )
         tracing._PROVIDER = provider
@@ -248,7 +246,6 @@ provider.add_span_processor(tracing._BoundedBatchSpanProcessor(
     schedule_delay_millis=10,
     max_queue_size=8,
     max_export_batch_size=1,
-    export_timeout_millis=100,
 ))
 tracing._PROVIDER = provider
 with tracing.workflow_span("workflow.process-exit.blocked"):
