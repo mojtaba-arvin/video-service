@@ -259,7 +259,7 @@ class IncrementalIngestionService:
                 row = session.get(IngestionSessionRecord, ingestion_id)
                 if row is None:
                     raise KeyError("ingestion not found")
-                if row.state not in ("OPEN", "FINALIZING"):
+                if row.state != "OPEN":
                     raise IngestionCancelled("ingestion does not accept chunks")
                 if byte_offset != chunk_index * row.chunk_size_bytes:
                     raise IngestionConflict("chunk offset does not match its stable index")
@@ -463,6 +463,9 @@ class IncrementalIngestionService:
                 ).with_for_update().one()
                 if row.state not in ("OPEN", "FINALIZING"):
                     raise IngestionCancelled("ingestion was cancelled during assembly")
+                # This row lock is the publication fence: once FINALIZING is
+                # committed, new chunks and cancellation are both rejected.
+                row.state = "FINALIZING"
                 row.updated_at = utcnow()
             published = self._store.put_file(
                 assembled, "ingestions/{}/source/{}".format(ingestion_id, source_name),
@@ -476,6 +479,15 @@ class IncrementalIngestionService:
             row = session.query(IngestionSessionRecord).filter_by(
                 id=ingestion_id
             ).with_for_update().one()
+            if row.state == "COMPLETE":
+                # Another finalizer may have won the publication race. The
+                # immutable object identity makes an identical completion safe.
+                chunks = session.query(IngestionChunkRecord).filter_by(
+                    ingestion_id=ingestion_id
+                ).order_by(IngestionChunkRecord.chunk_index).all()
+                if row.final_sha256 != final_hash or row.final_size_bytes != total:
+                    raise IngestionConflict("completed ingestion differs from this finalization")
+                return self._snapshot(row, chunks)
             if row.state != "FINALIZING":
                 raise IngestionCancelled("ingestion state changed during finalization")
             row.state = "COMPLETE"
