@@ -21,6 +21,7 @@ from video_streaming.ffmpeg.webhook_transport import (
     request_webhook,
 )
 from video_streaming.workflows.domain import AttemptLeaseLost
+from video_streaming.workflows.tracing import workflow_span
 from video_streaming.workflows.errors import (
     PermanentOperationError,
     RetryableOperationError,
@@ -611,7 +612,11 @@ def build_publication_handlers(
                 )
             _check_active(context)
             try:
-                destination = resolver(context.job_id, secret_ref)
+                with workflow_span(
+                    "workflow.webhook.secret.resolve",
+                    {"job.id": context.job_id, "stage.id": context.stage_key},
+                ):
+                    destination = resolver(context.job_id, secret_ref)
             except SecretDecryptionError as exc:
                 raise RetryableOperationError(
                     "encrypted webhook destination resolution failed"
@@ -641,7 +646,11 @@ def build_publication_handlers(
                         )
                 _check_active(context)
                 try:
-                    signing_secret = signing_resolver(context.job_id, signing_ref)
+                    with workflow_span(
+                        "workflow.webhook.signing_secret.resolve",
+                        {"job.id": context.job_id, "stage.id": context.stage_key},
+                    ):
+                        signing_secret = signing_resolver(context.job_id, signing_ref)
                 except SecretDecryptionError as exc:
                     raise RetryableOperationError(
                         "encrypted webhook signing-key resolution failed"
@@ -682,14 +691,22 @@ def build_publication_handlers(
                 {"delivery_id": receipt_delivery_id},
             )
             try:
-                response = webhook_requester(
-                    destination,
-                    body=body_bytes,
-                    connect_timeout=settings.WEBHOOK_CONNECT_TIMEOUT_SECONDS,
-                    read_timeout=settings.WEBHOOK_READ_TIMEOUT_SECONDS,
-                    allow_loopback=settings.WEBHOOK_ALLOW_LOOPBACK_CALLBACKS,
-                    headers=request_headers,
-                )
+                with workflow_span(
+                    "workflow.webhook.deliver",
+                    {"job.id": context.job_id, "stage.id": context.stage_key},
+                ) as delivery_span:
+                    response = webhook_requester(
+                        destination,
+                        body=body_bytes,
+                        connect_timeout=settings.WEBHOOK_CONNECT_TIMEOUT_SECONDS,
+                        read_timeout=settings.WEBHOOK_READ_TIMEOUT_SECONDS,
+                        allow_loopback=settings.WEBHOOK_ALLOW_LOOPBACK_CALLBACKS,
+                        headers=request_headers,
+                    )
+                    if delivery_span is not None:
+                        delivery_span.set_attribute(
+                            "dispatch.outcome", "response_received"
+                        )
             except WebhookDestinationError as exc:
                 repository.record_webhook_delivery_event(
                     context.job_id, context.attempt_id,
