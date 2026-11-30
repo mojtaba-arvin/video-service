@@ -69,6 +69,82 @@ class BenchmarkError(RuntimeError):
     """Raised when a benchmark cannot produce an auditable measurement."""
 
 
+def canonical_sha256(payload):
+    """Hash a JSON-compatible configuration independently of key ordering."""
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def ensure_output_paths_available(output_dir):
+    """Refuse to destroy an earlier run's evidence."""
+    raw_path = Path(output_dir) / "measurements.jsonl"
+    report_path = Path(output_dir) / "benchmark-report.json"
+    existing = [str(path) for path in (raw_path, report_path) if path.exists()]
+    if existing:
+        raise BenchmarkError(
+            "Benchmark output already exists; choose a new output directory: "
+            + ", ".join(existing)
+        )
+
+
+def maximum_available(values):
+    """Return the maximum observed numeric value, preserving zero and unknowns."""
+    return max((value for value in values if value is not None), default=None)
+
+
+def resource_measurement_coverage(measurements):
+    """Classify each resource dimension using actual recorded observations."""
+    dimensions = {
+        "encode_wall_seconds": "encode_wall_seconds",
+        "encode_cpu_seconds": "encode_cpu_seconds",
+        "encode_peak_memory_bytes": "encode_peak_memory_bytes",
+        "output_storage_bytes": "output_bytes",
+        "output_bitrate": "output_bitrate",
+    }
+    observations = list(measurements)
+    total = len(observations)
+    coverage = {}
+    for dimension, field in dimensions.items():
+        measured = sum(item.get(field) is not None for item in observations)
+        status = (
+            "unavailable" if measured == 0 else
+            "fully_measured" if measured == total else
+            "partially_measured"
+        )
+        coverage[dimension] = {
+            "status": status,
+            "measured_observations": measured,
+            "total_observations": total,
+        }
+    return coverage
+
+
+def resource_measurement_fields(cpu_seconds, peak_memory_bytes,
+                                 output_bytes, output_bitrate):
+    """Return explicit measured/unknown resource dimensions; unknown is not zero."""
+    return {
+        "encode_cpu_seconds": cpu_seconds,
+        "encode_peak_memory_bytes": peak_memory_bytes,
+        "processing_latency_seconds": None,
+        "output_storage_bytes": output_bytes,
+        "gpu_compute_seconds": None,
+        "gpu_utilization_percent": None,
+        "scratch_peak_bytes": None,
+        "resource_coverage": {
+            "cpu_seconds": cpu_seconds is not None,
+            "peak_memory_bytes": peak_memory_bytes is not None,
+            "output_storage_bytes": output_bytes is not None,
+            "output_bitrate": output_bitrate is not None,
+            "gpu_compute_seconds": False,
+            "gpu_utilization_percent": False,
+            "scratch_peak_bytes": False,
+        },
+        "gpu_measurement_status": "not_measured_software_encoder",
+    }
+
+
 def sha256_file(path):
     digest = hashlib.sha256()
     with Path(path).open("rb") as handle:
@@ -169,9 +245,10 @@ def run_command(command, timeout_seconds):
 
 
 def discover_environment(ffmpeg_path, ffprobe_path, vmaf_model):
-    version = run_command(
+    version_output = run_command(
         [ffmpeg_path, "-version"], timeout_seconds=30
-    ).stdout.splitlines()[0]
+    ).stdout
+    version = version_output.splitlines()[0]
     build_config = run_command(
         [ffmpeg_path, "-buildconf"], timeout_seconds=30
     ).stdout
@@ -180,6 +257,9 @@ def discover_environment(ffmpeg_path, ffprobe_path, vmaf_model):
     ).stdout
     filters = run_command(
         [ffmpeg_path, "-hide_banner", "-filters"], timeout_seconds=30
+    ).stdout
+    ffprobe_version_output = run_command(
+        [ffprobe_path, "-version"], timeout_seconds=30
     ).stdout
     if "libvmaf" not in filters:
         raise BenchmarkError(
@@ -211,10 +291,20 @@ def discover_environment(ffmpeg_path, ffprobe_path, vmaf_model):
     build_hash = hashlib.sha256(build_config.encode("utf-8")).hexdigest()
     return {
         "ffmpeg_version": version,
+        "ffmpeg_version_output_sha256": hashlib.sha256(
+            version_output.encode("utf-8")
+        ).hexdigest(),
         "ffmpeg_build_config_sha256": build_hash,
-        "ffprobe_version": run_command(
-            [ffprobe_path, "-version"], timeout_seconds=30
-        ).stdout.splitlines()[0],
+        "ffmpeg_encoder_registry_sha256": hashlib.sha256(
+            encoders.encode("utf-8")
+        ).hexdigest(),
+        "ffmpeg_filter_registry_sha256": hashlib.sha256(
+            filters.encode("utf-8")
+        ).hexdigest(),
+        "ffprobe_version": ffprobe_version_output.splitlines()[0],
+        "ffprobe_version_output_sha256": hashlib.sha256(
+            ffprobe_version_output.encode("utf-8")
+        ).hexdigest(),
         "vmaf_filter": "libvmaf",
         "vmaf_model": vmaf_model,
         "cpu": {
@@ -317,13 +407,11 @@ def encode_and_score(source, source_info, codec, crf, ffmpeg_path,
         on_usage=usage_samples.append,
     )
     encode_wall_seconds = time.monotonic() - started
-    cpu_seconds = max(
-        (item["cpu_seconds"] for item in usage_samples),
-        default=0.0,
+    cpu_seconds = maximum_available(
+        item["cpu_seconds"] for item in usage_samples
     )
-    peak_memory_bytes = max(
-        (item["peak_memory_bytes"] for item in usage_samples),
-        default=None,
+    peak_memory_bytes = maximum_available(
+        item["peak_memory_bytes"] for item in usage_samples
     )
 
     output_info = probe_media(ffprobe_path, output_path, timeout_seconds)
@@ -339,6 +427,10 @@ def encode_and_score(source, source_info, codec, crf, ffmpeg_path,
         vmaf_log,
         timeout_seconds,
     )
+    resources = resource_measurement_fields(
+        cpu_seconds, peak_memory_bytes, output_bytes, output_info.get("bit_rate")
+    )
+    resources["processing_latency_seconds"] = encode_wall_seconds
     return {
         "codec": codec["codec"],
         "encoder": codec["encoder"],
@@ -346,8 +438,7 @@ def encode_and_score(source, source_info, codec, crf, ffmpeg_path,
         "crf": crf,
         "vmaf": vmaf,
         "encode_wall_seconds": encode_wall_seconds,
-        "encode_cpu_seconds": cpu_seconds,
-        "encode_peak_memory_bytes": peak_memory_bytes,
+        **resources,
         "output_sha256": sha256_file(output_path),
         "input_duration_seconds": source_info["duration_seconds"],
         "throughput_x_realtime": (
@@ -385,14 +476,41 @@ def run_benchmark(args):
     )
     output_dir = Path(args.output_dir).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
+    ensure_output_paths_available(output_dir)
     raw_path = output_dir / "measurements.jsonl"
     report_path = output_dir / "benchmark-report.json"
     summaries = []
+    run_id = uuid.uuid4().hex
+    configuration = {
+        "schema_version": BENCHMARK_SCHEMA_VERSION,
+        "dataset_id": manifest["dataset_id"],
+        "manifest_sha256": manifest["manifest_sha256"],
+        "sources": [
+            {"id": item["id"], "sha256": item["sha256"],
+             "content_class": item["content_class"]}
+            for item in manifest["sources"]
+        ],
+        "target_vmaf": args.target_vmaf,
+        "vmaf_model": args.vmaf_model,
+        "repetitions": args.repetitions,
+        "max_crf_evaluations": args.max_crf_evaluations,
+        "timeout_seconds": args.timeout_seconds,
+        "codecs": list(CODECS),
+    }
+    configuration_sha256 = canonical_sha256(configuration)
+    environment_sha256 = canonical_sha256(environment)
 
-    with raw_path.open("w", encoding="utf-8") as raw:
+    with raw_path.open("x", encoding="utf-8") as raw:
         def record(payload):
+            payload.update({
+                "run_id": run_id,
+                "configuration_sha256": configuration_sha256,
+                "environment_sha256": environment_sha256,
+                "recorded_at": datetime.now(timezone.utc).isoformat(),
+            })
             raw.write(json.dumps(payload, sort_keys=True) + "\n")
             raw.flush()
+            os.fsync(raw.fileno())
 
         for source in manifest["sources"]:
             source_info = probe_media(
@@ -506,9 +624,35 @@ def run_benchmark(args):
 
             summaries.append(source_result)
 
+    all_measurements = [
+        measurement
+        for source in summaries
+        for codec_summary in source["codecs"]
+        for measurement in (
+            codec_summary["search_trials"] + codec_summary["repetitions_raw"]
+        )
+    ]
+    resource_coverage = resource_measurement_coverage(all_measurements)
+    measured_dimensions = [
+        dimension for dimension, coverage in resource_coverage.items()
+        if coverage["measured_observations"] > 0
+    ]
+    partially_measured_dimensions = [
+        dimension for dimension, coverage in resource_coverage.items()
+        if coverage["status"] == "partially_measured"
+    ]
+    unavailable_dimensions = [
+        dimension for dimension, coverage in resource_coverage.items()
+        if coverage["status"] == "unavailable"
+    ]
+
     report = {
         "schema_version": BENCHMARK_SCHEMA_VERSION,
         "benchmark_id": "matched-vmaf-codec-cost-v1",
+        "run_id": run_id,
+        "configuration": configuration,
+        "configuration_sha256": configuration_sha256,
+        "environment_sha256": environment_sha256,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "target_vmaf": args.target_vmaf,
         "vmaf_model": args.vmaf_model,
@@ -518,6 +662,29 @@ def run_benchmark(args):
         "environment": environment,
         "measurements_file": str(raw_path),
         "excluded_cost_dimensions": EXCLUDED_COST_DIMENSIONS,
+        "cost_coverage": {
+            "provider_cost_estimated": False,
+            "provider_billing_reconciled": False,
+            "measured_resource_dimensions": measured_dimensions,
+            "partially_measured_dimensions": partially_measured_dimensions,
+            "unmeasured_dimensions": (
+                unavailable_dimensions + EXCLUDED_COST_DIMENSIONS + [
+                    "scratch_peak_bytes", "gpu_utilization_percent",
+                    "gpu_compute_seconds", "queue_wait", "worker_idle_time"
+                ]
+            ),
+            "measurement_coverage": resource_coverage,
+            "interpretation": (
+                "Resource measurements only; no provider billing or complete "
+                "cost total is inferred by this benchmark."
+            ),
+        },
+        "resource_measurement_policy": {
+            "unknown_values_are_null": True,
+            "software_encoder_gpu_usage": "not_measured",
+            "output_storage_bytes": "encoded output file size; not provider retention billing",
+            "processing_latency_seconds": "encode wall-clock duration",
+        },
         "decision_policy": (
             "No encoder default is selected automatically. Compare only results "
             "that reached the same VMAF target and review compatibility and "
@@ -525,10 +692,10 @@ def run_benchmark(args):
         ),
         "results": summaries,
     }
-    report_path.write_text(
-        json.dumps(report, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    with report_path.open("x", encoding="utf-8") as report_file:
+        report_file.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        report_file.flush()
+        os.fsync(report_file.fileno())
     return report_path, raw_path, summaries
 
 
