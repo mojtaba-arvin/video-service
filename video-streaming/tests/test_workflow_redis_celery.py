@@ -4,6 +4,8 @@ These tests run only in the integration CI job, which provisions Redis and
 PostgreSQL. They exercise duplicate delivery and retry after an external
 side-effect acceptance using the real broker/worker path.
 """
+
+# CI path contract: this suite must run in both Python runtime lanes.
 import importlib.util
 import json
 import multiprocessing
