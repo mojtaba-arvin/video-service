@@ -1,7 +1,10 @@
 """Unit tests for the edge preprocessing benchmark recovery contract."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPT))
@@ -18,6 +21,28 @@ class EdgePreprocessingBenchmarkTests(unittest.TestCase):
             with self.subTest(values=values):
                 with self.assertRaises(ValueError):
                     benchmark.sampling_rate(*values)
+
+    def test_source_provenance_rejects_unrelated_or_mislabelled_input(self):
+        args = SimpleNamespace(
+            source_id="sintel-trailer-1080p",
+            source_url=benchmark.SOURCE_PAGE_URL,
+            license=benchmark.SOURCE_LICENSE,
+            attribution=benchmark.SOURCE_ATTRIBUTION,
+        )
+        benchmark.validate_source_provenance(args)
+        args.license = "unknown"
+        with self.assertRaises(benchmark.BenchmarkError):
+            benchmark.validate_source_provenance(args)
+
+    def test_limited_binary_wrapper_uses_real_newlines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            wrapper = Path(directory) / "ffmpeg-wrapper"
+            with mock.patch.object(benchmark.shutil, "which", return_value="/usr/bin/ffmpeg"):
+                benchmark._limited_binary("ffmpeg", wrapper)
+            content = wrapper.read_text(encoding="utf-8")
+            self.assertTrue(content.startswith("#!/usr/bin/env python3\\n"))
+            self.assertNotIn("\\\\n", content)
+            self.assertIn("resource.setrlimit(resource.RLIMIT_AS", content)
 
     def test_disconnect_falls_back_to_cloud_and_preserves_identity(self):
         calls = []
