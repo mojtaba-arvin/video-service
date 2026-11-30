@@ -164,7 +164,7 @@ combined = {
         "exactly-once delivery",
     ],
 }
-Path(output).write_text(json.dumps(combined, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
+Path(output).write_text(json.dumps(combined, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 print(json.dumps({"result": combined["result"], "python_lanes": lanes}, sort_keys=True))
 sys.exit(0 if passed else 1)
 PY
@@ -300,7 +300,7 @@ echo "Source SHA: $SOURCE_SHA"
 echo "Evidence directory: $EVIDENCE_DIR"
 
 FAILED_PHASE="start_python39_dependencies"
-"${compose[@]}" up -d postgres redis
+"${compose[@]}" up -d --wait postgres redis
 FAILED_PHASE="python39_acceptance"
 export DURABLE_EVIDENCE_DIR="$EVIDENCE_DIR/py39"
 export DURABLE_ACCEPTANCE_IMAGE_ID="$PY39_ACCEPTANCE_IMAGE_ID"
