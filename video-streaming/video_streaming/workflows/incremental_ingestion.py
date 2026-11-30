@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
-    Index, Integer, String, UniqueConstraint,
+    ForeignKeyConstraint, Index, Integer, String, UniqueConstraint,
 )
 from sqlalchemy.orm import sessionmaker
 
@@ -63,6 +63,12 @@ class IngestionSessionRecord(Base):
             name="ck_workflow_ingestion_state",
         ),
         UniqueConstraint("id", "job_id", name="uq_workflow_ingestion_job_identity"),
+        ForeignKeyConstraint(
+            ["final_artifact_id", "job_id"],
+            ["workflow_artifacts.id", "workflow_artifacts.job_id"],
+            name="fk_workflow_ingestion_final_artifact_job",
+            ondelete="RESTRICT",
+        ),
         Index("ix_workflow_ingestions_job_state", "job_id", "state"),
     )
 
@@ -74,7 +80,7 @@ class IngestionSessionRecord(Base):
     expected_size_bytes = Column(BigInteger, nullable=True)
     expected_sha256 = Column(String(64), nullable=True)
     state = Column(String(16), nullable=False, default="OPEN")
-    final_artifact_id = Column(String(36), ForeignKey("workflow_artifacts.id", ondelete="RESTRICT"), nullable=True)
+    final_artifact_id = Column(String(36), nullable=True)
     final_artifact_uri = Column(String(2048), nullable=True)
     final_size_bytes = Column(BigInteger, nullable=True)
     final_sha256 = Column(String(64), nullable=True)
@@ -491,8 +497,15 @@ class IncrementalIngestionService:
                 assembled, "ingestions/{}/source/{}".format(ingestion_id, source_name),
                 ingestion_id, media_type="application/octet-stream",
             )
-            readback = self._store.head(published["uri"])
-            if readback["size_bytes"] != total or readback["checksum_sha256"] != final_hash:
+            readback = self._store.download_file(
+                published["uri"],
+                os.path.join(directory, "published-readback"),
+                expected_sha256=final_hash,
+            )
+            if (
+                readback["size_bytes"] != total
+                or readback["checksum_sha256"] != final_hash
+            ):
                 raise IngestionConflict("final source readback validation failed")
 
         with self._sessions.begin() as session:
