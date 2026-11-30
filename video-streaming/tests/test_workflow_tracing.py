@@ -1,11 +1,15 @@
 """Opt-in workflow tracing redaction and W3C propagation tests."""
 import os
 import unittest
-from unittest.mock import patch
 from threading import Event
+from unittest.mock import patch
 
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor, SpanExporter
+from opentelemetry.sdk.trace.export import (
+    BatchSpanProcessor,
+    SimpleSpanProcessor,
+    SpanExporter,
+)
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from video_streaming.workflows import tracing
