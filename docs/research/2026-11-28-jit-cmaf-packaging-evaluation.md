@@ -55,14 +55,38 @@ PYTHONPATH=video-streaming python -m unittest \
   video-streaming.tests.test_jit_packaging -v
 ```
 
-For a benchmark run, provide a conventional package generated from the same
-encoded source, rendition/profile, protocol, and segment duration. The
-pre-packaged directory must contain `master.m3u8` for HLS or `manifest.mpd`
-for DASH. Use a new, empty cache directory for every cold run:
+For a benchmark run, prepare the encoded source before either packaging path.
+The generated `portrait-audio-30fps.mp4` fixture contains MPEG-4 video, so do
+not label it as an H.264 profile or feed it directly to the H.264 example.
+Prepare one H.264/AAC source and generate the conventional package from that
+same source, rendition/profile, protocol, and segment duration:
 
 ```sh
+ffmpeg -hide_banner -nostdin -y \
+  -i /tmp/synthetic-vod-v1/portrait-audio-30fps.mp4 \
+  -map 0:v:0 -map 0:a:0? -c:v libx264 -preset veryfast -crf 23 \
+  -c:a aac -b:a 128k -movflags +faststart \
+  /tmp/benchmark-h264-aac.mp4
+
+mkdir -p /tmp/conventional-hls
+cd /tmp/conventional-hls
+ffmpeg -hide_banner -nostdin -y -i /tmp/benchmark-h264-aac.mp4 \
+  -map 0 -c copy -f hls -hls_time 4 -hls_playlist_type vod \
+  -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 \
+  -hls_segment_filename segment_%05d.m4s -hls_flags independent_segments \
+  master.m3u8
+cd -
+```
+
+The benchmark runner probes the source and both package manifests with FFprobe.
+It rejects missing tracks, codec/dimension changes, or a material duration
+mismatch; the source and conventional package must therefore use the same
+already-encoded input. The pre-packaged directory must contain `master.m3u8`
+for HLS or `manifest.mpd` for DASH. Use a new, empty cache directory for
+every cold run:
+```sh
 PYTHONPATH=video-streaming python video-streaming/tools/benchmark_jit_packaging.py \
-  --input /tmp/synthetic-vod-v1/portrait-audio-30fps.mp4 \
+  --input /tmp/benchmark-h264-aac.mp4 \
   --prepackaged-dir /path/to/conventional-package \
   --cache-dir /tmp/jit-cache-cold-001 \
   --output-json /tmp/jit-hls-report.json \
