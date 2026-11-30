@@ -89,6 +89,38 @@ def ensure_output_paths_available(output_dir):
         )
 
 
+def maximum_available(values):
+    """Return the maximum observed numeric value, preserving zero and unknowns."""
+    return max((value for value in values if value is not None), default=None)
+
+
+def resource_measurement_coverage(measurements):
+    """Classify each resource dimension using actual recorded observations."""
+    dimensions = {
+        "encode_wall_seconds": "encode_wall_seconds",
+        "encode_cpu_seconds": "encode_cpu_seconds",
+        "encode_peak_memory_bytes": "encode_peak_memory_bytes",
+        "output_storage_bytes": "output_bytes",
+        "output_bitrate": "output_bitrate",
+    }
+    observations = list(measurements)
+    total = len(observations)
+    coverage = {}
+    for dimension, field in dimensions.items():
+        measured = sum(item.get(field) is not None for item in observations)
+        status = (
+            "unavailable" if measured == 0 else
+            "fully_measured" if measured == total else
+            "partially_measured"
+        )
+        coverage[dimension] = {
+            "status": status,
+            "measured_observations": measured,
+            "total_observations": total,
+        }
+    return coverage
+
+
 def resource_measurement_fields(cpu_seconds, peak_memory_bytes,
                                  output_bytes, output_bitrate):
     """Return explicit measured/unknown resource dimensions; unknown is not zero."""
@@ -361,13 +393,11 @@ def encode_and_score(source, source_info, codec, crf, ffmpeg_path,
         on_usage=usage_samples.append,
     )
     encode_wall_seconds = time.monotonic() - started
-    cpu_seconds = max(
-        (item["cpu_seconds"] for item in usage_samples),
-        default=None,
+    cpu_seconds = maximum_available(
+        item["cpu_seconds"] for item in usage_samples
     )
-    peak_memory_bytes = max(
-        (item["peak_memory_bytes"] for item in usage_samples),
-        default=None,
+    peak_memory_bytes = maximum_available(
+        item["peak_memory_bytes"] for item in usage_samples
     )
 
     output_info = probe_media(ffprobe_path, output_path, timeout_seconds)
@@ -580,6 +610,28 @@ def run_benchmark(args):
 
             summaries.append(source_result)
 
+    all_measurements = [
+        measurement
+        for source in summaries
+        for codec_summary in source["codecs"]
+        for measurement in (
+            codec_summary["search_trials"] + codec_summary["repetitions_raw"]
+        )
+    ]
+    resource_coverage = resource_measurement_coverage(all_measurements)
+    measured_dimensions = [
+        dimension for dimension, coverage in resource_coverage.items()
+        if coverage["measured_observations"] > 0
+    ]
+    partially_measured_dimensions = [
+        dimension for dimension, coverage in resource_coverage.items()
+        if coverage["status"] == "partially_measured"
+    ]
+    unavailable_dimensions = [
+        dimension for dimension, coverage in resource_coverage.items()
+        if coverage["status"] == "unavailable"
+    ]
+
     report = {
         "schema_version": BENCHMARK_SCHEMA_VERSION,
         "benchmark_id": "matched-vmaf-codec-cost-v1",
@@ -599,15 +651,15 @@ def run_benchmark(args):
         "cost_coverage": {
             "provider_cost_estimated": False,
             "provider_billing_reconciled": False,
-            "measured_resource_dimensions": [
-                "encode_wall_seconds", "encode_cpu_seconds",
-                "encode_peak_memory_bytes", "output_storage_bytes",
-                "output_bitrate", "vmaf"
-            ],
-            "unmeasured_dimensions": EXCLUDED_COST_DIMENSIONS + [
-                "scratch_peak_bytes", "gpu_utilization_percent",
-                "gpu_compute_seconds", "queue_wait", "worker_idle_time"
-            ],
+            "measured_resource_dimensions": measured_dimensions,
+            "partially_measured_dimensions": partially_measured_dimensions,
+            "unmeasured_dimensions": (
+                unavailable_dimensions + EXCLUDED_COST_DIMENSIONS + [
+                    "scratch_peak_bytes", "gpu_utilization_percent",
+                    "gpu_compute_seconds", "queue_wait", "worker_idle_time"
+                ]
+            ),
+            "measurement_coverage": resource_coverage,
             "interpretation": (
                 "Resource measurements only; no provider billing or complete "
                 "cost total is inferred by this benchmark."
@@ -626,10 +678,8 @@ def run_benchmark(args):
         ),
         "results": summaries,
     }
-    report_path.write_text(
-        json.dumps(report, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    with report_path.open("x", encoding="utf-8") as report_file:
+        report_file.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
     return report_path, raw_path, summaries
 
 
