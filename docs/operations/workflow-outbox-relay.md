@@ -22,6 +22,7 @@ and `WORKFLOW_DATABASE_URL` configured:
 
 ```sh
 PYTHONPATH=. python -m video_streaming.workflows.outbox_admin stats
+PYTHONPATH=. python -m video_streaming.workflows.outbox_admin metrics-server
 PYTHONPATH=. python -m video_streaming.workflows.outbox_admin dead --limit 100
 PYTHONPATH=. python -m video_streaming.workflows.outbox_admin inspect <outbox-id>
 PYTHONPATH=. python -m video_streaming.workflows.outbox_admin replay <outbox-id> \
@@ -36,9 +37,21 @@ reason. The CLI is an internal operator interface: access must be restricted
 through host/container access and database credentials. Do not expose this
 low-level repository operation as an unauthenticated RPC or public endpoint.
 
-`stats` reports bounded-cardinality state counts and oldest pending age.
-`dead` lists bounded non-secret metadata only. Investigate the associated Job
-and failure before replay; do not blindly replay poison messages.
+`stats` reports bounded-cardinality state counts, oldest pending age and
+durable outcome totals. `dead` lists bounded non-secret metadata only.
+Investigate the associated Job and failure before replay; do not blindly replay
+poison messages.
+
+`metrics-server` serves Prometheus text exposition at `/metrics` and a
+database-backed `/healthz` endpoint. It binds to `127.0.0.1:9108` by default;
+a non-loopback bind requires the explicit
+`WORKFLOW_OUTBOX_METRICS_ALLOW_REMOTE=true` opt-in and must remain behind an
+internal network policy. It emits only fixed state/outcome labels, returns
+HTTP 503 without metric samples when PostgreSQL observation fails, and applies
+a bounded PostgreSQL statement timeout. Optional alert-threshold gauges are
+omitted unless explicitly configured from an accepted measured staging
+baseline; no default threshold is invented. Do not expose this unauthenticated
+endpoint to the public internet.
 
 ## Failure and recovery
 
@@ -46,9 +59,15 @@ and failure before replay; do not blindly replay poison messages.
 - Broker accepted, acknowledgement lost: the row is retried and may be
   published again. The consumer must be idempotent.
 - Relay process lost while holding a claim: the lease expires; another relay
-  may reclaim it. Expired claims consume the delivery budget.
+  may reclaim it. Expired claims consume the delivery budget and append a
+  bounded `OUTBOX_LEASE_LOST` event.
 - Retry budget exhausted: the row becomes `DEAD` and is visible in `dead` and
   `stats`; an operator may inspect and explicitly replay it.
+- Job cancelled before relay publication: the relay fences its lease, locks and
+  rechecks the authoritative Job row, marks the outbox row `CANCELLED`, and
+  emits `OUTBOX_CANCELLED_BEFORE_DISPATCH` without publishing. The consumer
+  independently rechecks Job state to cover a cancellation racing after the
+  relay's check.
 - Plan missing, changed or mismatched: no message is published; the row is
   retried and eventually dead-lettered. Do not repair the fingerprint in place.
 - Job cancellation racing with publish: broker publication cannot be made
@@ -93,4 +112,6 @@ broker recovery, monitoring/alerting, and rollback rehearsal remain
 environment-dependent release gates.
 
 Green CI is necessary evidence for the tested commit; it is not production
-activation approval.
+activation approval. The exporter implementation is repository code only:
+Staging scrape, alert routing, baseline-derived thresholds and alert delivery
+must still be exercised before the durable dispatch gate can be enabled.

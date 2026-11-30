@@ -1,0 +1,181 @@
+# Durable dispatch staging acceptance record
+
+- **Issue:** [#212 — verify durable dispatch rollout in staging](https://github.com/mojtaba-arvin/video-service/issues/212)
+- **Parent:** [#71 — durable Job-to-Celery dispatch](https://github.com/mojtaba-arvin/video-service/issues/71)
+- **Implementation:** [PR #151](https://github.com/mojtaba-arvin/video-service/pull/151)
+- **Cancellation hardening:** merged into `develop` as commit `c60ef43ac03d3ec80c07597f59aae1130e9e4b7c`; this candidate must include the additive `CANCELLED` outbox state and relay-side suppression.
+- **Status:** **BLOCKED — staging acceptance NOT RUN**
+- **Preparation baseline:** `develop` at `68eb623191c396863d0df544f8e32108737435bf`
+- **Acceptance candidate SHA:** not supplied / not established
+- **Staging deployment and image digest:** not supplied / not established
+- **Operator identity and execution timestamps:** not supplied / not established
+- **Feature gate:** keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` in production throughout this rehearsal and until separate release approval. For dispatch-dependent staging scenarios only, the accountable operator may enable it for an isolated staging cohort during the approved change window. Scenarios limited to read-only durable-state inspection can run with the gate disabled; relay publication, broker redelivery, worker dispatch, poison-to-DEAD and replay scenarios require the staging gate to be enabled. Before disabling the staging gate, stop new durable submissions and stop new relay scheduling, then keep the staging worker/consumer path enabled until broker queues are drained and every `PUBLISHED` dispatch has a corresponding durable Attempt or a documented terminal reconciliation. Only then disable the staging gate. If draining cannot be proved, leave the staging gate enabled, stop the rehearsal, and perform a documented forward-recovery; never disable consumers and silently lose acknowledged dispatch tasks.
+
+This record is an execution/evidence plan, not a claim that staging tests ran. Repository CI, test doubles, and local integration tests are not substitutes for the deployed broker/worker topology. Do not mark any gate PASS until the exact deployed image, timestamped output, and operator evidence are attached.
+
+## 1. Verified implementation contract
+
+The current implementation and operational docs establish:
+
+- PostgreSQL is the authoritative workflow and dispatch state store. Broker messages carry stable Job/Workflow/plan references, not the plan body or secret material.
+- The outbox relay claims bounded batches with PostgreSQL row locks / `SKIP LOCKED`, expiring leases, one-time lease tokens, and fenced acknowledgement/retry operations.
+- Relay publication is **at-least-once**. If the broker accepts a message and the PostgreSQL `PUBLISHED` acknowledgement is lost, the same logical dispatch may be published again. Celery task IDs are correlation metadata, not deduplication.
+- Consumers must re-read authoritative Job/plan state and claim each node through the PostgreSQL Attempt lease before side effects. Side-effect adapters must be idempotent.
+- Celery dispatch and node tasks use late acknowledgement and `reject_on_worker_lost=True`; the actual broker's requeue/visibility behavior still requires deployment verification.
+- Outbox retry is bounded (relay defaults: 20 attempts, exponential delay starting at 2 seconds and capped at 300 seconds); exhausted rows become `DEAD`.
+- Manual replay accepts only a `DEAD` row and records operator identity and reason in a durable event.
+- Cancellation and publication cannot share one atomic transaction across PostgreSQL and the broker. The consumer must re-check Job state. The merged cancellation hardening in `develop` commit `c60ef43ac03d3ec80c07597f59aae1130e9e4b7c` adds the `CANCELLED` outbox state, relay-side suppression, and a durable cancellation event; the pinned staging candidate must include this commit.
+- The deployed workflow feature gate defaults to false. The release runbook explicitly says green CI does not authorize activation.
+
+Relevant implementation references:
+- `docs/operations/workflow-outbox-relay.md`
+- `docs/operations/durable-vod-release-runbook.md`
+- `docs/operations/transactional-outbox-foundation.md`
+- `docs/decisions/0010-celery-attempt-lease-worker-integration.md`
+- `video-streaming/video_streaming/workflows/relay.py`
+- `video-streaming/video_streaming/workflows/tasks.py`
+- `video-streaming/video_streaming/workflows/outbox_admin.py`
+
+## 2. Preconditions — no test execution before these are recorded
+
+| Required evidence | Value |
+|---|---|
+| Staging environment / account / region | NOT PROVIDED |
+| Change / maintenance ticket and approval | NOT PROVIDED |
+| Candidate source commit (full SHA) | NOT ESTABLISHED |
+| API image digest (immutable) | NOT PROVIDED |
+| Relay/scheduler image digest (immutable) | NOT PROVIDED |
+| Worker image digest (immutable) | NOT PROVIDED |
+| Migration image digest (immutable) | NOT PROVIDED |
+| PostgreSQL engine/version and Alembic revision | NOT PROVIDED |
+| Broker product/version/cluster and queue or exchange topology | NOT PROVIDED |
+| Broker durability, message persistence, acknowledgement and redelivery policy | NOT PROVIDED |
+| Celery version, transport, queue names, worker concurrency/prefetch/acks settings | NOT PROVIDED |
+| Relay replica count and lease TTL / batch / retry configuration | NOT PROVIDED |
+| Attempt lease TTL and reconciliation schedule | NOT PROVIDED |
+| Handler factory identity and 13-operation registry validation | NOT PROVIDED |
+| S3 bucket/prefix policy and KMS/STS workload identity evidence | NOT PROVIDED |
+| Non-secret configuration snapshot (redacted) | NOT PROVIDED |
+| Operator identity, reviewer, start/end timestamps | NOT PROVIDED |
+
+Do not paste connection strings, credentials, tokens, signed URLs, plaintext callback URLs, secret envelopes, or customer media identifiers into this record. Record safe identifiers and secret-manager reference names only.
+
+The exact same immutable candidate must be deployed to the API, relay/scheduler, migration job, and workers, with compatible schema and plan handlers. Do not use moving tags.
+
+## 3. Execution matrix
+
+Each test must use isolated synthetic Jobs and unique correlation IDs. Record the Job, Workflow, Stage, Attempt and outbox IDs in the secured evidence attachment (not as metric labels). Before every destructive fault injection, verify the target is staging-only and that unrelated Jobs are protected.
+
+| Gate | Procedure against deployed topology | Required pass evidence | Status |
+|---|---|---|---|
+| Broker outage and recovery | Isolate the staging relay's broker connectivity while preserving PostgreSQL. Create accepted canary dispatch intent through the approved staging test path. Observe bounded retry scheduling and oldest-pending age. Restore broker connectivity and observe recovery. Exhaust a separate canary's retry budget to DEAD. | Timestamped broker fault/restore, relay logs, outbox state transitions, retry count/next-available times, pending-age graph, DEAD row, and proof unrelated Jobs continue. Accepted Job remains durable and is eventually dispatched or explicitly DEAD. | NOT RUN |
+| Relay crash after broker acceptance, before PostgreSQL ack | Instrument a one-shot fault after broker publisher confirmation and before `mark_outbox_published`. Kill only that relay process. Allow real broker redelivery/retry and observe the duplicate logical dispatch. | Broker confirmation and process-exit timestamps; outbox lease expiry/reclaim; two or more broker deliveries where expected; same stable Job/Workflow/plan identity; one logical node Attempt owner; no duplicate Artifact/publication. Prove behavior from broker and PostgreSQL evidence, not mocked publisher calls. | NOT RUN |
+| Worker crash after Attempt claim | Start a canary node and terminate its worker process after PostgreSQL Attempt claim but before completion. Do not acknowledge the delivery. Observe the actual broker's worker-loss behavior and Attempt lease expiry/reconciliation. | Worker termination timestamp, broker unacked/requeued/redelivered evidence, Attempt lease and owner transitions, recovery dispatch, exactly one active logical Attempt, and one validated/published Artifact. If broker does not redeliver automatically, document that fact and demonstrate the explicitly designed recovery mechanism. | NOT RUN |
+| Multiple relays and lease fencing | Run at least two relay replicas against the same staging PostgreSQL and broker. Make both poll concurrently for a batch containing canary rows. Pause one relay past lease expiry, let the other reclaim, then resume the stale relay. | Replica identities, overlapping poll timestamps, database lease-owner/expiry snapshots, broker publish records, stale-owner fenced update result, and proof no stale acknowledgement overwrites the current lease owner. | NOT RUN |
+| Cancellation before dispatch | Cancel a canary Job before its outbox row is eligible for publication. Exercise the relay on the deployed candidate including develop commit `c60ef43ac03d3ec80c07597f59aae1130e9e4b7c`. | Job cancellation event, outbox CANCELLED state/event, no broker publication for that intent, and no Attempt or Artifact created. | NOT RUN |
+| Cancellation racing broker publication | Pause a canary relay after its authoritative cancellation check but before broker publish; cancel the Job, then release the relay. Allow the message to reach the deployed worker. | Timestamped interleaving, broker message evidence (if publication won the race), consumer authoritative Job re-check, no new Attempt/side effect for cancelled Job, durable cancellation outcome, and no false success. A broker message may exist in this race; consumer suppression is the safety boundary. | NOT RUN |
+| Poison isolation and audited replay | Inject a permanently invalid canary dispatch (for example unsupported event/plan identity) and a healthy unrelated canary. Let bounded retries exhaust. Inspect with `dead`, `inspect`, and `stats`. Replay only after recording an incident/change reason and operator identity. | Poison row reaches DEAD with safe error code and bounded attempts; healthy Job progresses; only an operator principal with approved host/container access and staging database credentials can invoke the CLI (a principal lacking those controls is denied). The CLI's `--operator-id` is operator-supplied audit metadata, not an authenticated identity; independently verify the operator through the change record and access logs. Replay creates `OUTBOX_MANUAL_REPLAY_REQUESTED` and only the selected DEAD row is requeued; final outcome is inspected. | NOT RUN |
+| Rollback / forward recovery | Rehearse application rollback with pre-existing PENDING, LEASED, PUBLISHED and DEAD outbox history. Retain schema, rows, immutable plans, Attempts and Artifact identities. Verify old compatible workers/API do not misinterpret in-flight plans. | Before/after image digests, migration revisions, row counts/state snapshots, rollback/forward-recovery commands and outputs, no deleted outbox history, no lost accepted Job, and explicit operator sign-off. | NOT RUN |
+
+### Required assertions for every scenario
+
+1. PostgreSQL remains the source of truth for Job/Workflow/Stage/Attempt/Artifact and outbox state.
+2. Delivery is at-least-once; duplicate messages are expected and safe. **Never claim exactly-once delivery.**
+3. A redundant delivery of an already-handled or concurrently owned message creates no duplicate logical Attempt owner or non-idempotent side effect. No second published Artifact with the same logical output name is created for the same Stage. A recovery redelivery after a worker crash may create the first published Artifact for each logical output.
+4. A stale relay/worker lease holder cannot mutate current state or publish an authoritative completion.
+5. Every retry is bounded and observable; poison work cannot starve unrelated Jobs.
+6. Secret values and customer data are absent from broker payloads, logs, metrics, and evidence attachments.
+7. No test changes production configuration or production data.
+
+## 4. Operator commands
+
+Run only from the approved staging worker/relay container, using the candidate image and staging-only credentials. These commands are read/inspection operations except the explicitly audited replay and relay-once commands.
+
+From `video-streaming/`:
+
+```sh
+PYTHONPATH=. python -m video_streaming.workflows.outbox_admin stats
+PYTHONPATH=. python -m video_streaming.workflows.outbox_admin dead --limit 100
+PYTHONPATH=. python -m video_streaming.workflows.outbox_admin inspect <outbox-id>
+```
+
+Replay is permitted only for an inspected `DEAD` row after incident/change approval:
+
+```sh
+PYTHONPATH=. python -m video_streaming.workflows.outbox_admin replay <outbox-id> \
+  --operator-id '<operator-supplied audit label; verify identity through access logs and the change record>' \
+  --reason '<incident/change ticket and reason>'
+```
+
+Do not use `relay-once` as an ad-hoc production recovery action. It publishes work and must remain subject to the feature gate, complete handler registry validation, and approved staging change procedure.
+
+## 5. Evidence bundle format
+
+Attach one immutable evidence bundle per candidate run. Include:
+
+- Candidate source SHA and all component image digests.
+- Staging account/environment/region and topology diagram or sanitized deployment manifest.
+- Redacted non-secret configuration: broker product/version, exchange/queue names, durability, ack/requeue policy, Celery ack/prefetch/concurrency, relay replicas, lease TTLs, retry limits, schedule intervals, DB version/revision, handler factory identifier, storage bucket/prefix identifiers, KMS key alias and role names.
+- Operator and reviewer identities; change ticket; UTC start/end timestamps for each injected fault and recovery.
+- Raw, redacted broker management events, relay/worker logs, PostgreSQL state snapshots, metrics/alert screenshots, and command outputs.
+- Per-scenario PASS/FAIL/BLOCKED decision and explicit evidence pointers.
+- Rollback/forward-recovery rehearsal and sign-off.
+
+Hash the evidence bundle and record its SHA-256 in the Issue. Preserve original evidence; corrections should be additive and timestamped.
+
+## 6. Stop conditions
+
+Stop the rehearsal and keep production dispatch disabled if any of the following occurs:
+
+- staging/production boundary is ambiguous;
+- candidate images are not pinned to immutable digests or are built from incompatible SHAs;
+- a broker acknowledgement/redelivery policy cannot be established;
+- duplicate logical Attempts, external side effects, or published Artifacts appear;
+- stale lease holders can update authoritative state;
+- accepted Jobs disappear or pending age/retry growth is unexplained;
+- poison dispatches block healthy work or replay lacks an audit record;
+- cancellation allows a new Attempt or side effect after the consumer's authoritative state check;
+- secrets/customer data leak into logs, broker messages, metrics or evidence;
+- rollback requires deleting outbox/workflow history or changing immutable identities.
+
+
+## 7. AWS-free acceptance path
+
+A paid AWS account is **not a prerequisite** for the repository-level durable-dispatch integration rehearsal. Use the dedicated manual workflow:
+
+- Workflow: [Durable dispatch AWS-free acceptance](../../.github/workflows/durable-dispatch-acceptance.yml)
+- Relevant pull requests also run the `AWS-free durable dispatch acceptance (PostgreSQL + Redis/Celery)` job in the existing required CI workflow. After this PR is merged, the dedicated workflow can also be started manually from `Actions → Durable dispatch AWS-free acceptance → Run workflow`.
+- Select the `ops/issue-212-staging-acceptance` branch while reviewing this PR, or the accepted target branch after merge.
+- The runner provisions ephemeral PostgreSQL 17 and Redis 7 service containers. It installs the repository's pinned Python 3.9 integration requirements, applies Alembic migrations, and runs the existing repository/outbox/relay/admin tests, real Redis/Celery duplicate/retry tests, and real OS-process worker-kill/recovery test.
+- The workflow uses no AWS account, AWS credentials, OIDC role, paid hosted database, Neon, Upstash, or Render service. Its environment explicitly keeps `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`; test-only code may explicitly patch the in-process setting inside an isolated test fixture. It cannot change a production or separately deployed staging flag.
+- A redacted evidence artifact includes the exact commit, workflow run/attempt, ephemeral service versions, executed scope and explicit non-claims. Retain the artifact with the Issue's acceptance record.
+
+### What this path proves — and what it does not
+
+This is **AWS-free, PostgreSQL-backed and real-broker integration evidence**, not a deployed staging acceptance. It can verify database-backed outbox behavior, lease/fencing, bounded retry/dead-letter behavior, Redis broker acceptance/duplicate delivery, Celery consumer idempotency, and process-kill recovery within the ephemeral runner.
+
+It does **not** prove a separately deployed API/relay/worker topology, immutable production image digests, real S3 publication, AWS IAM/STS/KMS/workload identity, cloud network policy, external operator access controls, or operator sign-off. The artifact manifest records these exclusions explicitly. Do not mark the staging matrix above PASS from this workflow alone.
+
+### Optional persistent staging without AWS
+
+If a persistent externally reachable preview is later required, evaluate a free PostgreSQL/Redis provider only for non-sensitive synthetic data and verify its current terms and limits before use. Neon currently advertises 1 GB storage and 100 CU-hours per project/month on its Free plan; Upstash Redis currently advertises 250 MB, 500K commands and 10 GB monthly bandwidth. These quotas and provider policies can change. They are optional and are not dependencies of the acceptance workflow.
+
+Do not use Render Free Postgres or Key Value as the durability evidence source: its free Postgres expires after 30 days and free Key Value is in-memory and may lose data on restart. A free-tier hosted Redis/Postgres pair also does not replace the real deployment topology or operator evidence required by the staging matrix.
+
+For reproducible local execution, the same integration tests can be run with Docker Engine and local PostgreSQL/Redis containers using the environment variables and commands in `.github/workflows/durable-dispatch-acceptance.yml`. Do not expose local databases/brokers publicly; use synthetic data and isolated networks.
+
+
+## 8. Current execution result
+
+**DEPLOYED STAGING ACCEPTANCE: BLOCKED — NOT RUN. AWS-FREE CI REHEARSAL: IMPLEMENTED; EXACT-HEAD CI WILL PROVIDE REPOSITORY INTEGRATION EVIDENCE.**
+
+The repository includes a manual AWS-free GitHub Actions workflow and a required PR CI job. A complete workflow run passed on commit f11444c84bfaa99d6b4bdc585297959467f5ffdc (run 46140868840): PostgreSQL migrations/repository/outbox/relay/admin, real Redis/Celery duplicate/retry, and OS-process worker-kill/recovery steps all succeeded. The run uploaded artifact durable-dispatch-acceptance-46140868840-1 (SHA-256 fc454a064a2d1f89b6c072e83647436d3582b486c9a83284388de0bb1141e8d2). An earlier run also passed on 79ff80118c3b50eb870bc6798b9d86265a2ee27e (run 46140402799). The current PR head has since removed the duplicate pull_request trigger from the standalone manual workflow and updated this evidence record; its final-head CI is pending, so do not equate the f114 run with a pass on the current PR head. All of this remains CI integration evidence, not deployed staging acceptance.
+
+No separately deployed staging endpoint, deployment/process control plane, external broker administration access, staging database, immutable deployment image evidence, secret-manager access, or named staging operator evidence was available to this execution. Therefore no deployed-topology broker outage, relay/worker kill, multi-replica deployment rehearsal, poison replay on staging, or rollback/forward rehearsal was performed.
+
+Cancellation-before-publication hardening is merged in `develop` commit `c60ef43ac03d3ec80c07597f59aae1130e9e4b7c`. The pinned staging candidate must include this commit and rerun the cancellation scenarios.
+
+No deployment/image SHA, staging timestamps, non-secret staging configuration, operator identity, or pass result has been invented. Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Do not enable production dispatch or close Issue #212 until all gates have attached evidence and received operator/reviewer sign-off.
+
+
+Umbrella readiness tracking: [Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238).
