@@ -28,9 +28,9 @@ The current implementation wraps durable outbox relay, plan dispatch, node execu
 
 ## Exporter failure and lifecycle
 
-The OTLP exporter runs behind the OpenTelemetry batch span processor with a bounded request timeout. Telemetry is best-effort and must not become a dependency for PostgreSQL commits, outbox acknowledgement, task execution or retry decisions. Do not add exporter calls to transaction-critical code or make business outcomes depend on export success.
+The OTLP exporter runs behind the OpenTelemetry batch span processor with bounded queue size, batch size, export timeout and best-effort process-exit flush. Exporter errors are isolated by the batch processor and never become a dependency for PostgreSQL commits, outbox acknowledgement, task execution or retry decisions. Do not add exporter calls to transaction-critical code or make business outcomes depend on export success.
 
-Applications should flush/shutdown the provider during graceful process termination. The present code exposes the SDK provider lifecycle but does not yet wire every API/worker shutdown hook; that remains a follow-up before production enablement.
+The module registers a bounded best-effort flush/shutdown with Python process exit. The actual API server/worker process managers still need deployment-level verification that their termination grace periods exceed the configured export timeout; no collector availability is assumed.
 
 ## Verification boundary
 
