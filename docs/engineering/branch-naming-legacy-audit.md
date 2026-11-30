@@ -172,3 +172,8 @@ This is the live follow-up snapshot after PR #285 and PR #287 merged. GitHub rep
 | #286 | `test/issue-83-edge-preprocessing-pilot-current-develop` | Open Draft; CI passed; manual benchmark not run |
 
 The policy validator intentionally checks new human-authored branches. Three active legacy heads (#81, #216, #221) do not satisfy the canonical pattern; preserve their historical refs, but create compliant replacement branches before merging them under the new required gate. Do not silently rename their refs. The audit is a branch-ref snapshot, not evidence that every branch is mergeable or that every PR has passed current CI.
+
+
+### Legacy PR enforcement cutoff
+
+The branch-name CI gate enforces the canonical contract for PRs created on or after `2026-11-30T00:00:00Z`. The pre-existing legacy PR heads #81, #216 and #221 are grandfathered for this one check only; their refs and review history remain unchanged. New replacement PRs must use canonical issue-linked names. This avoids silently rewriting existing heads while ensuring new work cannot add more legacy names.
