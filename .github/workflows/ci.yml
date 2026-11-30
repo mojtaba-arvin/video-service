@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [develop]
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [develop]
   workflow_dispatch:
@@ -993,6 +993,52 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: python3 "$IDENTITY_VALIDATOR"
 
+  commit-message:
+    name: Commit message
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 5
+    steps:
+      - name: Check out pull request history (read-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select trusted validator
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          trusted_validator="$RUNNER_TEMP/check_commit_message.py"
+          if git cat-file -e "$BASE_SHA:scripts/check_commit_message.py" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/check_commit_message.py" > "$trusted_validator"
+            echo "Using validator from trusted PR base $BASE_SHA."
+          else
+            cp scripts/check_commit_message.py "$trusted_validator"
+            echo "::warning::Bootstrapping commit-message validation from this PR; future PRs use the trusted base copy."
+          fi
+          echo "COMMIT_MESSAGE_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
+
+      - name: Run validator unit tests
+        run: python3 scripts/test_check_commit_message.py
+
+      - name: Validate policy fixtures
+        run: python3 "$COMMIT_MESSAGE_VALIDATOR" --self-test
+
+      - name: Validate squash title and every PR commit subject
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: python3 "$COMMIT_MESSAGE_VALIDATOR"
+
   quality-gates:
     name: Quality gates
     if: always()
@@ -1007,6 +1053,7 @@ jobs:
       - container-runtime
       - cgroup-v2-linux-acceptance
       - commit-identity
+      - commit-message
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -1024,6 +1071,7 @@ jobs:
       CONTAINER_RESULT: ${{ needs.container-runtime.result }}
       CGROUP_RESULT: ${{ needs.cgroup-v2-linux-acceptance.result }}
       IDENTITY_RESULT: ${{ needs.commit-identity.result }}
+      COMMIT_MESSAGE_RESULT: ${{ needs.commit-message.result }}
     steps:
       - name: Enforce the required check policy
         shell: bash
@@ -1040,6 +1088,7 @@ jobs:
           # On push/dispatch events the PR-only identity job is intentionally skipped.
           if [[ "$IS_PULL_REQUEST" == "true" ]]; then
             [[ "$IDENTITY_RESULT" == "success" ]] || fail "Commit identity validation did not pass."
+            [[ "$COMMIT_MESSAGE_RESULT" == "success" ]] || fail "Commit message validation did not pass."
           fi
 
           if [[ "$DOCS_CHANGED" == "true" ]]; then

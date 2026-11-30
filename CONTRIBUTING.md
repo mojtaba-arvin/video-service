@@ -48,6 +48,10 @@ job as a required dependency, so an identity-policy failure blocks the merge.
 No separate status-check rule or additional owner-only ruleset change is needed.
 
 
+## Commit messages
+
+Follow [docs/commit-message-policy.md](docs/commit-message-policy.md) for the canonical subject grammar, allowed types, breaking-change syntax and generated merge-commit exception. Validate a message with `python3 scripts/check_commit_message.py --message-file <path>`. Install the optional local hook with `git config core.hooksPath .githooks`; local hooks are convenience only. The PR-only `Commit message` CI job checks the squash PR title and every PR commit subject and is included in the required `Quality gates` aggregate.
+
 ## Commit identity and attribution
 
 Follow [COMMIT_IDENTITY.md](COMMIT_IDENTITY.md) for maintainer-directed AI-assisted commits, external human authorship, prohibited AI/bot identities and the narrow Dependabot exception. Disclose AI assistance in PR descriptions. Never rewrite historical commits or use bot co-author trailers. The read-only `Commit identity` job is a dependency of the required `Quality gates` aggregate, so identity-policy failures block merge without requiring a second owner-managed ruleset check.
