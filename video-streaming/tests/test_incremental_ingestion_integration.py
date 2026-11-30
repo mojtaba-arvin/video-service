@@ -5,6 +5,7 @@ and a MinIO endpoint. The SQLite/unit fake remains a fast logic test only.
 """
 import hashlib
 import os
+import tempfile
 import unittest
 from uuid import uuid4
 
@@ -136,6 +137,16 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         self.assertEqual(final["state"], "COMPLETE")
         self.assertEqual(final["final_size_bytes"], len(source))
         self.assertEqual(final["final_sha256"], hashlib.sha256(source).hexdigest())
+        with tempfile.TemporaryDirectory() as directory:
+            destination = os.path.join(directory, "final-source.mp4")
+            readback = self.store.download_file(
+                final["final_artifact_uri"],
+                destination,
+                expected_sha256=final["final_sha256"],
+            )
+            self.assertEqual(readback["size_bytes"], len(source))
+            with open(destination, "rb") as stream:
+                self.assertEqual(stream.read(), source)
         with self.sessions() as session:
             artifact = session.get(ArtifactRecord, final["final_artifact_id"])
             self.assertIsNotNone(artifact)
