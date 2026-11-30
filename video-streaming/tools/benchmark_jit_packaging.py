@@ -38,17 +38,54 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def probe_timing(ffprobe_bin, source):
+def probe_media(ffprobe_bin, media):
     completed = subprocess.run(
         [
-            ffprobe_bin, "-v", "error", "-show_entries",
-            "stream=codec_type,start_time,duration", "-of", "json", str(source),
+            ffprobe_bin, "-v", "error", "-show_format", "-show_entries",
+            "stream=codec_type,codec_name,width,height,start_time,duration:format=duration",
+            "-of", "json", str(media),
         ],
         check=True, capture_output=True, text=True, timeout=30,
     )
-    streams = json.loads(completed.stdout).get("streams", [])
+    payload = json.loads(completed.stdout)
+    streams = payload.get("streams", [])
+    if not streams:
+        raise ValueError("media probe returned no streams: {}".format(media))
     validate_track_timing(streams)
-    return streams
+    duration = payload.get("format", {}).get("duration")
+    if duration is None:
+        durations = [
+            float(stream["duration"]) for stream in streams
+            if stream.get("duration") is not None
+        ]
+        duration = max(durations) if durations else None
+    if duration is None:
+        raise ValueError("media probe returned no duration: {}".format(media))
+    return streams, float(duration)
+
+
+def validate_packaged_media(ffprobe_bin, manifest, source_streams, source_duration):
+    """Require the package to preserve source tracks, codecs, dimensions and duration."""
+    packaged_streams, packaged_duration = probe_media(ffprobe_bin, manifest)
+
+    def signature(streams):
+        return sorted(
+            (
+                stream.get("codec_type"),
+                stream.get("codec_name"),
+                stream.get("width") if stream.get("codec_type") == "video" else None,
+                stream.get("height") if stream.get("codec_type") == "video" else None,
+            )
+            for stream in streams
+            if stream.get("codec_type") in ("video", "audio", "subtitle")
+        )
+
+    if signature(packaged_streams) != signature(source_streams):
+        raise ValueError("packaged tracks/codecs/dimensions differ from the source")
+    tolerance = max(0.5, source_duration * 0.01)
+    if abs(packaged_duration - source_duration) > tolerance:
+        raise ValueError("packaged duration differs from the source")
+    return packaged_streams
 
 
 def local_http_first_byte_ms(directory, manifest):
@@ -107,7 +144,7 @@ def main():
 
     source_hash = sha256_file(source)
     source_bytes = source.stat().st_size
-    streams = probe_timing(args.ffprobe, source)
+    streams, source_duration = probe_media(args.ffprobe, source)
     identity = PackageIdentity(
         asset_id=args.asset_id,
         asset_version=args.asset_version,
@@ -131,7 +168,13 @@ def main():
         ))
         return "master.m3u8" if args.protocol == "hls" else "manifest.mpd"
 
-    jit_result = cache.get_or_create(identity, build, validate_package_files)
+    def validate_package(directory, manifest):
+        validate_package_files(directory, manifest)
+        validate_packaged_media(
+            args.ffprobe, manifest, streams, source_duration
+        )
+
+    jit_result = cache.get_or_create(identity, build, validate_package)
     warm_latencies_ms = []
     warm_hits = 0
     for _ in range(args.warm_requests):
@@ -144,7 +187,7 @@ def main():
     prepackaged_manifest = prepackaged / prepackaged_manifest_name
     if not prepackaged_manifest.is_file():
         raise RuntimeError("pre-packaged directory is missing {}".format(prepackaged_manifest_name))
-    validate_package_files(prepackaged, prepackaged_manifest)
+    validate_package(prepackaged, prepackaged_manifest)
 
     prepackaged_bytes = directory_bytes(prepackaged)
     jit_package_bytes = directory_bytes(jit_result.directory)
@@ -166,6 +209,10 @@ def main():
             "source_sha256": source_hash,
             "source_bytes": source_bytes,
             "source_streams": streams,
+            "source_duration_seconds": source_duration,
+            "source_retention_hours": args.source_retention_hours,
+            "package_retention_hours": args.package_retention_hours,
+            "jit_cache_retention_hours": args.jit_cache_retention_hours,
             "segment_seconds": args.segment_seconds,
             "ffmpeg": ffmpeg_version,
             "ffprobe": ffprobe_version,
