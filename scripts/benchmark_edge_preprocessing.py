@@ -40,6 +40,7 @@ SOURCE_PAGE_URL = "https://commons.wikimedia.org/w/index.php?title=File:Sintel_t
 SOURCE_MEDIA_URL = "https://upload.wikimedia.org/wikipedia/commons/0/06/Sintel_trailer-1080p.ogv"
 SOURCE_LICENSE = "CC-BY-3.0"
 SOURCE_ATTRIBUTION = "© copyright Blender Foundation | www.sintel.org"
+SOURCE_SHA256 = "771882048f062ab5668d34a2f1383a9d59b3bd87ee9247e5da6dd2d68f1f3236"
 
 
 class BenchmarkError(RuntimeError):
@@ -61,6 +62,11 @@ def validate_source_provenance(args):
     for field, value in expected.items():
         if getattr(args, field) != value:
             raise BenchmarkError("{} must match the documented licensed pilot source".format(field))
+
+
+def validate_source_identity(source_hash):
+    if source_hash != SOURCE_SHA256:
+        raise BenchmarkError("source media SHA-256 does not match the pinned Commons workload")
 
 
 def sha256_file(path):
@@ -122,6 +128,7 @@ def run_preprocessing(input_path, output_dir, mode, args):
     output.mkdir(parents=True)
     started = time.monotonic()
     source_hash = sha256_file(source)
+    validate_source_identity(source_hash)
     source_bytes = source.stat().st_size
     if source_bytes <= 0 or source_bytes > MAX_SOURCE_BYTES:
         raise BenchmarkError("source media exceeds the 100 MiB pilot input budget")
@@ -178,8 +185,8 @@ def run_preprocessing(input_path, output_dir, mode, args):
         "mode": mode,
         "source": {
             "id": args.source_id, "url": args.source_url, "media_url": SOURCE_MEDIA_URL,
-            "sha256": source_hash,
-            "size_bytes": source_bytes, "license": args.license,
+            "sha256": source_hash, "expected_sha256": SOURCE_SHA256,
+            "sha256_verified": True, "size_bytes": source_bytes, "license": args.license,
             "license_url": SOURCE_LICENSE_URL, "attribution": args.attribution,
         },
         "parameters": {
