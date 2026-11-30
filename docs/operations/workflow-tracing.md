@@ -18,8 +18,8 @@ Only W3C `traceparent` and `tracestate` are propagated through Celery headers. B
 
 The current allowlist is limited to:
 
-- `job.id`, `workflow.id`, `workflow.version`, `stage.id`
-- `outbox.event_type`
+- `job.id`, `workflow.id`, `workflow.version`, `stage.id`, `attempt.id`
+- `outbox.event_type`, `dispatch.outcome`
 - `error.type` (exception class only)
 
 Never add plan payloads/fingerprints, task arguments, tenant/customer metadata, callback URLs, signed URLs, bearer tokens, secret references, ciphertext, wrapped DEKs, or arbitrary exception text. The instrumentation deliberately does not call `record_exception`; it emits only a bounded exception-class event and error status.
