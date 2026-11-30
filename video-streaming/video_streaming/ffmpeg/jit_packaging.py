@@ -23,6 +23,8 @@ import time
 from typing import Callable, Optional, Union
 from urllib.parse import urlsplit
 
+_MAX_DASH_TIMELINE_SEGMENTS = 100000
+
 
 @dataclass(frozen=True)
 class PackageIdentity:
