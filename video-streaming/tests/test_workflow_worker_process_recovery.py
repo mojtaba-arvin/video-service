@@ -1,10 +1,9 @@
 """OS-process crash/restart acceptance test for durable Celery execution.
 
 The first worker is a separate OS process using the solo pool. It is killed
-while a handler owns a committed Attempt. After the lease expires, a second
-worker process consumes an explicit redelivery and must recover the abandoned
-Attempt exactly once. The redelivery is explicit so this test does not depend
-on Redis visibility-timeout timing.
+while a handler owns a committed Attempt. After the Attempt lease and Redis visibility timeout expire, a replacement
+worker process must consume the broker-redelivered original message and recover
+the abandoned Attempt without the test publishing a replacement message.
 """
 import multiprocessing
 import os
@@ -56,7 +55,7 @@ def _worker_process(database_url, broker_url, result_backend, queue, marker_pref
         task_ignore_result=False,
         worker_prefetch_multiplier=1,
         task_acks_late=True,
-        broker_transport_options={"visibility_timeout": 30},
+        broker_transport_options={"visibility_timeout": 2},
     )
     try:
         with patch.object(child_settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", True), \
@@ -100,6 +99,8 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
             task_ignore_result=False,
             worker_prefetch_multiplier=1,
             task_acks_late=True,
+            task_reject_on_worker_lost=True,
+            broker_transport_options={"visibility_timeout": 2},
         )
         self.workers = []
 
@@ -189,12 +190,13 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         self.assertFalse(first_worker.is_alive())
         self.assertEqual(first_worker.exitcode, -signal.SIGKILL)
 
-        # The replacement delivery is intentionally sent after the 2s lease.
+        # Do not publish a replacement task from the test. The original
+        # unacknowledged Redis delivery must become visible after the configured
+        # 2s visibility timeout and be consumed by the replacement OS process.
         time.sleep(2.5)
         self.redis.delete(self.marker + ":ready")
         second_worker = self._start_worker("replacement")
-        second_delivery = tasks.execute_node.apply_async(args=args, queue=self.queue)
-        outcome = second_delivery.get(timeout=25)
+        outcome = first_delivery.get(timeout=30)
         self.assertEqual(outcome["status"], "completed")
 
         deadline = time.monotonic() + 15

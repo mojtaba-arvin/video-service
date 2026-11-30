@@ -1,5 +1,6 @@
 """Transactional outbox persistence, lease fencing and replay tests."""
 
+import multiprocessing
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +16,23 @@ from video_streaming.workflows.repository import (
     WorkflowRepository,
     utcnow,
 )
+
+
+def _claim_outbox_in_process(database_url, owner, barrier, result_queue):
+    repository = WorkflowRepository(database_url)
+    try:
+        barrier.wait(timeout=10)
+        claimed = repository.claim_outbox_batch(
+            owner=owner,
+            lease_ttl_seconds=30,
+            limit=1,
+        )
+        result_queue.put({
+            "owner": owner,
+            "ids": [item["id"] for item in claimed],
+        })
+    finally:
+        repository.close()
 
 
 class WorkflowOutboxRepositoryTests(unittest.TestCase):
@@ -326,6 +344,113 @@ class PostgreSQLWorkflowOutboxConcurrencyTests(unittest.TestCase):
                     session.delete(job)
             competing_repository.close()
             repository.close()
+
+    def test_two_independent_relays_claim_disjoint_rows_concurrently(self):
+        database_url = os.environ["WORKFLOW_DATABASE_URL"]
+        first_repository = WorkflowRepository(database_url)
+        second_repository = WorkflowRepository(database_url)
+        job_ids = [str(uuid4()), str(uuid4())]
+        outbox_ids = set()
+        try:
+            # claim_outbox_batch is intentionally global. Defer unrelated
+            # fixtures from earlier PostgreSQL suites so this test owns the
+            # only due rows and can prove the two relay claims are disjoint.
+            isolated_now = utcnow()
+            with first_repository._session.begin() as session:
+                session.query(OutboxRecord).filter(
+                    OutboxRecord.state == "PENDING"
+                ).update(
+                    {OutboxRecord.available_at: isolated_now + timedelta(days=1)},
+                    synchronize_session=False,
+                )
+                session.query(OutboxRecord).filter(
+                    OutboxRecord.state == "PROCESSING"
+                ).update(
+                    {OutboxRecord.lease_expires_at: isolated_now + timedelta(days=1)},
+                    synchronize_session=False,
+                )
+            for index, job_id in enumerate(job_ids):
+                first_repository.create_job(
+                    job_id=job_id,
+                    idempotency_key="pg-relay-pair-{}-{}".format(index, job_id),
+                    request_hash="d" * 64,
+                    execution_plan=WorkflowOutboxRepositoryTests.plan(job_id),
+                    enqueue_dispatch=True,
+                )
+            with first_repository._session() as session:
+                rows = session.execute(
+                    select(OutboxRecord).where(
+                        OutboxRecord.job_id.in_(job_ids)
+                    )
+                ).scalars().all()
+                outbox_ids = {row.id for row in rows}
+                for row in rows:
+                    row.available_at = isolated_now - timedelta(seconds=1)
+            self.assertEqual(len(outbox_ids), 2)
+
+            context = multiprocessing.get_context("spawn")
+            start = context.Barrier(2)
+            result_queue = context.Queue()
+            processes = [
+                context.Process(
+                    target=_claim_outbox_in_process,
+                    args=(database_url, owner, start, result_queue),
+                )
+                for owner in ("independent-relay-a", "independent-relay-b")
+            ]
+            try:
+                for process in processes:
+                    process.start()
+                for process in processes:
+                    process.join(timeout=20)
+                for process in processes:
+                    if process.is_alive():
+                        process.terminate()
+                        process.join(timeout=5)
+                    self.assertFalse(process.is_alive())
+                    self.assertEqual(process.exitcode, 0)
+                outcomes = [
+                    result_queue.get(timeout=5)
+                    for _process in processes
+                ]
+            finally:
+                for process in processes:
+                    if process.is_alive():
+                        process.terminate()
+                        process.join(timeout=5)
+                result_queue.close()
+                result_queue.join_thread()
+
+            self.assertEqual(
+                {outcome["owner"] for outcome in outcomes},
+                {"independent-relay-a", "independent-relay-b"},
+            )
+            self.assertTrue(all(len(outcome["ids"]) == 1 for outcome in outcomes))
+            claimed_ids = {
+                outbox_id
+                for outcome in outcomes
+                for outbox_id in outcome["ids"]
+            }
+            self.assertEqual(claimed_ids, outbox_ids)
+            with first_repository._session() as session:
+                rows = session.execute(
+                    select(OutboxRecord).where(
+                        OutboxRecord.id.in_(outbox_ids)
+                    )
+                ).scalars().all()
+            self.assertEqual({row.state for row in rows}, {"PROCESSING"})
+            self.assertEqual(
+                {row.locked_by for row in rows},
+                {"independent-relay-a", "independent-relay-b"},
+            )
+        finally:
+            with first_repository._session.begin() as session:
+                for job_id in job_ids:
+                    job = session.get(JobRecord, job_id)
+                    if job is not None:
+                        session.delete(job)
+            second_repository.close()
+            first_repository.close()
 
 
 if __name__ == "__main__":
