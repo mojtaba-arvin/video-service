@@ -1,7 +1,7 @@
-import os
 """
 settings
 """
+import os
 from decouple import Config, RepositoryEnv
 from video_streaming.env_config import ENV_FILE_PATH
 
