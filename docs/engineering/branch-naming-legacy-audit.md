@@ -19,7 +19,7 @@ This is a read-only baseline snapshot taken before the policy implementation bra
 | `develop` | `0aed87f2516d63708a9ab49207e002ba31dccc90` | default; protected | Base of most open PRs | Preserve; default-branch migration blocker |
 | `docs/issue-85-issue-title-contract` | `f7b8474a95175f420f80c9127b2f8f6089aef60a` | no | #203 open | Open PR head; name conforms |
 | `experiment/issue-81-jit-cmaf-packaging` | `7c1a426047d3fb981400552e2206cd73918c1775` | no | #216 open | Nonconforming open PR head; preserve |
-| `experiment/issue-81-jit-cmaf-packaging-prototype` | `cd9576c0a5c6550c2261746c9167ace77363096f` | no | #81 open | Nonconforming open PR head; preserve |
+| `experiment/issue-81-jit-cmaf-packaging-prototype` | `29dc3d37018398ac87f36ad277774c7473b2cc92` | no | #81 open | Nonconforming open PR head; preserve |
 | `feat/codec-benchmark-reproducibility` | `0fd4fc6464be838548c6f8df5b8314c001c3ebdf` | no | #206 open | Nonconforming open PR head; missing Issue marker; preserve |
 | `feat/issue-76-durable-cancellation-contract` | `b851c13a94deccd37cb97b0507c652f2ad754f8c` | no | #208 open | Open PR head; name conforms |
 | `feat/issue-79-workflow-version-pinning` | `8e1569d36bd2d5445c69ae6497dcf2fe01e49192` | no | #209 open | Open PR head; name conforms |
@@ -108,7 +108,7 @@ This is the live follow-up snapshot after PR #285 and PR #287 merged. GitHub rep
 | `chore/issue-252-enforce-branch-naming` | `5adb2bdc073c43c325f91a05e75ca3a7486664bb` | PR #253 closed; superseded |
 | `chore/issue-252-enforce-branch-naming-current` | `49effe4bd730696ee5246175eddab078e1669a14` | PR #263 closed; superseded |
 | `chore/issue-252-enforce-branch-naming-current-develop` | `7c1dfb09ca04acfbc7dc25e5ca2189a8dcf6f880` | PR #280 closed; patch duplicate |
-| `chore/issue-252-enforce-branch-naming-develop-d26b71c` | `adeaad4a79ce74f760e6a120486218e671e0062c` | PR #284 open; current candidate; requires branch update and exact-head CI |
+| `chore/issue-252-enforce-branch-naming-develop-d26b71c` | `e5298d8fc7eed252aa4993092819af1bd77d7655` | PR #284 open; current candidate; requires branch update and exact-head CI |
 | `develop` | `d21689a3064fc9e1f4d7ae2edb2d0812bfeb401f` | default branch |
 | `docs/issue-85-issue-title-contract` | `5556b63173f26890a703f41967bad77d477ef8fa` | historical; no open PR |
 | `docs/issue-202-issue-title-convention-current` | `520edda8b581ffff381ca8e5cba88184d841e77c` | historical; no open PR |
@@ -119,7 +119,7 @@ This is the live follow-up snapshot after PR #285 and PR #287 merged. GitHub rep
 | `feat/issue-79-workflow-version-pinning` | `18dd2cabc8bd193fd1f5c97dfb9bd8ba6ac9f988` | PR #209 closed; superseded |
 | `feat/issue-80-explainable-cpu-scheduling` | `1ed995dddc4280f2899017952401ab1056622bce` | PR #211 open Draft |
 | `feat/issue-82-cdn-qoe` | `72e36716c9d7d58484921682b092ff30887f3ff0` | PR #217 closed; historical |
-| `feat/issue-82-cdn-qoe-final` | `dd0d399b2be9a8775698d01a8a92e6b1406acafa` | PR #220 open |
+| `feat/issue-82-cdn-qoe-final` | `1143c25da6cc2e3a94939c92b7e25b12116dc839` | PR #220 open |
 | `feat/issue-83-edge-preprocessing-pilot` | `b20346ab0f7fdc16dcbe9538ca00c4d3db2d7ade` | historical; PR #219 closed |
 | `feat/issue-83-edge-preprocessing-pilot-v2` | `f7e2a40025fbefbcd9a122418c0c1cfd0e2f7cf7` | historical; PR #219 closed |
 | `feat/issue-84-incremental-ingestion` | `cde65bf47776093d1d8adc109b2bf41181cc4d08` | PR #218 closed; superseded |
