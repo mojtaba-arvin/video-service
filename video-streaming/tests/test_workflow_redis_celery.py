@@ -727,7 +727,6 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
 
     def test_outbox_retry_cancellation_and_celery_survive_exporter_modes(self):
         from opentelemetry.sdk.trace import TracerProvider
-        from opentelemetry.sdk.trace.export import BatchSpanProcessor
         from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
             InMemorySpanExporter,
         )
@@ -772,7 +771,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                 if exporter is not None:
                     provider = TracerProvider()
                     provider.add_span_processor(
-                        BatchSpanProcessor(
+                        tracing._BoundedBatchSpanProcessor(
                             exporter,
                             schedule_delay_millis=20,
                             max_queue_size=64,
