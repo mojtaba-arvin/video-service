@@ -1,5 +1,6 @@
 """Validation tests for the licensed codec-benchmark source manifest."""
 
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -15,6 +16,7 @@ if str(ROOT) not in sys.path:
 from scripts.benchmark_codecs import (
     BenchmarkError,
     canonical_sha256,
+    discover_environment,
     ensure_output_paths_available,
     load_manifest,
     maximum_available,
@@ -129,7 +131,9 @@ class CodecBenchmarkManifestTests(unittest.TestCase):
         outputs = [
             "ffmpeg version 7.1\\nlibavcodec 61.19.100\\n",
             "configuration: --enable-libvmaf --enable-libx264\\n",
-            " V..... libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10\\n",
+            " V..... libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10\\n"
+            " V..... libx265 H.265 / HEVC\\n"
+            " V..... libsvtav1 AV1\\n",
             " ... libvmaf VMAF filter\\n",
             "ffprobe version 7.1\\nlibavcodec 61.19.100\\n",
         ]
@@ -137,14 +141,12 @@ class CodecBenchmarkManifestTests(unittest.TestCase):
             Mock(stdout=output) for output in outputs
         ]
 
-        from scripts.benchmark_codecs import discover_environment
-
         environment = discover_environment("ffmpeg", "ffprobe", "vmaf_v0.6.1")
 
         self.assertEqual(environment["ffmpeg_version"], "ffmpeg version 7.1")
         self.assertEqual(
             environment["ffmpeg_version_output_sha256"],
-            __import__("hashlib").sha256(outputs[0].encode("utf-8")).hexdigest(),
+            hashlib.sha256(outputs[0].encode("utf-8")).hexdigest(),
         )
         self.assertEqual(
             environment["ffmpeg_encoder_registry_sha256"],
