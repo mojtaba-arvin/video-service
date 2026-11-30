@@ -673,7 +673,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             assert_canary_absent(self, marker, encoded_metadata, "Celery result backend")
 
     def test_worker_logs_and_result_backend_redact_task_exception(self):
-        with self.assertLogs(level="ERROR") as captured:
+        with self.assertLogs("celery.app.trace", level="ERROR") as captured:
             result = _secret_canary_failure.apply_async(queue=self.queue)
             with self.assertRaises(RuntimeError) as raised:
                 result.get(timeout=10, propagate=True)
