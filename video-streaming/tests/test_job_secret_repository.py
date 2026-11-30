@@ -324,14 +324,13 @@ class JobSecretRepositoryTests(unittest.TestCase):
                     marker in audit_payloads,
                     "secret plaintext leaked into PostgreSQL workflow events",
                 )
-            self.assertFalse(
-                stored_callback.ciphertext in audit_payloads.encode("utf-8"),
-                "secret ciphertext leaked into PostgreSQL workflow events",
-            )
-            self.assertFalse(
-                stored_callback.wrapped_dek in audit_payloads.encode("utf-8"),
-                "wrapped DEK leaked into PostgreSQL workflow events",
-            )
+            for envelope_material in (
+                stored_callback.ciphertext, stored_callback.wrapped_dek,
+            ):
+                self.assertFalse(
+                    str(envelope_material) in audit_payloads,
+                    "encrypted envelope material leaked into PostgreSQL workflow events",
+                )
             self.assertIn(callback.secret_id, audit_payloads)
 
     def test_secret_write_requires_authenticated_owner_and_exact_scope(self):
