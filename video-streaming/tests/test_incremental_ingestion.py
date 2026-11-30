@@ -151,6 +151,33 @@ class IncrementalIngestionTests(unittest.TestCase):
                 hashlib.sha256(b"wxyz").hexdigest(),
             )
 
+    def test_replay_with_different_media_range_is_a_conflict(self):
+        ingestion_id = self.create(b"abcdefgh")
+        chunk_id = str(uuid4())
+        payload = b"abcd"
+        checksum = hashlib.sha256(payload).hexdigest()
+        self.service.accept_chunk(
+            ingestion_id, chunk_id, 0, 0, payload, checksum, 0, 1
+        )
+        with self.assertRaises(IngestionConflict):
+            self.service.accept_chunk(
+                ingestion_id, chunk_id, 0, 0, payload, checksum, 0, 2
+            )
+
+    def test_chunk_identity_cannot_be_reused_at_another_index(self):
+        ingestion_id = self.create(b"abcdefgh")
+        chunk_id = str(uuid4())
+        payload = b"abcd"
+        self.service.accept_chunk(
+            ingestion_id, chunk_id, 0, 0, payload,
+            hashlib.sha256(payload).hexdigest(),
+        )
+        with self.assertRaises(IngestionConflict):
+            self.service.accept_chunk(
+                ingestion_id, chunk_id, 1, 4, payload,
+                hashlib.sha256(payload).hexdigest(),
+            )
+
     def test_checksum_failure_never_commits_a_chunk(self):
         ingestion_id = self.create(b"abcdefgh")
         with self.assertRaises(IngestionConflict):
@@ -248,6 +275,9 @@ class IncrementalIngestionTests(unittest.TestCase):
         second_identity = parse_artifact_uri(second_uri)
         self.assertIn(second_identity, self.s3.objects)
         self.assertEqual(self.service.get(first)["state"], "CANCELLED")
+        cancelled_view = self.service.progressive_view(first)
+        self.assertEqual(cancelled_view["status"], "UNAVAILABLE")
+        self.assertEqual(cancelled_view["chunks"], [])
         with self.assertRaises(IngestionCancelled):
             self.add(first, 1, b"efgh")
 
