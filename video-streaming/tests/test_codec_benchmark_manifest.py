@@ -121,6 +121,44 @@ class CodecBenchmarkManifestTests(unittest.TestCase):
         self.assertEqual(fields["output_storage_bytes"], 2048)
 
     @patch("scripts.benchmark_codecs.run_command")
+    @patch("scripts.benchmark_codecs.shutil.which", return_value=None)
+    @patch("scripts.benchmark_codecs.run_command")
+    def test_environment_fingerprint_inputs_include_full_toolchain_registries(
+        self, run_command, _which
+    ):
+        outputs = [
+            "ffmpeg version 7.1\\nlibavcodec 61.19.100\\n",
+            "configuration: --enable-libvmaf --enable-libx264\\n",
+            " V..... libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10\\n",
+            " ... libvmaf VMAF filter\\n",
+            "ffprobe version 7.1\\nlibavcodec 61.19.100\\n",
+        ]
+        run_command.side_effect = [
+            Mock(stdout=output) for output in outputs
+        ]
+
+        from scripts.benchmark_codecs import discover_environment
+
+        environment = discover_environment("ffmpeg", "ffprobe", "vmaf_v0.6.1")
+
+        self.assertEqual(environment["ffmpeg_version"], "ffmpeg version 7.1")
+        self.assertEqual(
+            environment["ffmpeg_version_output_sha256"],
+            __import__("hashlib").sha256(outputs[0].encode("utf-8")).hexdigest(),
+        )
+        self.assertEqual(
+            environment["ffmpeg_encoder_registry_sha256"],
+            __import__("hashlib").sha256(outputs[2].encode("utf-8")).hexdigest(),
+        )
+        self.assertEqual(
+            environment["ffmpeg_filter_registry_sha256"],
+            __import__("hashlib").sha256(outputs[3].encode("utf-8")).hexdigest(),
+        )
+        self.assertEqual(
+            environment["ffprobe_version_output_sha256"],
+            __import__("hashlib").sha256(outputs[4].encode("utf-8")).hexdigest(),
+        )
+
     def test_probe_media_returns_container_bitrate(self, run_command):
         run_command.return_value = Mock(stdout=json.dumps({
             "streams": [{
