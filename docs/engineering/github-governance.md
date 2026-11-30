@@ -2,51 +2,49 @@
 
 ## Verified current state
 
-As of 17 November 2026, the repository is public, with develop as the default
-branch. GitHub API reports no active repository rulesets and reports develop
-as unprotected. The CI workflow passing does not prevent direct pushes or
-merges on its own.
+As of 28 November 2026, the repository has an active repository ruleset named
+`Protect develop` (ID 27483712) targeting the default branch. The ruleset
+requires pull requests, strict `Quality gates`, resolved review conversations,
+blocks branch deletion and non-fast-forward updates, and permits squash merges
+only. It has no bypass actors and intentionally requires zero approving
+reviews while the project has a single maintainer.
 
-GitHub documents branch protection rules and repository rulesets for public
-repositories on GitHub Free. No paid plan is needed to protect this branch.
-See the official [ruleset availability](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) and [ruleset management](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets) documentation.
+The `Commit identity` validator is enforced as a dependency of the required
+`Quality gates` job for pull requests. This avoids requiring an additional
+ruleset write by a repository administrator while preserving a single
+mandatory merge check. A failing or skipped identity job causes `Quality gates`
+to fail on pull requests. The check is read-only and uses a trusted base-branch
+validator after its initial installation.
 
-## Recommended active ruleset for develop
+## Verified develop ruleset contract
 
-Create one repository branch ruleset, set enforcement to Active, and target
-develop. Configure:
+The active `Protect develop` ruleset (ID 27483712) currently enforces:
 
-- Require pull requests before merging.
-- Require the single aggregate `Quality gates` status check from the CI workflow.
-  Do not require conditional leaf jobs individually: docs-only changes
-  intentionally skip runtime jobs, and the aggregate fails whenever a required
-  job for the detected change class is not successful.
-- For runtime changes, `Quality gates` requires the Python 3.9 regression
-  suite, Python 3.12 regression suite, PostgreSQL repository tests on Python
-  3.12, and the gRPC → Celery → FFmpeg → storage integration path. The Python
-  3.9 PostgreSQL repository tests run inside that same integration job to
-  avoid a second identical database container.
-- For documentation-only changes, it requires the offline local-link validator
-  and does not start Python/FFmpeg/PostgreSQL test runners.
-- Keep Dependency Review as a separate security signal; require it only after
-  confirming its behavior for both same-repository and fork-originated PRs.
-- Require all PR conversations to be resolved.
-- Require linear history.
-- Block force pushes.
-- Restrict branch deletion.
-- Do not require an approving review while this remains a single-maintainer
-  repository; a maintainer cannot approve their own PR.
-- Keep bypass limited to repository administrators for documented emergencies.
-  Do not grant routine bypass to automation.
+- Pull requests before merging; squash is the only allowed merge method.
+- Strict required status check: exactly `Quality gates`.
+- All pull-request review conversations must be resolved.
+- Branch deletion and non-fast-forward updates are blocked.
+- No bypass actors are configured.
+- Required approving review count is zero, code-owner approval is disabled, and last-push approval is disabled. This is intentional for the single-maintainer repository; do not add a self-approval requirement that the maintainer cannot satisfy.
+- `require_extra_approval_for_unattributed_changes` is enabled by GitHub, but it only adds an approval when Copilot opens a PR without a human collaborator and the configured approval count is non-zero. With the current approval count of zero, it does not add an owner-only approval gate.
 
-Do not require CodeQL or dependency-review as merge checks until their behavior
-has been verified on ordinary and fork-originated pull requests. They can
-provide security feedback without blocking the initial contribution workflow.
+The read-only `Commit identity` job runs on every PR and is a dependency of
+`Quality gates`. The aggregate explicitly fails when the identity job fails
+or is skipped on a PR. Therefore the active ruleset's existing `Quality gates`
+requirement also enforces commit identity; no separate status-check rule or
+repository-admin ruleset edit is needed.
 
-The required status check must use the unique job name Unit tests (Python 3.9).
-Avoid duplicate job/check names across workflows.
+For runtime changes, the PR path requires Python 3.9 and Python 3.12 regression
+suites and PostgreSQL correctness. Full FFmpeg/FFprobe media, Redis/Celery,
+process recovery, production container and cgroup-v2 acceptance remains
+required on `develop` pushes and explicit integration dispatches. The stable
+`Quality gates` identity must not be renamed or replaced with a conditional
+leaf job.
 
-## Repository settings
+Dependency Review remains a separate PR security signal and is not currently
+a required ruleset status check. Do not silently change this contract.
+
+## Additional recommended repository settings (not verified in this ruleset audit)
 
 1. Keep develop as the default branch.
 2. Enable automatic deletion of head branches after PR merge.
@@ -78,17 +76,21 @@ Copilot repository instructions. See GitHub's [agent skills](https://docs.github
 
 ## Solo-maintainer merge policy
 
-A focused branch is reviewed by the repository owner, all required checks must
-pass, and the PR is squash-merged. An approval requirement is intentionally
-omitted until an independent trusted reviewer exists. Revisit this policy when
-a second maintainer joins.
+A focused branch is self-reviewed by its author/agent against the diff, tests,
+security boundaries and acceptance criteria; all required automated checks
+must pass, and the PR is squash-merged. Human approval is not a merge gate and
+work must not wait for a human review. The active ruleset already requires zero
+approving reviews. Keep required CI, identity validation, migration rehearsals,
+and resolution of actionable review conversations; do not bypass those
+controls or claim an independent review that did not occur. Any non-blocking
+human feedback can be handled asynchronously as follow-up work.
 
 ## Branch cleanup
 
 Delete only after checking open PRs and comparing the branch with develop.
 Merged PR branches, abandoned experiments superseded by merged changes, and
 historical branches with zero unique commits are candidates. Never delete
-develop, an open PR head, or a branch with unique unreviewed work. Prefer the
+develop, an open PR head, or a branch with unique work not yet integrated. Prefer the
 GitHub automatic head-branch deletion setting for future merges.
 
 ## CI execution policy and cost controls
@@ -131,11 +133,11 @@ redundant services and irrelevant test categories first.
 - Use scheduled analysis and limit redundant jobs.
 - Treat CI success as evidence only for the commands it actually ran.
 
-## Administrative operations not committed here
+## Administrative settings outside repository code
 
-Ruleset creation, branch protection, repository-level security switches,
-merge-method settings, and automatic branch deletion are repository settings.
-The connected GitHub integration can read these settings but does not expose
-the write operations needed to apply them. GitHub requires repository admin
-access (or the edit repository rules permission) to create or edit rulesets. They must be confirmed by a
-repository administrator in GitHub settings.
+The active `Protect develop` ruleset has been read back and verified. The
+connected GitHub integration exposes ruleset reads but not ruleset writes.
+Other repository-level settings (security switches, default token permissions,
+automatic head-branch deletion, and allowed Actions) remain administrative
+settings. Do not create owner-only follow-up tasks for a check that can be
+enforced through the existing required `Quality gates` aggregate.

@@ -14,7 +14,7 @@ from sqlalchemy import (
     JSON, BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
     ForeignKeyConstraint, Index, Integer, Numeric, PrimaryKeyConstraint, String, Text,
     UniqueConstraint, create_engine, and_, or_,
-    select, func,
+    select, func, text,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -941,7 +941,7 @@ class OutboxRecord(Base):
     __table_args__ = (
         UniqueConstraint("dedupe_key", name="uq_workflow_outbox_dedupe_key"),
         CheckConstraint(
-            "state IN ('PENDING', 'PROCESSING', 'PUBLISHED', 'DEAD')",
+            "state IN ('PENDING', 'PROCESSING', 'PUBLISHED', 'DEAD', 'CANCELLED')",
             name="ck_workflow_outbox_state",
         ),
         CheckConstraint(
@@ -3031,6 +3031,20 @@ class WorkflowRepository:
                 ).limit(limit).with_for_update(skip_locked=True)
             ).scalars().all()
             for row in rows:
+                # An expired PROCESSING lease is a durable relay outcome,
+                # whether the row is reclaimed or reaches the retry limit.
+                if row.state == "PROCESSING":
+                    _record_event(
+                        session,
+                        row.job_id,
+                        row.workflow_id,
+                        "OUTBOX_LEASE_LOST",
+                        payload={
+                            "outbox_id": row.id,
+                            "attempt": row.attempts,
+                            "reason": "lease_expired",
+                        },
+                    )
                 # A relay can die after claiming but before it reports a
                 # publish failure. Expiry must therefore consume the bounded
                 # attempt budget too; otherwise crash loops never dead-letter.
@@ -3138,9 +3152,167 @@ class WorkflowRepository:
             )
             return True
 
+    def record_outbox_lease_lost(self, outbox_id, reason, now=None):
+        """Append a bounded audit event when a relay observes a stale claim.
+
+        This records the observation without changing the row: a different
+        relay may already own the current lease. Raw lease tokens and exception
+        text are never persisted.
+        """
+        allowed_reasons = {
+            "cancellation_claim_lost",
+            "publish_ack_claim_lost",
+            "retry_claim_lost",
+        }
+        if reason not in allowed_reasons:
+            raise ValueError("unsupported outbox lease-loss reason")
+        now = now or utcnow()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        with self._session.begin() as session:
+            row = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.id == outbox_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if row is None:
+                return False
+            _record_event(
+                session,
+                row.job_id,
+                row.workflow_id,
+                "OUTBOX_LEASE_LOST",
+                payload={
+                    "outbox_id": row.id,
+                    "attempt": row.attempts,
+                    "reason": reason,
+                    "observed_state": row.state,
+                },
+            )
+            return True
+
+    def get_outbox_telemetry(self, now=None, statement_timeout_ms=2000):
+        """Return one bounded-cardinality snapshot for Prometheus exposition."""
+        if (
+                isinstance(statement_timeout_ms, bool)
+                or not isinstance(statement_timeout_ms, int)
+                or not 1 <= statement_timeout_ms <= 30000):
+            raise ValueError("statement_timeout_ms must be between 1 and 30000")
+        now = now or utcnow()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        state_names = ("PENDING", "PROCESSING", "PUBLISHED", "DEAD", "CANCELLED")
+        outcome_events = {
+            "publish": "OUTBOX_PUBLISHED",
+            "retry": "OUTBOX_RETRY_SCHEDULED",
+            "dead_letter": "OUTBOX_DEAD_LETTERED",
+            "cancel": "OUTBOX_CANCELLED_BEFORE_DISPATCH",
+            "lease_loss": "OUTBOX_LEASE_LOST",
+            "manual_replay": "OUTBOX_MANUAL_REPLAY_REQUESTED",
+        }
+        with self._session.begin() as session:
+            if session.bind.dialect.name == "postgresql":
+                session.execute(
+                    text("SELECT set_config('statement_timeout', :timeout, true)"),
+                    {"timeout": "{}ms".format(statement_timeout_ms)},
+                )
+            state_rows = session.execute(
+                select(OutboxRecord.state, func.count(OutboxRecord.id))
+                .group_by(OutboxRecord.state)
+            ).all()
+            state_counts = {state: int(count) for state, count in state_rows}
+            oldest = session.execute(
+                select(func.min(OutboxRecord.created_at)).where(
+                    OutboxRecord.state == "PENDING"
+                )
+            ).scalar_one_or_none()
+            if oldest is not None and (
+                    oldest.tzinfo is None or oldest.utcoffset() is None):
+                oldest = oldest.replace(tzinfo=timezone.utc)
+            event_rows = session.execute(
+                select(
+                    WorkflowEventRecord.event_type,
+                    func.count(WorkflowEventRecord.id),
+                ).where(
+                    WorkflowEventRecord.event_type.in_(
+                        tuple(outcome_events.values())
+                    )
+                ).group_by(WorkflowEventRecord.event_type)
+            ).all()
+            event_counts = {event_type: int(count) for event_type, count in event_rows}
+        return {
+            "states": {
+                name.lower(): state_counts.get(name, 0)
+                for name in state_names
+            },
+            "oldest_pending_age_seconds": (
+                max(0.0, (now - oldest).total_seconds())
+                if oldest is not None else None
+            ),
+            "outcomes": {
+                label: event_counts.get(event_type, 0)
+                for label, event_type in outcome_events.items()
+            },
+            "last_success_timestamp_seconds": now.timestamp(),
+        }
+
+    def cancel_outbox_if_job_cancelled(self, outbox_id, lease_token, now=None):
+        """Suppress dispatch when durable Job cancellation won before publish.
+
+        Return CANCELLED, NOT_CANCELLED, or LEASE_LOST so the relay never
+        publishes after losing its fenced claim. The Job row is read under
+        lock; the consumer still rechecks Job state to cover a cancellation
+        racing after this transaction commits.
+        """
+        now = now or utcnow()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        digest = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            row = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.id == outbox_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            lease_expires_at = row.lease_expires_at if row is not None else None
+            if lease_expires_at is not None and (
+                    lease_expires_at.tzinfo is None
+                    or lease_expires_at.utcoffset() is None):
+                lease_expires_at = lease_expires_at.replace(tzinfo=timezone.utc)
+            if (
+                    row is None
+                    or row.state != "PROCESSING"
+                    or lease_expires_at is None
+                    or lease_expires_at <= now
+                    or not hmac.compare_digest(row.lock_token_hash or "", digest)):
+                return "LEASE_LOST"
+
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == row.job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None or job.state != JobState.CANCELLED.value:
+                return "NOT_CANCELLED"
+
+            row.state = "CANCELLED"
+            row.updated_at = now
+            row.last_error = "job_cancelled_before_dispatch"
+            row.locked_by = None
+            row.lock_token_hash = None
+            row.lease_expires_at = None
+            _record_event(
+                session,
+                row.job_id,
+                row.workflow_id,
+                "OUTBOX_CANCELLED_BEFORE_DISPATCH",
+                payload={"outbox_id": row.id, "attempt": row.attempts},
+            )
+            return "CANCELLED"
+
     def retry_outbox(
             self, outbox_id, lease_token, error_code,
-            delay_seconds, max_attempts=20, now=None):
+            delay_seconds, max_attempts=20, now=None, return_status=False):
         """Release a failed delivery for bounded exponential retry or dead-letter."""
         if (
                 isinstance(delay_seconds, bool)
@@ -3177,7 +3349,7 @@ class WorkflowRepository:
                     or lease_expires_at is None
                     or lease_expires_at <= now
                     or not hmac.compare_digest(row.lock_token_hash or "", digest)):
-                return False
+                return "LEASE_LOST" if return_status else False
             row.state = "DEAD" if row.attempts >= max_attempts else "PENDING"
             row.available_at = now + timedelta(seconds=float(delay_seconds))
             row.updated_at = now
@@ -3203,11 +3375,12 @@ class WorkflowRepository:
                     "available_at": row.available_at.isoformat(),
                 },
             )
-            return row.state == "PENDING"
+            status = row.state
+            return status if return_status else status == "PENDING"
 
     def list_outbox(self, state="DEAD", limit=100):
         """List bounded non-secret relay records for operator inspection."""
-        if state not in ("PENDING", "PROCESSING", "PUBLISHED", "DEAD"):
+        if state not in ("PENDING", "PROCESSING", "PUBLISHED", "DEAD", "CANCELLED"):
             raise ValueError("unsupported outbox state")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
             raise ValueError("limit must be between 1 and 500")
@@ -3255,6 +3428,7 @@ class WorkflowRepository:
                 "processing": counts.get("PROCESSING", 0),
                 "published": counts.get("PUBLISHED", 0),
                 "dead": counts.get("DEAD", 0),
+                "cancelled": counts.get("CANCELLED", 0),
                 "oldest_pending_age_seconds": (
                     max(0, int((now - oldest).total_seconds()))
                     if oldest is not None else None
