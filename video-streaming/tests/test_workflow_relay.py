@@ -164,8 +164,14 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
         )
         self.assertEqual(set(message), {"args", "task_id", "queue"})
         serialized_message = repr(message)
-        assert_canary_absent(self, "opaque-callback-reference", serialized_message, "Celery broker message")
-        assert_canary_absent(self, "opaque-signing-reference", serialized_message, "Celery broker message")
+        assert_canary_absent(
+            self, "opaque-callback-reference", serialized_message,
+            "Celery broker message",
+        )
+        assert_canary_absent(
+            self, "opaque-signing-reference", serialized_message,
+            "Celery broker message",
+        )
         self.assertNotIn("webhook_url", serialized_message)
         self.assertNotIn("signing_secret", serialized_message)
 
