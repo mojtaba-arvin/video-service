@@ -621,11 +621,11 @@ jobs:
         env:
           WORKFLOW_TEST_S3_ENDPOINT: http://127.0.0.1:9000
         run: |
-          docker run --detach --rm --name incremental-ingestion-minio \\
-            --publish 9000:9000 \\
-            --env MINIO_ROOT_USER=minioadmin \\
-            --env MINIO_ROOT_PASSWORD=minioadmin \\
-            minio/minio:RELEASE.2025-04-22T22-12-26Z \\
+          docker run --detach --rm --name incremental-ingestion-minio \
+            --publish 9000:9000 \
+            --env MINIO_ROOT_USER=minioadmin \
+            --env MINIO_ROOT_PASSWORD=minioadmin \
+            minio/minio:RELEASE.2025-04-22T22-12-26Z \
             server /data --console-address ":9001"
           for attempt in {1..30}; do
             if curl --fail --silent "$WORKFLOW_TEST_S3_ENDPOINT/minio/health/ready" >/dev/null; then
@@ -647,9 +647,9 @@ jobs:
           AWS_DEFAULT_REGION: us-east-1
           AWS_EC2_METADATA_DISABLED: "true"
         run: |
-          python -m unittest discover \\
-            -s video-streaming/tests \\
-            -p 'test_incremental_ingestion_integration.py' \\
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_incremental_ingestion_integration.py' \
             -v
 
       - name: Run durable workflow repository tests
