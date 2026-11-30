@@ -93,3 +93,7 @@ Read `COMMIT_IDENTITY.md` before creating, amending, or reviewing commits. Maint
 ## GitHub Issue title convention
 
 Follow the repository's [canonical GitHub Issue title convention](docs/engineering/issue-title-convention.md).
+
+## Human-authored branch naming
+
+Before creating a task branch, create or reuse a relevant Issue in this repository and use the exact issue-linked format defined in [the canonical branch naming policy](docs/engineering/branch-naming.md): `<type>/issue-<number>-<lowercase-kebab-slug>`, where type is one of `feat|fix|test|docs|refactor|perf|ci|build|chore|audit|quality`. The only human-authored exception is exactly `main`; the repository default must be migrated to `main`. Never use `develop`, `experiment`, `ops`, agent/session identifiers or opaque run metadata as new human branch names. Validate before push with `python3 scripts/validate_branch_name.py "$(git branch --show-current)"`. Existing legacy refs/open PR heads are preserved and inventoried; do not rename or delete them casually.
