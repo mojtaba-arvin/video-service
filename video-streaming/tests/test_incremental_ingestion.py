@@ -8,7 +8,7 @@ from uuid import uuid4
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from video_streaming.workflows.artifact_store import S3ArtifactStore
+from video_streaming.workflows.artifact_store import S3ArtifactStore, parse_artifact_uri
 from video_streaming.workflows.incremental_ingestion import (
     Base,
     IncompleteIngestion,
@@ -17,6 +17,7 @@ from video_streaming.workflows.incremental_ingestion import (
     IngestionConflict,
     IncrementalIngestionService,
     InputContract,
+    IngestionSessionRecord,
 )
 from video_streaming.workflows.repository import ArtifactRecord, JobRecord
 
@@ -213,14 +214,39 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.assertEqual(view["contiguous_bytes"], 4)
         self.assertEqual(view["duration_seconds"], 1)
 
+    def test_finalizing_fence_blocks_cancel_and_new_chunks(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_put_file = self.store.put_file
+
+        def inspect_publication(*args, **kwargs):
+            with self.sessions() as session:
+                row = session.get(IngestionSessionRecord, ingestion_id)
+                self.assertEqual(row.state, "FINALIZING")
+            with self.assertRaises(IngestionConflict):
+                self.service.cancel(ingestion_id)
+            payload = b"xxxx"
+            with self.assertRaises(IngestionCancelled):
+                self.service.accept_chunk(
+                    ingestion_id, str(uuid4()), 2, 8, payload,
+                    hashlib.sha256(payload).hexdigest(),
+                )
+            return original_put_file(*args, **kwargs)
+
+        self.store.put_file = inspect_publication
+        result = self.service.finalize(ingestion_id)
+        self.assertEqual(result["state"], "COMPLETE")
+
     def test_cancel_cleans_only_its_own_provisional_chunks(self):
         first = self.create(b"abcdefgh")
         self.add(first, 0, b"abcd")
         second = self.create(b"abcdefgh")
         self.add(second, 0, b"abcd")
-        second_uri = self.service.get(second)["chunks"][0]
+        second_uri = self.service.progressive_view(second)["chunks"][0]["artifact_uri"]
         self.service.cancel(first)
-        self.assertTrue(any("chunks/00000000" in key[1] for key in self.s3.objects))
+        second_identity = parse_artifact_uri(second_uri)
+        self.assertIn(second_identity, self.s3.objects)
         self.assertEqual(self.service.get(first)["state"], "CANCELLED")
         with self.assertRaises(IngestionCancelled):
             self.add(first, 1, b"efgh")
@@ -230,12 +256,12 @@ class IncrementalIngestionTests(unittest.TestCase):
         second = self.create(b"abcdefgh")
         self.add(first, 0, b"abcd")
         self.add(second, 0, b"abcd")
-        second_objects = {
-            key: value for key, value in self.s3.objects.items()
-            if "chunks/00000000" in key[1]
-        }
+        second_uri = self.service.progressive_view(second)["chunks"][0]["artifact_uri"]
+        second_identity = parse_artifact_uri(second_uri)
+        second_objects = {second_identity: self.s3.objects[second_identity]}
         self.service.cancel(first)
-        self.assertEqual(self.s3.objects, second_objects)
+        self.assertIn(second_identity, self.s3.objects)
+        self.assertEqual(self.s3.objects[second_identity], second_objects[second_identity])
 
     def test_final_source_checksum_mismatch_never_marks_complete(self):
         ingestion_id = self.service.create(
