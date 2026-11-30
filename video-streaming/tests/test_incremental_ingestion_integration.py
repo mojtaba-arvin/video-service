@@ -14,7 +14,7 @@ from botocore.config import Config
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from video_streaming.workflows.artifact_store import S3ArtifactStore
+from video_streaming.workflows.artifact_store import ArtifactNotFound, S3ArtifactStore
 from video_streaming.workflows.incremental_ingestion import (
     IncrementalIngestionService,
     InputContract,
@@ -167,6 +167,38 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 1,
             )
         restarted.close()
+
+    def test_postgres_cancellation_removes_only_its_own_s3_chunks(self):
+        other_job_id = str(uuid4())
+        with self.sessions.begin() as session:
+            session.add(JobRecord(
+                id=other_job_id,
+                idempotency_key="incremental-ingestion-" + other_job_id,
+                request_hash="b" * 64,
+                reference_id="incremental-ingestion-isolation",
+            ))
+        first = self.service.create(
+            self.job_id, "first.mp4", 4,
+            expected_size_bytes=4,
+        )["id"]
+        second = self.service.create(
+            other_job_id, "second.mp4", 4,
+            expected_size_bytes=4,
+        )["id"]
+        payload = b"data"
+        checksum = hashlib.sha256(payload).hexdigest()
+        self.service.accept_chunk(first, str(uuid4()), 0, 0, payload, checksum)
+        self.service.accept_chunk(second, str(uuid4()), 0, 0, payload, checksum)
+        first_uri = self.service.progressive_view(first)["chunks"][0]["artifact_uri"]
+        second_uri = self.service.progressive_view(second)["chunks"][0]["artifact_uri"]
+
+        self.service.cancel(first)
+
+        with self.assertRaises(ArtifactNotFound):
+            self.store.head(first_uri)
+        self.assertEqual(self.store.head(second_uri)["size_bytes"], len(payload))
+        self.assertEqual(self.service.progressive_view(first)["status"], "UNAVAILABLE")
+        self.assertEqual(self.service.progressive_view(first)["chunks"], [])
 
 
 if __name__ == "__main__":
