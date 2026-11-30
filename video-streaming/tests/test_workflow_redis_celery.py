@@ -667,7 +667,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         provider.add_span_processor(SimpleSpanProcessor(exporter))
         tracing._PROVIDER = provider
         try:
-            with patch.object(settings, "WORKFLOW_TRACING_ENABLED", True):
+            with patch.dict(os.environ, {"WORKFLOW_TRACING_ENABLED": "true"}):
                 self.handlers = {
                     operation: (
                         lambda _node, _context: {
