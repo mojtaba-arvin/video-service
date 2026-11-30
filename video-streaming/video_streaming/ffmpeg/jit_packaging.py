@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import resource
 from pathlib import Path
 import shutil
 import subprocess
