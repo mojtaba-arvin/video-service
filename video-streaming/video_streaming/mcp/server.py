@@ -193,7 +193,7 @@ def build_server():
             ),
         )
 
-    @mcp.tool(structured_output=True)
+    @mcp.tool()
     def video_probe(bucket: str, key: str, idempotency_key: str) -> dict:
         """Probe a video and return its asynchronous durable Job ID."""
         return _safe_tool_call(
@@ -203,7 +203,7 @@ def build_server():
             ),
         )
 
-    @mcp.tool(structured_output=True)
+    @mcp.tool()
     def video_thumbnail(
             bucket: str,
             key: str,
@@ -222,7 +222,7 @@ def build_server():
             ),
         )
 
-    @mcp.tool(structured_output=True)
+    @mcp.tool()
     def video_transcode(
             bucket: str,
             key: str,
@@ -241,7 +241,7 @@ def build_server():
             ),
         )
 
-    @mcp.tool(structured_output=True)
+    @mcp.tool()
     def video_job_get(job_id: str) -> dict:
         """Read a tenant-authorized Job status without exposing artifact URLs."""
         def read_status():
@@ -276,7 +276,7 @@ def build_server():
             }
         return _safe_tool_call("video_job_get", read_status)
 
-    @mcp.tool(structured_output=True)
+    @mcp.tool()
     def video_job_cancel(job_id: str, reason: str = "mcp_operator_request") -> dict:
         """Request durable cancellation; active workers acknowledge their leases."""
         return _safe_tool_call(
