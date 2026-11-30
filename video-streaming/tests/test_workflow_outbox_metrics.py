@@ -158,6 +158,40 @@ class WorkflowOutboxTelemetryTests(unittest.TestCase):
         self.assertNotIn("tenant", body)
         self.assertNotIn(str(uuid4()), body)
 
+    def test_prometheus_labels_reject_secret_canaries_and_untrusted_snapshot_fields(self):
+        callback_canary = "callback-canary-" + uuid4().hex
+        signing_canary = "signing-canary-" + uuid4().hex
+        opaque_ref = "opaque-secret-ref-" + uuid4().hex
+        ciphertext_canary = "ciphertext-canary-" + uuid4().hex
+        snapshot = _TelemetryRepository().snapshot
+        # Deliberately inject hostile, non-contract fields. The exporter must
+        # render only its fixed state/outcome allowlists and numeric values.
+        snapshot["states"][callback_canary] = 1
+        snapshot["outcomes"][signing_canary] = 1
+        snapshot["metadata"] = {
+            "secret": callback_canary,
+            "secret_ref": opaque_ref,
+            "ciphertext": ciphertext_canary,
+        }
+        thresholds = {
+            "seconds": {"callback_secret": 30},
+            "totals": {"signing_secret": 2},
+            "metadata": {"secret": signing_canary},
+        }
+
+        body = render_prometheus_metrics(snapshot, thresholds)
+        for marker in (
+            callback_canary, signing_canary, opaque_ref, ciphertext_canary,
+        ):
+            self.assertFalse(
+                marker in body,
+                "synthetic secret material leaked into Prometheus output",
+            )
+        self.assertIn('state="pending"', body)
+        self.assertIn('outcome="lease_loss"', body)
+        self.assertNotIn("callback_secret", body)
+        self.assertNotIn("signing_secret", body)
+
     def test_baseline_thresholds_are_optional_and_bounded(self):
         snapshot = _TelemetryRepository().snapshot
         body = render_prometheus_metrics(snapshot, {
