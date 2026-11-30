@@ -482,7 +482,6 @@ def run_benchmark(args):
         "max_crf_evaluations": args.max_crf_evaluations,
         "timeout_seconds": args.timeout_seconds,
         "codecs": list(CODECS),
-        "environment": environment,
     }
     configuration_sha256 = canonical_sha256(configuration)
     environment_sha256 = canonical_sha256(environment)
