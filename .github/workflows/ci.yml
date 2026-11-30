@@ -827,7 +827,7 @@ jobs:
               with connection.cursor() as cursor:
                   cursor.execute("SELECT version_num FROM alembic_version")
                   revisions = [row[0] for row in cursor.fetchall()]
-                  if revisions != ["0016_outbox_cancelled_state"]:
+                  if revisions != ["0017_incremental_ingestion"]:
                       raise SystemExit(
                           "Re-upgrade did not reach the expected head: {!r}".format(
                               revisions
@@ -836,6 +836,41 @@ jobs:
           finally:
               connection.close()
           PY
+
+      - name: Start and wait for S3-compatible Silo
+        env:
+          WORKFLOW_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+        run: |
+          docker run --detach --rm --name incremental-ingestion-silo \
+            --publish 9000:9000 \
+            --env MINIO_ROOT_USER=minioadmin \
+            --env MINIO_ROOT_PASSWORD=minioadmin \
+            pgsty/silo@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329 \
+            server /data --console-address ":9001"
+          for attempt in {1..30}; do
+            if curl --fail --silent "$WORKFLOW_TEST_S3_ENDPOINT/minio/health/ready" >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs incremental-ingestion-silo
+          echo "MinIO did not become ready" >&2
+          exit 1
+
+      - name: Run incremental ingestion PostgreSQL and S3-compatible acceptance
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+          WORKFLOW_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          AWS_ACCESS_KEY_ID: minioadmin
+          AWS_SECRET_ACCESS_KEY: minioadmin
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_incremental_ingestion_integration.py' \
+            -v
 
       - name: Run durable workflow repository tests
         env:
