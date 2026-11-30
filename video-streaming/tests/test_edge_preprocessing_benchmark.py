@@ -40,8 +40,8 @@ class EdgePreprocessingBenchmarkTests(unittest.TestCase):
             with mock.patch.object(benchmark.shutil, "which", return_value="/usr/bin/ffmpeg"):
                 benchmark._limited_binary("ffmpeg", wrapper)
             content = wrapper.read_text(encoding="utf-8")
-            self.assertTrue(content.startswith("#!/usr/bin/env python3\\n"))
-            self.assertNotIn("\\\\n", content)
+            self.assertTrue(content.startswith("#!/usr/bin/env python3\n"))
+            self.assertNotIn("\\n", content)
             self.assertIn("resource.setrlimit(resource.RLIMIT_AS", content)
 
     def test_disconnect_falls_back_to_cloud_and_preserves_identity(self):
