@@ -213,7 +213,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         return job_id, self.repository.get_execution_plan(job_id), outbox_id
 
     def test_relay_process_crash_after_real_broker_acceptance_republishes_same_task_id(self):
-        job_id, _, _ = self._create_dispatch_job()
+        job_id, _snapshot, outbox_id = self._create_dispatch_job()
         self.handlers = {
             operation: (
                 lambda _node, _context: {
