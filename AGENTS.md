@@ -82,6 +82,10 @@ state design. Keep reviewer profiles read-only and grant execute/edit access
 only to agents that must change code or run tests.
 
 
+## Commit messages
+
+Follow `docs/commit-message-policy.md` for commit subjects and squash PR titles. The `Commit message` CI job validates the PR title and every PR commit with complete pagination and is a required dependency of `Quality gates`. Keep this separate from the author-attribution rules below.
+
 ## Commit identity and attribution
 
 Read `COMMIT_IDENTITY.md` before creating, amending, or reviewing commits. Maintainer-directed AI-assisted implementation uses the verified maintainer Git author identity, Mojtaba Arvin <m.arvin@live.com>, and discloses AI assistance in the PR description. Preserve every external human contributor's real author identity; never relabel contributors or rewrite historical commits. Do not use AI/agent/bot authors or bot co-author trailers. Dependabot is the only currently approved automation author, and its PR author, `dependabot/` branch, linked Bot account, exact `dependabot[bot]` name, and canonical noreply email must all match. The read-only `Commit identity` job runs inside the CI workflow and is a dependency of the required `Quality gates` aggregate on every pull request. The aggregate fails if identity validation fails. The validator is loaded from the trusted PR base once installed there, with an unprivileged bootstrap only for its introduction PR.
