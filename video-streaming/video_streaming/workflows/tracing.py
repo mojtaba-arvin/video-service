@@ -11,7 +11,9 @@ import threading
 
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind, Status, StatusCode
-from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+from opentelemetry.trace.propagation.tracecontext import (
+    TraceContextTextMapPropagator,
+)
 
 _PROPAGATOR = TraceContextTextMapPropagator()
 _PROVIDER = None
