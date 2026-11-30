@@ -5571,10 +5571,6 @@ class WorkflowRepository:
             attempt = session.get(AttemptRecord, attempt_id)
             if attempt is None or attempt.stage_id != stage.id:
                 raise ValueError("Attempt does not belong to workflow stage")
-            active_stage_ids = {
-                item.stage_id for item in attempts
-                if item.state == AttemptState.RUNNING.value
-            }
             self._assert_attempt_lease(attempt, lease_token)
             if attempt.state != AttemptState.RUNNING.value:
                 return False
@@ -5996,6 +5992,10 @@ class WorkflowRepository:
             )
             if attempt is None or attempt.stage_id != stage.id:
                 raise ValueError("Attempt does not belong to workflow stage")
+            active_stage_ids = {
+                item.stage_id for item in attempts
+                if item.state == AttemptState.RUNNING.value
+            }
             self._assert_attempt_lease(attempt, lease_token)
             if attempt.state != AttemptState.RUNNING.value:
                 return False
