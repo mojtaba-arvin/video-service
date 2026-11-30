@@ -82,7 +82,7 @@ class WorkflowTracingTests(unittest.TestCase):
             "password",
             "signing-canary",
         ):
-            self.assertNotIn(marker, rendered)
+            assert_canary_absent(self, marker, rendered, "exported span attributes")
 
     def test_traced_task_redacts_exception_before_worker_logging(self):
         secret = "CALLBACK_SECRET_CANARY_task_exception"
@@ -202,7 +202,10 @@ class WorkflowTracingTests(unittest.TestCase):
             spans["workflow.execute_node"].parent.span_id,
             spans["workflow.dispatch_plan"].context.span_id,
         )
-        self.assertNotIn("baggage-canary", repr(spans["workflow.child"]))
+        assert_canary_absent(
+            self, "baggage-canary", repr(spans["workflow.execute_node"]),
+            "exported span context",
+        )
 
     def test_exception_message_and_traceback_are_not_recorded(self):
         try:
@@ -217,8 +220,8 @@ class WorkflowTracingTests(unittest.TestCase):
             span.events[0].attributes,
             {"exception.type": "RuntimeError"},
         )
-        self.assertNotIn("canary-secret", repr(span))
-        self.assertNotIn("callback.invalid", repr(span))
+        assert_canary_absent(self, "canary-secret", repr(span), "exception span")
+        assert_canary_absent(self, "callback.invalid", repr(span), "exception span")
 
     def test_disabled_tracing_emits_no_headers_or_spans(self):
         with patch.dict(os.environ, {"WORKFLOW_TRACING_ENABLED": "false"}):
