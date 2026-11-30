@@ -69,3 +69,29 @@ This is a read-only baseline snapshot taken before the policy implementation bra
 - The connected integration does not expose a supported repository-settings update or default-branch rename operation. No branch ref was moved to simulate a rename.
 
 **Required next administrative action:** use GitHub's supported default-branch rename from `develop` to `main`; verify `main` is default and update/verify the protection ruleset targets `main`. Keep all open PR heads and the feature-branch dependency chain intact. This blocker means the repository is not yet fully compliant.
+
+
+## Follow-up audit — 2026-11-30 after PR #257
+
+The original 2026-11-29 table above is retained as a historical snapshot. GitHub now reports `develop` at `32cbffcab4d5b07757b1daa4f37e8035970ea8d1` after PR #257 merged.
+
+Four additional human-authored branches were created from the current develop head during stale-base remediation:
+
+| Branch | Purpose | PR | Base at creation |
+|---|---|---|---|
+| `refactor/issue-198-job-status-application-service` | Replacement Job status application service | #258 | `32cbffcab4d5b07757b1daa4f37e8035970ea8d1` |
+| `test/issue-79-workflow-version-pinning-current` | Replacement workflow-version pinning acceptance | #259 | `32cbffcab4d5b07757b1daa4f37e8035970ea8d1` |
+| `test/issue-75-codec-benchmark-evidence` | Replacement reproducible codec benchmark evidence | #260 | `32cbffcab4d5b07757b1daa4f37e8035970ea8d1` |
+| `chore/issue-252-enforce-branch-naming-current` | Current-base branch naming policy and required CI gate | replacement PR pending | `32cbffcab4d5b07757b1daa4f37e8035970ea8d1` |
+
+All four names satisfy the canonical issue-linked pattern. Their commit authors were checked against the repository identity policy.
+
+### Dependency-chain preservation
+
+The original PR #198 remains open because PRs #208 and #221 still target its original feature branch. PR #258 is a parallel current-base replacement containing the same three-file implementation; it is not yet a safe replacement base for those dependents. Do not close PR #198 or delete its branch until #208 and #221 have been migrated or otherwise reconciled.
+
+PR #259 replaces the stale-base implementation in #209; PR #260 replaces the stale-base implementation in #206. The original PRs remain open as fallback until their replacements pass required CI. No history was rewritten.
+
+### Current issue/PR counts at follow-up
+
+At this follow-up snapshot GitHub returned 20 open Issues and 18 open PRs (including the three replacement PRs above). Issues #261 and #262 were subsequently created to separate the customer/legal retention decision from #79 and licensed-corpus/GPU benchmark acceptance from #75. Re-query GitHub before treating these counts as current.
