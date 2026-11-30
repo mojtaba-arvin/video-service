@@ -12,6 +12,7 @@ import multiprocessing
 from concurrent.futures import ThreadPoolExecutor
 import os
 import threading
+import traceback
 import time
 import unittest
 from datetime import timedelta
@@ -36,6 +37,14 @@ if importlib.util.find_spec("celery") and importlib.util.find_spec("redis"):
         utcnow,
     )
     from video_streaming.workflows.relay import WorkflowOutboxRelay
+    from video_streaming.workflows.tracing import traced_task
+
+    WORKER_LOG_SECRET_CANARY = "CALLBACK_SECRET_CANARY_worker_exception"
+
+    @celery_app.task(name="video_streaming.tests.secret_canary_failure")
+    @traced_task("workflow.execute_node")
+    def _secret_canary_failure():
+        raise RuntimeError(WORKER_LOG_SECRET_CANARY)
 else:
     start_worker = None
     settings = None
@@ -43,6 +52,8 @@ else:
     tasks = None
     PLAN_OPERATIONS = None
     WorkflowRepository = None
+    _secret_canary_failure = None
+    WORKER_LOG_SECRET_CANARY = None
 
 
 def _relay_publish_then_exit(database_url, broker_url, outbox_id, queue, publish_ids_key):
@@ -660,6 +671,32 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             signing_canary,
         ):
             assert_canary_absent(self, marker, encoded_metadata, "Celery result backend")
+
+    def test_worker_logs_and_result_backend_redact_task_exception(self):
+        with self.assertLogs(level="ERROR") as captured:
+            result = _secret_canary_failure.apply_async(queue=self.queue)
+            with self.assertRaises(RuntimeError) as raised:
+                result.get(timeout=10, propagate=True)
+
+        self.assertEqual(raised.exception.args, ("RuntimeError",))
+        rendered_logs = "\\n".join(
+            record.getMessage()
+            + (
+                "".join(traceback.format_exception(*record.exc_info))
+                if record.exc_info else ""
+            )
+            for record in captured.records
+        )
+        assert_canary_absent(
+            self, WORKER_LOG_SECRET_CANARY, rendered_logs, "Celery worker logs"
+        )
+        metadata = celery_app.backend.get_task_meta(result.id)
+        assert_canary_absent(
+            self,
+            WORKER_LOG_SECRET_CANARY,
+            json.dumps(metadata, sort_keys=True),
+            "Celery result backend",
+        )
 
     def test_trace_context_propagates_through_real_redis_celery_tasks(self):
         from opentelemetry.sdk.trace import TracerProvider
