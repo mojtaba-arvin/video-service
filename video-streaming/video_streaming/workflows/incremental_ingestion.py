@@ -62,6 +62,12 @@ class IngestionSessionRecord(Base):
             "state IN ('OPEN', 'FINALIZING', 'COMPLETE', 'CANCELLED', 'FAILED')",
             name="ck_workflow_ingestion_state",
         ),
+        CheckConstraint(
+            "state != 'COMPLETE' OR (final_artifact_id IS NOT NULL "
+            "AND final_artifact_uri IS NOT NULL AND final_size_bytes IS NOT NULL "
+            "AND final_sha256 IS NOT NULL)",
+            name="ck_workflow_ingestion_complete_artifact",
+        ),
         UniqueConstraint("id", "job_id", name="uq_workflow_ingestion_job_identity"),
         ForeignKeyConstraint(
             ["final_artifact_id", "job_id"],
