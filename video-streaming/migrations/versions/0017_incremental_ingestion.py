@@ -57,6 +57,12 @@ def upgrade():
             "state IN ('OPEN', 'FINALIZING', 'COMPLETE', 'CANCELLED', 'FAILED')",
             name="ck_workflow_ingestion_state",
         ),
+        sa.CheckConstraint(
+            "state != 'COMPLETE' OR (final_artifact_id IS NOT NULL "
+            "AND final_artifact_uri IS NOT NULL AND final_size_bytes IS NOT NULL "
+            "AND final_sha256 IS NOT NULL)",
+            name="ck_workflow_ingestion_complete_artifact",
+        ),
     )
     op.create_index(
         "ix_workflow_ingestions_job_state", "workflow_ingestions",
