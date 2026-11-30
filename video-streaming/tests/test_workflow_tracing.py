@@ -1,5 +1,7 @@
 """Opt-in workflow tracing redaction and W3C propagation tests."""
 import os
+import subprocess
+import sys
 import time
 import unittest
 from threading import Event
@@ -211,6 +213,51 @@ class WorkflowTracingTests(unittest.TestCase):
         # recovers; it must not be required for the caller's bounded return.
         exporter.release.set()
         time.sleep(0.05)
+
+    def test_process_exit_is_not_held_by_a_blocked_exporter(self):
+        script = r'''
+import threading
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
+from video_streaming.workflows import tracing
+
+started = threading.Event()
+release = threading.Event()
+
+class BlockingExporter(SpanExporter):
+    def export(self, spans):
+        started.set()
+        release.wait(timeout=30)
+        return SpanExportResult.SUCCESS
+
+provider = TracerProvider()
+provider.add_span_processor(BatchSpanProcessor(
+    BlockingExporter(),
+    schedule_delay_millis=10,
+    max_queue_size=8,
+    max_export_batch_size=1,
+    export_timeout_millis=100,
+))
+tracing._PROVIDER = provider
+with tracing.workflow_span("workflow.process-exit.blocked"):
+    pass
+if not started.wait(2):
+    raise SystemExit("blocking exporter did not start")
+tracing.shutdown_tracing()
+'''
+        completed = subprocess.run(
+            [sys.executable, "-c", script],
+            env=os.environ.copy(),
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        self.assertEqual(
+            completed.returncode,
+            0,
+            msg="child process failed: {}".format(completed.stderr[-2000:]),
+        )
 
     def test_shutdown_flush_is_best_effort_and_resets_provider(self):
         with tracing.workflow_span("workflow.shutdown"):
