@@ -1,8 +1,8 @@
 # JIT CMAF packaging prototype evaluation
 
 - **Status:** Experimental prototype; not production-enabled
-- **Tracking:** Parent Issue [#54](https://github.com/mojtaba-arvin/video-service/issues/54); measurement dependency [#75](https://github.com/mojtaba-arvin/video-service/issues/75); predecessor prototype [PR #81](https://github.com/mojtaba-arvin/video-service/pull/81)
-- **Branch:** `experiment/issue-81-jit-cmaf-packaging`
+- **Tracking:** Parent Issue [#54](https://github.com/mojtaba-arvin/video-service/issues/54); measurement dependency [#75](https://github.com/mojtaba-arvin/video-service/issues/75); related shared-CMAF comparison [PR #81](https://github.com/mojtaba-arvin/video-service/pull/81)
+- **Implementation branch:** `perf/issue-75-jit-cmaf-packaging-evaluation`
 - **Decision:** Do not replace conventional pre-packaging on current evidence
 
 ## Existing pipeline and boundaries
