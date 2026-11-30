@@ -61,7 +61,7 @@ runtime through a dedicated dependency/container compatibility increment.
 
 ## Agent operating standard
 
-Follow `docs/engineering/agent-engineering-standard.md` for role selection, task lifecycle, handoffs, file ownership, parallelism, review gates, GitHub change management, and runtime capability boundaries. Use `.agents/skills/agent-task-orchestration/SKILL.md` when coordinating multi-role work. A profile is not a running subagent; never claim delegation or hook enforcement unless the active runtime demonstrably supports it.
+Follow `docs/engineering/agent-engineering-standard.md` for role selection, task lifecycle, handoffs, file ownership, parallelism, automated validation gates, GitHub change management, and runtime capability boundaries. Do not wait for human code review; preserve required automated checks and record self-review evidence. Use `.agents/skills/agent-task-orchestration/SKILL.md` when coordinating multi-role work. A profile is not a running subagent; never claim delegation or hook enforcement unless the active runtime demonstrably supports it.
 
 ## Task-specific skills
 
@@ -80,3 +80,12 @@ media pipeline engineer can implement and test changes, the security auditor
 is read-only, and the orchestration/MCP architect focuses on contracts and
 state design. Keep reviewer profiles read-only and grant execute/edit access
 only to agents that must change code or run tests.
+
+
+## Commit messages
+
+Follow `docs/commit-message-policy.md` for commit subjects and squash PR titles. The `Commit message` CI job validates the PR title and every PR commit with complete pagination and is a required dependency of `Quality gates`. Keep this separate from the author-attribution rules below.
+
+## Commit identity and attribution
+
+Read `COMMIT_IDENTITY.md` before creating, amending, or reviewing commits. Maintainer-directed AI-assisted implementation uses the verified maintainer Git author identity, Mojtaba Arvin <m.arvin@live.com>, and discloses AI assistance in the PR description. Preserve every external human contributor's real author identity; never relabel contributors or rewrite historical commits. Do not use AI/agent/bot authors or bot co-author trailers. Dependabot is the only currently approved automation author, and its PR author, `dependabot/` branch, linked Bot account, exact `dependabot[bot]` name, and canonical noreply email must all match. The read-only `Commit identity` job runs inside the CI workflow and is a dependency of the required `Quality gates` aggregate on every pull request. The aggregate fails if identity validation fails. The validator is loaded from the trusted PR base once installed there, with an unprivileged bootstrap only for its introduction PR.
