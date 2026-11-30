@@ -491,3 +491,17 @@ if WORKFLOW_DURABLE_DISPATCH_ENABLED:
         "schedule": 15.0,
         "options": {"expires": 14},
     }
+
+
+# Vendor-neutral durable workflow tracing is disabled unless explicitly enabled.
+WORKFLOW_TRACING_ENABLED = env_config.get(
+    "WORKFLOW_TRACING_ENABLED", default=False, cast=bool
+)
+WORKFLOW_OTLP_ENDPOINT = env_config.get(
+    "WORKFLOW_OTLP_ENDPOINT", default="", cast=str
+)
+WORKFLOW_OTLP_TIMEOUT_SECONDS = env_config.get(
+    "WORKFLOW_OTLP_TIMEOUT_SECONDS", default=1.0, cast=float
+)
+if WORKFLOW_OTLP_TIMEOUT_SECONDS <= 0 or WORKFLOW_OTLP_TIMEOUT_SECONDS > 5:
+    raise ValueError("WORKFLOW_OTLP_TIMEOUT_SECONDS must be between 0 and 5")
