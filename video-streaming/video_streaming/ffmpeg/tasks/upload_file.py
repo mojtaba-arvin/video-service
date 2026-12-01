@@ -185,9 +185,9 @@ def _publish_leased_file(
                 metrics=metrics,
                 pricing=configured_pricing(settings),
                 output_only=_output_only_revoke_requested(
-                task, request_id, output_id
-            ),
-            lease_token=lease_token,
+                    task, request_id, output_id
+                ),
+                lease_token=lease_token,
             )
             cancelled = True
         else:
@@ -241,9 +241,9 @@ def _publish_leased_file(
                 metrics=metrics,
                 pricing=configured_pricing(settings),
                 output_only=_output_only_revoke_requested(
-                task, request_id, output_id
-            ),
-            lease_token=lease_token,
+                    task, request_id, output_id
+                ),
+                lease_token=lease_token,
             )
             cancelled = True
         else:
