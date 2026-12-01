@@ -253,6 +253,9 @@ def recover_expired_workflow_attempts():
         return {"status": "disabled", "recovered": 0}
     dispatch_enabled = settings.WORKFLOW_DURABLE_DISPATCH_ENABLED
     repository = get_workflow_repository(required=True)
+    quarantined = repository.mark_expired_capacity_reservations_for_reconciliation(
+        limit=100
+    )
     recovered = repository.recover_expired_attempts(
         limit=100,
         cancel_only=not dispatch_enabled,
@@ -263,6 +266,7 @@ def recover_expired_workflow_attempts():
             else "cancellation_recovery_only"
         ),
         "recovered": recovered,
+        "capacity_reservations_quarantined": quarantined,
     }
 
 
