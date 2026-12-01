@@ -35,6 +35,7 @@ RUN_KEY="$(printf '%s-%s' "$RUN_ID" "$RUN_ATTEMPT" | tr -c 'A-Za-z0-9._-' '-')"
 EVIDENCE_ROOT="$ROOT/artifacts/durable-dispatch"
 PROJECT="video-durable-dispatch-$(id -u)-$$"
 DURABLE_ACCEPTANCE_IMAGE="video-service-durable-dispatch-acceptance:$PROJECT"
+DURABLE_ACCEPTANCE_IMAGE_PY312="video-service-durable-dispatch-acceptance-py312:$PROJECT"
 FAILED_PHASE="preflight"
 
 mkdir -p "$EVIDENCE_ROOT"
@@ -47,6 +48,7 @@ export DURABLE_RUN_ID="$RUN_ID"
 export DURABLE_RUN_ATTEMPT="$RUN_ATTEMPT"
 export DURABLE_EVIDENCE_DIR="$EVIDENCE_DIR"
 export DURABLE_ACCEPTANCE_IMAGE
+export DURABLE_ACCEPTANCE_IMAGE_PY312
 
 compose=(docker compose --project-directory "$ROOT" --project-name "$PROJECT" -f docker-compose.durable-dispatch.yml)
 
@@ -94,6 +96,77 @@ manifest = {
 with open(path, "w", encoding="utf-8") as stream:
     json.dump(manifest, stream, indent=2, sort_keys=True)
     stream.write("\n")
+PY
+}
+
+write_combined_manifest() {
+  python3 - "$EVIDENCE_DIR/manifest.json" "$EVIDENCE_DIR/py39/manifest.json" "$EVIDENCE_DIR/py312/manifest.json" <<'PY'
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+output, py39_path, py312_path = sys.argv[1:]
+lanes = {}
+failures = []
+test_suites = []
+commands = []
+for name, filename in (("python-3.9", py39_path), ("python-3.12", py312_path)):
+    path = Path(filename)
+    if not path.is_file():
+        lanes[name] = {"result": "not_run"}
+        failures.append({"lane": name, "type": "MissingLaneManifest"})
+        continue
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    lanes[name] = {
+        "result": manifest.get("result", "unknown"),
+        "python": manifest.get("runtime", {}).get("python"),
+        "acceptance_image_id": manifest.get("runtime", {}).get("acceptance_image_id"),
+        "test_suites": len(manifest.get("test_suites", [])),
+        "failed_suites": manifest.get("failed_suites", 0),
+        "failed_commands": manifest.get("failed_commands", 0),
+    }
+    for suite in manifest.get("test_suites", []):
+        test_suites.append(dict(suite, python_lane=name))
+    for command in manifest.get("commands", []):
+        commands.append(dict(command, python_lane=name))
+    for failure in manifest.get("failures", []):
+        failures.append(dict(failure, python_lane=name))
+    if manifest.get("result") != "passed":
+        failures.append({"lane": name, "type": "LaneAcceptanceFailed"})
+
+passed = len(lanes) == 2 and all(item.get("result") == "passed" for item in lanes.values())
+combined = {
+    "classification": "AWS_FREE_EPHEMERAL_INTEGRATION_NOT_STAGING",
+    "result": "passed" if passed else "failed",
+    "started_at_utc": datetime.now(timezone.utc).isoformat(),
+    "finished_at_utc": datetime.now(timezone.utc).isoformat(),
+    "repository": __import__("os").environ.get("GITHUB_REPOSITORY", "local"),
+    "source_sha": __import__("os").environ.get("DURABLE_SOURCE_SHA", "unknown"),
+    "checkout_sha": __import__("os").environ.get("DURABLE_CHECKOUT_SHA", "unknown"),
+    "pull_request_head_sha": __import__("os").environ.get("DURABLE_PR_HEAD_SHA") or None,
+    "run_id": __import__("os").environ.get("DURABLE_RUN_ID", "local"),
+    "run_attempt": __import__("os").environ.get("DURABLE_RUN_ATTEMPT", "1"),
+    "feature_gate_environment": "false",
+    "aws_account_required": False,
+    "aws_credentials_used": False,
+    "python_lanes": lanes,
+    "test_suites": test_suites,
+    "commands": commands,
+    "failed_suites": sum(1 for item in test_suites if item.get("result") != "passed"),
+    "failed_commands": sum(1 for item in commands if item.get("result") != "passed"),
+    "failures": failures,
+    "not_proven": [
+        "deployed staging or production topology",
+        "AWS IAM, STS, KMS, S3, or cloud workload identity",
+        "external operator approval or sign-off",
+        "production readiness",
+        "exactly-once delivery",
+    ],
+}
+Path(output).write_text(json.dumps(combined, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+print(json.dumps({"result": combined["result"], "python_lanes": lanes}, sort_keys=True))
+sys.exit(0 if passed else 1)
 PY
 }
 
@@ -147,10 +220,17 @@ on_exit() {
   cleanup
 
   if [[ ! -f "$EVIDENCE_DIR/manifest.json" ]]; then
-    if [[ "$exit_status" -eq 0 ]]; then
-      exit_status=1
+    if [[ -f "$EVIDENCE_DIR/py39/manifest.json" || -f "$EVIDENCE_DIR/py312/manifest.json" ]]; then
+      write_combined_manifest || true
+    else
+      if [[ "$exit_status" -eq 0 ]]; then
+        exit_status=1
+      fi
+      write_host_failure_manifest "$FAILED_PHASE" "$exit_status"
     fi
-    write_host_failure_manifest "$FAILED_PHASE" "$exit_status"
+  fi
+  if [[ ! -f "$EVIDENCE_DIR/manifest.json" ]]; then
+    exit_status=1
   fi
   if [[ "$exit_status" -ne 0 ]]; then
     write_runner_failure "$FAILED_PHASE" "$exit_status"
@@ -197,23 +277,45 @@ REDIS_IMAGE_ID="$(image_id "$REDIS_IMAGE")"
 export DURABLE_REDIS_IMAGE_ID="$REDIS_IMAGE_ID"
 export DURABLE_REDIS_IMAGE_DIGEST="$REDIS_IMAGE"
 
-FAILED_PHASE="build_acceptance_image"
-"${compose[@]}" build --pull acceptance
-FAILED_PHASE="inspect_acceptance_image"
-DURABLE_ACCEPTANCE_IMAGE_ID="$(image_id "$DURABLE_ACCEPTANCE_IMAGE")"
-[[ -n "$DURABLE_ACCEPTANCE_IMAGE_ID" ]] || {
-  echo "Acceptance image inspection returned an empty image ID." >&2
+FAILED_PHASE="build_acceptance_images"
+"${compose[@]}" build --pull acceptance acceptance-py312
+
+FAILED_PHASE="inspect_python39_acceptance_image"
+PY39_ACCEPTANCE_IMAGE_ID="$(image_id "$DURABLE_ACCEPTANCE_IMAGE")"
+[[ -n "$PY39_ACCEPTANCE_IMAGE_ID" ]] || {
+  echo "Python 3.9 acceptance image inspection returned an empty image ID." >&2
   exit 1
 }
-export DURABLE_ACCEPTANCE_IMAGE_ID
 
-echo "Running AWS-free durable dispatch acceptance."
+FAILED_PHASE="inspect_python312_acceptance_image"
+PY312_ACCEPTANCE_IMAGE_ID="$(image_id "$DURABLE_ACCEPTANCE_IMAGE_PY312")"
+[[ -n "$PY312_ACCEPTANCE_IMAGE_ID" ]] || {
+  echo "Python 3.12 acceptance image inspection returned an empty image ID." >&2
+  exit 1
+}
+
+mkdir -p "$EVIDENCE_DIR/py39" "$EVIDENCE_DIR/py312"
+echo "Running AWS-free durable dispatch acceptance on Python 3.9 and 3.12."
 echo "Source SHA: $SOURCE_SHA"
 echo "Evidence directory: $EVIDENCE_DIR"
 
-FAILED_PHASE="compose_acceptance"
-set +e
-"${compose[@]}" up --no-build --abort-on-container-exit --exit-code-from acceptance
-status=$?
-set -e
-exit "$status"
+FAILED_PHASE="start_python39_dependencies"
+"${compose[@]}" up -d --wait postgres redis
+FAILED_PHASE="python39_acceptance"
+export DURABLE_EVIDENCE_DIR="$EVIDENCE_DIR/py39"
+export DURABLE_ACCEPTANCE_IMAGE_ID="$PY39_ACCEPTANCE_IMAGE_ID"
+"${compose[@]}" run --rm --no-deps acceptance
+
+# Reset PostgreSQL and Redis so each runtime receives a clean, independent
+# migration rehearsal, broker namespace and result backend.
+FAILED_PHASE="reset_between_python_lanes"
+"${compose[@]}" down --volumes --remove-orphans
+FAILED_PHASE="start_python312_dependencies"
+"${compose[@]}" up -d --wait postgres redis
+FAILED_PHASE="python312_acceptance"
+export DURABLE_EVIDENCE_DIR="$EVIDENCE_DIR/py312"
+export DURABLE_ACCEPTANCE_IMAGE_ID="$PY312_ACCEPTANCE_IMAGE_ID"
+"${compose[@]}" run --rm --no-deps acceptance-py312
+
+FAILED_PHASE="aggregate_python_lane_evidence"
+write_combined_manifest
