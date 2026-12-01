@@ -238,6 +238,35 @@ def reconcile_expired_workflow_attempts():
 
 
 @celery_app.task(
+    name="video_streaming.workflows.recover_expired_attempts",
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+@traced_task("workflow.recover_expired_attempts")
+def recover_expired_workflow_attempts():
+    """Close expired Attempt leases independently of broker redelivery.
+
+    In particular, CANCEL_REQUESTED Jobs must reach terminal cancellation
+    even when their last worker disappears and no node message remains queued.
+    """
+    if not settings.WORKFLOW_DATABASE_URL:
+        return {"status": "disabled", "recovered": 0}
+    dispatch_enabled = settings.WORKFLOW_DURABLE_DISPATCH_ENABLED
+    repository = get_workflow_repository(required=True)
+    recovered = repository.recover_expired_attempts(
+        limit=100,
+        cancel_only=not dispatch_enabled,
+    )
+    return {
+        "status": (
+            "recovered" if dispatch_enabled
+            else "cancellation_recovery_only"
+        ),
+        "recovered": recovered,
+    }
+
+
+@celery_app.task(
     name="video_streaming.workflows.purge_delivery_telemetry",
     acks_late=True,
     reject_on_worker_lost=True,

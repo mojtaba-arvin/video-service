@@ -392,6 +392,7 @@ message RevokeJobsResponse{
 enum RevokeSignalStatus {
   REQUEST_NOT_FOUND = 0;
   REVOKE_SIGNAL_SENT = 1;
+  DURABLE_CANCELLATION_ACCEPTED_SIGNAL_UNAVAILABLE = 2;
 }
 message RevokeDetails{
     string tracking_id = 1;
