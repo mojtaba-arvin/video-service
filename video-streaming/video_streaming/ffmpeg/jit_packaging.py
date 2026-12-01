@@ -500,10 +500,6 @@ def validate_package_files(directory, manifest):
     tree = ET.parse(str(manifest))
     mpd = tree.getroot()
     parent = {child: node for node in mpd.iter() for child in node}
-    templates = [
-        node for node in mpd.iter() if tag_name(node) == "SegmentTemplate"
-    ]
-
     def effective_base_directory(node):
         """Resolve relative DASH BaseURL ancestry inside the package only."""
         chain = []
@@ -606,7 +602,9 @@ def validate_package_files(directory, manifest):
             if number is None:
                 raise ValueError("DASH Number template has no finite timeline")
             width = match.group(1)
-            if width and int(width) > _MAX_DASH_NUMBER_WIDTH:
+            if width and (
+                    len(width) > len(str(_MAX_DASH_NUMBER_WIDTH))
+                    or int(width) > _MAX_DASH_NUMBER_WIDTH):
                 raise ValueError(
                     "DASH Number template width exceeds the {} digit limit"
                     .format(_MAX_DASH_NUMBER_WIDTH)
