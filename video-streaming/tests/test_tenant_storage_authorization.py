@@ -68,6 +68,21 @@ def valid_plan():
                 },
             },
             {
+                "operation": "video.hls.package",
+                "parameters": {
+                    "bucket": "video-output",
+                    "key": "tenant-a/hls/master.m3u8",
+                    "protocol": "hls",
+                },
+            },
+            {
+                "operation": "video.watermark.apply",
+                "parameters": {
+                    "watermark_output_bucket": "video-output",
+                    "watermark_output_key": "tenant-a/watermarked/output.mp4",
+                },
+            },
+            {
                 "operation": "video.output.bucket.check",
                 "parameters": {
                     "bucket": "video-output",
