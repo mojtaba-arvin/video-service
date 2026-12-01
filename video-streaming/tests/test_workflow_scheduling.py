@@ -364,6 +364,8 @@ class SchedulingTests(unittest.TestCase):
             self.assertIn(
                 "INTERRUPTION_GUARANTEES_INCOMPLETE", decision.reason_codes
             )
+            self.assertNotEqual(decision.status, AdmissionStatus.ADMITTED)
+            self.assertIsNone(decision.pool_id)
 
     def test_spot_is_eligible_only_after_adapter_and_recovery_evidence(self):
         spot = CapacityPool(
