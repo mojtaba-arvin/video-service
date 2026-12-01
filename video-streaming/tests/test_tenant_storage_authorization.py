@@ -109,6 +109,25 @@ class TenantStorageAuthorizationTests(TestCase):
         with self.assertRaises(AuthorizationError):
             authorize_tenant_storage_request(principal(), request)
 
+    def test_request_rejects_unknown_buckets_and_malformed_object_keys(self):
+        request = valid_request()
+        request["video"]["bucket"] = "attacker-controlled-bucket"
+        with self.assertRaises(AuthorizationError):
+            authorize_tenant_storage_request(principal(), request)
+
+        for key in ("", "/tenant-a/source.mp4", "tenant-a//source.mp4",
+                    "tenant-a\\\\source.mp4", "tenant-a/./source.mp4"):
+            request = valid_request()
+            request["video"]["key"] = key
+            with self.assertRaises(AuthorizationError):
+                authorize_tenant_storage_request(principal(), request)
+
+    def test_request_rejects_unauthorized_destination_namespace(self):
+        request = valid_request()
+        request["playlists"][0]["bucket"] = "video-input"
+        with self.assertRaises(AuthorizationError):
+            authorize_tenant_storage_request(principal(), request)
+
     def test_request_rejects_path_traversal_and_bucket_creation(self):
         request = valid_request()
         request["thumbnails"][0]["key"] = "tenant-a/../tenant-b/output.jpg"
