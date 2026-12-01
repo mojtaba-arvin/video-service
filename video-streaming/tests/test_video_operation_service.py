@@ -162,6 +162,18 @@ class VideoOperationServiceTests(unittest.TestCase):
         )
         self.assertEqual(output_node["parameters"]["key"], output_key)
 
+        transcode_key = "vod/master.m3u8 "
+        self.service.transcode_video(
+            "input-bucket", "source/video.mp4",
+            "output-bucket", transcode_key,
+            "hls", "preserve-transcode-key", self.owner,
+        )
+        transcode_node = next(
+            node for node in self.repository.commands[-1]["execution_plan"]["nodes"]
+            if node["operation"] == "video.output.key.check"
+        )
+        self.assertEqual(transcode_node["parameters"]["key"], transcode_key)
+
     def test_thumbnail_idempotency_hash_uses_normalized_timestamp(self):
         first = self.service.generate_thumbnail(
             "input-bucket", "source/video.mp4",
