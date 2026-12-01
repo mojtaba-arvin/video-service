@@ -24,7 +24,7 @@ class RevokeJobsMixin(object):
 
     def _revoke_job(self,
                     request_id: str
-                    ) -> None or streaming_pb2.ResultDetails:
+                    ) -> streaming_pb2.RevokeDetails:
 
         job_details: dict = self.cache.get(
             CacheKeysTemplates.JOB_DETAILS.format(
