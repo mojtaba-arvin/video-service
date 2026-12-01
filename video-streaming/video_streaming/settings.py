@@ -348,6 +348,12 @@ TENANT_JOB_QUOTA_ENFORCEMENT_ENABLED = env_config.get(
     default=False,
     cast=bool)
 
+# Operator-owned per-tenant S3 bucket/prefix allowlists. Empty configuration
+# intentionally denies authenticated storage submissions (fail closed).
+TENANT_STORAGE_NAMESPACE_MAP = env_config.get(
+    "TENANT_STORAGE_NAMESPACE_MAP", default="{}", cast=str
+)
+
 # Lease duration shared by processing and publication worker integrations.
 WORKFLOW_ATTEMPT_LEASE_TTL_SECONDS = env_config.get(
     "WORKFLOW_ATTEMPT_LEASE_TTL_SECONDS",
