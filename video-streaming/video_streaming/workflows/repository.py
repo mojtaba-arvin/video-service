@@ -6147,6 +6147,14 @@ class WorkflowRepository:
             raise ValueError("now must be timezone-aware")
         recovered = 0
         with self._session.begin() as session:
+            # A bounded scan may touch several Stages and Jobs in one
+            # transaction. Serialize sweepers before taking row locks so two
+            # overlapping batches cannot hold different Job locks while each
+            # waits for the other's next candidate.
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                {"lock_id": 0x56535245},
+            )
             candidates = session.execute(
                 select(AttemptRecord.id, AttemptRecord.stage_id).where(
                     AttemptRecord.state == AttemptState.RUNNING.value,
