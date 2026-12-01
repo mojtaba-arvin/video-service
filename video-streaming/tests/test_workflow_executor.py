@@ -225,7 +225,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             lambda _node, _context: {"validation_report": dict(VALID)}
         ).execute(job_id, "check")
         self.assertEqual(result["status"], "capacity_deferred")
-        self.assertIn("POOL_CPU_CAPACITY_EXHAUSTED", result["reason_codes"])
+        self.assertIn("GLOBAL_CPU_CAPACITY_EXHAUSTED", result["reason_codes"])
 
     def test_tenant_capacity_blocks_second_job_and_failure_releases_reservation(self):
         tenant = "capacity-tenant-" + str(uuid4())
