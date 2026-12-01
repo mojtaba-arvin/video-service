@@ -38,7 +38,7 @@ A unique constraint on reservation.attempt_id and the Stage row lock make duplic
 
 ## Data model
 
-Introduce a CapacityPool record with a stable pool ID, kind, configured CPU capacity, enabled flag, and version. Pool capacity changes and tenant policy changes are scope-protected, versioned and audited; reductions below reserved or quarantined usage are rejected. The initial resource-profile mapping uses relative CPU admission units (control/probe/upload = 1, thumbnail/package = 2, transcode = 4), not physical-core guarantees. Introduce a CapacityReservation record with:
+Introduce a CapacityPool record with a stable pool ID, kind, configured CPU capacity, enabled flag, and version. Pool capacity changes and tenant policy changes are scope-protected, versioned and audited; reductions below reserved or quarantined usage are rejected. The initial resource-profile mapping uses relative CPU admission units (control/probe/upload = 1, thumbnail/package = 2, transcode = 4), not physical-core guarantees; its version is persisted in each reservation decision. Introduce a CapacityReservation record with:
 
 - unique reservation ID and unique Attempt ID;
 - Job, Workflow, Stage, tenant, and pool identities;
