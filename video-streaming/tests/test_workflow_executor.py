@@ -19,6 +19,7 @@ from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.errors import PermanentOperationError
 from video_streaming.workflows.repository import (
     AttemptRecord,
+    CapacityPoolAuditRecord,
     CapacityPoolRecord,
     CapacityReservationRecord,
     TenantCapacityPolicyAuditRecord,
@@ -266,6 +267,38 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             ).all()
             self.assertEqual(len(active), 1)
             self.assertEqual(sum(item.cpu_units for item in active), 1)
+
+    def test_capacity_pool_provisioning_is_versioned_and_audited(self):
+        operator = RequestPrincipal(
+            issuer="https://issuer.example",
+            subject="capacity-pool-operator",
+            tenant_id="platform",
+            scopes=frozenset(["video.capacity.admin"]),
+            roles=frozenset(["operator"]),
+            authentication_method="test",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        first = self.repository.provision_capacity_pool(
+            "operator-cpu-pool", 4, operator, "initial CPU pool", enabled=True
+        )
+        second = self.repository.provision_capacity_pool(
+            "operator-cpu-pool", 8, operator, "expand CPU pool", enabled=True
+        )
+        self.assertEqual(first["policy_version"], 1)
+        self.assertEqual(second["policy_version"], 2)
+        with self.assertRaisesRegex(ValueError, "must remain disabled"):
+            self.repository.provision_capacity_pool(
+                "gpu-disabled", 8, operator, "GPU not approved",
+                enabled=True, pool_kind="GPU",
+            )
+        with self.repository._session() as session:
+            audits = session.query(CapacityPoolAuditRecord).filter_by(
+                pool_id="operator-cpu-pool"
+            ).order_by(CapacityPoolAuditRecord.policy_version).all()
+            self.assertEqual([item.policy_version for item in audits], [1, 2])
+            self.assertIsNone(audits[0].previous_cpu_capacity_units)
+            self.assertEqual(audits[1].previous_cpu_capacity_units, 4)
+            self.assertTrue(audits[1].previous_enabled)
 
     def test_tenant_capacity_policy_changes_are_audited(self):
         tenant = "capacity-policy-" + str(uuid4())
