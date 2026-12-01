@@ -105,7 +105,12 @@ class InMemoryCache:
 
 class InMemoryS3:
     def __init__(self, input_bytes):
-        self.buckets = {"vod-input": {"source.mp4": input_bytes}}
+        # The output bucket is provisioned by the operator/test fixture; callers
+        # are not allowed to create buckets through a Job request.
+        self.buckets = {
+            "vod-input": {"e2e/source.mp4": input_bytes},
+            "vod-output": {},
+        }
         self.upload_order = []
 
     def read_object_bytes(self, key, bucket_name=None):
@@ -209,6 +214,18 @@ class GrpcCeleryVodEndToEndTests(unittest.TestCase):
                 "S3_DEFAULT_BUCKET=vod-input",
                 "S3_DEFAULT_INPUT_BUCKET_NAME=vod-input",
                 "S3_DEFAULT_OUTPUT_BUCKET_NAME=vod-output",
+                "TENANT_STORAGE_NAMESPACE_MAP={}".format(json.dumps({
+                    "tenant-vod-e2e": {
+                        "input": [{
+                            "bucket": "vod-input",
+                            "prefix": "e2e/",
+                        }],
+                        "output": [{
+                            "bucket": "vod-output",
+                            "prefix": "vod/e2e/",
+                        }],
+                    },
+                })),
                 "TMP_DOWNLOADED_DIR={}/".format(cls.download_dir),
                 "TMP_PROCESSED_DIR={}/".format(cls.processed_dir),
                 "FFPROBE_BIN_PATH={}".format(shutil.which("ffprobe")),
@@ -550,7 +567,7 @@ class GrpcCeleryVodEndToEndTests(unittest.TestCase):
             upload_to=self.pb2.S3Output(
                 key="vod/e2e/master.m3u8",
                 bucket="vod-output",
-                create_bucket=True,
+                create_bucket=False,
             ),
             options=options,
         )
@@ -564,7 +581,7 @@ class GrpcCeleryVodEndToEndTests(unittest.TestCase):
             idempotency_key="vod-e2e-idempotency-key",
             video=self.pb2.Video(
                 s3_input=self.pb2.S3Input(
-                    key="source.mp4",
+                    key="e2e/source.mp4",
                     bucket="vod-input",
                 )
             ),
@@ -575,7 +592,7 @@ class GrpcCeleryVodEndToEndTests(unittest.TestCase):
                     upload_to=self.pb2.S3Output(
                         key="vod/e2e/thumbnail.jpg",
                         bucket="vod-output",
-                        create_bucket=True,
+                        create_bucket=False,
                     ),
                     options=self.pb2.ThumbnailOptions(
                         scale_width=160,

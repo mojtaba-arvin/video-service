@@ -348,6 +348,12 @@ TENANT_JOB_QUOTA_ENFORCEMENT_ENABLED = env_config.get(
     default=False,
     cast=bool)
 
+# Operator-owned per-tenant S3 bucket/prefix allowlists. Empty configuration
+# intentionally denies authenticated storage submissions (fail closed).
+TENANT_STORAGE_NAMESPACE_MAP = env_config.get(
+    "TENANT_STORAGE_NAMESPACE_MAP", default="{}", cast=str
+)
+
 # Lease duration shared by processing and publication worker integrations.
 WORKFLOW_ATTEMPT_LEASE_TTL_SECONDS = env_config.get(
     "WORKFLOW_ATTEMPT_LEASE_TTL_SECONDS",
@@ -454,6 +460,28 @@ OIDC_CLOCK_LEEWAY_SECONDS = env_config.get(
 )
 
 
+# MCP is an optional Python 3.12+ HTTP adapter. Its audience is deliberately
+# distinct/configurable and must be registered with the trusted OIDC issuer.
+MCP_RESOURCE_URL = env_config.get("MCP_RESOURCE_URL", default="", cast=str)
+MCP_OIDC_AUDIENCE = env_config.get(
+    "MCP_OIDC_AUDIENCE", default=MCP_RESOURCE_URL, cast=str
+)
+MCP_HOST = env_config.get("MCP_HOST", default="127.0.0.1", cast=str)
+MCP_PORT = env_config.get("MCP_PORT", default=3000, cast=int)
+MCP_ALLOWED_HOSTS = tuple(
+    item.strip() for item in env_config.get(
+        "MCP_ALLOWED_HOSTS",
+        default="127.0.0.1:3000,localhost:3000",
+        cast=str,
+    ).split(",") if item.strip()
+)
+MCP_ALLOWED_ORIGINS = tuple(
+    item.strip() for item in env_config.get(
+        "MCP_ALLOWED_ORIGINS", default="", cast=str
+    ).split(",") if item.strip()
+)
+
+
 CELERY_BEAT_SCHEDULE = {
     "purge-expired-cdn-delivery-telemetry": {
         "task": "video_streaming.workflows.purge_delivery_telemetry",
@@ -490,6 +518,16 @@ WORKFLOW_HANDLER_FACTORY = env_config.get(
     "WORKFLOW_HANDLER_FACTORY",
     default="video_streaming.workflows.handler_factory:build_workflow_handlers",
     cast=str)
+
+
+# Cancellation finalization is safety-critical even while durable dispatch
+# remains default-off. In that mode the task only recovers CANCEL_REQUESTED
+# Jobs and cannot retry/dispatch ordinary work.
+CELERY_BEAT_SCHEDULE["recover-expired-workflow-attempts"] = {
+    "task": "video_streaming.workflows.recover_expired_attempts",
+    "schedule": 15.0,
+    "options": {"expires": 14},
+}
 
 
 # Start the transactional outbox relay only when the durable backend has been

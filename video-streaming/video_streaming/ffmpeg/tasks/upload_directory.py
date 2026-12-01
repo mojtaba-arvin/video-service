@@ -15,6 +15,13 @@ from .base import BaseStreamingTask
 from .mixins import UploadDirectoryMixin
 
 
+def _job_cancellation_requested(repository, job_id):
+    snapshot = repository.get_job_snapshot(job_id)
+    return snapshot is None or snapshot.get("status") in (
+        "CANCEL_REQUESTED", "CANCELLED", "FAILED"
+    )
+
+
 class UploadDirectoryTask(
         ChainCallbackMixin,
         UploadDirectoryMixin,
@@ -128,9 +135,20 @@ def upload_directory(self,
             raise self.raise_revoke(request_id)
         raise self.raise_revoke_output(request_id, output_id)
 
-    repository.start_publishing(
+    started = repository.start_publishing(
         request_id, output_id, publication_id, lease_token=lease_token
     )
+    if started is False:
+        if _job_cancellation_requested(repository, request_id):
+            if self.is_forced_to_stop(request_id):
+                raise self.raise_revoke(request_id)
+            raise self.raise_revoke_output(request_id, output_id)
+        # Another publisher owns this Stage; do not upload a duplicate package
+        # or report success from an Attempt that did not start publication.
+        return {
+            "status": "already_publishing",
+            "publication_attempt_id": publication_id,
+        }
     self.save_output_status(
         self.output_status.UPLOADING, output_id, request_id
     )
@@ -169,7 +187,7 @@ def upload_directory(self,
             )
             cancelled = True
         else:
-            repository.finish_stage(
+            finished = repository.finish_stage(
                 job_id=request_id,
                 stage_key=output_id,
                 attempt_id=publication_id,
@@ -178,6 +196,13 @@ def upload_directory(self,
                 pricing=configured_pricing(settings),
                 lease_token=lease_token,
             )
+            if finished is False:
+                if _job_cancellation_requested(repository, request_id):
+                    cancelled = True
+                else:
+                    raise AttemptLeaseLost(
+                        "publication Attempt did not commit the Artifact"
+                    )
     except AttemptLeaseLost:
         # Attempt-scoped package keys isolate stale publishers. Only the
         # current lease holder may publish the Artifact pointer.
@@ -201,7 +226,7 @@ def upload_directory(self,
         retries_available = (
             self.request.retries < settings.TASK_RETRY_BACKOFF_MAX
         )
-        repository.fail_attempt(
+        failed = repository.fail_attempt(
             job_id=request_id,
             stage_key=output_id,
             attempt_id=publication_id,
@@ -215,6 +240,10 @@ def upload_directory(self,
             pricing=configured_pricing(settings),
             lease_token=lease_token,
         )
+        if failed is False:
+            if self.is_forced_to_stop(request_id):
+                raise self.raise_revoke(request_id)
+            raise self.raise_revoke_output(request_id, output_id)
         if retries_available:
             raise self.retry(
                 exc=exc,
