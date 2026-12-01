@@ -352,7 +352,7 @@ class JitPackageCacheTests(unittest.TestCase):
         manifest = package / "manifest.mpd"
         manifest.write_text(
             '<MPD><Period><AdaptationSet><SegmentTemplate '
-            'initialization="init.m4s" media="segment-$Number%999999999d$.m4s">'
+            'initialization="init.m4s" media="segment-$Number%099999999d$.m4s">'
             '<SegmentTimeline><S d="4000" r="0"/></SegmentTimeline>'
             '</SegmentTemplate><Representation id="v"/>'
             '</AdaptationSet></Period></MPD>',
