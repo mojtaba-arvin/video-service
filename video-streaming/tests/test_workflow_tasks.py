@@ -81,9 +81,53 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             args=("job", "root", "workflow", "1", "a" * 64)
         )
 
-    def test_expired_lease_recovery_sweep_is_disabled_by_default(self):
+    def test_expired_lease_recovery_sweep_runs_cancel_only_when_dispatch_is_off(self):
+        class Repository:
+            def recover_expired_attempts(self, limit, cancel_only):
+                self.arguments = (limit, cancel_only)
+                return 2
+
+        repository = Repository()
         with patch.object(
             settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", False
+        ), patch.object(
+            settings, "WORKFLOW_DATABASE_URL", "postgresql://test"
+        ), patch.object(
+            tasks, "get_workflow_repository", return_value=repository
+        ) as get_repository:
+            result = tasks.recover_expired_workflow_attempts.run()
+
+        self.assertEqual(
+            result,
+            {"status": "cancellation_recovery_only", "recovered": 2},
+        )
+        self.assertEqual(repository.arguments, (100, True))
+        get_repository.assert_called_once_with(required=True)
+
+    def test_expired_lease_recovery_sweep_runs_full_recovery_when_enabled(self):
+        class Repository:
+            def recover_expired_attempts(self, limit, cancel_only):
+                self.arguments = (limit, cancel_only)
+                return 3
+
+        repository = Repository()
+        with patch.object(
+            settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", True
+        ), patch.object(
+            settings, "WORKFLOW_DATABASE_URL", "postgresql://test"
+        ), patch.object(
+            tasks, "get_workflow_repository", return_value=repository
+        ):
+            result = tasks.recover_expired_workflow_attempts.run()
+
+        self.assertEqual(result, {"status": "recovered", "recovered": 3})
+        self.assertEqual(repository.arguments, (100, False))
+
+    def test_expired_lease_recovery_sweep_is_disabled_without_database(self):
+        with patch.object(
+            settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", False
+        ), patch.object(
+            settings, "WORKFLOW_DATABASE_URL", ""
         ):
             with patch.object(tasks, "get_workflow_repository") as repository:
                 self.assertEqual(
@@ -91,24 +135,6 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                     {"status": "disabled", "recovered": 0},
                 )
                 repository.assert_not_called()
-
-    def test_expired_lease_recovery_sweep_runs_without_redelivery(self):
-        class Repository:
-            def recover_expired_attempts(self, limit):
-                self.limit = limit
-                return 3
-
-        repository = Repository()
-        with patch.object(
-            settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", True
-        ):
-            with patch.object(
-                tasks, "get_workflow_repository", return_value=repository
-            ):
-                result = tasks.recover_expired_workflow_attempts.run()
-
-        self.assertEqual(result, {"status": "recovered", "recovered": 3})
-        self.assertEqual(repository.limit, 100)
 
     def test_expired_attempt_reconciler_is_disabled_by_default(self):
         with patch.object(
