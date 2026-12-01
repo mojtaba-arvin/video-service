@@ -1,0 +1,69 @@
+# ADR 0014: Atomic workflow capacity reservations
+
+- Status: Proposed for implementation under issue #306
+- Date: 2026-12-01
+- Scope: PostgreSQL-authoritative durable workflow dispatch
+- Non-goals: enabling GPU/Spot adapters, changing production worker providers, or treating Redis/Celery counters as authoritative
+
+## Context
+
+The scheduler policy in ADR 0011 is deterministic and explainable, but it does not reserve capacity. PR #316 adds an atomic per-tenant active-Job quota; that is not an Attempt-level CPU reservation and does not prevent global CPU overcommit. A durable reservation must be created before an Attempt begins work, survive duplicate delivery, and be released only by the lease owner or a fenced recovery transaction.
+
+## Decision
+
+Use PostgreSQL as the only source of truth for pool capacity, tenant Attempt/CPU budgets, and reservation lifecycle. A reservation is unique to one Attempt and stores the Job, Workflow, Stage, tenant, pool, CPU units, lease owner/token hash, expiry, state, and the scheduling decision/reason codes.
+
+The first production-capable pool is a single CPU pool. GPU and Spot remain unavailable unless their adapter, idempotency, checkpoint, and recovery contracts are independently verified. Pool capacity is configured explicitly; missing capacity data fails closed rather than being treated as zero-cost or unlimited.
+
+## Transaction boundary
+
+The Attempt claim transaction is the admission boundary because the workflow executor claims an Attempt before invoking the operation. In one PostgreSQL transaction:
+
+1. Lock Job, Workflow, and target Stage in the repository's established order; verify tenant ownership, cancellation state, dependencies, and retry eligibility.
+2. Lock the selected CapacityPool row and the tenant quota policy row in deterministic order.
+3. Build the policy snapshot from persisted active reservations, not broker counters. Run the explainable scheduler policy and reject/defer if no compatible pool has enough CPU or the tenant would exceed either Attempt or CPU budget.
+4. Create the Attempt with a fresh lease token hash and insert exactly one reservation keyed by Attempt ID. Persist the selected pool, CPU units, policy version, and bounded reason codes.
+5. Commit Attempt and reservation together. No operation starts until this transaction commits.
+
+A unique constraint on reservation.attempt_id and the Stage row lock make duplicate plan deliveries idempotent. The reservation and Attempt must never become visible independently.
+
+## Lease fencing and lifecycle
+
+- Only a live Attempt lease whose token hash matches the reservation may heartbeat, extend, or release it.
+- A stale worker cannot release a reservation attached to a newer Attempt.
+- Success, terminal failure, cancellation, timeout, and retryable failure release the matching reservation in the same transaction as the Attempt/Stage transition and corresponding event/outbox update.
+- Expired-lease recovery locks the expired Attempt and reservation, releases that exact reservation, and either records terminal failure/cancellation or makes the Stage eligible for a later Attempt. It must not create a replacement reservation until a new claim passes admission.
+- A periodic recovery sweep reconciles expired reservations even when the durable-dispatch feature flag is off; it must never enable dispatch as a side effect.
+- A reservation with no valid Attempt/lease is quarantined for reconciliation and is not counted as free capacity until the repair transaction resolves it.
+
+## Data model
+
+Introduce a CapacityPool record with a stable pool ID, kind, configured CPU capacity, enabled flag, and version. Introduce a CapacityReservation record with:
+
+- unique reservation ID and unique Attempt ID;
+- Job, Workflow, Stage, tenant, and pool identities;
+- positive CPU units and policy/contract version;
+- lease owner, token hash, heartbeat and expiry;
+- lifecycle state (RESERVED, RELEASED, EXPIRED, or RECONCILE_REQUIRED);
+- created, updated, released timestamps and bounded reason codes.
+
+Extend the tenant admission policy with maximum active Attempts and maximum reserved CPU units. Keep the existing maximum active Jobs as a separate limit. Policy changes are audited; missing tenant policy when enforcement is enabled fails closed.
+
+## Fairness and observability
+
+Use the merged explainable scheduler policy for compatibility and tenant-head rotation/aging. Admission must be performed from a persisted queue snapshot and record the selected pool and reason codes. Reservation and queue metrics are aggregate and bounded-cardinality (pool, workload class, state); tenant IDs, Job IDs, Attempt IDs, and lease tokens must never be metric labels.
+
+## Required acceptance
+
+- PostgreSQL concurrent bursts cannot exceed per-tenant Attempt/CPU budgets or global pool CPU capacity.
+- Attempt, reservation, and dispatch/operation-start intent are atomic or none are visible.
+- Duplicate outbox delivery and worker retries cannot double-reserve.
+- A stale lease owner cannot heartbeat, extend, or release a newer reservation.
+- Success, failure, cancellation, worker loss, expiry, and retry recovery leave no leaked or double-released capacity.
+- PostgreSQL tests exercise the real repository/lease path; tests must not use SQLite as evidence for row-lock correctness.
+- Fairness tests demonstrate bounded starvation under sustained multi-tenant load.
+- GPU/Spot remain disabled by default.
+
+## Rollout boundary
+
+This ADR does not enable durable dispatch. Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` until the staging checklist in #212, secret cutover in #214, monitoring/rollback in #215, and umbrella acceptance in #238 are independently completed.
