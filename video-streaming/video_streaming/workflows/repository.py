@@ -1607,6 +1607,22 @@ class WorkflowRepository:
                 .where(CapacityPoolRecord.pool_id == pool_id)
                 .with_for_update()
             ).scalar_one_or_none()
+            reserved_cpu = session.execute(
+                select(func.coalesce(func.sum(CapacityReservationRecord.cpu_units), 0))
+                .where(
+                    CapacityReservationRecord.pool_id == pool_id,
+                    CapacityReservationRecord.state.in_(
+                        ("RESERVED", "RECONCILE_REQUIRED")
+                    ),
+                )
+            ).scalar_one()
+            if reserved_cpu and (
+                    not enabled
+                    or pool_kind != "CPU"
+                    or cpu_capacity_units < reserved_cpu):
+                raise InvalidStateTransition(
+                    "CPU pool cannot be disabled or shrunk below reserved capacity"
+                )
             previous_cpu = None if pool is None else pool.cpu_capacity_units
             previous_enabled = None if pool is None else pool.enabled
             version = 1 if pool is None else pool.policy_version + 1
@@ -1679,6 +1695,23 @@ class WorkflowRepository:
                 .where(TenantCapacityPolicyRecord.tenant_id == tenant_id)
                 .with_for_update()
             ).scalar_one_or_none()
+            active_attempts, active_cpu = session.execute(
+                select(
+                    func.count(CapacityReservationRecord.id),
+                    func.coalesce(func.sum(CapacityReservationRecord.cpu_units), 0),
+                ).where(
+                    CapacityReservationRecord.tenant_id == tenant_id,
+                    CapacityReservationRecord.state.in_(
+                        ("RESERVED", "RECONCILE_REQUIRED")
+                    ),
+                )
+            ).one()
+            if (
+                    active_attempts > max_active_attempts
+                    or active_cpu > max_cpu_units):
+                raise InvalidStateTransition(
+                    "tenant capacity policy cannot be reduced below reserved usage"
+                )
             previous_attempts = (
                 None if policy is None else policy.max_active_attempts
             )
