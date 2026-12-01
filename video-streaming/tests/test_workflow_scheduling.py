@@ -2,6 +2,7 @@
 
 import unittest
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 
 from video_streaming.workflows.scheduling import (
@@ -236,6 +237,76 @@ class SchedulingTests(unittest.TestCase):
         )
         self.assertEqual(decision.status, AdmissionStatus.DEFERRED)
         self.assertIn("COST_ESTIMATE_UNAVAILABLE", decision.reason_codes)
+
+    def test_now_is_normalized_to_utc_across_dst_fallback(self):
+        pacific = ZoneInfo("America/Los_Angeles")
+        now = datetime(2020, 11, 1, 0, 30, tzinfo=pacific, fold=0)
+        deadline = datetime(2020, 11, 1, 2, 0, tzinfo=pacific)
+        decision = select_capacity(
+            self.requirements(deadline_at=deadline, expected_runtime_seconds=7200),
+            [cpu_pool()], budget(), TenantConcurrencyUsage(), 8, now,
+        )
+        self.assertEqual(decision.status, AdmissionStatus.ADMITTED)
+        self.assertEqual(
+            decision.expected_finish_at,
+            datetime(2020, 11, 1, 9, 30, tzinfo=timezone.utc),
+        )
+
+    def test_incompatible_cpu_exhausted_pool_does_not_cause_deferral(self):
+        metadata_pool = cpu_pool(
+            workload_classes=frozenset(["metadata"]),
+            available_cpu_units=0,
+        )
+        decision = select_capacity(
+            self.requirements(workload_class="media_transform"),
+            [metadata_pool], budget(), TenantConcurrencyUsage(), 8, NOW,
+        )
+        self.assertEqual(
+            decision.status, AdmissionStatus.NO_COMPATIBLE_CAPACITY
+        )
+        self.assertIn("WORKLOAD_CLASS_UNSUPPORTED", decision.reason_codes)
+        self.assertIn("POOL_CPU_CAPACITY_EXHAUSTED", decision.reason_codes)
+
+    def test_fair_queue_sorts_repeated_local_hour_by_utc_instant(self):
+        pacific = ZoneInfo("America/Los_Angeles")
+        first = datetime(2020, 11, 1, 1, 30, tzinfo=pacific, fold=0)
+        second = datetime(2020, 11, 1, 1, 15, tzinfo=pacific, fold=1)
+        ordered = fair_queue_order([
+            Request("tenant-a", "first-instant", first),
+            Request("tenant-a", "second-instant", second),
+        ])
+        self.assertEqual(
+            [item.job_id for item in ordered],
+            ["first-instant", "second-instant"],
+        )
+
+    def test_tenant_rotation_starts_from_sorted_head_not_oldest_unselected_item(self):
+        requests = [
+            Request(
+                "tenant-a", "a-early-late-deadline",
+                NOW.replace(hour=9, minute=0),
+                NOW.replace(hour=11, minute=0),
+            ),
+            Request(
+                "tenant-a", "a-later-early-deadline",
+                NOW.replace(hour=9, minute=20),
+                NOW.replace(hour=10, minute=0),
+            ),
+            Request(
+                "tenant-b", "b-head",
+                NOW.replace(hour=9, minute=10),
+                NOW.replace(hour=10, minute=30),
+            ),
+        ]
+        ordered = fair_queue_order(requests)
+        self.assertEqual(
+            [item.job_id for item in ordered],
+            [
+                "b-head",
+                "a-later-early-deadline",
+                "a-early-late-deadline",
+            ],
+        )
 
     def test_fair_queue_round_robins_tenants_and_respects_tenant_deadlines(self):
         requests = [
