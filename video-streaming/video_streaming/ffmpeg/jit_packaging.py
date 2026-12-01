@@ -25,6 +25,7 @@ from typing import Callable, Optional, Union
 from urllib.parse import urlsplit
 
 _MAX_DASH_TIMELINE_SEGMENTS = 100000
+_MAX_DASH_NUMBER_WIDTH = 12
 
 
 @dataclass(frozen=True)
@@ -411,9 +412,13 @@ def validate_package_files(directory, manifest):
     def tag_name(node):
         return node.tag.rsplit("}", 1)[-1]
 
-    if manifest.suffix.lower() == ".m3u8":
+    if manifest.suffix.lower() in (".m3u8", ".m3u"):
         validated_playlists = {}
         visiting_playlists = set()
+
+        def is_playlist(path):
+            with path.open("rb") as source:
+                return source.read(8).lstrip().startswith(b"#EXTM3U")
 
         def validate_hls(playlist):
             playlist = Path(playlist).resolve()
@@ -426,45 +431,62 @@ def validate_package_files(directory, manifest):
             if playlist in visiting_playlists:
                 raise ValueError("HLS package contains a cyclic playlist reference")
             visiting_playlists.add(playlist)
+            lines = playlist.read_text(encoding="utf-8").splitlines()
+            if not lines or lines[0].strip() != "#EXTM3U":
+                raise ValueError("HLS reference is not a valid playlist")
             media_references = 0
-            for raw in playlist.read_text(encoding="utf-8").splitlines():
+            is_master = False
+            has_endlist = False
+            pending_variant_playlist = False
+            for raw in lines[1:]:
                 line = raw.strip()
-                if line.startswith("#EXT-X-MAP:"):
+                if line == "#EXT-X-ENDLIST":
+                    has_endlist = True
+                elif line.startswith("#EXT-X-MAP:"):
                     match = re.search(r'URI="([^"]+)"', line)
                     if not match:
                         raise ValueError("HLS map tag has no URI")
                     local_file(match.group(1), playlist.parent)
+                elif line.startswith("#EXT-X-STREAM-INF:"):
+                    is_master = True
+                    pending_variant_playlist = True
                 elif line.startswith("#EXT-X-MEDIA:"):
+                    is_master = True
                     # URI is optional for CLOSED-CAPTIONS and some rendition
-                    # declarations. When present, validate that rendition on
-                    # its own rather than letting another playlist mask it.
+                    # declarations. When present it must identify a playlist.
                     match = re.search(r'URI="([^"]+)"', line)
                     if match:
                         referenced = local_file(match.group(1), playlist.parent)
-                        if referenced.suffix.lower() == ".m3u8":
-                            media_references += validate_hls(referenced)
-                        else:
-                            media_references += 1
+                        media_references += validate_hls(referenced)
                 elif line.startswith("#EXT-X-I-FRAME-STREAM-INF:"):
+                    is_master = True
                     match = re.search(r'URI="([^"]+)"', line)
-                    if match:
-                        referenced = local_file(match.group(1), playlist.parent)
-                        if referenced.suffix.lower() == ".m3u8":
-                            media_references += validate_hls(referenced)
-                        else:
-                            media_references += 1
+                    if not match:
+                        raise ValueError("HLS I-frame stream tag has no URI")
+                    referenced = local_file(match.group(1), playlist.parent)
+                    media_references += validate_hls(referenced)
                 elif line and not line.startswith("#"):
                     referenced = local_file(line, playlist.parent)
-                    if referenced.suffix.lower() == ".m3u8":
+                    if (
+                            pending_variant_playlist
+                            or referenced.suffix.lower() in (".m3u8", ".m3u")
+                            or is_playlist(referenced)):
                         media_references += validate_hls(referenced)
                     else:
                         media_references += 1
+                    pending_variant_playlist = False
+            if pending_variant_playlist:
+                raise ValueError("HLS variant stream tag has no playlist URI")
             visiting_playlists.remove(playlist)
             if media_references < 1:
                 raise ValueError(
-                    "HLS playlist contains no media segment references: {}".format(
-                        playlist.relative_to(root)
-                    )
+                    "HLS playlist contains no media segment references: {}"
+                    .format(playlist.relative_to(root))
+                )
+            if not is_master and not has_endlist:
+                raise ValueError(
+                    "HLS VOD media playlist is missing #EXT-X-ENDLIST: {}"
+                    .format(playlist.relative_to(root))
                 )
             validated_playlists[playlist] = media_references
             return media_references
@@ -489,7 +511,9 @@ def validate_package_files(directory, manifest):
         while current is not None:
             chain.append(current)
             current = parent.get(current)
-        base_directory = root
+        # Relative references without BaseURL are resolved from the MPD's
+        # directory, not the package root.
+        base_directory = manifest.parent
         for ancestor in reversed(chain):
             base_urls = [
                 child for child in ancestor if tag_name(child) == "BaseURL"
@@ -508,8 +532,11 @@ def validate_package_files(directory, manifest):
                 or parsed.fragment
                 or Path(parsed.path).is_absolute()
                 or "$" in parsed.path
+                or not parsed.path.endswith("/")
             ):
-                raise ValueError("unsupported DASH BaseURL form")
+                raise ValueError(
+                    "unsupported DASH BaseURL form; directory URLs must end with /"
+                )
             base_directory = (base_directory / parsed.path).resolve()
             try:
                 base_directory.relative_to(root)
@@ -529,16 +556,17 @@ def validate_package_files(directory, manifest):
                 )
             )
 
-    def timeline_points(template):
-        timeline = next(
-            (child for child in template if tag_name(child) == "SegmentTimeline"),
-            None,
-        )
+    def timeline_points(template_attributes, timeline):
         if timeline is None:
             return None
 
         def expand():
-            number = int(template.attrib.get("startNumber", "1"))
+            try:
+                number = int(template_attributes.get("startNumber", "1"))
+            except (TypeError, ValueError):
+                raise ValueError("DASH startNumber must be an integer") from None
+            if number < 0:
+                raise ValueError("DASH startNumber must be non-negative")
             current_time = None
             expanded = 0
             for segment in timeline:
@@ -578,6 +606,11 @@ def validate_package_files(directory, manifest):
             if number is None:
                 raise ValueError("DASH Number template has no finite timeline")
             width = match.group(1)
+            if width and int(width) > _MAX_DASH_NUMBER_WIDTH:
+                raise ValueError(
+                    "DASH Number template width exceeds the {} digit limit"
+                    .format(_MAX_DASH_NUMBER_WIDTH)
+                )
             return str(number).zfill(int(width)) if width else str(number)
 
         value = re.sub(r"\$Number(?:%0(\d+)d)?\$", replace_number, value)
@@ -589,59 +622,75 @@ def validate_package_files(directory, manifest):
             raise ValueError("DASH template contains an unsupported placeholder")
         return value
 
-    for template in templates:
-        scope = parent.get(template)
-        while scope is not None and tag_name(scope) not in (
-            "Representation", "AdaptationSet"
-        ):
-            scope = parent.get(scope)
-        if scope is not None and tag_name(scope) == "Representation":
-            representations = [scope]
-        elif scope is not None:
-            representations = [
-                node for node in scope.iter() if tag_name(node) == "Representation"
-            ]
-        else:
-            representations = [
-                node for node in mpd.iter() if tag_name(node) == "Representation"
-            ]
-        if not representations:
-            representations = [None]
+    representations = [
+        node for node in mpd.iter() if tag_name(node) == "Representation"
+    ]
+    if not representations:
+        raise ValueError("DASH MPD contains no Representation")
 
-        points_factory = timeline_points(template)
-        for representation in representations:
-            rep_id = representation.attrib.get("id", "") if representation is not None else ""
-            bandwidth = representation.attrib.get("bandwidth", "") if representation is not None else ""
-            reference_base = effective_base_directory(
-                representation if representation is not None else template
+    for representation in representations:
+        ancestry = []
+        current = representation
+        while current is not None:
+            ancestry.append(current)
+            current = parent.get(current)
+        effective_attributes = {}
+        effective_timeline = None
+        for ancestor in reversed(ancestry):
+            inherited_templates = [
+                child for child in ancestor if tag_name(child) == "SegmentTemplate"
+            ]
+            if len(inherited_templates) > 1:
+                raise ValueError("multiple DASH SegmentTemplate elements at one level")
+            if not inherited_templates:
+                continue
+            inherited = inherited_templates[0]
+            effective_attributes.update(inherited.attrib)
+            inherited_timeline = next(
+                (
+                    child for child in inherited
+                    if tag_name(child) == "SegmentTimeline"
+                ),
+                None,
             )
-            initialization = template.attrib.get("initialization")
-            media = template.attrib.get("media")
-            if initialization:
-                init_reference = substitute_template(
-                    initialization, rep_id, bandwidth
-                )
-                local_file(init_reference, reference_base)
-            if media:
-                if re.search(r"\$(?:Number(?:%0\d+d)?|Time)\$", media):
-                    if points_factory is None:
-                        raise ValueError(
-                            "DASH media template requires a finite SegmentTimeline"
-                        )
-                    found_segment = False
-                    for number, time_value in points_factory():
-                        found_segment = True
-                        reference = substitute_template(
-                            media, rep_id, bandwidth, number, time_value
-                        )
-                        local_file(reference, reference_base)
-                        record_media_reference()
-                    if not found_segment:
-                        raise ValueError("DASH SegmentTimeline contains no segments")
-                else:
-                    reference = substitute_template(media, rep_id, bandwidth)
+            if inherited_timeline is not None:
+                effective_timeline = inherited_timeline
+
+        if not effective_attributes:
+            continue
+        rep_id = representation.attrib.get("id", "")
+        bandwidth = representation.attrib.get("bandwidth", "")
+        reference_base = effective_base_directory(representation)
+        points_factory = timeline_points(
+            effective_attributes, effective_timeline
+        )
+        initialization = effective_attributes.get("initialization")
+        media = effective_attributes.get("media")
+        if initialization:
+            init_reference = substitute_template(
+                initialization, rep_id, bandwidth
+            )
+            local_file(init_reference, reference_base)
+        if media:
+            if re.search(r"\$(?:Number(?:%0\d+d)?|Time)\$", media):
+                if points_factory is None:
+                    raise ValueError(
+                        "DASH media template requires a finite SegmentTimeline"
+                    )
+                found_segment = False
+                for number, time_value in points_factory():
+                    found_segment = True
+                    reference = substitute_template(
+                        media, rep_id, bandwidth, number, time_value
+                    )
                     local_file(reference, reference_base)
                     record_media_reference()
+                if not found_segment:
+                    raise ValueError("DASH SegmentTimeline contains no segments")
+            else:
+                reference = substitute_template(media, rep_id, bandwidth)
+                local_file(reference, reference_base)
+                record_media_reference()
 
     for node in mpd.iter():
         tag = tag_name(node)
