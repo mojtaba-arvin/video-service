@@ -5,6 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from video_streaming.security import AuthorizationError, RequestPrincipal
+from video_streaming.workflows import application as application_module
 from video_streaming.workflows.application import (
     SubmitJobCommand,
     SubmitJobService,
@@ -109,6 +110,10 @@ class TenantStorageAuthorizationTests(TestCase):
         )
         self.policy_patch.start()
         self.addCleanup(self.policy_patch.stop)
+        self.assertEqual(
+            application_module.settings.TENANT_STORAGE_NAMESPACE_MAP,
+            TENANT_POLICY,
+        )
 
     def test_normalized_request_accepts_only_configured_tenant_namespaces(self):
         authorize_tenant_storage_request(principal(), valid_request())
