@@ -91,9 +91,12 @@ def _safe_tool_call(operation, callback):
         raise ToolError(
             "Idempotency key was already used for a different request"
         ) from exc
-    except (ValueError, PermissionError) as exc:
+    except ValueError as exc:
         from mcp.server.mcpserver.exceptions import ToolError
-        raise ToolError(str(exc)) from exc
+        raise ToolError("Invalid request") from exc
+    except PermissionError as exc:
+        from mcp.server.mcpserver.exceptions import ToolError
+        raise ToolError("Permission denied") from exc
     except Exception:
         logger.exception("MCP operation failed", extra={"operation": operation})
         raise RuntimeError("The operation could not be completed") from None
