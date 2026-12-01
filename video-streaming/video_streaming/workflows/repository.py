@@ -5917,6 +5917,13 @@ class WorkflowRepository:
                 row.lease_expires_at = None
                 row.last_error = "job_cancel_requested"
                 row.updated_at = now
+                _record_event(
+                    session,
+                    row.job_id,
+                    row.workflow_id,
+                    "OUTBOX_CANCELLED_BEFORE_DISPATCH",
+                    payload={"outbox_id": row.id, "attempt": row.attempts},
+                )
 
             self._finalize_job_cancellation_if_idle(
                 session, job, workflow, now, reason.strip()
@@ -6060,6 +6067,13 @@ class WorkflowRepository:
                     row.lease_expires_at = None
                     row.last_error = "job_cancel_requested"
                     row.updated_at = now
+                    _record_event(
+                        session,
+                        row.job_id,
+                        row.workflow_id,
+                        "OUTBOX_CANCELLED_BEFORE_DISPATCH",
+                        payload={"outbox_id": row.id, "attempt": row.attempts},
+                    )
 
             if StageState.CANCELLED not in ALLOWED_STAGE_TRANSITIONS[
                     StageState(stage.status)
