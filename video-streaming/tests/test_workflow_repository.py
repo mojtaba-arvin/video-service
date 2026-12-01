@@ -86,7 +86,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 return Result()
 
         repository = object.__new__(WorkflowRepository)
-        repository._session = lambda: Session()
+        repository._session = Session()
         repository._find_stage = lambda *_args, **_kwargs: stage
         repository._assert_attempt_lease = (
             lambda *_args, **_kwargs: events.append("lease_check")
