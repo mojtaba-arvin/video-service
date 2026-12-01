@@ -162,6 +162,23 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(decision.status, AdmissionStatus.REJECTED_BUDGET)
         self.assertIn("COST_BUDGET_EXCEEDED", decision.reason_codes)
 
+    def test_cpu_exhaustion_does_not_defer_a_pool_over_the_cost_budget(self):
+        economics = PoolEconomics(
+            Decimal("0.50"), 10, 20, 100, "cohort-a", NOW
+        )
+        exhausted = cpu_pool(
+            available_cpu_units=0, economics=economics
+        )
+        decision = select_capacity(
+            self.requirements(max_cost=Decimal("0.30")),
+            [exhausted], budget(), TenantConcurrencyUsage(), 8, NOW,
+        )
+        self.assertEqual(decision.status, AdmissionStatus.REJECTED_BUDGET)
+        self.assertIn("COST_BUDGET_EXCEEDED", decision.reason_codes)
+        self.assertNotIn(
+            "POOL_CPU_CAPACITY_EXHAUSTED", decision.reason_codes
+        )
+
     def test_budgeted_work_is_deferred_when_measured_economics_are_missing(self):
         decision = select_capacity(
             self.requirements(max_cost=Decimal("1.00")),
