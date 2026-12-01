@@ -2,6 +2,9 @@
 
 import os
 import unittest
+import hashlib
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from unittest import mock
@@ -14,7 +17,16 @@ from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
 from video_streaming.workflows.domain import AttemptLeaseLost, InvalidStateTransition
 from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.errors import PermanentOperationError
-from video_streaming.workflows.repository import WorkflowRepository
+from video_streaming.workflows.repository import (
+    AttemptRecord,
+    CapacityPoolRecord,
+    CapacityReservationRecord,
+    TenantCapacityPolicyAuditRecord,
+    TenantCapacityPolicyRecord,
+    WorkflowRepository,
+    utcnow,
+)
+from video_streaming.security import RequestPrincipal
 
 
 VALID = {"valid": True, "errors": []}
@@ -93,6 +105,192 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             worker_id=worker,
             lease_ttl_seconds=30,
         )
+
+    def _create_tenant_job(self, tenant_id):
+        job_id = str(uuid4())
+        principal = RequestPrincipal(
+            issuer="https://issuer.example",
+            subject="capacity-test-" + tenant_id,
+            tenant_id=tenant_id,
+            scopes=frozenset(["video.jobs:create"]),
+            roles=frozenset(),
+            authentication_method="test",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [node("check", "video.input.check")],
+        }
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="capacity-" + job_id,
+            request_hash="c" * 64,
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            owner_principal=principal,
+        )
+        return job_id
+
+    def _seed_capacity(self, tenants, pool_cpu=4, tenant_attempts=2, tenant_cpu=4):
+        with self.repository._session.begin() as session:
+            session.add(CapacityPoolRecord(
+                pool_id="cpu-test-pool",
+                pool_kind="CPU",
+                cpu_capacity_units=pool_cpu,
+                enabled=True,
+                policy_version=1,
+            ))
+            for tenant_id in tenants:
+                session.add(TenantCapacityPolicyRecord(
+                    tenant_id=tenant_id,
+                    max_active_attempts=tenant_attempts,
+                    max_cpu_units=tenant_cpu,
+                    policy_version=1,
+                ))
+
+    def test_capacity_reservation_is_created_renewed_and_released_on_success(self):
+        tenant = "capacity-success-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        self._seed_capacity([tenant], pool_cpu=2, tenant_attempts=2, tenant_cpu=2)
+
+        attempt_id, _number, token, expiry = self.repository.claim_node_attempt(
+            job_id, "check", lease_owner="capacity-worker", cpu_units=2
+        )
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(reservation.state, "RESERVED")
+            self.assertEqual(reservation.pool_id, "cpu-test-pool")
+            self.assertEqual(reservation.cpu_units, 2)
+            self.assertEqual(reservation.lease_owner, "capacity-worker")
+            self.assertEqual(
+                reservation.lease_token_hash,
+                hashlib.sha256(token.encode("utf-8")).hexdigest(),
+            )
+            self.assertEqual(reservation.lease_expires_at, expiry)
+
+        renewed = self.repository.renew_attempt_lease(
+            job_id, "check", attempt_id, token, lease_ttl_seconds=90
+        )
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(reservation.lease_expires_at, renewed)
+
+        self.repository.complete_node_attempt(
+            job_id, "check", attempt_id, dict(VALID), lease_token=token
+        )
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(reservation.state, "RELEASED")
+            self.assertIsNotNone(reservation.released_at)
+            self.assertEqual(
+                reservation.decision_json["release_reason"], "node_completed"
+            )
+
+    def test_tenant_capacity_blocks_second_job_and_failure_releases_reservation(self):
+        tenant = "capacity-tenant-" + str(uuid4())
+        first_job = self._create_tenant_job(tenant)
+        second_job = self._create_tenant_job(tenant)
+        self._seed_capacity([tenant], pool_cpu=4, tenant_attempts=1, tenant_cpu=4)
+
+        attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
+            first_job, "check", lease_owner="tenant-worker"
+        )
+        with self.assertRaisesRegex(InvalidStateTransition, "Tenant active Attempt"):
+            self.repository.claim_node_attempt(
+                second_job, "check", lease_owner="tenant-worker-2"
+            )
+
+        self.repository.fail_attempt(
+            first_job,
+            "check",
+            attempt_id,
+            retryable=True,
+            error_code="TRANSIENT",
+            lease_token=token,
+            retry_after_seconds=0,
+        )
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(reservation.state, "RELEASED")
+            self.assertEqual(reservation.decision_json["release_reason"], "attempt_failed")
+
+        second_id, _number, _token, _expiry = self.repository.claim_node_attempt(
+            second_job, "check", lease_owner="tenant-worker-2"
+        )
+        with self.repository._session() as session:
+            active = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=second_id, state="RESERVED"
+            ).one()
+            self.assertEqual(active.cpu_units, 1)
+
+    def test_global_capacity_serializes_claims_across_tenants(self):
+        if not os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"):
+            self.skipTest("row-lock concurrency acceptance requires PostgreSQL")
+        tenants = ["capacity-global-a-" + str(uuid4()), "capacity-global-b-" + str(uuid4())]
+        jobs = [self._create_tenant_job(tenant) for tenant in tenants]
+        self._seed_capacity(tenants, pool_cpu=1, tenant_attempts=1, tenant_cpu=1)
+        barrier = threading.Barrier(2)
+
+        def claim(job_id, index):
+            barrier.wait(timeout=10)
+            try:
+                result = self.repository.claim_node_attempt(
+                    job_id, "check", lease_owner="global-worker-" + str(index)
+                )
+                return ("claimed", result[0])
+            except InvalidStateTransition as exc:
+                return ("deferred", str(exc))
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = list(executor.map(
+                lambda pair: claim(pair[1], pair[0]), enumerate(jobs)
+            ))
+        self.assertEqual(sum(item[0] == "claimed" for item in outcomes), 1)
+        self.assertEqual(sum(item[0] == "deferred" for item in outcomes), 1)
+        with self.repository._session() as session:
+            active = session.query(CapacityReservationRecord).filter_by(
+                pool_id="cpu-test-pool", state="RESERVED"
+            ).all()
+            self.assertEqual(len(active), 1)
+            self.assertEqual(sum(item.cpu_units for item in active), 1)
+
+    def test_tenant_capacity_policy_changes_are_audited(self):
+        tenant = "capacity-policy-" + str(uuid4())
+        operator = RequestPrincipal(
+            issuer="https://issuer.example",
+            subject="capacity-operator",
+            tenant_id="platform",
+            scopes=frozenset(["video.capacity.admin"]),
+            roles=frozenset(["operator"]),
+            authentication_method="test",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        first = self.repository.provision_tenant_capacity_policy(
+            tenant, 3, 5, operator, "initial capacity grant"
+        )
+        second = self.repository.provision_tenant_capacity_policy(
+            tenant, 2, 4, operator, "reduce tenant concurrency"
+        )
+        self.assertEqual(first["policy_version"], 1)
+        self.assertEqual(second["policy_version"], 2)
+        with self.repository._session() as session:
+            audits = session.query(TenantCapacityPolicyAuditRecord).filter_by(
+                tenant_id=tenant
+            ).order_by(TenantCapacityPolicyAuditRecord.policy_version).all()
+            self.assertEqual([item.policy_version for item in audits], [1, 2])
+            self.assertEqual(audits[1].previous_max_active_attempts, 3)
+            self.assertEqual(audits[1].previous_max_cpu_units, 5)
 
     def test_legacy_tasks_cannot_claim_durable_owned_processing_or_publication(self):
         with self.assertRaises(InvalidStateTransition):
