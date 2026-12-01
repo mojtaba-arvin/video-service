@@ -3445,6 +3445,79 @@ class WorkflowRepositoryTests(unittest.TestCase):
             "CANCELLED",
         )
 
+    def test_output_revoke_wins_manifest_last_publication_race(self):
+        owner = self.make_owner_principal(
+            tenant="output-revoke-race-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:read"],
+        )
+        job_id = self.create_owned_job(["revoked", "sibling"], owner)
+        processing_id, _, processing_token, _ = self.repository.claim_attempt(
+            job_id, "revoked", lease_owner="revoked-processing"
+        )
+        self.repository.complete_processing_attempt(
+            job_id, "revoked", processing_id,
+            {"valid": True, "errors": []},
+            lease_token=processing_token,
+        )
+        sibling_id, _, sibling_token, _ = self.repository.claim_attempt(
+            job_id, "sibling", lease_owner="sibling-worker"
+        )
+        publication_id, _, publication_token, _ = (
+            self.repository.claim_publication_attempt(
+                job_id,
+                "revoked",
+                lease_owner="revoked-publisher",
+                processing_attempt_id=processing_id,
+                package_output_key="vod/revoked/master.m3u8",
+                package_output_bucket="vod-output",
+            )
+        )
+        self.repository.start_publishing(
+            job_id, "revoked", publication_id,
+            lease_token=publication_token,
+        )
+
+        self.assertTrue(self.repository.cancel_attempt(
+            job_id,
+            "revoked",
+            publication_id,
+            reason="OUTPUT_REVOKED_BEFORE_MANIFEST_COMMIT",
+            lease_token=publication_token,
+            output_only=True,
+        ))
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.finish_stage(
+                job_id,
+                "revoked",
+                publication_id,
+                artifacts=[{
+                    "artifact_type": "streaming_manifest",
+                    "logical_name": "master",
+                    "uri": (
+                        "s3://vod-output/vod/.attempts/{}/master.m3u8"
+                        .format(publication_id)
+                    ),
+                }],
+                lease_token=publication_token,
+            )
+
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.RUNNING.value)
+        stages = {stage["key"]: stage for stage in snapshot["stages"]}
+        self.assertEqual(stages["revoked"]["status"], StageState.CANCELLED.value)
+        self.assertFalse(any(
+            item["type"] == "streaming_manifest"
+            and item["status"] == "AVAILABLE"
+            for item in stages["revoked"]["artifacts"]
+        ))
+        self.assertEqual(stages["sibling"]["status"], StageState.PROCESSING.value)
+        self.assertEqual(
+            stages["sibling"]["attempts"][-1]["status"],
+            AttemptState.RUNNING.value,
+        )
+        self.assertIsNotNone(sibling_id)
+        self.assertIsNotNone(sibling_token)
+
     def test_crash_after_package_upload_retries_with_a_new_namespace(self):
         job_id = self.create_job("p0")
         processing_id, _, processing_token, _ = self.repository.claim_attempt(
