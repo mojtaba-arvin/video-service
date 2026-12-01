@@ -128,6 +128,8 @@ def authorize_tenant_storage_request(principal, request):
     watermark = request.get("watermark") or {}
     if not isinstance(watermark, dict):
         raise ValueError("watermark storage request must be an object")
+    if watermark.get("create_bucket", False):
+        raise AuthorizationError("Resource not found or access denied")
     if bool(watermark.get("input_bucket")) != bool(watermark.get("input_key")):
         raise ValueError("watermark input bucket and key must be provided together")
     if watermark.get("input_key"):
