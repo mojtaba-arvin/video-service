@@ -271,7 +271,11 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
     def test_expired_worker_recovery_expires_capacity_reservation(self):
         tenant = "capacity-expiry-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
-        self._seed_capacity([tenant], pool_cpu=1, tenant_attempts=1, tenant_cpu=1)
+        other_tenant = "capacity-expiry-other-" + str(uuid4())
+        other_job = self._create_tenant_job(other_tenant)
+        self._seed_capacity(
+            [tenant, other_tenant], pool_cpu=1, tenant_attempts=1, tenant_cpu=1
+        )
         attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
             job_id, "check", lease_owner="worker-lost"
         )
@@ -295,6 +299,12 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.assertEqual(attempt.state, "RETRYABLE")
             self.assertIsNone(attempt.lease_token_hash)
 
+        blocked = self.executor(
+            lambda _node, _context: {"validation_report": dict(VALID)}
+        ).execute(other_job, "check")
+        self.assertEqual(blocked["status"], "capacity_deferred")
+        self.assertIn("GLOBAL_CPU_CAPACITY_EXHAUSTED", blocked["reason_codes"])
+
         operator = RequestPrincipal(
             issuer="https://issuer.example",
             subject="capacity-recovery-operator",
@@ -311,6 +321,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "supervisor confirmed worker process termination",
         )
         self.assertEqual(reconciled["state"], "EXPIRED")
+        resumed = self.executor(
+            lambda _node, _context: {"validation_report": dict(VALID)}
+        ).execute(other_job, "check")
+        self.assertEqual(resumed["status"], "completed")
         with self.repository._session() as session:
             reservation = session.query(CapacityReservationRecord).filter_by(
                 attempt_id=attempt_id
