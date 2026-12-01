@@ -207,7 +207,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
             first_job, "check", lease_owner="tenant-worker"
         )
-        with self.assertRaisesRegex(InvalidStateTransition, "Tenant active Attempt"):
+        with self.assertRaisesRegex(InvalidStateTransition, "rejected_tenant_concurrency"):
             self.repository.claim_node_attempt(
                 second_job, "check", lease_owner="tenant-worker-2"
             )
