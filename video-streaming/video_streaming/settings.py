@@ -480,8 +480,6 @@ MCP_ALLOWED_ORIGINS = tuple(
         "MCP_ALLOWED_ORIGINS", default="", cast=str
     ).split(",") if item.strip()
 )
-if not 1 <= MCP_PORT <= 65535:
-    raise ValueError("MCP_PORT must be between 1 and 65535")
 
 
 CELERY_BEAT_SCHEDULE = {
