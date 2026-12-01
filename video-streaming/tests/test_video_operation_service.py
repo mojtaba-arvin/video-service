@@ -357,6 +357,13 @@ class MCPIdentityTests(unittest.TestCase):
                 with self.assertRaises(ToolError):
                     _safe_tool_call("video_test", fail)
 
+        def fail_with_sensitive_detail():
+            raise ValueError("private bucket identifier")
+
+        with self.assertRaises(ToolError) as raised:
+            _safe_tool_call("video_test", fail_with_sensitive_detail)
+        self.assertNotIn("private bucket identifier", str(raised.exception))
+
     def test_verified_mcp_claims_become_the_shared_request_principal(self):
         expiry = int((datetime.now(timezone.utc) + timedelta(minutes=2)).timestamp())
         token = SimpleNamespace(
