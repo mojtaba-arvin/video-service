@@ -301,16 +301,13 @@ def select_capacity(
     compatible_cpu_exhausted = False
     for pool in pools:
         reasons = _pool_compatibility_reasons(requirements, pool)
-        if reasons:
+        cpu_exhausted = "POOL_CPU_CAPACITY_EXHAUSTED" in reasons
+        non_capacity_reasons = [
+            reason for reason in reasons
+            if reason != "POOL_CPU_CAPACITY_EXHAUSTED"
+        ]
+        if non_capacity_reasons:
             rejected_reasons.update(reasons)
-            non_capacity_reasons = [
-                reason for reason in reasons
-                if reason != "POOL_CPU_CAPACITY_EXHAUSTED"
-            ]
-            if (
-                    "POOL_CPU_CAPACITY_EXHAUSTED" in reasons
-                    and not non_capacity_reasons):
-                compatible_cpu_exhausted = True
             continue
         economics = pool.economics
         if economics is not None and economics.currency != requirements.cost_currency:
@@ -331,6 +328,11 @@ def select_capacity(
             if finish_at > _utc(requirements.deadline_at):
                 rejected_reasons.add("DEADLINE_AT_RISK")
                 continue
+        if cpu_exhausted:
+            # Defer only pools that satisfy every non-capacity constraint.
+            rejected_reasons.add("POOL_CPU_CAPACITY_EXHAUSTED")
+            compatible_cpu_exhausted = True
+            continue
         economics = pool.economics
         cost = (
             economics.cost_per_successful_output
