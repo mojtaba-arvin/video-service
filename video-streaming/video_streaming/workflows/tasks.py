@@ -155,7 +155,7 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
             args=(job_id, workflow_id, plan_version, plan_fingerprint),
             **_trace_headers_kwargs()
         )
-    elif outcome["status"] == "retryable_failure":
+    elif outcome["status"] in ("retryable_failure", "capacity_deferred"):
         execute_node.apply_async(
             args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
             countdown=outcome["retry_after_seconds"],
