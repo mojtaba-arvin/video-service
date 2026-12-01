@@ -317,7 +317,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         reconciled = self.repository.reconcile_capacity_reservation(
             attempt_id,
             operator,
-            "cgroup-exit-record:worker-process-confirmed-dead",
+            "cgroup-exit-record:{}:worker-process-confirmed-dead".format(attempt_id),
             "supervisor confirmed worker process termination",
         )
         self.assertEqual(reconciled["state"], "EXPIRED")
