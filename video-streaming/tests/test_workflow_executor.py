@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from unittest import mock
-from datetime import timedelta
+from datetime import timedelta, timezone
 from uuid import uuid4
 
 from sqlalchemy import create_engine, event
@@ -178,7 +178,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 reservation.lease_token_hash,
                 hashlib.sha256(token.encode("utf-8")).hexdigest(),
             )
-            self.assertEqual(reservation.lease_expires_at, expiry)
+            stored_expiry = reservation.lease_expires_at
+            if stored_expiry.tzinfo is None:
+                stored_expiry = stored_expiry.replace(tzinfo=timezone.utc)
+            self.assertEqual(stored_expiry, expiry)
 
         renewed = self.repository.renew_attempt_lease(
             job_id, "check", attempt_id, token, lease_ttl_seconds=90
@@ -250,7 +253,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             retryable=True,
             error_code="TRANSIENT",
             lease_token=token,
-            retry_after_seconds=0,
+            retry_after_seconds=1,
         )
         with self.repository._session() as session:
             reservation = session.query(CapacityReservationRecord).filter_by(
