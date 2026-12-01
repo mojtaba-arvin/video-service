@@ -8,6 +8,7 @@ side-effect acceptance using the real broker/worker path.
 # CI path contract: this suite must run in both Python runtime lanes.
 import importlib.util
 import json
+import logging
 import multiprocessing
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -792,11 +793,13 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             publish_matches = child_spans("workflow.outbox.publish", root)
             self.assertTrue(publish_matches, "missing outbox publish child of root")
             publish = publish_matches[0]
+
             dispatch_matches = child_spans("workflow.dispatch_plan", publish)
             self.assertTrue(dispatch_matches, "missing plan dispatch child of publish")
 
-            # A plan can be re-dispatched after node completion. Select the
-            # dispatch span that actually owns the execute-node span.
+            # A plan may be re-dispatched after node completion. Select the
+            # dispatch span that actually owns the execute-node span rather
+            # than assuming the first span with this name is the initial one.
             execution_matches = [
                 (dispatch, execute)
                 for dispatch in dispatch_matches
@@ -806,6 +809,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                 execution_matches,
                 "missing execute-node child of every dispatch span",
             )
+
             stage_matches = [
                 (execute, stage)
                 for _dispatch, execute in execution_matches
@@ -820,8 +824,12 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                 dispatch for dispatch, candidate in execution_matches
                 if candidate.context.span_id == execute.context.span_id
             )
-            self.assertEqual(execute.parent.span_id, dispatch.context.span_id)
-            self.assertEqual(stage.parent.span_id, execute.context.span_id)
+            self.assertEqual(
+                execute.parent.span_id, dispatch.context.span_id
+            )
+            self.assertEqual(
+                stage.parent.span_id, execute.context.span_id
+            )
             self.assertEqual(stage.attributes["job.id"], job_id)
             self.assertIn("attempt.id", stage.attributes)
         finally:
