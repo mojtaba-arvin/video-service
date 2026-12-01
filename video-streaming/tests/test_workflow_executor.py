@@ -33,7 +33,9 @@ from video_streaming.security import RequestPrincipal
 VALID = {"valid": True, "errors": []}
 
 
-def node(node_id, operation, dependencies=None, stage_key=None):
+def node(
+        node_id, operation, dependencies=None, stage_key=None,
+        resource_profile="control"):
     return {
         "node_id": node_id,
         "operation": operation,
@@ -46,7 +48,7 @@ def node(node_id, operation, dependencies=None, stage_key=None):
             "initial_delay_seconds": 1,
             "max_delay_seconds": 60,
         },
-        "resource_profile": "control",
+        "resource_profile": resource_profile,
     }
 
 
@@ -107,7 +109,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             lease_ttl_seconds=30,
         )
 
-    def _create_tenant_job(self, tenant_id):
+    def _create_tenant_job(self, tenant_id, resource_profile="control"):
         job_id = str(uuid4())
         principal = RequestPrincipal(
             issuer="https://issuer.example",
@@ -123,7 +125,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "workflow_name": "video.vod",
             "workflow_version": "1",
             "job_id": job_id,
-            "nodes": [node("check", "video.input.check")],
+            "nodes": [node(
+                "check", "video.input.check", resource_profile=resource_profile
+            )],
         }
         self.repository.create_job(
             job_id=job_id,
@@ -197,6 +201,31 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.assertEqual(
                 reservation.decision_json["release_reason"], "node_completed"
             )
+
+    def test_executor_reserves_cpu_units_from_immutable_resource_profile(self):
+        tenant = "capacity-profile-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant, resource_profile="transcode")
+        self._seed_capacity([tenant], pool_cpu=4, tenant_attempts=1, tenant_cpu=4)
+        result = self.executor(
+            lambda _node, _context: {"validation_report": dict(VALID)}
+        ).execute(job_id, "check")
+        self.assertEqual(result["status"], "completed")
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=result["attempt_id"]
+            ).one()
+            self.assertEqual(reservation.cpu_units, 4)
+            self.assertEqual(reservation.state, "RELEASED")
+
+    def test_executor_defers_resource_profile_larger_than_available_pool(self):
+        tenant = "capacity-profile-defer-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant, resource_profile="transcode")
+        self._seed_capacity([tenant], pool_cpu=2, tenant_attempts=1, tenant_cpu=4)
+        result = self.executor(
+            lambda _node, _context: {"validation_report": dict(VALID)}
+        ).execute(job_id, "check")
+        self.assertEqual(result["status"], "capacity_deferred")
+        self.assertIn("POOL_CPU_CAPACITY_EXHAUSTED", result["reason_codes"])
 
     def test_tenant_capacity_blocks_second_job_and_failure_releases_reservation(self):
         tenant = "capacity-tenant-" + str(uuid4())
