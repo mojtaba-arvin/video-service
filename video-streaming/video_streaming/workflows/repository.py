@@ -5225,6 +5225,10 @@ class WorkflowRepository:
                 ).scalar_one_or_none()
                 if job is None:
                     raise InvalidStateTransition("Workflow Job no longer exists")
+                # Validation may have waited behind a sibling's Job lock.
+                # Recheck ownership after that wait so an expired lease cannot
+                # publish a validation report or acknowledge stale success.
+                self._assert_attempt_lease(attempt, lease_token)
                 if job.state in (
                         JobState.CANCEL_REQUESTED.value,
                         JobState.CANCELLED.value,
