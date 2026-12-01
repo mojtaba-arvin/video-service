@@ -84,7 +84,12 @@ class CreateJobMixin(object):
             "bucket": request.video.s3_input.bucket,
             "key": request.video.s3_input.key,
         }
-        watermark = {}
+        # Preserve the raw bucket-creation flag even when the optional
+        # watermark object has no key; the authorization boundary must reject
+        # unkeyed bucket-creation requests too.
+        watermark = {
+            "create_bucket": request.watermark.upload_to.create_bucket,
+        }
         if request.watermark.s3_input.key.strip():
             watermark.update({
                 "input_bucket": request.watermark.s3_input.bucket,
