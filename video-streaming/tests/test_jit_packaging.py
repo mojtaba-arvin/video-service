@@ -199,6 +199,28 @@ class JitPackageCacheTests(unittest.TestCase):
         )
         self.assertTrue(validate_package_files(package, manifest))
 
+    def test_hls_follows_m3u_variant_playlists_and_requires_endlist_for_vod(self):
+        package = self.root / "hls-m3u"
+        (package / "video").mkdir(parents=True)
+        (package / "video" / "segment.m4s").write_bytes(b"segment")
+        (package / "video" / "index.m3u").write_text(
+            "#EXTM3U\\n#EXTINF:4.0,\\nsegment.m4s\\n#EXT-X-ENDLIST\\n",
+            encoding="utf-8",
+        )
+        manifest = package / "master.m3u8"
+        manifest.write_text(
+            "#EXTM3U\\n#EXT-X-STREAM-INF:BANDWIDTH=1000\\nvideo/index.m3u\\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(validate_package_files(package, manifest))
+
+        (package / "video" / "index.m3u").write_text(
+            "#EXTM3U\\n#EXTINF:4.0,\\nsegment.m4s\\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "missing #EXT-X-ENDLIST"):
+            validate_package_files(package, manifest)
+
     def test_hls_nested_renditions_resolve_references_from_each_playlist(self):
         package = self.root / "hls-nested"
         (package / "video").mkdir(parents=True)
@@ -537,6 +559,40 @@ class JitPackageCacheTests(unittest.TestCase):
                         {"codec_type": "video", "start_time": value},
                         {"codec_type": "audio", "start_time": "0"},
                     ])
+
+
+class JitFfmpegIntegrationTests(unittest.TestCase):
+
+    def test_ffmpeg_runner_bounds_stderr_and_reports_per_process_cpu(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = root / "fake-ffmpeg"
+            fake.write_text(
+                "#!/usr/bin/env python3\\n"
+                "import sys\\n"
+                "sys.stderr.write('x' * 20000)\\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            metrics = run_ffmpeg_copy_package(
+                str(fake), root / "input.mp4", root / "output", "hls"
+            )
+            self.assertGreaterEqual(metrics["process_cpu_seconds"], 0.0)
+
+            failing = root / "failing-ffmpeg"
+            failing.write_text(
+                "#!/usr/bin/env python3\\n"
+                "import sys\\n"
+                "sys.stderr.write('y' * 20000)\\n"
+                "raise SystemExit(7)\\n",
+                encoding="utf-8",
+            )
+            failing.chmod(0o755)
+            with self.assertRaisesRegex(RuntimeError, "exit 7") as raised:
+                run_ffmpeg_copy_package(
+                    str(failing), root / "input.mp4", root / "output-fail", "hls"
+                )
+            self.assertLess(len(str(raised.exception)), 2200)
 
 
 class JitFfmpegIntegrationTests(unittest.TestCase):
