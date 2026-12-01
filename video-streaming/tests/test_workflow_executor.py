@@ -151,6 +151,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     max_cpu_units=tenant_cpu,
                     policy_version=1,
                 ))
+        return pool_id
 
     def test_capacity_reservation_is_created_renewed_and_released_on_success(self):
         tenant = "capacity-success-" + str(uuid4())
