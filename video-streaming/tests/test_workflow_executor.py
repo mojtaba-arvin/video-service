@@ -207,10 +207,12 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
             first_job, "check", lease_owner="tenant-worker"
         )
-        with self.assertRaisesRegex(InvalidStateTransition, "rejected_tenant_concurrency"):
-            self.repository.claim_node_attempt(
-                second_job, "check", lease_owner="tenant-worker-2"
-            )
+        deferred = self.executor(
+            lambda _node, _context: {"validation_report": dict(VALID)}
+        ).execute(second_job, "check")
+        self.assertEqual(deferred["status"], "capacity_deferred")
+        self.assertIn("TENANT_CONCURRENCY_LIMIT", deferred["reason_codes"])
+        self.assertGreater(deferred["retry_after_seconds"], 0)
 
         self.repository.fail_attempt(
             first_job,
