@@ -82,8 +82,6 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         with self.repository._session.begin() as session:
             for model in (
                     CapacityReservationRecord,
-                    CapacityPoolAuditRecord,
-                    TenantCapacityPolicyAuditRecord,
                     TenantCapacityPolicyRecord,
                     CapacityPoolRecord):
                 session.query(model).delete(synchronize_session=False)
@@ -526,11 +524,12 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             authentication_method="test",
             expires_at=utcnow() + timedelta(hours=1),
         )
+        pool_id = "operator-cpu-pool-" + str(uuid4())
         first = self.repository.provision_capacity_pool(
-            "operator-cpu-pool", 4, operator, "initial CPU pool", enabled=True
+            pool_id, 4, operator, "initial CPU pool", enabled=True
         )
         second = self.repository.provision_capacity_pool(
-            "operator-cpu-pool", 8, operator, "expand CPU pool", enabled=True
+            pool_id, 8, operator, "expand CPU pool", enabled=True
         )
         tenant = "capacity-pool-shrink-" + str(uuid4())
         self.repository.provision_tenant_capacity_policy(
@@ -542,7 +541,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(InvalidStateTransition, "below reserved capacity"):
             self.repository.provision_capacity_pool(
-                "operator-cpu-pool", 1, operator,
+                pool_id, 1, operator,
                 "unsafe shrink below active reservation", enabled=True,
             )
         self.assertEqual(first["policy_version"], 1)
@@ -554,7 +553,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             )
         with self.repository._session() as session:
             audits = session.query(CapacityPoolAuditRecord).filter_by(
-                pool_id="operator-cpu-pool"
+                pool_id=pool_id
             ).order_by(CapacityPoolAuditRecord.policy_version).all()
             self.assertEqual([item.policy_version for item in audits], [1, 2])
             self.assertIsNone(audits[0].previous_cpu_capacity_units)
