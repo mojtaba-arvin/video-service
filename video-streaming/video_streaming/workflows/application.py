@@ -38,6 +38,171 @@ class SubmitJobResult:
     created: bool
 
 
+def _tenant_storage_entries(principal, access):
+    """Load one tenant's server-owned input/output namespace policy."""
+    from video_streaming import settings
+
+    tenant_id = getattr(principal, "tenant_id", None)
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise AuthorizationError("Resource not found or access denied")
+    raw_policy = getattr(settings, "TENANT_STORAGE_NAMESPACE_MAP", "{}")
+    try:
+        policy = (
+            raw_policy if isinstance(raw_policy, dict)
+            else json.loads(raw_policy)
+        )
+    except (TypeError, ValueError):
+        raise RuntimeError("TENANT_STORAGE_NAMESPACE_MAP must be valid JSON") from None
+    if not isinstance(policy, dict):
+        raise RuntimeError("TENANT_STORAGE_NAMESPACE_MAP must be a JSON object")
+    tenant_policy = policy.get(tenant_id)
+    if not isinstance(tenant_policy, dict):
+        raise AuthorizationError("Resource not found or access denied")
+    entries = tenant_policy.get(access)
+    if not isinstance(entries, list):
+        raise AuthorizationError("Resource not found or access denied")
+    return entries
+
+
+def _safe_storage_prefix(prefix):
+    if (
+            not isinstance(prefix, str) or not prefix
+            or len(prefix) > 1024 or not prefix.endswith("/")
+            or prefix.startswith("/") or "\\\\" in prefix
+            or any(ord(char) < 32 for char in prefix)):
+        return False
+    parts = prefix[:-1].split("/")
+    return bool(parts) and all(part not in ("", ".", "..") for part in parts)
+
+
+def _safe_storage_key(key, prefix):
+    if (
+            not isinstance(key, str) or not key or len(key) > 1024
+            or key.startswith("/") or "\\\\" in key
+            or any(ord(char) < 32 for char in key)
+            or not key.startswith(prefix)):
+        return False
+    parts = key.split("/")
+    return (
+        bool(parts) and all(part not in ("", ".", "..") for part in parts)
+    )
+
+
+def authorize_tenant_storage_reference(principal, bucket, key, access):
+    """Authorize a bucket/key against the caller's configured tenant namespace.
+
+    Namespace configuration is operator-owned JSON, never caller supplied:
+    {"tenant-id":{"input":[{"bucket":"...","prefix":"tenant-id/"}],
+                  "output":[{"bucket":"...","prefix":"tenant-id/"}]}}
+    """
+    if access not in ("input", "output"):
+        raise ValueError("storage access must be input or output")
+    if (
+            not isinstance(bucket, str) or not bucket.strip()
+            or len(bucket) > 255 or any(ord(char) < 32 for char in bucket)):
+        raise AuthorizationError("Resource not found or access denied")
+    entries = _tenant_storage_entries(principal, access)
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        prefix = entry.get("prefix")
+        if (
+                entry.get("bucket") == bucket
+                and _safe_storage_prefix(prefix)
+                and (key is None or _safe_storage_key(key, prefix))):
+            return
+    raise AuthorizationError("Resource not found or access denied")
+
+
+def authorize_tenant_storage_request(principal, request):
+    """Validate all normalized VOD input/output references before plan creation."""
+    if not isinstance(request, dict):
+        raise ValueError("normalized storage request must be an object")
+    video = request.get("video")
+    if not isinstance(video, dict):
+        raise ValueError("normalized storage request requires video input")
+    authorize_tenant_storage_reference(
+        principal, video.get("bucket"), video.get("key"), "input"
+    )
+
+    watermark = request.get("watermark") or {}
+    if not isinstance(watermark, dict):
+        raise ValueError("watermark storage request must be an object")
+    if bool(watermark.get("input_bucket")) != bool(watermark.get("input_key")):
+        raise ValueError("watermark input bucket and key must be provided together")
+    if watermark.get("input_key"):
+        authorize_tenant_storage_reference(
+            principal, watermark.get("input_bucket"),
+            watermark.get("input_key"), "input",
+        )
+    if bool(watermark.get("output_bucket")) != bool(watermark.get("output_key")):
+        raise ValueError("watermark output bucket and key must be provided together")
+    if watermark.get("output_key"):
+        if watermark.get("create_bucket", False):
+            raise AuthorizationError("Resource not found or access denied")
+        authorize_tenant_storage_reference(
+            principal, watermark.get("output_bucket"),
+            watermark.get("output_key"), "output",
+        )
+
+    for field in ("playlists", "thumbnails"):
+        outputs = request.get(field, [])
+        if not isinstance(outputs, list):
+            raise ValueError("{} must be a list".format(field))
+        for output in outputs:
+            if not isinstance(output, dict):
+                raise ValueError("{} entries must be objects".format(field))
+            if output.get("create_bucket", False):
+                raise AuthorizationError("Resource not found or access denied")
+            authorize_tenant_storage_reference(
+                principal, output.get("bucket"), output.get("key"), "output"
+            )
+
+
+def authorize_tenant_storage_plan(principal, execution_plan):
+    """Re-check every plan storage reference at the shared submission boundary."""
+    if not isinstance(execution_plan, dict):
+        raise ValueError("execution_plan must be an object")
+    nodes = execution_plan.get("nodes")
+    if not isinstance(nodes, list) or not nodes:
+        raise ValueError("execution_plan must contain nodes")
+    for node in nodes:
+        if not isinstance(node, dict):
+            raise ValueError("execution_plan nodes must be objects")
+        operation = node.get("operation")
+        parameters = node.get("parameters", {})
+        if not isinstance(operation, str) or not isinstance(parameters, dict):
+            raise ValueError("execution_plan node identity is invalid")
+        if any(name in parameters for name in (
+                "input_bucket", "input_key", "output_bucket", "output_key")):
+            raise AuthorizationError("Resource not found or access denied")
+        has_bucket = "bucket" in parameters
+        has_key = "key" in parameters
+        if not has_bucket and not has_key:
+            continue
+        if operation.startswith("video.input."):
+            if not has_bucket or not has_key:
+                raise AuthorizationError("Resource not found or access denied")
+            authorize_tenant_storage_reference(
+                principal, parameters["bucket"], parameters["key"], "input"
+            )
+        elif operation.startswith("video.output."):
+            if parameters.get("create_bucket", False):
+                raise AuthorizationError("Resource not found or access denied")
+            if operation == "video.output.bucket.check" and has_bucket and not has_key:
+                authorize_tenant_storage_reference(
+                    principal, parameters["bucket"], None, "output"
+                )
+            elif has_bucket and has_key:
+                authorize_tenant_storage_reference(
+                    principal, parameters["bucket"], parameters["key"], "output"
+                )
+            else:
+                raise AuthorizationError("Resource not found or access denied")
+        else:
+            raise AuthorizationError("Resource not found or access denied")
+
+
 class SubmitJobService:
     """Authorize and durably register a Job through the workflow repository."""
 
@@ -71,6 +236,9 @@ class SubmitJobService:
             command.principal,
             command.project_id,
             command.project_revision_id,
+        )
+        authorize_tenant_storage_plan(
+            command.principal, command.execution_plan
         )
 
         existing_job_id = self._repository.find_idempotent_job(
