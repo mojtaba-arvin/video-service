@@ -165,6 +165,102 @@ class TenantJobQuotaAuditRecord(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
+class CapacityPoolRecord(Base):
+    """Provisioned CPU pool; unsupported accelerator pools remain disabled."""
+
+    __tablename__ = "workflow_capacity_pools"
+    __table_args__ = (
+        CheckConstraint(
+            "pool_kind IN ('CPU', 'GPU', 'SPOT')",
+            name="ck_workflow_capacity_pool_kind",
+        ),
+        CheckConstraint(
+            "cpu_capacity_units > 0",
+            name="ck_workflow_capacity_pool_cpu_positive",
+        ),
+        CheckConstraint(
+            "pool_kind = 'CPU' OR enabled = false",
+            name="ck_workflow_capacity_pool_unsupported_disabled",
+        ),
+        CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_capacity_pool_policy_version",
+        ),
+    )
+
+    pool_id = Column(String(128), primary_key=True)
+    pool_kind = Column(String(16), nullable=False, default="CPU")
+    cpu_capacity_units = Column(Integer, nullable=False)
+    enabled = Column(Boolean, nullable=False, default=False)
+    policy_version = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class TenantCapacityPolicyRecord(Base):
+    """Explicit per-tenant active-Attempt and reserved-CPU budget."""
+
+    __tablename__ = "workflow_tenant_capacity_policies"
+    __table_args__ = (
+        CheckConstraint(
+            "max_active_attempts >= 0",
+            name="ck_workflow_tenant_capacity_attempts_nonnegative",
+        ),
+        CheckConstraint(
+            "max_cpu_units >= 0",
+            name="ck_workflow_tenant_capacity_cpu_nonnegative",
+        ),
+        CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_tenant_capacity_policy_version",
+        ),
+    )
+
+    tenant_id = Column(String(255), primary_key=True)
+    max_active_attempts = Column(Integer, nullable=False)
+    max_cpu_units = Column(Integer, nullable=False)
+    policy_version = Column(Integer, nullable=False, default=1)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class TenantCapacityPolicyAuditRecord(Base):
+    """Append-only audit trail for per-tenant capacity policy changes."""
+
+    __tablename__ = "workflow_tenant_capacity_policy_audit"
+    __table_args__ = (
+        CheckConstraint(
+            "max_active_attempts >= 0",
+            name="ck_workflow_tenant_capacity_audit_attempts_nonnegative",
+        ),
+        CheckConstraint(
+            "max_cpu_units >= 0",
+            name="ck_workflow_tenant_capacity_audit_cpu_nonnegative",
+        ),
+        CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_tenant_capacity_audit_policy_version",
+        ),
+        Index(
+            "ix_workflow_tenant_capacity_audit_tenant_created",
+            "tenant_id", "created_at",
+        ),
+    )
+
+    id = Column(String(36), primary_key=True)
+    tenant_id = Column(String(255), nullable=False)
+    operator_issuer = Column(String(512), nullable=False)
+    operator_subject = Column(String(255), nullable=False)
+    reason = Column(String(1000), nullable=False)
+    previous_max_active_attempts = Column(Integer, nullable=True)
+    previous_max_cpu_units = Column(Integer, nullable=True)
+    max_active_attempts = Column(Integer, nullable=False)
+    max_cpu_units = Column(Integer, nullable=False)
+    policy_version = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+
+
 class CreativeProjectRecord(Base):
     """Tenant-owned root for durable creative continuity."""
 
@@ -860,6 +956,96 @@ class AttemptRecord(Base):
     metrics_json = Column(JSON, nullable=False, default=dict)
     error_code = Column(String(128), nullable=True)
     error_message = Column(Text, nullable=True)
+
+
+class CapacityReservationRecord(Base):
+    """Lease-fenced CPU reservation owned by exactly one durable Attempt."""
+
+    __tablename__ = "workflow_capacity_reservations"
+    __table_args__ = (
+        UniqueConstraint("attempt_id", name="uq_workflow_capacity_reservation_attempt"),
+        ForeignKeyConstraint(
+            ["job_id", "tenant_id"],
+            ["workflow_jobs.id", "workflow_jobs.owner_tenant_id"],
+            ondelete="CASCADE",
+            name="fk_workflow_capacity_reservation_job_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["workflow_id", "job_id"],
+            ["workflow_workflows.id", "workflow_workflows.job_id"],
+            ondelete="CASCADE",
+            name="fk_workflow_capacity_reservation_workflow_job",
+        ),
+        ForeignKeyConstraint(
+            ["stage_id", "workflow_id"],
+            ["workflow_stages.id", "workflow_stages.workflow_id"],
+            ondelete="CASCADE",
+            name="fk_workflow_capacity_reservation_stage_workflow",
+        ),
+        ForeignKeyConstraint(
+            ["attempt_id", "stage_id"],
+            ["workflow_attempts.id", "workflow_attempts.stage_id"],
+            ondelete="CASCADE",
+            name="fk_workflow_capacity_reservation_attempt_stage",
+        ),
+        ForeignKeyConstraint(
+            ["pool_id"],
+            ["workflow_capacity_pools.pool_id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_capacity_reservation_pool",
+        ),
+        CheckConstraint(
+            "cpu_units > 0",
+            name="ck_workflow_capacity_reservation_cpu_positive",
+        ),
+        CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_capacity_reservation_policy_version",
+        ),
+        CheckConstraint(
+            "state IN ('RESERVED', 'RELEASED', 'EXPIRED', 'RECONCILE_REQUIRED')",
+            name="ck_workflow_capacity_reservation_state",
+        ),
+        CheckConstraint(
+            "lease_owner IS NOT NULL AND lease_token_hash IS NOT NULL "
+            "AND lease_expires_at IS NOT NULL",
+            name="ck_workflow_capacity_reservation_lease_complete",
+        ),
+        CheckConstraint(
+            "(state = 'RESERVED' AND released_at IS NULL) OR "
+            "(state IN ('RELEASED', 'EXPIRED') AND released_at IS NOT NULL) OR "
+            "state = 'RECONCILE_REQUIRED'",
+            name="ck_workflow_capacity_reservation_release_state",
+        ),
+        Index(
+            "ix_workflow_capacity_reservations_pool_state_expiry",
+            "pool_id", "state", "lease_expires_at",
+        ),
+        Index(
+            "ix_workflow_capacity_reservations_tenant_state",
+            "tenant_id", "state",
+        ),
+    )
+
+    id = Column(String(36), primary_key=True)
+    job_id = Column(String(36), nullable=False)
+    workflow_id = Column(String(36), nullable=False)
+    stage_id = Column(String(36), nullable=False)
+    attempt_id = Column(String(36), nullable=False)
+    tenant_id = Column(String(255), nullable=False)
+    pool_id = Column(String(128), nullable=False)
+    cpu_units = Column(Integer, nullable=False)
+    policy_version = Column(Integer, nullable=False)
+    lease_owner = Column(String(255), nullable=False)
+    lease_token_hash = Column(String(64), nullable=False)
+    lease_expires_at = Column(DateTime(timezone=True), nullable=False)
+    state = Column(String(24), nullable=False, default="RESERVED")
+    decision_json = Column(JSON, nullable=False, default=dict)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    released_at = Column(DateTime(timezone=True), nullable=True)
+
+
 
 
 class ArtifactRecord(Base):
