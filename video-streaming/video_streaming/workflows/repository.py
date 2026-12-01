@@ -1487,6 +1487,90 @@ class WorkflowRepository:
             "updated_at": updated_at,
         }
 
+    def reconcile_capacity_reservation(
+            self, attempt_id, operator_principal, termination_evidence, reason):
+        """Free quarantined capacity only after verified process termination."""
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        if not isinstance(attempt_id, str) or not attempt_id.strip():
+            raise ValueError("attempt_id is required")
+        if (
+                not isinstance(termination_evidence, str)
+                or len(termination_evidence.strip()) < 8
+                or len(termination_evidence) > 2048):
+            raise ValueError("verified termination evidence is required")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("a reconciliation reason is required")
+        reason = reason.strip()
+        if len(reason) > 1000:
+            raise ValueError("reason must contain at most 1000 characters")
+
+        now = utcnow()
+        evidence_hash = hashlib.sha256(
+            termination_evidence.encode("utf-8")
+        ).hexdigest()
+        with self._session.begin() as session:
+            reservation = session.execute(
+                select(CapacityReservationRecord)
+                .where(CapacityReservationRecord.attempt_id == attempt_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if reservation is None:
+                raise InvalidStateTransition("capacity reservation not found")
+            if reservation.state != "RECONCILE_REQUIRED":
+                raise InvalidStateTransition(
+                    "capacity reservation is not awaiting reconciliation"
+                )
+            attempt = session.get(AttemptRecord, attempt_id)
+            if (
+                    attempt is None
+                    or attempt.state == AttemptState.RUNNING.value
+                    or attempt.lease_token_hash is not None):
+                raise InvalidStateTransition(
+                    "Attempt lease must be closed before capacity reconciliation"
+                )
+            lease_expires_at = reservation.lease_expires_at
+            if (
+                    lease_expires_at.tzinfo is None
+                    or lease_expires_at.utcoffset() is None):
+                lease_expires_at = lease_expires_at.replace(tzinfo=timezone.utc)
+            if lease_expires_at > now:
+                raise InvalidStateTransition(
+                    "capacity reservation lease has not expired"
+                )
+            reservation.state = "EXPIRED"
+            reservation.released_at = now
+            reservation.updated_at = now
+            decision = dict(reservation.decision_json or {})
+            decision.update({
+                "reconciliation_reason": reason,
+                "termination_evidence_sha256": evidence_hash,
+                "reconciled_by_issuer": operator_principal.issuer,
+                "reconciled_by_subject": operator_principal.subject,
+            })
+            reservation.decision_json = decision
+            _record_event(
+                session,
+                reservation.job_id,
+                reservation.workflow_id,
+                "ATTEMPT_CAPACITY_RECONCILED",
+                stage_id=reservation.stage_id,
+                attempt_id=reservation.attempt_id,
+                payload={
+                    "reservation_id": reservation.id,
+                    "pool_id": reservation.pool_id,
+                    "cpu_units": reservation.cpu_units,
+                    "termination_evidence_sha256": evidence_hash,
+                },
+            )
+        return {
+            "attempt_id": attempt_id,
+            "state": "EXPIRED",
+            "released_at": now,
+            "termination_evidence_sha256": evidence_hash,
+        }
+
     def provision_capacity_pool(
             self, pool_id, cpu_capacity_units, operator_principal, reason,
             enabled=True, pool_kind="CPU"):
@@ -4480,7 +4564,7 @@ class WorkflowRepository:
                 func.coalesce(func.sum(CapacityReservationRecord.cpu_units), 0),
             ).where(
                 CapacityReservationRecord.tenant_id == tenant_id,
-                CapacityReservationRecord.state == "RESERVED",
+                CapacityReservationRecord.state.in_(("RESERVED", "RECONCILE_REQUIRED")),
             )
         ).one()
         pool_usage = dict(session.execute(
@@ -4488,7 +4572,7 @@ class WorkflowRepository:
                 CapacityReservationRecord.pool_id,
                 func.coalesce(func.sum(CapacityReservationRecord.cpu_units), 0),
             ).where(
-                CapacityReservationRecord.state == "RESERVED",
+                CapacityReservationRecord.state.in_(("RESERVED", "RECONCILE_REQUIRED")),
             ).group_by(CapacityReservationRecord.pool_id)
         ).all())
 
@@ -4633,7 +4717,7 @@ class WorkflowRepository:
                     )
                     or lease_expires_at > now):
                 return False
-            next_state = "EXPIRED"
+            next_state = "RECONCILE_REQUIRED"
         else:
             expected_hash = lease_token_hash
             if expected_hash is None and isinstance(lease_token, str):
@@ -4652,10 +4736,13 @@ class WorkflowRepository:
                 raise AttemptLeaseLost("Capacity reservation lease is no longer valid")
             next_state = "RELEASED"
         reservation.state = next_state
-        reservation.released_at = now
+        reservation.released_at = None if expired else now
         reservation.updated_at = now
         decision = dict(reservation.decision_json or {})
-        decision["release_reason"] = reason[:128]
+        decision["release_reason"] = (
+            "lease_expired_pending_process_reconciliation"
+            if expired else reason[:128]
+        )
         reservation.decision_json = decision
         return True
 
