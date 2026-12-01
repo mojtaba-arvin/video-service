@@ -4089,9 +4089,24 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 quota_enforcement_enabled=True,
             )
 
+        # A pending cancellation still owns its active quota slot until
+        # the worker acknowledges cancellation and the Job is terminal.
         with self.repository._session.begin() as session:
             job = session.get(JobRecord, job_id)
-            job.state = JobState.FINISHED.value
+            job.state = JobState.CANCEL_REQUESTED.value
+
+        with self.assertRaises(TenantQuotaExceeded):
+            self.repository.create_job(
+                job_id=str(uuid4()),
+                idempotency_key="quota-during-cancel-" + str(uuid4()),
+                request_hash="d" * 64,
+                owner_principal=principal,
+                quota_enforcement_enabled=True,
+            )
+
+        with self.repository._session.begin() as session:
+            job = session.get(JobRecord, job_id)
+            job.state = JobState.CANCELLED.value
 
         second_id = str(uuid4())
         self.assertEqual(
