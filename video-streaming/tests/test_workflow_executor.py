@@ -11,7 +11,8 @@ from unittest import mock
 from datetime import timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, update
+from sqlalchemy.exc import DBAPIError
 
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
 from video_streaming.workflows.domain import AttemptLeaseLost, InvalidStateTransition
@@ -168,6 +169,17 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     policy_version=1,
                 ))
         return pool_id
+
+    def _assert_capacity_audit_is_append_only(self, model, record_id):
+        if not os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"):
+            return
+        with self.assertRaises(DBAPIError):
+            with self.repository._session.begin() as session:
+                session.execute(
+                    update(model)
+                    .where(model.id == record_id)
+                    .values(reason="tampered audit reason")
+                )
 
     def test_capacity_reservation_is_created_renewed_and_released_on_success(self):
         tenant = "capacity-success-" + str(uuid4())
@@ -548,6 +560,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.assertIsNone(audits[0].previous_cpu_capacity_units)
             self.assertEqual(audits[1].previous_cpu_capacity_units, 4)
             self.assertTrue(audits[1].previous_enabled)
+        self._assert_capacity_audit_is_append_only(
+            CapacityPoolAuditRecord, audits[0].id
+        )
 
     def test_tenant_capacity_policy_changes_are_audited(self):
         tenant = "capacity-policy-" + str(uuid4())
@@ -587,6 +602,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.assertEqual([item.policy_version for item in audits], [1, 2])
             self.assertEqual(audits[1].previous_max_active_attempts, 3)
             self.assertEqual(audits[1].previous_max_cpu_units, 5)
+        self._assert_capacity_audit_is_append_only(
+            TenantCapacityPolicyAuditRecord, audits[0].id
+        )
 
     def test_legacy_tasks_cannot_claim_durable_owned_processing_or_publication(self):
         with self.assertRaises(InvalidStateTransition):
