@@ -2718,6 +2718,7 @@ class WorkflowRepository:
                             JobRecord.state.in_([
                                 JobState.QUEUED.value,
                                 JobState.RUNNING.value,
+                                JobState.CANCEL_REQUESTED.value,
                             ]),
                         )
                     ).scalar_one()
@@ -4905,6 +4906,20 @@ class WorkflowRepository:
         """Start or idempotently recover the currently-running stage attempt."""
         with self._session.begin() as session:
             stage = self._find_stage(session, job_id, stage_key, lock=True)
+            # Match cancellation's Stage -> Job lock order. A retry or
+            # idempotent execution_ref replay must never reopen a cancelled
+            # or terminal Job.
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None or job.state not in (
+                    JobState.QUEUED.value,
+                    JobState.RUNNING.value):
+                raise InvalidStateTransition(
+                    "Cannot start an Attempt for a missing or terminal Job"
+                )
             if stage.status in (
                     StageState.PROCESSING.value,
                     StageState.VALIDATED.value,
@@ -4952,7 +4967,6 @@ class WorkflowRepository:
             workflow = session.get(WorkflowRecord, stage.workflow_id)
             workflow.state = WorkflowState.RUNNING.value
             workflow.updated_at = utcnow()
-            job = session.get(JobRecord, job_id)
             job.state = JobState.RUNNING.value
             job.updated_at = utcnow()
             job.version += 1
@@ -6212,6 +6226,28 @@ class WorkflowRepository:
                         StageState.VALIDATED.value,
                         StageState.PUBLISHING.value):
                     continue
+                workflow = session.get(WorkflowRecord, stage.workflow_id)
+                job = session.execute(
+                    select(JobRecord).where(
+                        JobRecord.id == workflow.job_id
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                if job is None:
+                    continue
+                if job.state == JobState.CANCEL_REQUESTED.value:
+                    self._acknowledge_attempt_cancellation(
+                        session,
+                        job,
+                        workflow,
+                        stage,
+                        attempt,
+                        reason="Recovered expired worker after cancellation request",
+                        metrics={"usage_capture": "incomplete_worker_lost"},
+                        pricing=pricing,
+                        now=now,
+                    )
+                    recovered += 1
+                    continue
                 previous_status = stage.status
                 self._transition(stage, StageState.RETRY_WAIT)
                 attempt.state = AttemptState.RETRYABLE.value
@@ -6229,7 +6265,6 @@ class WorkflowRepository:
                 self._apply_attempt_accounting(attempt, metrics, pricing)
                 attempt.error_code = "WORKER_LOST"
                 attempt.error_message = "Recovered stale running attempt"
-                workflow = session.get(WorkflowRecord, stage.workflow_id)
                 _record_event(
                     session,
                     workflow.job_id,
