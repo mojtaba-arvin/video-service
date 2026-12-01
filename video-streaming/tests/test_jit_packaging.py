@@ -204,18 +204,18 @@ class JitPackageCacheTests(unittest.TestCase):
         (package / "video").mkdir(parents=True)
         (package / "video" / "segment.m4s").write_bytes(b"segment")
         (package / "video" / "index.m3u").write_text(
-            "#EXTM3U\\n#EXTINF:4.0,\\nsegment.m4s\\n#EXT-X-ENDLIST\\n",
+            "#EXTM3U\n#EXTINF:4.0,\nsegment.m4s\n#EXT-X-ENDLIST\n",
             encoding="utf-8",
         )
         manifest = package / "master.m3u8"
         manifest.write_text(
-            "#EXTM3U\\n#EXT-X-STREAM-INF:BANDWIDTH=1000\\nvideo/index.m3u\\n",
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nvideo/index.m3u\n",
             encoding="utf-8",
         )
         self.assertTrue(validate_package_files(package, manifest))
 
         (package / "video" / "index.m3u").write_text(
-            "#EXTM3U\\n#EXTINF:4.0,\\nsegment.m4s\\n",
+            "#EXTM3U\n#EXTINF:4.0,\nsegment.m4s\n",
             encoding="utf-8",
         )
         with self.assertRaisesRegex(ValueError, "missing #EXT-X-ENDLIST"):
@@ -469,7 +469,7 @@ class JitPackageCacheTests(unittest.TestCase):
         )
         def invalid_build(directory):
             (directory / "master.m3u8").write_text(
-                "#EXTM3U\\n", encoding="utf-8"
+                "#EXTM3U\n", encoding="utf-8"
             )
             return "master.m3u8"
         with self.assertRaisesRegex(ValueError, "no media segment"):
@@ -483,7 +483,7 @@ class JitPackageCacheTests(unittest.TestCase):
             nested = directory / "nested"
             nested.mkdir()
             (nested / "master.m3u8").write_text(
-                "#EXTM3U\\n#EXTINF:4.0,\\nsegment.m4s\\n#EXT-X-ENDLIST\\n",
+                "#EXTM3U\n#EXTINF:4.0,\nsegment.m4s\n#EXT-X-ENDLIST\n",
                 encoding="utf-8",
             )
             (nested / "segment.m4s").write_bytes(b"segment")
@@ -493,7 +493,7 @@ class JitPackageCacheTests(unittest.TestCase):
 
         external = self.root / "external.m3u8"
         external.write_text(
-            "#EXTM3U\\n#EXTINF:4.0,\\nsegment.m4s\\n#EXT-X-ENDLIST\\n",
+            "#EXTM3U\n#EXTINF:4.0,\nsegment.m4s\n#EXT-X-ENDLIST\n",
             encoding="utf-8",
         )
         def symlink_manifest(directory):
@@ -566,9 +566,9 @@ class JitPackageCacheTests(unittest.TestCase):
             root = Path(temporary)
             fake = root / "fake-ffmpeg"
             fake.write_text(
-                "#!/usr/bin/env python3\\n"
-                "import sys\\n"
-                "sys.stderr.write('x' * 20000)\\n",
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "sys.stderr.write('x' * 20000)\n",
                 encoding="utf-8",
             )
             fake.chmod(0o755)
@@ -579,10 +579,10 @@ class JitPackageCacheTests(unittest.TestCase):
 
             failing = root / "failing-ffmpeg"
             failing.write_text(
-                "#!/usr/bin/env python3\\n"
-                "import sys\\n"
-                "sys.stderr.write('y' * 20000)\\n"
-                "raise SystemExit(7)\\n",
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "sys.stderr.write('y' * 20000)\n"
+                "raise SystemExit(7)\n",
                 encoding="utf-8",
             )
             failing.chmod(0o755)
