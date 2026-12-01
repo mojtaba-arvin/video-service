@@ -4534,7 +4534,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         job_id = self.create_owned_job(["active"], owner)
         attempt_id, _number, _token, _expiry = self.repository.claim_attempt(
-            job_id, "active", lease_owner="cancel-start-attempt-worker"
+            job_id,
+            "active",
+            execution_ref="cancel-start-attempt-worker",
+            lease_owner="cancel-start-attempt-worker",
         )
         self.repository.request_job_cancellation(
             job_id, owner, reason="operator requested"
