@@ -4006,7 +4006,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 lease_ttl_seconds=30,
             )
         )
-        self.repository.claim_attempt(
+        _, _, _, active_expiry = self.repository.claim_attempt(
             active_job,
             "active-stage",
             lease_owner="cancel-only-active",
