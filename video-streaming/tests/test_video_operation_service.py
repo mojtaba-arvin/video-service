@@ -1,9 +1,11 @@
 """Unit tests for typed application operations and MCP identity mapping."""
 
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+from video_streaming import settings
 from video_streaming.security import AuthorizationError, RequestPrincipal
 from video_streaming.workflows.application import (
     CancelJobService,
@@ -55,6 +57,28 @@ def principal(scopes=None):
 
 class VideoOperationServiceTests(unittest.TestCase):
     def setUp(self):
+        self.storage_policy_patch = patch.object(
+            settings,
+            "TENANT_STORAGE_NAMESPACE_MAP",
+            {
+                "tenant-mcp": {
+                    "input": [{"bucket": "input-bucket", "prefix": "source/"}],
+                    "output": [
+                        {"bucket": "output-bucket", "prefix": "thumbs/"},
+                        {"bucket": "output-bucket", "prefix": "vod/"},
+                    ],
+                },
+                "different-tenant": {
+                    "input": [
+                        {"bucket": "input-bucket-other", "prefix": "source/"},
+                    ],
+                    "output": [],
+                },
+            },
+            create=True,
+        )
+        self.storage_policy_patch.start()
+        self.addCleanup(self.storage_policy_patch.stop)
         self.repository = FakeRepository()
         self.owner = principal()
         self.service = VideoOperationService(
@@ -171,7 +195,8 @@ class VideoOperationServiceTests(unittest.TestCase):
             expires_at=self.owner.expires_at,
         )
         second = self.service.probe_video(
-            "input-bucket", "source/video.mp4", "same-caller-key", other_tenant
+            "input-bucket-other", "source/video.mp4",
+            "same-caller-key", other_tenant
         )
         self.assertNotEqual(first["job_id"], second["job_id"])
         self.assertNotEqual(
