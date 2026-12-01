@@ -3218,7 +3218,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
             tenant="output-revoke-" + str(uuid4()),
             scopes=["video.jobs:create", "video.jobs:read"],
         )
-        job_id = self.create_owned_job(["output-a", "output-b"], owner)
+        job_id = self.create_owned_job(
+            ["output-a", "output-b"], owner,
+            execution_backend="durable_vod_v1",
+        )
         output_attempt, _, output_token, _ = self.repository.claim_attempt(
             job_id, "output-a", lease_owner="output-revoke-worker"
         )
@@ -4552,13 +4555,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ).scalar_one()
         self.assertEqual(active, 1)
 
-    def create_owned_job(self, stage_keys, principal):
+    def create_owned_job(self, stage_keys, principal, execution_backend=None):
         job_id = str(uuid4())
         self.repository.create_job(
             job_id=job_id,
             idempotency_key="cancel-" + str(uuid4()),
             request_hash="d" * 64,
             workflow_name="video.vod",
+            execution_backend=execution_backend,
             stage_specs=[
                 {
                     "stage_key": key,
