@@ -1,6 +1,6 @@
 """Persist PostgreSQL-authoritative workflow capacity pools and reservations.
 
-Revision ID: 0019_workflow_capacity_reservations
+Revision ID: 0019_capacity_reservations
 Revises: 0018_cdn_delivery_telemetry
 """
 
@@ -8,7 +8,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0019_workflow_capacity_reservations"
+revision = "0019_capacity_reservations"
 down_revision = "0018_cdn_delivery_telemetry"
 branch_labels = None
 depends_on = None
