@@ -6148,7 +6148,8 @@ class WorkflowRepository:
             )
         return True
 
-    def recover_expired_attempts(self, now=None, pricing=None, limit=100):
+    def recover_expired_attempts(
+            self, now=None, pricing=None, limit=100, cancel_only=False):
         """Recover only running attempts whose durable worker lease has expired.
 
         Candidate discovery is unlocked. Mutations lock Stage then Attempt,
@@ -6156,6 +6157,8 @@ class WorkflowRepository:
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 1000:
             raise ValueError("limit must be between 1 and 1000")
+        if not isinstance(cancel_only, bool):
+            raise ValueError("cancel_only must be a boolean")
         now = now or utcnow()
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
@@ -6169,12 +6172,25 @@ class WorkflowRepository:
                 text("SELECT pg_advisory_xact_lock(:lock_id)"),
                 {"lock_id": 0x56535245},
             )
-            candidates = session.execute(
-                select(AttemptRecord.id, AttemptRecord.stage_id).where(
+            candidate_query = (
+                select(AttemptRecord.id, AttemptRecord.stage_id)
+                .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
+                .join(WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id)
+                .join(JobRecord, WorkflowRecord.job_id == JobRecord.id)
+                .where(
                     AttemptRecord.state == AttemptState.RUNNING.value,
                     AttemptRecord.lease_token_hash.is_not(None),
                     AttemptRecord.lease_expires_at <= now,
-                ).order_by(
+                )
+            )
+            if cancel_only:
+                # When durable dispatch is disabled, still finish cancellation
+                # for lost workers, but never move ordinary Jobs to RETRY_WAIT.
+                candidate_query = candidate_query.where(
+                    JobRecord.state == JobState.CANCEL_REQUESTED.value
+                )
+            candidates = session.execute(
+                candidate_query.order_by(
                     AttemptRecord.lease_expires_at,
                     AttemptRecord.id,
                 ).limit(limit)
