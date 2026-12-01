@@ -1,3 +1,4 @@
+import importlib
 import importlib.util
 import os
 import tempfile
@@ -107,12 +108,15 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         with tempfile.NamedTemporaryFile(delete=False) as scratch:
             scratch_path = scratch.name
             scratch.write(b"data")
+        upload_module = importlib.import_module(
+            "video_streaming.ffmpeg.tasks.upload_file"
+        )
         patches = (
-            patch("video_streaming.ffmpeg.tasks.upload_file.AttemptLeaseHeartbeat", Heartbeat),
-            patch("video_streaming.ffmpeg.tasks.upload_file.ProcessResourceMeter", Meter),
-            patch("video_streaming.ffmpeg.tasks.upload_file.S3UploadCallback", UploadCallback),
-            patch("video_streaming.ffmpeg.tasks.upload_file.configured_pricing", return_value=None),
-            patch("video_streaming.ffmpeg.tasks.upload_file.attempt_scoped_object_key", return_value="attempt-key"),
+            patch.object(upload_module, "AttemptLeaseHeartbeat", Heartbeat),
+            patch.object(upload_module, "ProcessResourceMeter", Meter),
+            patch.object(upload_module, "S3UploadCallback", UploadCallback),
+            patch.object(upload_module, "configured_pricing", return_value=None),
+            patch.object(upload_module, "attempt_scoped_object_key", return_value="attempt-key"),
         )
         with patches[0], patches[1], patches[2], patches[3], patches[4]:
             with self.assertRaisesRegex(RuntimeError, "output revoked"):
