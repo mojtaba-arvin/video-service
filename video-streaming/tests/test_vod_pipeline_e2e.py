@@ -175,6 +175,10 @@ class GrpcCeleryVodEndToEndTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        if not os.environ.get("WORKFLOW_DATABASE_URL"):
+            raise unittest.SkipTest(
+                "WORKFLOW_DATABASE_URL is required; run in the dedicated VOD integration lane"
+            )
         cls.temp_dir = tempfile.TemporaryDirectory()
         cls.root = Path(cls.temp_dir.name)
         cls.download_dir = cls.root / "downloads"
