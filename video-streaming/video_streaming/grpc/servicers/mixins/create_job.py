@@ -23,6 +23,7 @@ from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.application import (
     SubmitJobCommand,
     SubmitJobService,
+    authorize_tenant_storage_request,
 )
 from video_streaming.grpc.authentication import get_request_principal
 
@@ -83,7 +84,12 @@ class CreateJobMixin(object):
             "bucket": request.video.s3_input.bucket,
             "key": request.video.s3_input.key,
         }
-        watermark = {}
+        # Preserve the raw bucket-creation flag even when the optional
+        # watermark object has no key; the authorization boundary must reject
+        # unkeyed bucket-creation requests too.
+        watermark = {
+            "create_bucket": request.watermark.upload_to.create_bucket,
+        }
         if request.watermark.s3_input.key.strip():
             watermark.update({
                 "input_bucket": request.watermark.s3_input.bucket,
@@ -442,6 +448,9 @@ class CreateJobMixin(object):
             principal,
             request.project_id or None,
             request.project_revision_id or None,
+        )
+        authorize_tenant_storage_request(
+            principal, self._build_durable_vod_request(request)
         )
         request_id: str = str(uuid.uuid4())
         logger.info(

@@ -1,8 +1,12 @@
 """Tests for the gRPC-to-canonical VOD request adapter."""
 
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
+
+from video_streaming.security import AuthorizationError, RequestPrincipal
+from video_streaming.workflows.application import authorize_tenant_storage_request
 from video_streaming.workflows.vod_plan import build_vod_execution_plan
 
 try:
@@ -28,6 +32,25 @@ except ImportError:
 class DurableVODRequestAdapterTests(unittest.TestCase):
 
     def setUp(self):
+        self.storage_policy_patch = patch(
+            "video_streaming.workflows.application.settings.TENANT_STORAGE_NAMESPACE_MAP",
+            {
+                "tenant-a": {
+                    "input": [
+                        {"bucket": "source", "prefix": "incoming/"},
+                        {"bucket": "assets", "prefix": "branding/"},
+                    ],
+                    "output": [
+                        {"bucket": "deliverables", "prefix": "hls/"},
+                        {"bucket": "deliverables", "prefix": "thumbnails/"},
+                        {"bucket": "deliverables", "prefix": "watermarked/"},
+                    ],
+                },
+            },
+            create=True,
+        )
+        self.storage_policy_patch.start()
+        self.addCleanup(self.storage_policy_patch.stop)
         self.adapter = CreateJobMixin()
         self.adapter.pb2 = streaming_pb2
 
@@ -42,7 +65,7 @@ class DurableVODRequestAdapterTests(unittest.TestCase):
         playlist.protocol = streaming_pb2.Protocol.HLS
         playlist.upload_to.bucket = "deliverables"
         playlist.upload_to.key = "hls/master.m3u8"
-        playlist.upload_to.create_bucket = True
+        playlist.upload_to.create_bucket = False
         playlist.upload_to.dont_replace = True
         playlist.use_watermark = True
         playlist.options.fmp4 = True
@@ -61,6 +84,26 @@ class DurableVODRequestAdapterTests(unittest.TestCase):
         thumbnail.options.scale_height = 360
         thumbnail.use_watermark = True
         return request
+
+    def test_unkeyed_watermark_bucket_creation_flag_is_not_dropped(self):
+        request = self.make_request()
+        request.watermark.upload_to.bucket = "deliverables"
+        request.watermark.upload_to.create_bucket = True
+        request.watermark.upload_to.key = ""
+        normalized = self.adapter._build_durable_vod_request(request)
+
+        self.assertTrue(normalized["watermark"]["create_bucket"])
+        principal = RequestPrincipal(
+            issuer="https://issuer.example.test/",
+            subject="grpc-test",
+            tenant_id="tenant-a",
+            scopes=frozenset({"video.jobs:create"}),
+            roles=frozenset(),
+            authentication_method="test",
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        )
+        with self.assertRaises(AuthorizationError):
+            authorize_tenant_storage_request(principal, normalized)
 
     def test_maps_all_public_fields_without_copying_webhook_url(self):
         request = self.make_request()

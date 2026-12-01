@@ -12,6 +12,7 @@ from video_streaming.workflows.execution_plan import (
     EXECUTION_PLAN_SCHEMA_VERSION,
     validate_execution_plan,
 )
+from video_streaming.ffmpeg.constants import Resolutions
 
 
 DEFAULT_RETRY_POLICIES = {
@@ -197,6 +198,15 @@ def _normalize_output(output, kind, index):
                 for item in quality_names):
             raise VODPlanBuildError(
                 "{}[{}].quality_names must be a list of non-empty strings"
+                .format(kind, index)
+            )
+        unsupported_qualities = [
+            item for item in quality_names
+            if item not in Resolutions.QUALITIES
+        ]
+        if unsupported_qualities:
+            raise VODPlanBuildError(
+                "{}[{}].quality_names contains unsupported profiles"
                 .format(kind, index)
             )
         normalized.update({
