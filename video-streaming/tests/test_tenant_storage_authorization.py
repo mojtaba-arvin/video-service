@@ -103,8 +103,8 @@ def valid_plan():
 
 class TenantStorageAuthorizationTests(TestCase):
     def setUp(self):
-        self.policy_patch = patch.object(
-            settings, "TENANT_STORAGE_NAMESPACE_MAP",
+        self.policy_patch = patch(
+            "video_streaming.settings.TENANT_STORAGE_NAMESPACE_MAP",
             TENANT_POLICY,
             create=True,
         )
