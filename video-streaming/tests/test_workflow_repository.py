@@ -88,7 +88,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with patch.object(
             self.repository, "_session", return_value=Session()
         ), patch.object(
-            self.repository, "_find_stage", return_value=stage
+            WorkflowRepository, "_find_stage",
+            new=staticmethod(lambda *_args, **_kwargs: stage),
         ), patch.object(
             self.repository, "_assert_attempt_lease",
             side_effect=lambda *_args, **_kwargs: events.append("lease_check"),
