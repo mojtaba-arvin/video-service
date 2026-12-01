@@ -1,16 +1,19 @@
 # syntax=docker/dockerfile:1.7
-FROM python:3.9-slim-bookworm
+ARG PYTHON_BASE=python:3.9-slim-bookworm
+FROM ${PYTHON_BASE}
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONPATH=/workspace/video-streaming
 
+ARG REQUIREMENTS_FILE=requirements-integration-py39.txt
+
 WORKDIR /workspace
 
-COPY requirements-integration-py39.txt /workspace/requirements-integration-py39.txt
+COPY ${REQUIREMENTS_FILE} /workspace/requirements.txt
 RUN --mount=type=cache,target=/root/.cache/pip \
-    python -m pip install --requirement /workspace/requirements-integration-py39.txt
+    python -m pip install --requirement /workspace/requirements.txt
 
 COPY video-streaming /workspace/video-streaming
 COPY scripts/run_durable_dispatch_acceptance.py /workspace/scripts/run_durable_dispatch_acceptance.py
