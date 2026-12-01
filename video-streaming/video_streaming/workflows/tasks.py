@@ -249,11 +249,21 @@ def recover_expired_workflow_attempts():
     In particular, CANCEL_REQUESTED Jobs must reach terminal cancellation
     even when their last worker disappears and no node message remains queued.
     """
-    if not settings.WORKFLOW_DURABLE_DISPATCH_ENABLED:
+    if not settings.WORKFLOW_DATABASE_URL:
         return {"status": "disabled", "recovered": 0}
-    repository = get_workflow_repository()
-    recovered = repository.recover_expired_attempts(limit=100)
-    return {"status": "recovered", "recovered": recovered}
+    dispatch_enabled = settings.WORKFLOW_DURABLE_DISPATCH_ENABLED
+    repository = get_workflow_repository(required=True)
+    recovered = repository.recover_expired_attempts(
+        limit=100,
+        cancel_only=not dispatch_enabled,
+    )
+    return {
+        "status": (
+            "recovered" if dispatch_enabled
+            else "cancellation_recovery_only"
+        ),
+        "recovered": recovered,
+    }
 
 
 @celery_app.task(
