@@ -40,6 +40,18 @@ Configure:
 
 MCP submissions fail closed unless both `WORKFLOW_DURABLE_DISPATCH_ENABLED` and `TENANT_JOB_QUOTA_ENFORCEMENT_ENABLED` are true and the caller's tenant has a provisioned quota policy. MCP never overwrites existing output keys or creates buckets; outputs are create-only until a separately reviewed approval contract exists.
 
+## Atomic tenant quota reservations
+
+Quota admission is PostgreSQL-only; Redis is not a quota authority. The tenant's `TenantJobQuotaPolicyRecord` is locked with `SELECT ... FOR UPDATE` while the repository checks the active-job count and inserts the new Job, immutable idempotency key, Workflow, Stages and optional dispatch Outbox row in the same database transaction. The accepted `JobRecord` is the durable reservation—there is no separately committed counter that can drift from Job state.
+
+- `QUEUED`, `RUNNING` and `CANCEL_REQUESTED` Jobs consume one slot.
+- Terminal `FINISHED`, `FAILED` and `CANCELLED` Jobs release the slot.
+- An idempotent replay returns the accepted Job before quota counting; a concurrent replay re-checks the key after obtaining the tenant policy lock and cannot consume a second slot.
+- A failed insert or outbox write rolls back the Job/idempotency record and therefore cannot leak a reservation.
+- Different tenants lock different policy rows and have independent limits. Missing policy, missing authenticated owner when enforcement is enabled, and exhausted quota all fail closed.
+
+The PostgreSQL integration suite exercises concurrent distinct admissions at the quota boundary, concurrent same-key replay, tenant isolation, terminal-state release and transaction rollback after a failed Job insert.
+
 All authenticated gRPC and MCP storage references are also checked against the operator-owned `TENANT_STORAGE_NAMESPACE_MAP` before a Job is scheduled and again at the shared `SubmitJobService` boundary. The setting is a JSON object keyed by the immutable verified tenant ID. Each tenant has explicit `input` and `output` arrays of `{"bucket":"...","prefix":"tenant-id/"}` entries. A request is accepted only when every source reference matches an input bucket/prefix and every destination matches an output bucket/prefix. Missing tenant mappings, unknown buckets, out-of-prefix keys, path traversal, unsupported plan references and caller-requested bucket creation are rejected. There is no wildcard/default tenant mapping and no caller-controlled bucket allowlist. Provision each tenant's storage namespace before enabling authenticated submissions; an empty map intentionally denies storage access.
 
 The deployment must also configure the existing `OIDC_ISSUER`, `OIDC_JWKS_URI`, `OIDC_ALLOWED_ALGORITHMS`, tenant/subject/scope/role claim names and clock/JWKS timeouts. Tokens must carry the MCP audience and the required per-tool scopes. The adapter converts only verified token claims into the shared `RequestPrincipal`.
