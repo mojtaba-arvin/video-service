@@ -68,7 +68,7 @@ def _safe_storage_prefix(prefix):
     if (
             not isinstance(prefix, str) or not prefix
             or len(prefix) > 1024 or not prefix.endswith("/")
-            or prefix.startswith("/") or "\\\\" in prefix
+            or prefix.startswith("/") or "\\" in prefix
             or any(ord(char) < 32 for char in prefix)):
         return False
     parts = prefix[:-1].split("/")
@@ -78,7 +78,7 @@ def _safe_storage_prefix(prefix):
 def _safe_storage_key(key, prefix):
     if (
             not isinstance(key, str) or not key or len(key) > 1024
-            or key.startswith("/") or "\\\\" in key
+            or key.startswith("/") or "\\" in key
             or any(ord(char) < 32 for char in key)
             or not key.startswith(prefix)):
         return False
