@@ -4,7 +4,6 @@ from datetime import datetime, timedelta, timezone
 from unittest import TestCase
 from unittest.mock import patch
 
-from video_streaming import settings
 from video_streaming.security import AuthorizationError, RequestPrincipal
 from video_streaming.workflows.application import (
     SubmitJobCommand,
