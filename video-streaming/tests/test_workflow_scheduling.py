@@ -345,9 +345,11 @@ class SchedulingTests(unittest.TestCase):
             Request("tenant-c", "c1", NOW - timedelta(seconds=40)),
         ]
         ordered = fair_queue_order(requests)
+        # Tenant rotation starts from the oldest item in each tenant's
+        # deadline-sorted queue, not the oldest item that may be later in it.
         self.assertEqual(
             [item.job_id for item in ordered],
-            ["a2", "b1", "c1", "a1", "a3"],
+            ["b1", "c1", "a2", "a1", "a3"],
         )
 
     def test_fair_queue_rejects_unowned_work_instead_of_inventing_tenant(self):
