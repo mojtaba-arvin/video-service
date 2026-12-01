@@ -12,11 +12,14 @@ import multiprocessing
 from concurrent.futures import ThreadPoolExecutor
 import os
 import threading
+import traceback
 import time
 import unittest
 from datetime import timedelta
 import uuid
 from unittest.mock import patch
+
+from secret_canary_assertions import assert_canary_absent
 
 
 if importlib.util.find_spec("celery") and importlib.util.find_spec("redis"):
@@ -34,6 +37,14 @@ if importlib.util.find_spec("celery") and importlib.util.find_spec("redis"):
         utcnow,
     )
     from video_streaming.workflows.relay import WorkflowOutboxRelay
+    from video_streaming.workflows.tracing import traced_task
+
+    WORKER_LOG_SECRET_CANARY = "CALLBACK_SECRET_CANARY_worker_exception"
+
+    @celery_app.task(name="video_streaming.tests.secret_canary_failure")
+    @traced_task("workflow.execute_node")
+    def _secret_canary_failure():
+        raise RuntimeError(WORKER_LOG_SECRET_CANARY)
 else:
     start_worker = None
     settings = None
@@ -41,6 +52,8 @@ else:
     tasks = None
     PLAN_OPERATIONS = None
     WorkflowRepository = None
+    _secret_canary_failure = None
+    WORKER_LOG_SECRET_CANARY = None
 
 
 def _relay_publish_then_exit(database_url, broker_url, outbox_id, queue, publish_ids_key):
@@ -610,7 +623,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             "callback-plaintext-canary-" + job_id,
             "signing-plaintext-canary-" + job_id,
         ):
-            self.assertNotIn(marker.encode("utf-8"), wire_payload)
+            assert_canary_absent(self, marker, wire_payload, "Redis broker message")
 
     def test_celery_result_backend_does_not_store_plan_secret_material(self):
         job_id = str(uuid.uuid4())
@@ -650,14 +663,55 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         # Read through Celery's configured Redis result backend so this
         # assertion covers its real serialization/deserialization path.
         metadata = celery_app.backend.get_task_meta(dispatch.id)
-        encoded_metadata = json.dumps(metadata, sort_keys=True)
+        encoded_metadata = repr(metadata)
         for marker in (
             callback_ref,
             signing_ref,
             callback_canary,
             signing_canary,
         ):
-            self.assertNotIn(marker, encoded_metadata)
+            assert_canary_absent(
+                self, marker, encoded_metadata, "Celery result backend"
+            )
+
+    def test_worker_logs_and_result_backend_redact_task_exception(self):
+        with self.assertLogs("celery.app.trace", level="ERROR") as captured:
+            result = _secret_canary_failure.apply_async(queue=self.queue)
+            with self.assertRaises(RuntimeError) as raised:
+                result.get(timeout=10, propagate=True)
+
+        self.assertEqual(raised.exception.args, ("RuntimeError",))
+        rendered_logs = "\\n".join(
+            record.getMessage()
+            + (
+                "".join(traceback.format_exception(*record.exc_info))
+                if record.exc_info else ""
+            )
+            for record in captured.records
+        )
+        assert_canary_absent(
+            self, WORKER_LOG_SECRET_CANARY, rendered_logs, "Celery worker logs"
+        )
+        metadata = celery_app.backend.get_task_meta(result.id)
+        backend_exception = metadata.get("result")
+        if isinstance(backend_exception, BaseException):
+            # Celery decodes exception results into exception objects. Assert
+            # their redacted payload before converting to JSON for the canary
+            # scan; json.dumps cannot serialize exception instances directly.
+            self.assertEqual(backend_exception.args, ("RuntimeError",))
+            metadata = dict(
+                metadata,
+                result={
+                    "exception_type": type(backend_exception).__name__,
+                    "exception_args": list(backend_exception.args),
+                },
+            )
+        assert_canary_absent(
+            self,
+            WORKER_LOG_SECRET_CANARY,
+            json.dumps(metadata, sort_keys=True),
+            "Celery result backend",
+        )
 
     def test_trace_context_propagates_through_real_redis_celery_tasks(self):
         from opentelemetry.sdk.trace import TracerProvider
@@ -689,7 +743,9 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                     owner="trace-propagation-integration",
                     queue=self.queue,
                 )
-                with tracing.workflow_span("workflow.test.root"):
+                # Only allowlisted span names are exported. Use the
+                # generic workflow.operation name for this test root.
+                with tracing.workflow_span("workflow.operation"):
                     result = relay.run_once()
                 self.assertEqual(result["published"], 1)
                 self._wait_for_finished(job_id, timeout=30)
@@ -697,7 +753,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             finished_spans = exporter.get_finished_spans()
             root = next(
                 span for span in finished_spans
-                if span.name == "workflow.test.root"
+                if span.name == "workflow.operation" and span.parent is None
             )
 
             def child_span(name, parent):
@@ -724,6 +780,128 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             self.assertIn("attempt.id", stage.attributes)
         finally:
             tracing.reset_tracing_for_tests()
+
+    def test_outbox_retry_cancellation_and_celery_survive_exporter_modes(self):
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+            InMemorySpanExporter,
+        )
+        from opentelemetry.sdk.trace.export import SpanExporter
+        from video_streaming.workflows import tracing
+
+        class FailingExporter(SpanExporter):
+            def __init__(self):
+                self.called = threading.Event()
+
+            def export(self, spans):
+                self.called.set()
+                raise RuntimeError("synthetic exporter outage")
+
+        def percentile(values, fraction):
+            ordered = sorted(values)
+            index = max(0, int((fraction * len(ordered) + 0.999999)) - 1)
+            return ordered[index]
+
+        report = {}
+        self.handlers = {
+            operation: (
+                lambda _node, _context: {
+                    "validation_report": {"valid": True, "errors": []}
+                }
+            )
+            for operation in PLAN_OPERATIONS
+        }
+
+        for mode in ("disabled", "healthy", "failing"):
+            tracing.reset_tracing_for_tests()
+            exporter = None
+            enabled = mode != "disabled"
+            with patch.dict(
+                os.environ,
+                {"WORKFLOW_TRACING_ENABLED": "true" if enabled else "false"},
+            ):
+                if mode == "healthy":
+                    exporter = InMemorySpanExporter()
+                elif mode == "failing":
+                    exporter = FailingExporter()
+                if exporter is not None:
+                    provider = TracerProvider()
+                    provider.add_span_processor(
+                        tracing._BoundedBatchSpanProcessor(
+                            exporter,
+                            schedule_delay_millis=20,
+                            max_queue_size=64,
+                            max_export_batch_size=16,
+                        )
+                    )
+                    tracing._PROVIDER = provider
+
+                elapsed_ms = []
+                # Three samples per mode keep the real-broker acceptance bounded
+                # while still reporting a reproducible diagnostic p50/p95.
+                for index in range(3):
+                    job_id, _plan, outbox_id = self._create_dispatch_job()
+                    relay = WorkflowOutboxRelay(
+                        repository=self.repository,
+                        publisher=celery_app,
+                        owner="trace-stress-{}-{}".format(mode, index),
+                        queue=self.queue,
+                        batch_size=1,
+                    )
+                    started = time.perf_counter()
+                    if mode == "failing" and index == 0:
+                        class FailOncePublisher:
+                            def send_task(self, _task_name, **_kwargs):
+                                raise RuntimeError("synthetic broker publish failure")
+
+                        relay.publisher = FailOncePublisher()
+                        failed = relay.run_once()
+                        self.assertEqual(failed["retried"], 1)
+                        with self.repository._session.begin() as session:
+                            row = session.get(OutboxRecord, outbox_id)
+                            row.available_at = utcnow() - timedelta(seconds=1)
+                        relay.publisher = celery_app
+                        published = relay.run_once()
+                    else:
+                        published = relay.run_once()
+                    self.assertEqual(published["published"], 1)
+                    final = self._wait_for_finished(job_id, timeout=30)
+                    elapsed_ms.append((time.perf_counter() - started) * 1000.0)
+                    self.assertEqual(final["status"], "FINISHED")
+                    self.assertEqual(
+                        self.repository.get_outbox_snapshot(outbox_id)["state"],
+                        "PUBLISHED",
+                    )
+
+                if mode == "failing":
+                    cancelled_job, _plan, cancelled_outbox = self._create_dispatch_job()
+                    with self.repository._session.begin() as session:
+                        session.get(JobRecord, cancelled_job).state = "CANCELLED"
+                    relay = WorkflowOutboxRelay(
+                        repository=self.repository,
+                        publisher=celery_app,
+                        owner="trace-stress-cancelled",
+                        queue=self.queue,
+                        batch_size=1,
+                    )
+                    cancelled = relay.run_once()
+                    self.assertEqual(cancelled["cancelled"], 1)
+                    self.assertEqual(cancelled["published"], 0)
+                    self.assertEqual(
+                        self.repository.get_outbox_snapshot(cancelled_outbox)["state"],
+                        "CANCELLED",
+                    )
+
+                report[mode] = {
+                    "samples_ms": elapsed_ms,
+                    "p50_ms": percentile(elapsed_ms, 0.50),
+                    "p95_ms": percentile(elapsed_ms, 0.95),
+                }
+                if mode == "failing":
+                    self.assertTrue(exporter.called.wait(2))
+                tracing.shutdown_tracing()
+
+        print("WORKFLOW_TRACING_LATENCY_REPORT=" + json.dumps(report, sort_keys=True))
 
     def test_duplicate_delivery_uses_one_attempt_owner(self):
         entered = threading.Event()

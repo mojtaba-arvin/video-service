@@ -4,6 +4,8 @@ import logging
 import unittest
 from uuid import uuid4
 
+from secret_canary_assertions import assert_canary_absent
+
 from sqlalchemy import create_engine, select
 
 from video_streaming.workflows.execution_plan import execution_plan_sha256
@@ -162,8 +164,14 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
         )
         self.assertEqual(set(message), {"args", "task_id", "queue"})
         serialized_message = repr(message)
-        self.assertNotIn("opaque-callback-reference", serialized_message)
-        self.assertNotIn("opaque-signing-reference", serialized_message)
+        assert_canary_absent(
+            self, "opaque-callback-reference", serialized_message,
+            "Celery broker message",
+        )
+        assert_canary_absent(
+            self, "opaque-signing-reference", serialized_message,
+            "Celery broker message",
+        )
         self.assertNotIn("webhook_url", serialized_message)
         self.assertNotIn("signing_secret", serialized_message)
 
