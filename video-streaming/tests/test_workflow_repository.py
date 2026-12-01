@@ -100,6 +100,75 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(events, ["job_lock", "lease_check"])
 
 
+    def test_mark_validated_rechecks_lease_after_job_lock(self):
+        events = []
+        stage = SimpleNamespace(
+            id=1,
+            workflow_id=2,
+            stage_key="validate",
+            status=StageState.PROCESSING.value,
+        )
+        attempt = SimpleNamespace(
+            id=3,
+            stage_id=1,
+            state=AttemptState.RUNNING.value,
+        )
+        job = SimpleNamespace(
+            id="job-validation-lease-order",
+            state=JobState.RUNNING.value,
+        )
+
+        class Result:
+            @staticmethod
+            def scalar_one_or_none():
+                return job
+
+        class Session:
+            def begin(self):
+                return self
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            @staticmethod
+            def get(_model, _record_id):
+                return attempt
+
+            @staticmethod
+            def execute(_statement):
+                events.append("job_lock")
+                return Result()
+
+        checks = {"count": 0}
+
+        def assert_live_lease(*_args, **_kwargs):
+            checks["count"] += 1
+            events.append("lease_check")
+            if checks["count"] == 2:
+                raise AttemptLeaseLost("lease expired while waiting for Job lock")
+
+        repository = object.__new__(WorkflowRepository)
+        repository._session = Session()
+        repository._find_stage = lambda *_args, **_kwargs: stage
+        repository._assert_attempt_lease = assert_live_lease
+
+        with self.assertRaises(AttemptLeaseLost):
+            repository.mark_validated(
+                "job-validation-lease-order",
+                "validate",
+                3,
+                {"valid": True, "errors": []},
+                lease_token="lease-token",
+            )
+
+        self.assertEqual(events, ["lease_check", "job_lock", "lease_check"])
+        self.assertEqual(stage.status, StageState.PROCESSING.value)
+        self.assertEqual(attempt.state, AttemptState.RUNNING.value)
+
+
     @classmethod
     def setUpClass(cls):
         import os
