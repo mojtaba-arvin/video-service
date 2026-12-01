@@ -96,7 +96,7 @@ every cold run:
 ```sh
 PYTHONPATH=video-streaming python video-streaming/tools/benchmark_jit_packaging.py \
   --input /tmp/benchmark-h264-aac.mp4 \
-  --prepackaged-dir /path/to/conventional-package \
+  --prepackaged-dir /tmp/conventional-hls \
   --cache-dir /tmp/jit-cache-cold-001 \
   --output-json /tmp/jit-hls-report.json \
   --asset-id synthetic-portrait \
