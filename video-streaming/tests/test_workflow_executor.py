@@ -208,6 +208,35 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 reservation.decision_json["release_reason"], "node_completed"
             )
 
+    def test_enabled_pool_fails_closed_until_tenant_policy_is_provisioned(self):
+        tenant = "capacity-missing-policy-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        operator = RequestPrincipal(
+            issuer="https://issuer.example",
+            subject="capacity-admin",
+            tenant_id="platform",
+            scopes=frozenset(["video.capacity.admin"]),
+            roles=frozenset(["operator"]),
+            authentication_method="test",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        self.repository.provision_capacity_pool(
+            "missing-policy-pool-" + str(uuid4()), 2, operator,
+            "enable CPU admission for fail-closed test", enabled=True,
+        )
+        executor = self.executor(
+            lambda _node, _context: {"validation_report": dict(VALID)}
+        )
+        deferred = executor.execute(job_id, "check")
+        self.assertEqual(deferred["status"], "capacity_deferred")
+        self.assertIn("TENANT_CAPACITY_POLICY_MISSING", deferred["reason_codes"])
+
+        self.repository.provision_tenant_capacity_policy(
+            tenant, 1, 2, operator, "provision tenant admission budget"
+        )
+        completed = executor.execute(job_id, "check")
+        self.assertEqual(completed["status"], "completed")
+
     def test_executor_reserves_cpu_units_from_immutable_resource_profile(self):
         tenant = "capacity-profile-" + str(uuid4())
         job_id = self._create_tenant_job(tenant, resource_profile="transcode")
