@@ -1498,8 +1498,11 @@ class WorkflowRepository:
         if (
                 not isinstance(termination_evidence, str)
                 or len(termination_evidence.strip()) < 8
-                or len(termination_evidence) > 2048):
-            raise ValueError("operator-attested termination evidence reference is required")
+                or len(termination_evidence) > 2048
+                or attempt_id not in termination_evidence):
+            raise ValueError(
+                "termination evidence reference must be bound to the Attempt id"
+            )
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("a reconciliation reason is required")
         reason = reason.strip()
