@@ -4077,6 +4077,12 @@ class WorkflowRepository:
                     raise InvalidStateTransition(
                         "A terminal or missing Job cannot claim a workflow node"
                     )
+                # Do not lock dependency Stages after locking the target
+                # Stage: cancellation locks all Stages in ordinal order, and
+                # this reverse acquisition can deadlock with a child claim.
+                # A snapshot read is safe here: unfinished dependencies reject
+                # the claim, while the target Stage and final Job fence still
+                # serialize ownership and cancellation.
                 dependency_rows = session.execute(
                     select(StageRecord)
                     .join(
@@ -4087,7 +4093,6 @@ class WorkflowRepository:
                         StageDependencyRecord.stage_id == stage.id,
                         StageDependencyRecord.workflow_id == stage.workflow_id,
                     )
-                    .with_for_update()
                 ).scalars().all()
                 if any(
                         dependency.status != StageState.FINISHED.value
