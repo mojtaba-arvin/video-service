@@ -293,6 +293,12 @@ def run():
     """Run only the authenticated Streamable HTTP transport (never stdio)."""
     from mcp.server.transport_security import TransportSecuritySettings
 
+    if (
+            isinstance(settings.MCP_PORT, bool)
+            or not isinstance(settings.MCP_PORT, int)
+            or not 1 <= settings.MCP_PORT <= 65535):
+        raise RuntimeError("MCP_PORT must be between 1 and 65535")
+
     server = build_server()
     security = TransportSecuritySettings(
         allowed_hosts=list(settings.MCP_ALLOWED_HOSTS),
