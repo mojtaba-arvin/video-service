@@ -1,6 +1,5 @@
 """Tenant-bound S3 namespace authorization at the workflow boundary."""
 
-import json
 from datetime import datetime, timedelta, timezone
 from unittest import TestCase
 from unittest.mock import patch
@@ -91,7 +90,7 @@ class TenantStorageAuthorizationTests(TestCase):
     def setUp(self):
         self.policy_patch = patch.object(
             settings, "TENANT_STORAGE_NAMESPACE_MAP",
-            json.dumps(TENANT_POLICY),
+            TENANT_POLICY,
             create=True,
         )
         self.policy_patch.start()
