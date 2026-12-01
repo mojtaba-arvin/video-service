@@ -1,6 +1,7 @@
 """In-memory MCP protocol tests; the HTTP deployment remains bearer-only."""
 
 import asyncio
+from contextlib import ExitStack
 import json
 import importlib.util
 import unittest
@@ -141,14 +142,18 @@ class MCPServerIntegrationTests(unittest.TestCase):
         # The in-memory SDK client intentionally bypasses HTTP auth middleware.
         # Inject the verified AccessToken at the same context boundary used by
         # the HTTP resource-server middleware.
-        with patch.object(mcp_server, "OIDCAuthenticator", FakeAuthenticator), \
-                patch.object(
-                    mcp_server, "get_workflow_repository",
-                    return_value=self.repository,
-                ), patch.object(
-                    auth_context, "get_access_token",
-                    return_value=self.token,
-                ):
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch.object(mcp_server, "OIDCAuthenticator", FakeAuthenticator)
+            )
+            stack.enter_context(patch.object(
+                mcp_server, "get_workflow_repository",
+                return_value=self.repository,
+            ))
+            stack.enter_context(patch.object(
+                auth_context, "get_access_token",
+                return_value=self.token,
+            ))
             server = mcp_server.build_server()
 
             async def exercise():
