@@ -1,6 +1,7 @@
 """Tests for the gRPC-to-canonical VOD request adapter."""
 
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 
@@ -99,6 +100,7 @@ class DurableVODRequestAdapterTests(unittest.TestCase):
             scopes=frozenset({"video.jobs:create"}),
             roles=frozenset(),
             authentication_method="test",
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
         )
         with self.assertRaises(AuthorizationError):
             authorize_tenant_storage_request(principal, normalized)
