@@ -27,6 +27,7 @@ from .artifacts import attempt_scoped_object_key
 from .domain import (
     AttemptLeaseLost,
     AttemptState,
+    CapacityUnavailable,
     IdempotencyConflict,
     InvalidStateTransition,
     JobState,
@@ -4464,18 +4465,14 @@ class WorkflowRepository:
             return None
         tenant_id = job.owner_tenant_id
         if not isinstance(tenant_id, str) or not tenant_id.strip():
-            raise InvalidStateTransition(
-                "Enabled CPU capacity requires a tenant-owned Job"
-            )
+            raise CapacityUnavailable(("TENANT_OWNERSHIP_REQUIRED",), 30)
         policy = session.execute(
             select(TenantCapacityPolicyRecord)
             .where(TenantCapacityPolicyRecord.tenant_id == tenant_id)
             .with_for_update()
         ).scalar_one_or_none()
         if policy is None:
-            raise InvalidStateTransition(
-                "Tenant capacity policy is required while CPU capacity is enabled"
-            )
+            raise CapacityUnavailable(("TENANT_CAPACITY_POLICY_MISSING",), 30)
 
         tenant_count, tenant_cpu = session.execute(
             select(
@@ -4537,11 +4534,9 @@ class WorkflowRepository:
         if (
                 decision.status != AdmissionStatus.ADMITTED
                 or decision.selected_pool_id is None):
-            raise InvalidStateTransition(
-                "Capacity admission {}: {}".format(
-                    decision.status.value,
-                    ",".join(decision.reason_codes),
-                )
+            raise CapacityUnavailable(
+                decision.reason_codes,
+                15 if decision.status == AdmissionStatus.DEFERRED else 30,
             )
         selected_pool = next(
             pool for pool in pools
