@@ -39,6 +39,26 @@ RESOURCE_PROFILES = frozenset({
     "upload",
 })
 
+# Capacity units are relative admission units, not physical CPU-core claims.
+# Keep this mapping versioned with the immutable execution-plan resource profile.
+RESOURCE_PROFILE_CPU_UNITS = {
+    "control": 1,
+    "probe": 1,
+    "thumbnail": 2,
+    "package": 2,
+    "transcode": 4,
+    "upload": 1,
+}
+
+
+def resource_profile_cpu_units(resource_profile):
+    try:
+        return RESOURCE_PROFILE_CPU_UNITS[resource_profile]
+    except KeyError as exc:
+        raise ExecutionPlanValidationError(
+            "resource profile has no CPU capacity mapping"
+        ) from exc
+
 _PLAN_FIELDS = frozenset({
     "schema_version",
     "workflow_name",
