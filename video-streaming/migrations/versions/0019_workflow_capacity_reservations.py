@@ -1,0 +1,200 @@
+"""Persist PostgreSQL-authoritative workflow capacity pools and reservations.
+
+Revision ID: 0019_capacity_reservations
+Revises: 0018_cdn_delivery_telemetry
+"""
+
+from alembic import op
+import sqlalchemy as sa
+
+
+revision = "0019_capacity_reservations"
+down_revision = "0018_cdn_delivery_telemetry"
+branch_labels = None
+depends_on = None
+
+
+def upgrade():
+    op.create_table(
+        "workflow_capacity_pools",
+        sa.Column("pool_id", sa.String(length=128), primary_key=True),
+        sa.Column("pool_kind", sa.String(length=16), nullable=False),
+        sa.Column("cpu_capacity_units", sa.Integer(), nullable=False),
+        sa.Column("enabled", sa.Boolean(), nullable=False),
+        sa.Column("policy_version", sa.Integer(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.CheckConstraint(
+            "pool_kind IN ('CPU', 'GPU', 'SPOT')",
+            name="ck_workflow_capacity_pool_kind",
+        ),
+        sa.CheckConstraint(
+            "cpu_capacity_units > 0",
+            name="ck_workflow_capacity_pool_cpu_positive",
+        ),
+        sa.CheckConstraint(
+            "pool_kind = 'CPU' OR enabled = false",
+            name="ck_workflow_capacity_pool_unsupported_disabled",
+        ),
+        sa.CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_capacity_pool_policy_version",
+        ),
+    )
+    op.create_table(
+        "workflow_tenant_capacity_policies",
+        sa.Column("tenant_id", sa.String(length=255), primary_key=True),
+        sa.Column("max_active_attempts", sa.Integer(), nullable=False),
+        sa.Column("max_cpu_units", sa.Integer(), nullable=False),
+        sa.Column("policy_version", sa.Integer(), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.CheckConstraint(
+            "max_active_attempts >= 0",
+            name="ck_workflow_tenant_capacity_attempts_nonnegative",
+        ),
+        sa.CheckConstraint(
+            "max_cpu_units >= 0",
+            name="ck_workflow_tenant_capacity_cpu_nonnegative",
+        ),
+        sa.CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_tenant_capacity_policy_version",
+        ),
+    )
+    op.create_table(
+        "workflow_tenant_capacity_policy_audit",
+        sa.Column("id", sa.String(length=36), primary_key=True),
+        sa.Column("tenant_id", sa.String(length=255), nullable=False),
+        sa.Column("operator_issuer", sa.String(length=512), nullable=False),
+        sa.Column("operator_subject", sa.String(length=255), nullable=False),
+        sa.Column("reason", sa.String(length=1000), nullable=False),
+        sa.Column("previous_max_active_attempts", sa.Integer(), nullable=True),
+        sa.Column("previous_max_cpu_units", sa.Integer(), nullable=True),
+        sa.Column("max_active_attempts", sa.Integer(), nullable=False),
+        sa.Column("max_cpu_units", sa.Integer(), nullable=False),
+        sa.Column("policy_version", sa.Integer(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.CheckConstraint(
+            "max_active_attempts >= 0",
+            name="ck_workflow_tenant_capacity_audit_attempts_nonnegative",
+        ),
+        sa.CheckConstraint(
+            "max_cpu_units >= 0",
+            name="ck_workflow_tenant_capacity_audit_cpu_nonnegative",
+        ),
+        sa.CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_tenant_capacity_audit_policy_version",
+        ),
+    )
+    op.create_index(
+        "ix_workflow_tenant_capacity_audit_tenant_created",
+        "workflow_tenant_capacity_policy_audit",
+        ["tenant_id", "created_at"],
+    )
+    op.create_table(
+        "workflow_capacity_reservations",
+        sa.Column("id", sa.String(length=36), primary_key=True),
+        sa.Column("job_id", sa.String(length=36), nullable=False),
+        sa.Column("workflow_id", sa.String(length=36), nullable=False),
+        sa.Column("stage_id", sa.String(length=36), nullable=False),
+        sa.Column("attempt_id", sa.String(length=36), nullable=False),
+        sa.Column("tenant_id", sa.String(length=255), nullable=False),
+        sa.Column("pool_id", sa.String(length=128), nullable=False),
+        sa.Column("cpu_units", sa.Integer(), nullable=False),
+        sa.Column("policy_version", sa.Integer(), nullable=False),
+        sa.Column("lease_owner", sa.String(length=255), nullable=False),
+        sa.Column("lease_token_hash", sa.String(length=64), nullable=False),
+        sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("state", sa.String(length=24), nullable=False),
+        sa.Column("decision_json", sa.JSON(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("released_at", sa.DateTime(timezone=True), nullable=True),
+        sa.UniqueConstraint(
+            "attempt_id",
+            name="uq_workflow_capacity_reservation_attempt",
+        ),
+        sa.ForeignKeyConstraint(
+            ["job_id", "tenant_id"],
+            ["workflow_jobs.id", "workflow_jobs.owner_tenant_id"],
+            ondelete="CASCADE",
+            name="fk_workflow_capacity_reservation_job_tenant",
+        ),
+        sa.ForeignKeyConstraint(
+            ["workflow_id", "job_id"],
+            ["workflow_workflows.id", "workflow_workflows.job_id"],
+            ondelete="CASCADE",
+            name="fk_workflow_capacity_reservation_workflow_job",
+        ),
+        sa.ForeignKeyConstraint(
+            ["stage_id", "workflow_id"],
+            ["workflow_stages.id", "workflow_stages.workflow_id"],
+            ondelete="CASCADE",
+            name="fk_workflow_capacity_reservation_stage_workflow",
+        ),
+        sa.ForeignKeyConstraint(
+            ["attempt_id", "stage_id"],
+            ["workflow_attempts.id", "workflow_attempts.stage_id"],
+            ondelete="CASCADE",
+            name="fk_workflow_capacity_reservation_attempt_stage",
+        ),
+        sa.ForeignKeyConstraint(
+            ["pool_id"],
+            ["workflow_capacity_pools.pool_id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_capacity_reservation_pool",
+        ),
+        sa.CheckConstraint(
+            "cpu_units > 0",
+            name="ck_workflow_capacity_reservation_cpu_positive",
+        ),
+        sa.CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_capacity_reservation_policy_version",
+        ),
+        sa.CheckConstraint(
+            "state IN ('RESERVED', 'RELEASED', 'EXPIRED', 'RECONCILE_REQUIRED')",
+            name="ck_workflow_capacity_reservation_state",
+        ),
+        sa.CheckConstraint(
+            "lease_owner IS NOT NULL AND lease_token_hash IS NOT NULL "
+            "AND lease_expires_at IS NOT NULL",
+            name="ck_workflow_capacity_reservation_lease_complete",
+        ),
+        sa.CheckConstraint(
+            "(state = 'RESERVED' AND released_at IS NULL) OR "
+            "(state IN ('RELEASED', 'EXPIRED') AND released_at IS NOT NULL) OR "
+            "state = 'RECONCILE_REQUIRED'",
+            name="ck_workflow_capacity_reservation_release_state",
+        ),
+    )
+    op.create_index(
+        "ix_workflow_capacity_reservations_pool_state_expiry",
+        "workflow_capacity_reservations",
+        ["pool_id", "state", "lease_expires_at"],
+    )
+    op.create_index(
+        "ix_workflow_capacity_reservations_tenant_state",
+        "workflow_capacity_reservations",
+        ["tenant_id", "state"],
+    )
+
+
+def downgrade():
+    op.drop_index(
+        "ix_workflow_capacity_reservations_tenant_state",
+        table_name="workflow_capacity_reservations",
+    )
+    op.drop_index(
+        "ix_workflow_capacity_reservations_pool_state_expiry",
+        table_name="workflow_capacity_reservations",
+    )
+    op.drop_table("workflow_capacity_reservations")
+    op.drop_index(
+        "ix_workflow_tenant_capacity_audit_tenant_created",
+        table_name="workflow_tenant_capacity_policy_audit",
+    )
+    op.drop_table("workflow_tenant_capacity_policy_audit")
+    op.drop_table("workflow_tenant_capacity_policies")
+    op.drop_table("workflow_capacity_pools")
