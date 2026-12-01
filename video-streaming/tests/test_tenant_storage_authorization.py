@@ -10,6 +10,7 @@ from video_streaming.workflows.application import (
     SubmitJobCommand,
     SubmitJobService,
     authorize_tenant_storage_plan,
+    authorize_tenant_storage_reference,
     authorize_tenant_storage_request,
 )
 
@@ -117,6 +118,33 @@ class TenantStorageAuthorizationTests(TestCase):
 
     def test_normalized_request_accepts_only_configured_tenant_namespaces(self):
         authorize_tenant_storage_request(principal(), valid_request())
+
+    def test_bucket_only_access_is_limited_to_explicit_output_preflight(self):
+        with self.assertRaises(AuthorizationError):
+            authorize_tenant_storage_reference(
+                principal(), "video-output", None, "output"
+            )
+        authorize_tenant_storage_reference(
+            principal(), "video-output", None, "output",
+            allow_bucket_only=True,
+        )
+        with self.assertRaises(AuthorizationError):
+            authorize_tenant_storage_reference(
+                principal(), "video-input", None, "input",
+                allow_bucket_only=True,
+            )
+
+    def test_object_key_whitespace_is_preserved_and_authorized_exactly(self):
+        key = "tenant-a/source video.mp4 "
+        authorize_tenant_storage_reference(
+            principal(), "video-input", key, "input"
+        )
+
+    def test_unkeyed_watermark_bucket_creation_is_rejected(self):
+        request = valid_request()
+        request["watermark"] = {"create_bucket": True}
+        with self.assertRaises(AuthorizationError):
+            authorize_tenant_storage_request(principal(), request)
 
     def test_request_rejects_another_tenants_bucket_or_prefix(self):
         request = valid_request()
