@@ -8,6 +8,7 @@ side-effect acceptance using the real broker/worker path.
 # CI path contract: this suite must run in both Python runtime lanes.
 import importlib.util
 import json
+import logging
 import multiprocessing
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -675,10 +676,34 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             )
 
     def test_worker_logs_and_result_backend_redact_task_exception(self):
-        with self.assertLogs("celery.app.trace", level="ERROR") as captured:
+        logger = logging.getLogger("celery.app.trace")
+        records = []
+        log_seen = threading.Event()
+
+        class WorkerLogCapture(logging.Handler):
+            def emit(self, record):
+                if record.levelno >= logging.ERROR:
+                    records.append(record)
+                    log_seen.set()
+
+        handler = WorkerLogCapture()
+        previous_level = logger.level
+        logger.addHandler(handler)
+        logger.setLevel(logging.ERROR)
+        try:
             result = _secret_canary_failure.apply_async(queue=self.queue)
             with self.assertRaises(RuntimeError) as raised:
                 result.get(timeout=10, propagate=True)
+            # The worker stores the result before its logging handler is
+            # guaranteed to finish. Wait for the same-process worker thread's
+            # error record instead of closing assertLogs at result.get().
+            self.assertTrue(
+                log_seen.wait(timeout=5),
+                "Celery worker did not emit the expected error record",
+            )
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(previous_level)
 
         self.assertEqual(raised.exception.args, ("RuntimeError",))
         rendered_logs = "\\n".join(
@@ -687,7 +712,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                 "".join(traceback.format_exception(*record.exc_info))
                 if record.exc_info else ""
             )
-            for record in captured.records
+            for record in records
         )
         assert_canary_absent(
             self, WORKER_LOG_SECRET_CANARY, rendered_logs, "Celery worker logs"
@@ -756,26 +781,55 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                 if span.name == "workflow.operation" and span.parent is None
             )
 
-            def child_span(name, parent):
-                matches = [
+            def child_spans(name, parent):
+                return [
                     span for span in finished_spans
                     if span.name == name
                     and span.parent is not None
                     and span.parent.span_id == parent.context.span_id
                     and span.context.trace_id == root.context.trace_id
                 ]
-                self.assertTrue(
-                    matches,
-                    "missing {} child of span {}".format(
-                        name, parent.context.span_id
-                    ),
-                )
-                return matches[0]
 
-            publish = child_span("workflow.outbox.publish", root)
-            dispatch = child_span("workflow.dispatch_plan", publish)
-            execute = child_span("workflow.execute_node", dispatch)
-            stage = child_span("workflow.stage.execute", execute)
+            publish_matches = child_spans("workflow.outbox.publish", root)
+            self.assertTrue(publish_matches, "missing outbox publish child of root")
+            publish = publish_matches[0]
+
+            dispatch_matches = child_spans("workflow.dispatch_plan", publish)
+            self.assertTrue(dispatch_matches, "missing plan dispatch child of publish")
+
+            # A plan may be re-dispatched after node completion. Select the
+            # dispatch span that actually owns the execute-node span rather
+            # than assuming the first span with this name is the initial one.
+            execution_matches = [
+                (dispatch, execute)
+                for dispatch in dispatch_matches
+                for execute in child_spans("workflow.execute_node", dispatch)
+            ]
+            self.assertTrue(
+                execution_matches,
+                "missing execute-node child of every dispatch span",
+            )
+
+            stage_matches = [
+                (execute, stage)
+                for _dispatch, execute in execution_matches
+                for stage in child_spans("workflow.stage.execute", execute)
+            ]
+            self.assertTrue(
+                stage_matches,
+                "missing stage-execute child of every execute-node span",
+            )
+            execute, stage = stage_matches[0]
+            dispatch = next(
+                dispatch for dispatch, candidate in execution_matches
+                if candidate.context.span_id == execute.context.span_id
+            )
+            self.assertEqual(
+                execute.parent.span_id, dispatch.context.span_id
+            )
+            self.assertEqual(
+                stage.parent.span_id, execute.context.span_id
+            )
             self.assertEqual(stage.attributes["job.id"], job_id)
             self.assertIn("attempt.id", stage.attributes)
         finally:
