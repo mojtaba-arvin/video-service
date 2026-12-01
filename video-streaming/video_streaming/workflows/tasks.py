@@ -250,7 +250,11 @@ def recover_expired_workflow_attempts():
     even when their last worker disappears and no node message remains queued.
     """
     if not settings.WORKFLOW_DATABASE_URL:
-        return {"status": "disabled", "recovered": 0}
+        return {
+            "status": "disabled",
+            "recovered": 0,
+            "capacity_reservations_quarantined": 0,
+        }
     dispatch_enabled = settings.WORKFLOW_DURABLE_DISPATCH_ENABLED
     repository = get_workflow_repository(required=True)
     quarantined = repository.mark_expired_capacity_reservations_for_reconciliation(
