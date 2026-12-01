@@ -85,20 +85,15 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 events.append("job_lock")
                 return Result()
 
-        with patch.object(
-            self.repository, "_session", return_value=Session()
-        ), patch.object(
-            WorkflowRepository, "_find_stage",
-            new=staticmethod(lambda *_args, **_kwargs: stage),
-        ), patch.object(
-            self.repository, "_assert_attempt_lease",
-            side_effect=lambda *_args, **_kwargs: events.append("lease_check"),
-        ), patch.object(
-            self.repository, "_transition"
-        ), patch(
-            "video_streaming.workflows.repository._record_event"
-        ):
-            self.repository.start_publishing(
+        repository = object.__new__(WorkflowRepository)
+        repository._session = lambda: Session()
+        repository._find_stage = lambda *_args, **_kwargs: stage
+        repository._assert_attempt_lease = (
+            lambda *_args, **_kwargs: events.append("lease_check")
+        )
+        repository._transition = lambda *_args, **_kwargs: None
+        with patch("video_streaming.workflows.repository._record_event"):
+            repository.start_publishing(
                 "job-lease-order", "publish", 3, lease_token="lease-token"
             )
 
