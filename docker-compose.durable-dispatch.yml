@@ -32,6 +32,49 @@ services:
     build:
       context: .
       dockerfile: .docker-compose/durable-dispatch/Dockerfile
+      args:
+        PYTHON_BASE: python:3.9-slim-bookworm
+        REQUIREMENTS_FILE: requirements-integration-py39.txt
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-local}
+      WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@postgres:5432/workflows
+      WORKFLOW_TEST_BROKER_URL: redis://redis:6379/5
+      WORKFLOW_TEST_RESULT_BACKEND: redis://redis:6379/6
+      CELERY_BROKER_URL: redis://redis:6379/5
+      CELERY_RESULT_BACKEND: redis://redis:6379/6
+      WORKFLOW_DURABLE_DISPATCH_ENABLED: "false"
+      AWS_EC2_METADATA_DISABLED: "true"
+      DURABLE_SOURCE_SHA: ${DURABLE_SOURCE_SHA:-local-uncommitted}
+      DURABLE_CHECKOUT_SHA: ${DURABLE_CHECKOUT_SHA:-local}
+      DURABLE_PR_HEAD_SHA: ${DURABLE_PR_HEAD_SHA:-}
+      DURABLE_RUN_ID: ${DURABLE_RUN_ID:-local}
+      DURABLE_RUN_ATTEMPT: ${DURABLE_RUN_ATTEMPT:-1}
+      DURABLE_POSTGRES_IMAGE_ID: ${DURABLE_POSTGRES_IMAGE_ID:-unavailable}
+      DURABLE_POSTGRES_IMAGE_DIGEST: ${DURABLE_POSTGRES_IMAGE_DIGEST:-unavailable}
+      DURABLE_REDIS_IMAGE_ID: ${DURABLE_REDIS_IMAGE_ID:-unavailable}
+      DURABLE_REDIS_IMAGE_DIGEST: ${DURABLE_REDIS_IMAGE_DIGEST:-unavailable}
+      DURABLE_ACCEPTANCE_IMAGE_ID: ${DURABLE_ACCEPTANCE_IMAGE_ID:-unavailable}
+    volumes:
+      - ${DURABLE_EVIDENCE_DIR:-./artifacts/durable-dispatch/local}:/evidence
+    networks:
+      - durable-acceptance
+    init: true
+    restart: "no"
+
+
+  acceptance-py312:
+    image: ${DURABLE_ACCEPTANCE_IMAGE_PY312:-video-service-durable-dispatch-acceptance-py312:local}
+    build:
+      context: .
+      dockerfile: .docker-compose/durable-dispatch/Dockerfile
+      args:
+        PYTHON_BASE: python:3.12-slim-bookworm
+        REQUIREMENTS_FILE: requirements-integration-py312.txt
     depends_on:
       postgres:
         condition: service_healthy
