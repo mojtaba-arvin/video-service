@@ -230,7 +230,7 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 "key": "transcode",
                 "operation": "video.transcode",
                 "status": "PROCESSING",
-                "attempts": [{"number": 1, "status": "RUNNING"}],
+                "attempts": [{"number": 1, "status": "RUNNING", "error_code": None}],
             }],
             "events": [],
         }
@@ -270,6 +270,7 @@ class MCPServerIntegrationTests(unittest.TestCase):
                     status = await client.call_tool(
                         "video_job_get", {"job_id": job_id}
                     )
+                    self.assertFalse(status.is_error)
                     status_payload = json.loads(status.content[0].text)
                     self.assertEqual(status_payload["status"], "CANCEL_REQUESTED")
 
