@@ -3,7 +3,6 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from video_streaming import settings
 
 from video_streaming.workflows.vod_plan import build_vod_execution_plan
 
