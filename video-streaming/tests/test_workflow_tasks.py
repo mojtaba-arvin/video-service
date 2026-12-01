@@ -1,13 +1,22 @@
+import importlib
 import importlib.util
+import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
 if importlib.util.find_spec("celery"):
     from video_streaming import settings
     from video_streaming.workflows import tasks
+    from video_streaming.ffmpeg.tasks.upload_file import (
+        _cleanup_local_scratch_file,
+        _publish_leased_file,
+    )
 else:
     settings = None
     tasks = None
+    _cleanup_local_scratch_file = None
+    _publish_leased_file = None
 
 
 @unittest.skipUnless(
@@ -15,6 +24,131 @@ else:
     "Celery is installed only in the integration runtime",
 )
 class WorkflowTaskConsumerTests(unittest.TestCase):
+    def test_output_revoke_scratch_cleanup_is_best_effort(self):
+        with tempfile.NamedTemporaryFile(delete=False) as scratch:
+            scratch_path = scratch.name
+            scratch.write(b"temporary output")
+        self.assertTrue(os.path.exists(scratch_path))
+
+        _cleanup_local_scratch_file(scratch_path)
+        self.assertFalse(os.path.exists(scratch_path))
+        # A retry after cleanup must tolerate an already-missing file.
+        _cleanup_local_scratch_file(scratch_path)
+
+    def _run_publication_revoke_case(self, revoke_during_validation):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        class Repository:
+            def claim_publication_attempt(self, **_kwargs):
+                return ("publication-id", 1, "lease-token", None)
+
+            def start_publishing(self, *_args, **_kwargs):
+                return True
+
+            def cancel_attempt(self, *args, **kwargs):
+                self.cancel_args = args
+                self.cancel_kwargs = kwargs
+                return True
+
+        class Heartbeat:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def assert_owned(self):
+                return None
+
+        class Meter:
+            def start(self):
+                return self
+
+            def stop(self):
+                return {}
+
+        class UploadCallback:
+            def __init__(self, **_kwargs):
+                self.file_progress = lambda *_args: None
+
+        class Storage:
+            def upload_file_by_path(self, **_kwargs):
+                return None
+
+            def head(self, **_kwargs):
+                callback = getattr(self, "on_head", None)
+                if callback is not None:
+                    callback()
+                return {"ContentLength": 4}
+
+            def read_range(self, **_kwargs):
+                return b"x"
+
+        class Task:
+            request = SimpleNamespace(hostname="worker", id="task-id")
+            output_status = SimpleNamespace(UPLOADING="UPLOADING")
+
+            def __init__(self):
+                self.s3_service = Storage()
+                self.output_revoked = False
+
+            @staticmethod
+            def is_forced_to_stop(_job_id):
+                return False
+
+            def is_output_forced_to_stop(self, _job_id, _output_id):
+                return not revoke_during_validation or self.output_revoked
+
+            @staticmethod
+            def save_output_status(*_args):
+                return None
+
+            @staticmethod
+            def raise_revoke_output(_job_id, _output_id):
+                return RuntimeError("output revoked")
+
+        repository = Repository()
+        task = Task()
+        if revoke_during_validation:
+            # Model the revoke arriving while the uploaded object is being
+            # validated by the storage HEAD/read-back checks.
+            task.s3_service.on_head = lambda: setattr(
+                task, "output_revoked", True
+            )
+        with tempfile.NamedTemporaryFile(delete=False) as scratch:
+            scratch_path = scratch.name
+            scratch.write(b"data")
+        upload_module = importlib.import_module(
+            "video_streaming.ffmpeg.tasks.upload_file"
+        )
+        patches = (
+            patch.object(upload_module, "AttemptLeaseHeartbeat", Heartbeat),
+            patch.object(upload_module, "ProcessResourceMeter", Meter),
+            patch.object(upload_module, "S3UploadCallback", UploadCallback),
+            patch.object(upload_module, "configured_pricing", return_value=None),
+            patch.object(upload_module, "attempt_scoped_object_key", return_value="attempt-key"),
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            with self.assertRaisesRegex(RuntimeError, "output revoked"):
+                _publish_leased_file(
+                    task,
+                    repository,
+                    scratch_path,
+                    4,
+                    "vod/output.mp4",
+                    "output-bucket",
+                    "job-id",
+                    "output-a",
+                    "processing-attempt",
+                    {},
+                )
+        self.assertFalse(os.path.exists(scratch_path))
+        self.assertTrue(repository.cancel_kwargs["output_only"])
+
+    def test_output_revoke_before_publication_cleans_scratch_file(self):
+        self._run_publication_revoke_case(revoke_during_validation=False)
+
+    def test_output_revoke_during_storage_validation_cleans_scratch_file(self):
+        self._run_publication_revoke_case(revoke_during_validation=True)
+
     def test_dispatch_is_disabled_by_default_and_fails_closed(self):
         with patch.object(
             settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", False

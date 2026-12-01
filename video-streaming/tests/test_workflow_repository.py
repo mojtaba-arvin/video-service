@@ -3282,6 +3282,176 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
 
 
+    def test_output_only_revoke_preserves_job_and_sibling_output(self):
+        owner = self.make_owner_principal(
+            tenant="output-revoke-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:read"],
+        )
+        job_id = self.create_owned_job(
+            ["output-a", "output-b"], owner,
+            operation="video.output.upload_file",
+        )
+        output_attempt, _, output_token, _ = self.repository.claim_attempt(
+            job_id, "output-a", lease_owner="output-revoke-worker"
+        )
+        sibling_attempt, _, sibling_token, _ = self.repository.claim_attempt(
+            job_id, "output-b", lease_owner="sibling-output-worker"
+        )
+
+        self.assertTrue(self.repository.cancel_attempt(
+            job_id,
+            "output-a",
+            output_attempt,
+            reason="OUTPUT_REVOKED",
+            lease_token=output_token,
+            output_only=True,
+        ))
+        # Repeated output revoke is an idempotent no-op after the lease closes.
+        self.assertFalse(self.repository.cancel_attempt(
+            job_id,
+            "output-a",
+            output_attempt,
+            reason="OUTPUT_REVOKED",
+            lease_token=output_token,
+            output_only=True,
+        ))
+
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.RUNNING.value)
+        stages = {stage["key"]: stage for stage in snapshot["stages"]}
+        self.assertEqual(stages["output-a"]["status"], StageState.CANCELLED.value)
+        self.assertEqual(stages["output-b"]["status"], StageState.PROCESSING.value)
+        self.assertEqual(
+            stages["output-a"]["attempts"][-1]["status"],
+            AttemptState.CANCELLED.value,
+        )
+        self.assertEqual(
+            stages["output-b"]["attempts"][-1]["status"],
+            AttemptState.RUNNING.value,
+        )
+        self.assertFalse(any(
+            event["type"] == "JOB_CANCELLATION_REQUESTED"
+            for event in snapshot["events"]
+        ))
+        self.assertIsNotNone(sibling_token)
+        self.repository.complete_processing_attempt(
+            job_id,
+            "output-b",
+            sibling_attempt,
+            {"valid": True, "errors": []},
+            lease_token=sibling_token,
+        )
+        sibling_publication, _, sibling_publication_token, _ = (
+            self.repository.claim_publication_attempt(
+                job_id,
+                "output-b",
+                lease_owner="sibling-publisher",
+                processing_attempt_id=sibling_attempt,
+                package_output_key="vod/output-b/master.m3u8",
+                package_output_bucket="vod-output",
+            )
+        )
+        self.repository.start_publishing(
+            job_id,
+            "output-b",
+            sibling_publication,
+            lease_token=sibling_publication_token,
+        )
+        self.assertTrue(self.repository.finish_stage(
+            job_id,
+            "output-b",
+            sibling_publication,
+            artifacts=[{
+                "artifact_type": "streaming_manifest",
+                "logical_name": "master",
+                "uri": "s3://vod-output/vod/output-b/master.m3u8",
+                "media_type": "application/vnd.apple.mpegurl",
+                "size_bytes": 1024,
+                "checksum_sha256": "a" * 64,
+            }],
+            lease_token=sibling_publication_token,
+        ))
+        completed = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(completed["status"], JobState.FINISHED.value)
+        completed_stages = {
+            stage["key"]: stage for stage in completed["stages"]
+        }
+        self.assertEqual(
+            completed_stages["output-a"]["status"],
+            StageState.CANCELLED.value,
+        )
+        self.assertEqual(
+            completed_stages["output-b"]["status"],
+            StageState.FINISHED.value,
+        )
+
+    def test_output_only_revoke_preserves_job_outbox_continuations(self):
+        owner = self.make_owner_principal(
+            tenant="output-revoke-outbox-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:read"],
+        )
+        job_id = self.create_owned_job(
+            ["output-a", "output-b"], owner,
+            operation="video.output.upload_file",
+        )
+        workflow_id = self.repository.get_job_snapshot(job_id)["workflow"]["id"]
+        pending_id = str(uuid4())
+        processing_id = str(uuid4())
+        with self.repository._session.begin() as session:
+            session.add(OutboxRecord(
+                id=pending_id,
+                job_id=job_id,
+                workflow_id=workflow_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+                schema_version=1,
+                plan_version="1",
+                plan_fingerprint="e" * 64,
+                dedupe_key="output-revoke-pending-" + pending_id,
+                payload_json={"schema_version": 1},
+                state="PENDING",
+                attempts=0,
+            ))
+            session.add(OutboxRecord(
+                id=processing_id,
+                job_id=job_id,
+                workflow_id=workflow_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+                schema_version=1,
+                plan_version="1",
+                plan_fingerprint="e" * 64,
+                dedupe_key="output-revoke-processing-" + processing_id,
+                payload_json={"schema_version": 1},
+                state="PROCESSING",
+                attempts=1,
+                locked_by="relay-worker",
+                lock_token_hash="f" * 64,
+                lease_expires_at=utcnow() + timedelta(seconds=60),
+            ))
+
+        attempt_id, _, token, _ = self.repository.claim_attempt(
+            job_id, "output-a", lease_owner="output-revoke-worker"
+        )
+        self.assertTrue(self.repository.cancel_attempt(
+            job_id,
+            "output-a",
+            attempt_id,
+            reason="OUTPUT_REVOKED",
+            lease_token=token,
+            output_only=True,
+        ))
+
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.RUNNING.value)
+        with self.repository._session() as session:
+            pending = session.get(OutboxRecord, pending_id)
+            processing = session.get(OutboxRecord, processing_id)
+            self.assertEqual(pending.state, "PENDING")
+            self.assertIsNone(pending.last_error)
+            self.assertEqual(processing.state, "PROCESSING")
+            self.assertEqual(processing.locked_by, "relay-worker")
+            self.assertEqual(processing.lock_token_hash, "f" * 64)
+            self.assertIsNotNone(processing.lease_expires_at)
+
     def test_cancel_attempt_is_lease_fenced_and_clears_lease_tuple(self):
         job_id = self.create_job("p0")
         attempt_id, _, token, _ = self.repository.claim_attempt(
@@ -3463,6 +3633,79 @@ class WorkflowRepositoryTests(unittest.TestCase):
             stage["attempts"][-1]["status"],
             "CANCELLED",
         )
+
+    def test_output_revoke_wins_manifest_last_publication_race(self):
+        owner = self.make_owner_principal(
+            tenant="output-revoke-race-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:read"],
+        )
+        job_id = self.create_owned_job(["revoked", "sibling"], owner)
+        processing_id, _, processing_token, _ = self.repository.claim_attempt(
+            job_id, "revoked", lease_owner="revoked-processing"
+        )
+        self.repository.complete_processing_attempt(
+            job_id, "revoked", processing_id,
+            {"valid": True, "errors": []},
+            lease_token=processing_token,
+        )
+        sibling_id, _, sibling_token, _ = self.repository.claim_attempt(
+            job_id, "sibling", lease_owner="sibling-worker"
+        )
+        publication_id, _, publication_token, _ = (
+            self.repository.claim_publication_attempt(
+                job_id,
+                "revoked",
+                lease_owner="revoked-publisher",
+                processing_attempt_id=processing_id,
+                package_output_key="vod/revoked/master.m3u8",
+                package_output_bucket="vod-output",
+            )
+        )
+        self.repository.start_publishing(
+            job_id, "revoked", publication_id,
+            lease_token=publication_token,
+        )
+
+        self.assertTrue(self.repository.cancel_attempt(
+            job_id,
+            "revoked",
+            publication_id,
+            reason="OUTPUT_REVOKED_BEFORE_MANIFEST_COMMIT",
+            lease_token=publication_token,
+            output_only=True,
+        ))
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.finish_stage(
+                job_id,
+                "revoked",
+                publication_id,
+                artifacts=[{
+                    "artifact_type": "streaming_manifest",
+                    "logical_name": "master",
+                    "uri": (
+                        "s3://vod-output/vod/.attempts/{}/master.m3u8"
+                        .format(publication_id)
+                    ),
+                }],
+                lease_token=publication_token,
+            )
+
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.RUNNING.value)
+        stages = {stage["key"]: stage for stage in snapshot["stages"]}
+        self.assertEqual(stages["revoked"]["status"], StageState.CANCELLED.value)
+        self.assertFalse(any(
+            item["type"] == "streaming_manifest"
+            and item["status"] == "AVAILABLE"
+            for item in stages["revoked"]["artifacts"]
+        ))
+        self.assertEqual(stages["sibling"]["status"], StageState.PROCESSING.value)
+        self.assertEqual(
+            stages["sibling"]["attempts"][-1]["status"],
+            AttemptState.RUNNING.value,
+        )
+        self.assertIsNotNone(sibling_id)
+        self.assertIsNotNone(sibling_token)
 
     def test_crash_after_package_upload_retries_with_a_new_namespace(self):
         job_id = self.create_job("p0")
@@ -4472,17 +4715,20 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ).scalar_one()
         self.assertEqual(active, 1)
 
-    def create_owned_job(self, stage_keys, principal):
+    def create_owned_job(
+            self, stage_keys, principal, execution_backend=None,
+            operation="video.package_and_publish"):
         job_id = str(uuid4())
         self.repository.create_job(
             job_id=job_id,
             idempotency_key="cancel-" + str(uuid4()),
             request_hash="d" * 64,
             workflow_name="video.vod",
+            execution_backend=execution_backend,
             stage_specs=[
                 {
                     "stage_key": key,
-                    "operation": "video.package_and_publish",
+                    "operation": operation,
                     "input": {"protocol": "hls"},
                 }
                 for key in stage_keys

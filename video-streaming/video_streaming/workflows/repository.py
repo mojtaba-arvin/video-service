@@ -5563,9 +5563,23 @@ class WorkflowRepository:
                         "video.output.upload_file",
                     )
                 ]
-            if completion_stages and all(
-                    item.status == StageState.FINISHED.value
-                    for item in completion_stages):
+            if (
+                    completion_stages
+                    and all(
+                        item.status in (
+                            StageState.FINISHED.value,
+                            StageState.CANCELLED.value,
+                        )
+                        for item in completion_stages
+                    )
+                    and any(
+                        item.status == StageState.FINISHED.value
+                        for item in completion_stages
+                    )
+            ):
+                # An output-only revoke is terminal for that output, not for
+                # its Job. Finish the Job when every sibling is terminal and
+                # at least one output completed successfully.
                 workflow.state = WorkflowState.FINISHED.value
                 workflow.updated_at = finished_at
                 job.state = JobState.FINISHED.value
@@ -5980,14 +5994,16 @@ class WorkflowRepository:
             reason="CANCELLED",
             metrics=None,
             pricing=None,
-            lease_token=None):
+            lease_token=None,
+            output_only=False):
         """Acknowledge cancellation under a live Attempt lease.
 
-        A worker holding the lease may initiate a Job-wide cancellation when
-        it detects a local cancellation condition. The request and acknowledgement
-        share this transaction, and all Stage locks are acquired in the same
-        ordinal order as the external cancellation path.
+        Whole-Job cancellation suppresses sibling dispatch and transitions the
+        Job. An output-only revoke closes only its own Stage/Attempt while the
+        Job remains available for sibling outputs.
         """
+        if not isinstance(output_only, bool):
+            raise ValueError("output_only must be a boolean")
         if (
                 not isinstance(reason, str)
                 or not reason.strip()
@@ -6041,9 +6057,11 @@ class WorkflowRepository:
                 item.stage_id for item in attempts
                 if item.state == AttemptState.RUNNING.value
             }
-            self._assert_attempt_lease(attempt, lease_token)
             if attempt.state != AttemptState.RUNNING.value:
+                # A duplicate cancellation is an idempotent no-op; the first
+                # acknowledgement already cleared the lease tuple.
                 return False
+            self._assert_attempt_lease(attempt, lease_token)
             job = session.execute(
                 select(JobRecord).where(
                     JobRecord.id == job_id
@@ -6053,7 +6071,19 @@ class WorkflowRepository:
                 raise InvalidStateTransition("Workflow Job no longer exists")
 
             now = utcnow()
-            if job.state not in (
+            output_only_cancel = output_only and job.state not in (
+                JobState.CANCEL_REQUESTED.value,
+                JobState.CANCELLED.value,
+                JobState.FAILED.value,
+                JobState.FINISHED.value,
+            )
+            if output_only_cancel:
+                # The Job remains RUNNING, but its observable version and
+                # workflow timestamp still advance with the output revocation.
+                job.updated_at = now
+                job.version += 1
+                workflow.updated_at = now
+            if not output_only_cancel and job.state not in (
                     JobState.CANCEL_REQUESTED.value,
                     JobState.CANCELLED.value,
                     JobState.FAILED.value,
@@ -6148,9 +6178,10 @@ class WorkflowRepository:
                 stage_id=stage.id, attempt_id=attempt_id,
                 payload={"reason": reason[:500]},
             )
-            self._finalize_job_cancellation_if_idle(
-                session, job, workflow, now, reason
-            )
+            if not output_only_cancel:
+                self._finalize_job_cancellation_if_idle(
+                    session, job, workflow, now, reason
+                )
         return True
 
     def recover_expired_attempts(

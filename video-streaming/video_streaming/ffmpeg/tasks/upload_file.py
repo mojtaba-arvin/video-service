@@ -26,6 +26,23 @@ def _job_cancellation_requested(repository, job_id):
     )
 
 
+def _output_only_revoke_requested(task, request_id, output_id):
+    return (
+        task.is_output_forced_to_stop(request_id, output_id)
+        and not task.is_forced_to_stop(request_id)
+    )
+
+
+def _cleanup_local_scratch_file(file_path):
+    if not isinstance(file_path, str) or not file_path:
+        return
+    try:
+        os.remove(file_path)
+    except OSError:
+        # Revocation cleanup is best-effort and tolerates prior cleanup.
+        pass
+
+
 def _publish_leased_file(
         task,
         repository,
@@ -81,8 +98,12 @@ def _publish_leased_file(
             reason="CANCELLED_BEFORE_FILE_PUBLICATION",
             metrics=metrics,
             pricing=configured_pricing(settings),
+            output_only=_output_only_revoke_requested(
+                task, request_id, output_id
+            ),
             lease_token=lease_token,
         )
+        _cleanup_local_scratch_file(file_path)
         if task.is_forced_to_stop(request_id):
             raise task.raise_revoke(request_id)
         raise task.raise_revoke_output(request_id, output_id)
@@ -91,7 +112,10 @@ def _publish_leased_file(
         request_id, output_id, publication_id, lease_token=lease_token
     )
     if started is False:
-        if _job_cancellation_requested(repository, request_id):
+        if (
+                _job_cancellation_requested(repository, request_id)
+                or task.is_output_forced_to_stop(request_id, output_id)):
+            _cleanup_local_scratch_file(file_path)
             if task.is_forced_to_stop(request_id):
                 raise task.raise_revoke(request_id)
             raise task.raise_revoke_output(request_id, output_id)
@@ -160,6 +184,9 @@ def _publish_leased_file(
                 reason="CANCELLED_BEFORE_FILE_ARTIFACT_COMMIT",
                 metrics=metrics,
                 pricing=configured_pricing(settings),
+                output_only=_output_only_revoke_requested(
+                    task, request_id, output_id
+                ),
                 lease_token=lease_token,
             )
             cancelled = True
@@ -213,6 +240,9 @@ def _publish_leased_file(
                 reason="CANCELLED_DURING_FILE_PUBLICATION",
                 metrics=metrics,
                 pricing=configured_pricing(settings),
+                output_only=_output_only_revoke_requested(
+                    task, request_id, output_id
+                ),
                 lease_token=lease_token,
             )
             cancelled = True
@@ -252,15 +282,12 @@ def _publish_leased_file(
             )
 
     if cancelled:
+        _cleanup_local_scratch_file(file_path)
         if task.is_forced_to_stop(request_id):
             raise task.raise_revoke(request_id)
         raise task.raise_revoke_output(request_id, output_id)
 
-    try:
-        os.remove(file_path)
-    except OSError:
-        # Publication is already durable; local scratch cleanup is best-effort.
-        pass
+    _cleanup_local_scratch_file(file_path)
 
     task.cache.set(
         CacheKeysTemplates.OUTPUT_SIZE.format(
