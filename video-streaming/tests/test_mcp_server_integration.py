@@ -54,12 +54,24 @@ class MCPFakeRepository:
 
     def request_job_cancellation(self, job_id, principal, reason):
         self.cancellations.append((job_id, principal.subject, reason))
-        if job_id in self.snapshots:
-            self.snapshots[job_id]["status"] = "CANCEL_REQUESTED"
-            self.snapshots[job_id]["workflow"]["status"] = "CANCEL_REQUESTED"
+        snapshot = self.snapshots.get(job_id)
+        if snapshot is None:
+            return {"job_id": job_id, "status": "NOT_FOUND", "requested": False}
+        active_attempts = any(
+            attempt.get("status") == "RUNNING"
+            for stage in snapshot["stages"]
+            for attempt in stage["attempts"]
+        )
+        status = "CANCEL_REQUESTED" if active_attempts else "CANCELLED"
+        snapshot["status"] = status
+        snapshot["workflow"]["status"] = status
+        if not active_attempts:
+            for stage in snapshot["stages"]:
+                if stage["status"] not in ("FINISHED", "FAILED", "CANCELLED"):
+                    stage["status"] = "CANCELLED"
         return {
             "job_id": job_id,
-            "status": "CANCEL_REQUESTED",
+            "status": status,
             "requested": True,
         }
 
@@ -186,7 +198,7 @@ class MCPServerIntegrationTests(unittest.TestCase):
                     )
                     self.assertFalse(cancelled.is_error)
                     cancelled_payload = json.loads(cancelled.content[0].text)
-                    self.assertEqual(cancelled_payload["status"], "CANCEL_REQUESTED")
+                    self.assertEqual(cancelled_payload["status"], "CANCELLED")
                     self.assertEqual(
                         self.repository.cancellations[-1][0], job_id
                     )
@@ -195,7 +207,62 @@ class MCPServerIntegrationTests(unittest.TestCase):
                     )
                     self.assertFalse(cancelled_status.is_error)
                     cancelled_status_payload = json.loads(cancelled_status.content[0].text)
-                    self.assertEqual(cancelled_status_payload["status"], "CANCEL_REQUESTED")
+                    self.assertEqual(cancelled_status_payload["status"], "CANCELLED")
+
+            asyncio.run(exercise())
+
+    def test_cancel_with_running_attempt_remains_requested(self):
+        from mcp import Client
+        from mcp.server.auth.middleware import auth_context
+
+        self.configure()
+        job_id = str(uuid4())
+        self.repository.snapshots[job_id] = {
+            "id": job_id,
+            "status": "RUNNING",
+            "workflow": {"name": "video.vod", "status": "RUNNING"},
+            "stages": [{
+                "key": "transcode",
+                "operation": "video.transcode",
+                "status": "PROCESSING",
+                "attempts": [{"number": 1, "status": "RUNNING"}],
+            }],
+            "events": [],
+        }
+
+        owner = self.owner
+
+        class FakeAuthenticator:
+            def __init__(self, **_kwargs):
+                pass
+
+            def authenticate(self, _token):
+                return owner
+
+        with patch.object(mcp_server, "OIDCAuthenticator", FakeAuthenticator), \\
+                patch.object(
+                    mcp_server, "get_workflow_repository",
+                    return_value=self.repository,
+                ), patch.object(
+                    auth_context, "get_access_token",
+                    return_value=self.token,
+                ):
+            server = mcp_server.build_server()
+
+            async def exercise():
+                async with Client(server) as client:
+                    result = await client.call_tool(
+                        "video_job_cancel",
+                        {"job_id": job_id, "reason": "active worker cancellation"},
+                    )
+                    self.assertFalse(result.is_error)
+                    payload = json.loads(result.content[0].text)
+                    self.assertEqual(payload["status"], "CANCEL_REQUESTED")
+                    status = await client.call_tool(
+                        "video_job_get", {"job_id": job_id}
+                    )
+                    status_payload = json.loads(status.content[0].text)
+                    self.assertEqual(status_payload["status"], "CANCEL_REQUESTED")
 
             asyncio.run(exercise())
 
