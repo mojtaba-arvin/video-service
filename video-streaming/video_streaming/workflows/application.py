@@ -87,7 +87,8 @@ def _safe_storage_key(key, prefix):
     )
 
 
-def authorize_tenant_storage_reference(principal, bucket, key, access):
+def authorize_tenant_storage_reference(
+        principal, bucket, key, access, allow_bucket_only=False):
     """Authorize a bucket/key against the caller's configured tenant namespace.
 
     Namespace configuration is operator-owned JSON, never caller supplied:
@@ -108,7 +109,12 @@ def authorize_tenant_storage_reference(principal, bucket, key, access):
         if (
                 entry.get("bucket") == bucket
                 and _safe_storage_prefix(prefix)
-                and (key is None or _safe_storage_key(key, prefix))):
+                and (
+                    _safe_storage_key(key, prefix)
+                    if key is not None
+                    else allow_bucket_only and access == "output"
+                )):
+
             return
     raise AuthorizationError("Resource not found or access denied")
 
@@ -223,7 +229,8 @@ def authorize_tenant_storage_plan(principal, execution_plan):
                 raise AuthorizationError("Resource not found or access denied")
             if operation == "video.output.bucket.check" and has_bucket and not has_key:
                 authorize_tenant_storage_reference(
-                    principal, parameters["bucket"], None, "output"
+                    principal, parameters["bucket"], None, "output",
+                    allow_bucket_only=True,
                 )
             elif has_bucket and has_key:
                 authorize_tenant_storage_reference(
@@ -354,11 +361,25 @@ class VideoOperationService:
             ))
         return value.strip()
 
+    @staticmethod
+    def _required_storage_key(value, field, maximum=1024):
+        # S3 object keys are opaque identifiers. Do not trim or normalize
+        # them: authorization, hashing and execution must use identical bytes.
+        if (
+                not isinstance(value, str)
+                or not value
+                or len(value) > maximum
+                or any(ord(char) < 32 for char in value)):
+            raise ValueError(
+                "{} must be 1 to {} safe characters".format(field, maximum)
+            )
+        return value
+
     @classmethod
     def _base_request(cls, bucket, key, idempotency_key):
         return {
             "bucket": cls._required_text(bucket, "bucket"),
-            "key": cls._required_text(key, "key", maximum=1024),
+            "key": cls._required_storage_key(key, "key"),
             "idempotency_key": cls._required_text(
                 idempotency_key, "idempotency_key"
             ),
@@ -526,7 +547,7 @@ class VideoOperationService:
             idempotency_key, principal, scale_width=0, scale_height=0):
         request = self._base_request(bucket, key, idempotency_key)
         output_bucket = self._required_text(output_bucket, "output_bucket")
-        output_key = self._required_text(output_key, "output_key", 1024)
+        output_key = self._required_storage_key(output_key, "output_key")
         for field, value in (
                 ("scale_width", scale_width), ("scale_height", scale_height)):
             if (
@@ -572,6 +593,12 @@ class VideoOperationService:
                 }],
             },
         )
+        normalized_thumbnail_time = next(
+            node["parameters"]["thumbnail_time"]
+            for node in plan["nodes"]
+            if node["operation"] == "video.thumbnail.generate"
+        )
+        request["thumbnail_time"] = normalized_thumbnail_time
         return self._submit_plan("thumbnail", request, principal, plan)
 
     def transcode_video(
