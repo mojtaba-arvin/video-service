@@ -4440,6 +4440,17 @@ class WorkflowRepository:
         Once a pool is enabled, tenant policy and capacity are fail-closed.
         Expired reservations continue to consume capacity until reconciled.
         """
+        from video_streaming.workflows.scheduling import (
+            AdmissionStatus,
+            CapacityKind,
+            CapacityPool,
+            TenantConcurrencyBudget,
+            TenantConcurrencyUsage,
+            WorkloadRequirements,
+            select_capacity,
+        )
+        from video_streaming.workflows.workload import WorkloadClass, classify_operation
+
         pools = session.execute(
             select(CapacityPoolRecord)
             .where(
@@ -4475,11 +4486,6 @@ class WorkflowRepository:
                 CapacityReservationRecord.state == "RESERVED",
             )
         ).one()
-        if tenant_count + 1 > policy.max_active_attempts:
-            raise InvalidStateTransition("Tenant active Attempt capacity is exhausted")
-        if tenant_cpu + cpu_units > policy.max_cpu_units:
-            raise InvalidStateTransition("Tenant CPU capacity is exhausted")
-
         pool_usage = dict(session.execute(
             select(
                 CapacityReservationRecord.pool_id,
@@ -4488,13 +4494,59 @@ class WorkflowRepository:
                 CapacityReservationRecord.state == "RESERVED",
             ).group_by(CapacityReservationRecord.pool_id)
         ).all())
-        selected_pool = next((
+
+        requirements = WorkloadRequirements(
+            workload_class=classify_operation(stage.operation).value,
+            cpu_units=cpu_units,
+            privacy_level="standard",
+        )
+        policy_budget = TenantConcurrencyBudget(
+            policy.max_active_attempts, policy.max_cpu_units
+        )
+        tenant_usage = TenantConcurrencyUsage(
+            active_attempts=tenant_count,
+            reserved_cpu_units=tenant_cpu,
+        )
+        policy_pools = [
+            CapacityPool(
+                pool_id=pool.pool_id,
+                kind=CapacityKind.CPU,
+                workload_classes=frozenset(item.value for item in WorkloadClass),
+                capabilities=frozenset(),
+                locality="global",
+                privacy_levels=frozenset(["standard"]),
+                cpu_capacity_units=pool.cpu_capacity_units,
+                available_cpu_units=max(
+                    0, pool.cpu_capacity_units - pool_usage.get(pool.pool_id, 0)
+                ),
+                adapter_enabled=True,
+            )
+            for pool in pools
+        ]
+        global_available = sum(
+            item.available_cpu_units for item in policy_pools
+        )
+        decision = select_capacity(
+            requirements,
+            policy_pools,
+            policy_budget,
+            tenant_usage,
+            global_available,
+            now=now,
+        )
+        if (
+                decision.status != AdmissionStatus.ADMITTED
+                or decision.selected_pool_id is None):
+            raise InvalidStateTransition(
+                "Capacity admission {}: {}".format(
+                    decision.status.value,
+                    ",".join(decision.reason_codes),
+                )
+            )
+        selected_pool = next(
             pool for pool in pools
-            if pool_usage.get(pool.pool_id, 0) + cpu_units
-            <= pool.cpu_capacity_units
-        ), None)
-        if selected_pool is None:
-            raise InvalidStateTransition("Global CPU capacity is temporarily exhausted")
+            if pool.pool_id == decision.selected_pool_id
+        )
 
         reservation_id = new_id()
         session.add(CapacityReservationRecord(
@@ -4512,7 +4564,7 @@ class WorkflowRepository:
             lease_expires_at=lease_expires_at,
             state="RESERVED",
             decision_json={
-                "reason_codes": ["CAPACITY_RESERVED"],
+                "reason_codes": list(decision.reason_codes),
                 "pool_policy_version": selected_pool.policy_version,
                 "tenant_policy_version": policy.policy_version,
             },
@@ -4531,6 +4583,7 @@ class WorkflowRepository:
                 "pool_id": selected_pool.pool_id,
                 "cpu_units": cpu_units,
                 "tenant_policy_version": policy.policy_version,
+                "reason_codes": list(decision.reason_codes),
             },
         )
         return reservation_id
