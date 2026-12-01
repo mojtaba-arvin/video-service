@@ -145,6 +145,28 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(decision.status, AdmissionStatus.DEFERRED)
         self.assertIn("GLOBAL_CPU_CAPACITY_EXHAUSTED", decision.reason_codes)
 
+    def test_zero_tenant_budgets_are_valid_and_fail_closed(self):
+        no_attempts = select_capacity(
+            self.requirements(),
+            [cpu_pool()],
+            TenantConcurrencyBudget(0, 8),
+            TenantConcurrencyUsage(),
+            8,
+            NOW,
+        )
+        self.assertEqual(
+            no_attempts.status, AdmissionStatus.REJECTED_TENANT_CONCURRENCY
+        )
+        no_cpu = select_capacity(
+            self.requirements(),
+            [cpu_pool()],
+            TenantConcurrencyBudget(3, 0),
+            TenantConcurrencyUsage(),
+            8,
+            NOW,
+        )
+        self.assertEqual(no_cpu.status, AdmissionStatus.REJECTED_CPU_CAPACITY)
+
     def test_budget_rejects_using_cost_per_successful_output_not_hourly_price(self):
         economics = PoolEconomics(
             cost_per_successful_output=Decimal("0.42"),
