@@ -1487,6 +1487,61 @@ class WorkflowRepository:
             "updated_at": updated_at,
         }
 
+    def mark_expired_capacity_reservations_for_reconciliation(self, limit=100):
+        """Quarantine expired reservations without freeing their CPU capacity."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be between 1 and 1000")
+        now = utcnow()
+        marked = 0
+        with self._session.begin() as session:
+            reservations = session.execute(
+                select(CapacityReservationRecord)
+                .where(
+                    CapacityReservationRecord.state == "RESERVED",
+                    CapacityReservationRecord.lease_expires_at <= now,
+                )
+                .order_by(
+                    CapacityReservationRecord.lease_expires_at,
+                    CapacityReservationRecord.id,
+                )
+                .limit(limit)
+                .with_for_update(skip_locked=True)
+            ).scalars().all()
+            for reservation in reservations:
+                attempt = session.get(AttemptRecord, reservation.attempt_id)
+                identity_matches = (
+                    attempt is not None
+                    and attempt.lease_token_hash is not None
+                    and hmac.compare_digest(
+                        reservation.lease_token_hash, attempt.lease_token_hash
+                    )
+                )
+                reservation.state = "RECONCILE_REQUIRED"
+                reservation.released_at = None
+                reservation.updated_at = now
+                decision = dict(reservation.decision_json or {})
+                decision["release_reason"] = (
+                    "lease_expired_pending_process_reconciliation"
+                )
+                decision["reservation_lease_matches_attempt"] = identity_matches
+                reservation.decision_json = decision
+                _record_event(
+                    session,
+                    reservation.job_id,
+                    reservation.workflow_id,
+                    "ATTEMPT_CAPACITY_RECONCILIATION_REQUIRED",
+                    stage_id=reservation.stage_id,
+                    attempt_id=reservation.attempt_id,
+                    payload={
+                        "reservation_id": reservation.id,
+                        "pool_id": reservation.pool_id,
+                        "cpu_units": reservation.cpu_units,
+                        "lease_identity_matches": identity_matches,
+                    },
+                )
+                marked += 1
+        return marked
+
     def reconcile_capacity_reservation(
             self, attempt_id, operator_principal, termination_evidence, reason):
         """Free quarantined capacity only after operator-attested termination evidence."""
@@ -1526,12 +1581,28 @@ class WorkflowRepository:
                     "capacity reservation is not awaiting reconciliation"
                 )
             attempt = session.get(AttemptRecord, attempt_id)
+            if attempt is None:
+                raise InvalidStateTransition("capacity reservation Attempt is missing")
+            attempt_lease_expires_at = attempt.lease_expires_at
             if (
-                    attempt is None
-                    or attempt.state == AttemptState.RUNNING.value
-                    or attempt.lease_token_hash is not None):
+                    attempt_lease_expires_at is not None
+                    and (
+                        attempt_lease_expires_at.tzinfo is None
+                        or attempt_lease_expires_at.utcoffset() is None
+                    )):
+                attempt_lease_expires_at = attempt_lease_expires_at.replace(
+                    tzinfo=timezone.utc
+                )
+            if attempt.state == AttemptState.RUNNING.value:
+                if (
+                        attempt_lease_expires_at is None
+                        or attempt_lease_expires_at > now):
+                    raise InvalidStateTransition(
+                        "running Attempt lease has not expired"
+                    )
+            elif attempt.lease_token_hash is not None:
                 raise InvalidStateTransition(
-                    "Attempt lease must be closed before capacity reconciliation"
+                    "terminal Attempt still carries a live lease identity"
                 )
             lease_expires_at = reservation.lease_expires_at
             if (
