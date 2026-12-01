@@ -15,7 +15,11 @@ from video_streaming.celery import celery_app
 from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.relay import WorkflowOutboxRelay
-from video_streaming.workflows.tracing import inject_trace_context, traced_task
+from video_streaming.workflows.tracing import (
+    SafeTaskError,
+    inject_trace_context,
+    traced_task,
+)
 
 
 def _trace_headers_kwargs():
@@ -103,7 +107,7 @@ def _assert_dispatch_identity(repository, job_id, workflow_id, plan_version,
 def dispatch_plan(job_id, workflow_id, plan_version, plan_fingerprint):
     """Fan out idempotent node references for one immutable plan."""
     if not settings.WORKFLOW_DURABLE_DISPATCH_ENABLED:
-        raise RuntimeError("durable workflow dispatch is disabled")
+        raise SafeTaskError("durable workflow dispatch is disabled")
     repository = get_workflow_repository()
     snapshot = _assert_dispatch_identity(
         repository, job_id, workflow_id, plan_version, plan_fingerprint
@@ -137,7 +141,7 @@ def dispatch_plan(job_id, workflow_id, plan_version, plan_fingerprint):
 def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
     """Execute one node and re-drive the immutable plan after progress."""
     if not settings.WORKFLOW_DURABLE_DISPATCH_ENABLED:
-        raise RuntimeError("durable workflow dispatch is disabled")
+        raise SafeTaskError("durable workflow dispatch is disabled")
     repository = get_workflow_repository()
     snapshot = _assert_dispatch_identity(
         repository, job_id, workflow_id, plan_version, plan_fingerprint
