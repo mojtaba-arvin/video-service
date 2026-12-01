@@ -607,7 +607,7 @@ class VideoOperationService:
             encode_format="h264"):
         request = self._base_request(bucket, key, idempotency_key)
         output_bucket = self._required_text(output_bucket, "output_bucket")
-        output_key = self._required_text(output_key, "output_key", 1024)
+        output_key = self._required_storage_key(output_key, "output_key")
         if isinstance(protocol, str):
             protocol = protocol.lower()
         if protocol not in ("hls", "dash"):
