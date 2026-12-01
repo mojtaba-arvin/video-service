@@ -8,6 +8,7 @@ side-effect acceptance using the real broker/worker path.
 # CI path contract: this suite must run in both Python runtime lanes.
 import importlib.util
 import json
+import logging
 import multiprocessing
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -675,10 +676,34 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             )
 
     def test_worker_logs_and_result_backend_redact_task_exception(self):
-        with self.assertLogs("celery.app.trace", level="ERROR") as captured:
+        logger = logging.getLogger("celery.app.trace")
+        records = []
+        log_seen = threading.Event()
+
+        class WorkerLogCapture(logging.Handler):
+            def emit(self, record):
+                if record.levelno >= logging.ERROR:
+                    records.append(record)
+                    log_seen.set()
+
+        handler = WorkerLogCapture()
+        previous_level = logger.level
+        logger.addHandler(handler)
+        logger.setLevel(logging.ERROR)
+        try:
             result = _secret_canary_failure.apply_async(queue=self.queue)
             with self.assertRaises(RuntimeError) as raised:
                 result.get(timeout=10, propagate=True)
+            # The worker stores the result before its logging handler is
+            # guaranteed to finish. Wait for the same-process worker thread's
+            # error record instead of closing assertLogs at result.get().
+            self.assertTrue(
+                log_seen.wait(timeout=5),
+                "Celery worker did not emit the expected error record",
+            )
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(previous_level)
 
         self.assertEqual(raised.exception.args, ("RuntimeError",))
         rendered_logs = "\\n".join(
@@ -687,7 +712,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                 "".join(traceback.format_exception(*record.exc_info))
                 if record.exc_info else ""
             )
-            for record in captured.records
+            for record in records
         )
         assert_canary_absent(
             self, WORKER_LOG_SECRET_CANARY, rendered_logs, "Celery worker logs"
