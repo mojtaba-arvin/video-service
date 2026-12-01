@@ -190,7 +190,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             reservation = session.query(CapacityReservationRecord).filter_by(
                 attempt_id=attempt_id
             ).one()
-            self.assertEqual(reservation.lease_expires_at, renewed)
+            stored_renewed = reservation.lease_expires_at
+            if stored_renewed.tzinfo is None:
+                stored_renewed = stored_renewed.replace(tzinfo=timezone.utc)
+            self.assertEqual(stored_renewed, renewed)
 
         self.repository.complete_node_attempt(
             job_id, "check", attempt_id, dict(VALID), lease_token=token
