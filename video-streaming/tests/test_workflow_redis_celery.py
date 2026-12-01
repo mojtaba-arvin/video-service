@@ -753,7 +753,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             finished_spans = exporter.get_finished_spans()
             root = next(
                 span for span in finished_spans
-                if span.name == "workflow.test.root"
+                if span.name == "workflow.operation" and span.parent is None
             )
 
             def child_span(name, parent):
