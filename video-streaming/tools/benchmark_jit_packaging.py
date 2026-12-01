@@ -169,6 +169,7 @@ def main():
         return "master.m3u8" if args.protocol == "hls" else "manifest.mpd"
 
     def validate_package(directory, manifest):
+        validate_package_files(directory, manifest)
         validate_packaged_media(
             args.ffprobe, manifest, streams, source_duration
         )
