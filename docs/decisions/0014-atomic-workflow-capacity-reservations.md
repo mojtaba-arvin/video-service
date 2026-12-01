@@ -23,27 +23,27 @@ The Attempt claim transaction is the admission boundary because the workflow exe
 2. Lock the selected CapacityPool row and the tenant quota policy row in deterministic order.
 3. Build the policy snapshot from persisted active reservations, not broker counters. Run the explainable scheduler policy and reject/defer if no compatible pool has enough CPU or the tenant would exceed either Attempt or CPU budget.
 4. Create the Attempt with a fresh lease token hash and insert exactly one reservation keyed by Attempt ID. Persist the selected pool, CPU units, policy version, and bounded reason codes.
-5. Commit Attempt and reservation together. No operation starts until this transaction commits.
+5. Commit Attempt and reservation together. No operation starts until this transaction commits. Capacity deferrals are surfaced distinctly and the durable task requeues with a bounded delay, preserving dispatch intent.
 
 A unique constraint on reservation.attempt_id and the Stage row lock make duplicate plan deliveries idempotent. The reservation and Attempt must never become visible independently.
 
 ## Lease fencing and lifecycle
 
-- Only a live Attempt lease whose token hash matches the reservation may heartbeat, extend, or release it.
+- Only a live Attempt lease whose token hash matches the reservation may heartbeat, extend, or release it. A scope-protected reconciliation may release a quarantined reservation only after an Attempt-bound process-termination evidence reference and operator reason are recorded.
 - A stale worker cannot release a reservation attached to a newer Attempt.
-- Success, terminal failure, cancellation, timeout, and retryable failure release the matching reservation in the same transaction as the Attempt/Stage transition and corresponding event/outbox update.
-- Expired-lease recovery locks the expired Attempt and reservation, releases that exact reservation, and either records terminal failure/cancellation or makes the Stage eligible for a later Attempt. It must not create a replacement reservation until a new claim passes admission.
-- A periodic recovery sweep reconciles expired reservations even when the durable-dispatch feature flag is off; it must never enable dispatch as a side effect.
-- A reservation with no valid Attempt/lease is quarantined for reconciliation and is not counted as free capacity until the repair transaction resolves it.
+- Success, terminal failure, cancellation, timeout, and retryable failure release the matching reservation in the same transaction as the Attempt/Stage transition and workflow event.
+- Expired-lease recovery locks the expired Attempt and reservation, clears the Attempt lease, and moves the reservation to RECONCILE_REQUIRED. The quarantined CPU remains charged to pool and tenant budgets until reconciliation moves it to EXPIRED. It must not create a replacement reservation until a new claim passes admission.
+- The periodic recovery sweep closes expired Attempt leases and marks reservations for reconciliation even when the durable-dispatch feature flag is off; it must never enable dispatch or free quarantined capacity as a side effect.
+- A reservation with no valid Attempt/lease, including a lease-identity mismatch, is quarantined and is not counted as free capacity until the repair transaction resolves it.
 
 ## Data model
 
-Introduce a CapacityPool record with a stable pool ID, kind, configured CPU capacity, enabled flag, and version. Introduce a CapacityReservation record with:
+Introduce a CapacityPool record with a stable pool ID, kind, configured CPU capacity, enabled flag, and version. Pool capacity changes and tenant policy changes are scope-protected, versioned and audited; reductions below reserved or quarantined usage are rejected. The initial resource-profile mapping uses relative CPU admission units (control/probe/upload = 1, thumbnail/package = 2, transcode = 4), not physical-core guarantees. Introduce a CapacityReservation record with:
 
 - unique reservation ID and unique Attempt ID;
 - Job, Workflow, Stage, tenant, and pool identities;
 - positive CPU units and policy/contract version;
-- lease owner, token hash, heartbeat and expiry;
+- lease owner, token hash and expiry;
 - lifecycle state (RESERVED, RELEASED, EXPIRED, or RECONCILE_REQUIRED);
 - created, updated, released timestamps and bounded reason codes.
 
