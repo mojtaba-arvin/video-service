@@ -4150,6 +4150,9 @@ class WorkflowRepository:
                 },
                 pricing,
             )
+            self._release_capacity_reservation_in_session(
+                session, attempt, now=now, expired=True, reason="worker_lease_expired_terminal_job",
+            )
             self._clear_attempt_lease(attempt)
             attempt.error_code = "JOB_TERMINAL"
             attempt.error_message = (
@@ -4210,6 +4213,9 @@ class WorkflowRepository:
             "usage_capture": "incomplete_worker_lost",
         }
         self._apply_attempt_accounting(attempt, metrics, pricing)
+        self._release_capacity_reservation_in_session(
+            session, attempt, now=now, expired=True, reason="worker_lease_expired",
+        )
         self._clear_attempt_lease(attempt)
         attempt.error_code = "WORKER_LEASE_EXPIRED"
         attempt.error_message = "Recovered expired worker lease"
@@ -4436,8 +4442,8 @@ class WorkflowRepository:
 
     @staticmethod
     def _release_capacity_reservation_in_session(
-            session, attempt, lease_token=None, now=None, expired=False,
-            reason="attempt_terminal"):
+            session, attempt, lease_token=None, lease_token_hash=None,
+            now=None, expired=False, reason="attempt_terminal"):
         reservation = session.execute(
             select(CapacityReservationRecord)
             .where(
@@ -4462,12 +4468,16 @@ class WorkflowRepository:
                 return False
             next_state = "EXPIRED"
         else:
+            expected_hash = lease_token_hash
+            if expected_hash is None and isinstance(lease_token, str):
+                expected_hash = hashlib.sha256(
+                    lease_token.encode("utf-8")
+                ).hexdigest()
             if (
-                    not isinstance(lease_token, str)
+                    not isinstance(expected_hash, str)
                     or attempt.lease_token_hash is None
                     or not hmac.compare_digest(
-                        reservation.lease_token_hash,
-                        hashlib.sha256(lease_token.encode("utf-8")).hexdigest(),
+                        reservation.lease_token_hash, expected_hash
                     )
                     or not hmac.compare_digest(
                         reservation.lease_token_hash, attempt.lease_token_hash
@@ -4836,6 +4846,9 @@ class WorkflowRepository:
                 attempt.input_bytes = usage.get("input_bytes")
                 attempt.output_bytes = usage.get("output_bytes")
                 self._apply_attempt_accounting(attempt, usage, pricing)
+                self._release_capacity_reservation_in_session(
+                    session, attempt, lease_token=lease_token, now=now, reason="node_cancelled_terminal_job",
+                )
                 self._clear_attempt_lease(attempt)
                 attempt.error_code = "JOB_TERMINAL"
                 attempt.error_message = terminal_reason
@@ -4852,6 +4865,10 @@ class WorkflowRepository:
                 return False
             now = utcnow()
             previous_status = stage.status
+            self._release_capacity_reservation_in_session(
+                session, attempt, lease_token=lease_token, now=now,
+                reason="node_completed",
+            )
             self._complete_processing_attempt_in_session(
                 attempt, metrics or {}, pricing
             )
@@ -5140,6 +5157,7 @@ class WorkflowRepository:
             self._assert_attempt_lease(attempt, lease_token, now=now)
             attempt.heartbeat_at = now
             attempt.lease_expires_at = now + timedelta(seconds=ttl)
+            self._renew_capacity_reservation_in_session(session, attempt, now)
             return attempt.lease_expires_at
 
     def claim_publication_attempt(
@@ -5525,6 +5543,10 @@ class WorkflowRepository:
                 ).scalar_one_or_none()
                 if existing is not None:
                     if complete_attempt and attempt.state == AttemptState.RUNNING.value:
+                        self._release_capacity_reservation_in_session(
+                            session, attempt, lease_token=lease_token,
+                            reason="validation_replay_completed",
+                        )
                         self._complete_processing_attempt_in_session(
                             attempt, metrics, pricing
                         )
@@ -5582,6 +5604,10 @@ class WorkflowRepository:
                 },
             )
             if complete_attempt:
+                self._release_capacity_reservation_in_session(
+                    session, attempt, lease_token=lease_token,
+                    reason="validation_completed",
+                )
                 self._complete_processing_attempt_in_session(
                     attempt, metrics, pricing
                 )
@@ -5964,6 +5990,9 @@ class WorkflowRepository:
             attempt.input_bytes = metrics.get("input_bytes")
             attempt.output_bytes = metrics.get("output_bytes")
             self._apply_attempt_accounting(attempt, metrics, pricing)
+            self._release_capacity_reservation_in_session(
+                session, attempt, lease_token=lease_token, now=finished_at, reason="stage_finished",
+            )
             self._clear_attempt_lease(attempt)
             prior_artifact_count = session.execute(
                 select(func.count()).select_from(ArtifactRecord).where(
@@ -6113,6 +6142,9 @@ class WorkflowRepository:
                 )
                 metrics["duration_ms"] = attempt.duration_ms
                 self._apply_attempt_accounting(attempt, metrics, pricing)
+                self._release_capacity_reservation_in_session(
+                    session, attempt, lease_token=lease_token, reason="attempt_cancelled_terminal_job",
+                )
                 self._clear_attempt_lease(attempt)
                 attempt.error_code = "JOB_TERMINAL"
                 attempt.error_message = "JOB_TERMINAL_BEFORE_ATTEMPT_FAILURE"
@@ -6149,6 +6181,9 @@ class WorkflowRepository:
             attempt.input_bytes = metrics.get("input_bytes")
             attempt.output_bytes = metrics.get("output_bytes")
             self._apply_attempt_accounting(attempt, metrics, pricing)
+            self._release_capacity_reservation_in_session(
+                session, attempt, lease_token=lease_token, reason="attempt_failed",
+            )
             self._clear_attempt_lease(attempt)
             attempt.error_code = error_code
             attempt.error_message = error_message
@@ -6274,6 +6309,9 @@ class WorkflowRepository:
         attempt.input_bytes = usage.get("input_bytes")
         attempt.output_bytes = usage.get("output_bytes")
         self._apply_attempt_accounting(attempt, usage, pricing)
+        self._release_capacity_reservation_in_session(
+            session, attempt, lease_token_hash=attempt.lease_token_hash, now=now, reason="job_cancellation_acknowledged",
+        )
         self._clear_attempt_lease(attempt)
         attempt.error_code = "CANCELLED"
         attempt.error_message = reason[:500]
@@ -6625,6 +6663,9 @@ class WorkflowRepository:
             attempt.input_bytes = metrics.get("input_bytes")
             attempt.output_bytes = metrics.get("output_bytes")
             self._apply_attempt_accounting(attempt, metrics, pricing)
+            self._release_capacity_reservation_in_session(
+                session, attempt, lease_token=lease_token, now=now, reason="attempt_cancelled",
+            )
             self._clear_attempt_lease(attempt)
             attempt.error_code = "CANCELLED"
             attempt.error_message = reason[:500]
