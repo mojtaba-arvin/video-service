@@ -261,6 +261,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 attempt_id=result["attempt_id"]
             ).one()
             self.assertEqual(reservation.cpu_units, 4)
+            self.assertEqual(
+                reservation.decision_json["resource_profile_mapping_version"], 1
+            )
             self.assertEqual(reservation.state, "RELEASED")
 
     def test_executor_defers_resource_profile_larger_than_available_pool(self):
