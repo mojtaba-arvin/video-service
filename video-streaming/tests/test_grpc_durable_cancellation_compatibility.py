@@ -117,6 +117,7 @@ class RevokeJobsCompatibilityTests(unittest.TestCase):
                 raise AssertionError("terminal Job must not receive Redis revoke")
 
         request = streaming_pb2.RevokeJobsRequest(tracking_ids=["finished-job"])
+        servicer = Servicer()
         with patch(
             "video_streaming.grpc.servicers.mixins.revoke_jobs.require_job_access"
         ), patch(
@@ -128,9 +129,10 @@ class RevokeJobsCompatibilityTests(unittest.TestCase):
         ), patch(
             "video_streaming.grpc.servicers.mixins.revoke_jobs.CancelJobService",
             FakeCancellationService,
-        ):
-            response = Servicer()._revoke_jobs(request, SimpleNamespace())
+        ), patch.object(servicer, "_revoke_job") as legacy_revoke:
+            response = servicer._revoke_jobs(request, SimpleNamespace())
 
+        legacy_revoke.assert_not_called()
         self.assertEqual(len(response.results), 1)
         self.assertEqual(
             response.results[0].has_been_sent,
