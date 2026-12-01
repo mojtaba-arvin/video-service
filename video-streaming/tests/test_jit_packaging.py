@@ -221,6 +221,24 @@ class JitPackageCacheTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing #EXT-X-ENDLIST"):
             validate_package_files(package, manifest)
 
+    def test_hls_iframe_playlist_references_are_resolved_recursively(self):
+        root = self.root / "iframe-package"
+        nested = root / "iframes"
+        nested.mkdir(parents=True)
+        (root / "master.m3u8").write_text(
+            "#EXTM3U\n"
+            "#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=200000,"
+            "URI=\"iframes/iframe.m3u8\"\n",
+            encoding="utf-8",
+        )
+        (nested / "iframe.m3u8").write_text(
+            "#EXTM3U\n#EXTINF:2.0,\niframe-000.ts\n#EXT-X-ENDLIST\n",
+            encoding="utf-8",
+        )
+        (nested / "iframe-000.ts").write_bytes(b"iframe-segment")
+
+        self.assertTrue(validate_package_files(root, root / "master.m3u8"))
+
     def test_hls_nested_renditions_resolve_references_from_each_playlist(self):
         package = self.root / "hls-nested"
         (package / "video").mkdir(parents=True)
