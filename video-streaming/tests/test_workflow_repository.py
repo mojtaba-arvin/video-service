@@ -3385,6 +3385,73 @@ class WorkflowRepositoryTests(unittest.TestCase):
             StageState.FINISHED.value,
         )
 
+    def test_output_only_revoke_preserves_job_outbox_continuations(self):
+        owner = self.make_owner_principal(
+            tenant="output-revoke-outbox-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:read"],
+        )
+        job_id = self.create_owned_job(
+            ["output-a", "output-b"], owner,
+            operation="video.output.upload_file",
+        )
+        workflow_id = self.repository.get_job_snapshot(job_id)["workflow"]["id"]
+        pending_id = str(uuid4())
+        processing_id = str(uuid4())
+        with self.repository._session.begin() as session:
+            session.add(OutboxRecord(
+                id=pending_id,
+                job_id=job_id,
+                workflow_id=workflow_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+                schema_version=1,
+                plan_version="1",
+                plan_fingerprint="e" * 64,
+                dedupe_key="output-revoke-pending-" + pending_id,
+                payload_json={"schema_version": 1},
+                state="PENDING",
+                attempts=0,
+            ))
+            session.add(OutboxRecord(
+                id=processing_id,
+                job_id=job_id,
+                workflow_id=workflow_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+                schema_version=1,
+                plan_version="1",
+                plan_fingerprint="e" * 64,
+                dedupe_key="output-revoke-processing-" + processing_id,
+                payload_json={"schema_version": 1},
+                state="PROCESSING",
+                attempts=1,
+                locked_by="relay-worker",
+                lock_token_hash="f" * 64,
+                lease_expires_at=utcnow() + timedelta(seconds=60),
+            ))
+
+        attempt_id, _, token, _ = self.repository.claim_attempt(
+            job_id, "output-a", lease_owner="output-revoke-worker"
+        )
+        self.assertTrue(self.repository.cancel_attempt(
+            job_id,
+            "output-a",
+            attempt_id,
+            reason="OUTPUT_REVOKED",
+            lease_token=token,
+            output_only=True,
+        ))
+
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.RUNNING.value)
+        with self.repository._session() as session:
+            pending = session.get(OutboxRecord, pending_id)
+            processing = session.get(OutboxRecord, processing_id)
+            self.assertEqual(pending.state, "PENDING")
+            self.assertIsNone(pending.last_error)
+            self.assertEqual(processing.state, "PROCESSING")
+            self.assertEqual(processing.locked_by, "relay-worker")
+            self.assertEqual(processing.lock_token_hash, "f" * 64)
+            self.assertIsNotNone(processing.lease_expires_at)
+
     def test_cancel_attempt_is_lease_fenced_and_clears_lease_tuple(self):
         job_id = self.create_job("p0")
         attempt_id, _, token, _ = self.repository.claim_attempt(
