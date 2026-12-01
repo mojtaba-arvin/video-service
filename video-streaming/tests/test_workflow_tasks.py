@@ -9,11 +9,13 @@ if importlib.util.find_spec("celery"):
     from video_streaming.workflows import tasks
     from video_streaming.ffmpeg.tasks.upload_file import (
         _cleanup_local_scratch_file,
+        _publish_leased_file,
     )
 else:
     settings = None
     tasks = None
     _cleanup_local_scratch_file = None
+    _publish_leased_file = None
 
 
 @unittest.skipUnless(
@@ -31,6 +33,109 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         self.assertFalse(os.path.exists(scratch_path))
         # A retry after cleanup must tolerate an already-missing file.
         _cleanup_local_scratch_file(scratch_path)
+
+    def _run_publication_revoke_case(self, revoke_after_upload):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        class Repository:
+            def claim_publication_attempt(self, **_kwargs):
+                return ("publication-id", 1, "lease-token", None)
+
+            def start_publishing(self, *_args, **_kwargs):
+                return True
+
+            def cancel_attempt(self, *args, **kwargs):
+                self.cancel_args = args
+                self.cancel_kwargs = kwargs
+                return True
+
+        class Heartbeat:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def assert_owned(self):
+                return None
+
+        class Meter:
+            def start(self):
+                return self
+
+            def stop(self):
+                return {}
+
+        class UploadCallback:
+            def __init__(self, **_kwargs):
+                self.file_progress = lambda *_args: None
+
+        class Storage:
+            def upload_file_by_path(self, **_kwargs):
+                return None
+
+            def head(self, **_kwargs):
+                return {"ContentLength": 4}
+
+            def read_range(self, **_kwargs):
+                return b"x"
+
+        class Task:
+            request = SimpleNamespace(hostname="worker", id="task-id")
+            output_status = SimpleNamespace(UPLOADING="UPLOADING")
+
+            def __init__(self):
+                self.s3_service = Storage()
+                self.stop_checks = 0
+
+            @staticmethod
+            def is_forced_to_stop(_job_id):
+                return False
+
+            def is_output_forced_to_stop(self, _job_id, _output_id):
+                self.stop_checks += 1
+                return not revoke_after_upload or self.stop_checks >= 2
+
+            @staticmethod
+            def save_output_status(*_args):
+                return None
+
+            @staticmethod
+            def raise_revoke_output(_job_id, _output_id):
+                return RuntimeError("output revoked")
+
+        repository = Repository()
+        task = Task()
+        with tempfile.NamedTemporaryFile(delete=False) as scratch:
+            scratch_path = scratch.name
+            scratch.write(b"data")
+        patches = (
+            patch("video_streaming.ffmpeg.tasks.upload_file.AttemptLeaseHeartbeat", Heartbeat),
+            patch("video_streaming.ffmpeg.tasks.upload_file.ProcessResourceMeter", Meter),
+            patch("video_streaming.ffmpeg.tasks.upload_file.S3UploadCallback", UploadCallback),
+            patch("video_streaming.ffmpeg.tasks.upload_file.configured_pricing", return_value=None),
+            patch("video_streaming.ffmpeg.tasks.upload_file.attempt_scoped_object_key", return_value="attempt-key"),
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            with self.assertRaisesRegex(RuntimeError, "output revoked"):
+                _publish_leased_file(
+                    task,
+                    repository,
+                    scratch_path,
+                    4,
+                    "vod/output.mp4",
+                    "output-bucket",
+                    "job-id",
+                    "output-a",
+                    "processing-attempt",
+                    {},
+                )
+        self.assertFalse(os.path.exists(scratch_path))
+        self.assertTrue(repository.cancel_kwargs["output_only"])
+
+    def test_output_revoke_before_publication_cleans_scratch_file(self):
+        self._run_publication_revoke_case(revoke_after_upload=False)
+
+    def test_output_revoke_after_storage_readback_cleans_scratch_file(self):
+        self._run_publication_revoke_case(revoke_after_upload=True)
 
     def test_dispatch_is_disabled_by_default_and_fails_closed(self):
         with patch.object(
