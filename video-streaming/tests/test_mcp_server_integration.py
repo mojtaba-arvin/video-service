@@ -110,20 +110,25 @@ class MCPServerIntegrationTests(unittest.TestCase):
         )
 
     def configure(self):
-        settings.MCP_RESOURCE_URL = "http://127.0.0.1:3000/mcp"
-        settings.MCP_OIDC_AUDIENCE = settings.MCP_RESOURCE_URL
-        settings.OIDC_ISSUER = "https://issuer.example.test/"
-        settings.OIDC_JWKS_URI = "https://issuer.example.test/jwks"
-        settings.OIDC_ALLOWED_ALGORITHMS = ("RS256",)
-        settings.OIDC_TENANT_CLAIM = "tenant_id"
-        settings.OIDC_SUBJECT_CLAIM = "sub"
-        settings.OIDC_SCOPES_CLAIM = "scope"
-        settings.OIDC_ROLES_CLAIM = "roles"
-        settings.OIDC_CLOCK_LEEWAY_SECONDS = 0
-        settings.OIDC_JWKS_TIMEOUT_SECONDS = 5
-        settings.WORKFLOW_DURABLE_DISPATCH_ENABLED = True
-        settings.TENANT_JOB_QUOTA_ENFORCEMENT_ENABLED = True
-
+        values = {
+            "MCP_RESOURCE_URL": "http://127.0.0.1:3000/mcp",
+            "MCP_OIDC_AUDIENCE": "http://127.0.0.1:3000/mcp",
+            "OIDC_ISSUER": "https://issuer.example.test/",
+            "OIDC_JWKS_URI": "https://issuer.example.test/jwks",
+            "OIDC_ALLOWED_ALGORITHMS": ("RS256",),
+            "OIDC_TENANT_CLAIM": "tenant_id",
+            "OIDC_SUBJECT_CLAIM": "sub",
+            "OIDC_SCOPES_CLAIM": "scope",
+            "OIDC_ROLES_CLAIM": "roles",
+            "OIDC_CLOCK_LEEWAY_SECONDS": 0,
+            "OIDC_JWKS_TIMEOUT_SECONDS": 5,
+            "WORKFLOW_DURABLE_DISPATCH_ENABLED": True,
+            "TENANT_JOB_QUOTA_ENFORCEMENT_ENABLED": True,
+        }
+        for name, value in values.items():
+            patcher = patch.object(settings, name, value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
     def test_tools_are_typed_and_delegate_to_shared_application_services(self):
         from mcp import Client
         from mcp.server.auth.middleware import auth_context
