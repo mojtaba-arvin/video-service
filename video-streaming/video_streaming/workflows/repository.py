@@ -997,6 +997,10 @@ class CapacityReservationRecord(Base):
             name="ck_workflow_capacity_reservation_cpu_positive",
         ),
         CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_capacity_reservation_policy_version",
+        ),
+        CheckConstraint(
             "state IN ('RESERVED', 'RELEASED', 'EXPIRED', 'RECONCILE_REQUIRED')",
             name="ck_workflow_capacity_reservation_state",
         ),
