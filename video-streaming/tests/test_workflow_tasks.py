@@ -1,13 +1,19 @@
 import importlib.util
+import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
 if importlib.util.find_spec("celery"):
     from video_streaming import settings
     from video_streaming.workflows import tasks
+    from video_streaming.ffmpeg.tasks.upload_file import (
+        _cleanup_local_scratch_file,
+    )
 else:
     settings = None
     tasks = None
+    _cleanup_local_scratch_file = None
 
 
 @unittest.skipUnless(
@@ -15,6 +21,17 @@ else:
     "Celery is installed only in the integration runtime",
 )
 class WorkflowTaskConsumerTests(unittest.TestCase):
+    def test_output_revoke_scratch_cleanup_is_best_effort(self):
+        with tempfile.NamedTemporaryFile(delete=False) as scratch:
+            scratch_path = scratch.name
+            scratch.write(b"temporary output")
+        self.assertTrue(os.path.exists(scratch_path))
+
+        _cleanup_local_scratch_file(scratch_path)
+        self.assertFalse(os.path.exists(scratch_path))
+        # A retry after cleanup must tolerate an already-missing file.
+        _cleanup_local_scratch_file(scratch_path)
+
     def test_dispatch_is_disabled_by_default_and_fails_closed(self):
         with patch.object(
             settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", False
