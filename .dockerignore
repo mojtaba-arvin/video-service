@@ -2,6 +2,7 @@
 !video-streaming/
 !video-streaming/**
 !requirements-integration-py39.txt
+!requirements-integration-py312.txt
 !scripts/
 !scripts/run_durable_dispatch_acceptance.py
 **/*.env
