@@ -3,6 +3,8 @@
 import unittest
 from unittest.mock import Mock, patch
 
+from video_streaming import settings
+
 from video_streaming.workflows.vod_plan import build_vod_execution_plan
 
 try:
@@ -28,6 +30,26 @@ except ImportError:
 class DurableVODRequestAdapterTests(unittest.TestCase):
 
     def setUp(self):
+        self.storage_policy_patch = patch.object(
+            settings,
+            "TENANT_STORAGE_NAMESPACE_MAP",
+            {
+                "tenant-a": {
+                    "input": [
+                        {"bucket": "source", "prefix": "incoming/"},
+                        {"bucket": "assets", "prefix": "branding/"},
+                    ],
+                    "output": [
+                        {"bucket": "deliverables", "prefix": "hls/"},
+                        {"bucket": "deliverables", "prefix": "thumbnails/"},
+                        {"bucket": "deliverables", "prefix": "watermarked/"},
+                    ],
+                },
+            },
+            create=True,
+        )
+        self.storage_policy_patch.start()
+        self.addCleanup(self.storage_policy_patch.stop)
         self.adapter = CreateJobMixin()
         self.adapter.pb2 = streaming_pb2
 
@@ -42,7 +64,7 @@ class DurableVODRequestAdapterTests(unittest.TestCase):
         playlist.protocol = streaming_pb2.Protocol.HLS
         playlist.upload_to.bucket = "deliverables"
         playlist.upload_to.key = "hls/master.m3u8"
-        playlist.upload_to.create_bucket = True
+        playlist.upload_to.create_bucket = False
         playlist.upload_to.dont_replace = True
         playlist.use_watermark = True
         playlist.options.fmp4 = True
