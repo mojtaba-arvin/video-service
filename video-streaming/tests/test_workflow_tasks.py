@@ -255,6 +255,10 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
 
     def test_expired_lease_recovery_sweep_runs_cancel_only_when_dispatch_is_off(self):
         class Repository:
+            def mark_expired_capacity_reservations_for_reconciliation(self, limit):
+                self.quarantine_limit = limit
+                return 4
+
             def recover_expired_attempts(self, limit, cancel_only):
                 self.arguments = (limit, cancel_only)
                 return 2
@@ -271,13 +275,22 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
 
         self.assertEqual(
             result,
-            {"status": "cancellation_recovery_only", "recovered": 2},
+            {
+                "status": "cancellation_recovery_only",
+                "recovered": 2,
+                "capacity_reservations_quarantined": 4,
+            },
         )
         self.assertEqual(repository.arguments, (100, True))
+        self.assertEqual(repository.quarantine_limit, 100)
         get_repository.assert_called_once_with(required=True)
 
     def test_expired_lease_recovery_sweep_runs_full_recovery_when_enabled(self):
         class Repository:
+            def mark_expired_capacity_reservations_for_reconciliation(self, limit):
+                self.quarantine_limit = limit
+                return 5
+
             def recover_expired_attempts(self, limit, cancel_only):
                 self.arguments = (limit, cancel_only)
                 return 3
@@ -292,8 +305,13 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         ):
             result = tasks.recover_expired_workflow_attempts.run()
 
-        self.assertEqual(result, {"status": "recovered", "recovered": 3})
+        self.assertEqual(result, {
+            "status": "recovered",
+            "recovered": 3,
+            "capacity_reservations_quarantined": 5,
+        })
         self.assertEqual(repository.arguments, (100, False))
+        self.assertEqual(repository.quarantine_limit, 100)
 
     def test_expired_lease_recovery_sweep_is_disabled_without_database(self):
         with patch.object(
@@ -304,7 +322,11 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             with patch.object(tasks, "get_workflow_repository") as repository:
                 self.assertEqual(
                     tasks.recover_expired_workflow_attempts.run(),
-                    {"status": "disabled", "recovered": 0},
+                    {
+                        "status": "disabled",
+                        "recovered": 0,
+                        "capacity_reservations_quarantined": 0,
+                    },
                 )
                 repository.assert_not_called()
 
