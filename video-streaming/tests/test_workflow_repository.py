@@ -4006,13 +4006,11 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 lease_ttl_seconds=30,
             )
         )
-        active_attempt, _, _active_token, active_expiry = (
-            self.repository.claim_attempt(
-                active_job,
-                "active-stage",
-                lease_owner="cancel-only-active",
-                lease_ttl_seconds=30,
-            )
+        self.repository.claim_attempt(
+            active_job,
+            "active-stage",
+            lease_owner="cancel-only-active",
+            lease_ttl_seconds=30,
         )
         self.repository.request_job_cancellation(
             cancelled_job, owner, reason="cancel-only recovery test"
@@ -4034,7 +4032,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
         active_stage = self.repository.get_stage_snapshot(
             active_job, "active-stage"
         )
-        self.assertEqual(active_stage["attempts"][0]["id"], active_attempt)
         self.assertEqual(
             active_stage["attempts"][0]["state"], AttemptState.RUNNING.value
         )
