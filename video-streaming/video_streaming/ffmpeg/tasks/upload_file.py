@@ -90,10 +90,17 @@ def _publish_leased_file(
     started = repository.start_publishing(
         request_id, output_id, publication_id, lease_token=lease_token
     )
-    if started is False and _job_cancellation_requested(repository, request_id):
-        if task.is_forced_to_stop(request_id):
-            raise task.raise_revoke(request_id)
-        raise task.raise_revoke_output(request_id, output_id)
+    if started is False:
+        if _job_cancellation_requested(repository, request_id):
+            if task.is_forced_to_stop(request_id):
+                raise task.raise_revoke(request_id)
+            raise task.raise_revoke_output(request_id, output_id)
+        # A concurrent publisher owns this Stage. Do not upload a second
+        # object or report success from an Attempt that did not start.
+        return {
+            "status": "already_publishing",
+            "publication_attempt_id": publication_id,
+        }
     cancelled = False
     resource_meter = ProcessResourceMeter().start()
     try:
@@ -183,9 +190,13 @@ def _publish_leased_file(
                 pricing=configured_pricing(settings),
                 lease_token=lease_token,
             )
-            if finished is False and _job_cancellation_requested(
-                    repository, request_id):
-                cancelled = True
+            if finished is False:
+                if _job_cancellation_requested(repository, request_id):
+                    cancelled = True
+                else:
+                    raise AttemptLeaseLost(
+                        "publication Attempt did not commit the Artifact"
+                    )
     except AttemptLeaseLost:
         # A stale publisher cannot commit an Artifact pointer. Its object key
         # is unique to this Attempt and is therefore not authoritative.
