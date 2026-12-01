@@ -1489,7 +1489,7 @@ class WorkflowRepository:
 
     def reconcile_capacity_reservation(
             self, attempt_id, operator_principal, termination_evidence, reason):
-        """Free quarantined capacity only after verified process termination."""
+        """Free quarantined capacity only after operator-attested termination evidence."""
         from video_streaming.security import require_scope
 
         require_scope(operator_principal, "video.capacity.admin")
@@ -1499,7 +1499,7 @@ class WorkflowRepository:
                 not isinstance(termination_evidence, str)
                 or len(termination_evidence.strip()) < 8
                 or len(termination_evidence) > 2048):
-            raise ValueError("verified termination evidence is required")
+            raise ValueError("operator-attested termination evidence reference is required")
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("a reconciliation reason is required")
         reason = reason.strip()
