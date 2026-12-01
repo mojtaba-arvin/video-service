@@ -345,10 +345,10 @@ def select_capacity(
         ))
 
     if not compatible:
-        if "COST_BUDGET_EXCEEDED" in rejected_reasons:
-            status = AdmissionStatus.REJECTED_BUDGET
-        elif compatible_cpu_exhausted or "GLOBAL_CPU_CAPACITY_EXHAUSTED" in rejected_reasons:
+        if compatible_cpu_exhausted or "GLOBAL_CPU_CAPACITY_EXHAUSTED" in rejected_reasons:
             status = AdmissionStatus.DEFERRED
+        elif "COST_BUDGET_EXCEEDED" in rejected_reasons:
+            status = AdmissionStatus.REJECTED_BUDGET
         elif "DEADLINE_AT_RISK" in rejected_reasons or "COST_ESTIMATE_UNAVAILABLE" in rejected_reasons or "DEADLINE_ESTIMATE_UNAVAILABLE" in rejected_reasons:
             status = AdmissionStatus.DEFERRED
         else:
@@ -440,6 +440,23 @@ def _nearest_rank(values, percentile):
     return ordered[max(0, ceil(percentile * len(ordered)) - 1)]
 
 
+def _weighted_nearest_rank(value_counts, percentile):
+    """Compute nearest-rank percentiles without expanding weighted samples."""
+    if not value_counts:
+        return None
+    ordered = sorted(value_counts, key=lambda item: item[0])
+    total = sum(count for _value, count in ordered)
+    if total <= 0:
+        return None
+    target_rank = max(1, ceil(percentile * total))
+    cumulative = 0
+    for value, count in ordered:
+        cumulative += count
+        if cumulative >= target_rank:
+            return value
+    return ordered[-1][0]
+
+
 def summarize_workload_economics(observations):
     """Aggregate repeated matched-cohort runs without hiding incomplete costs.
 
@@ -459,7 +476,7 @@ def summarize_workload_economics(observations):
     total_cost = Decimal("0")
     cost_complete = True
     successes = 0
-    latencies = []
+    latency_counts = []
     for item in observations:
         if not isinstance(item, dict):
             raise TypeError("observations must contain dictionaries")
@@ -479,7 +496,7 @@ def summarize_workload_economics(observations):
                     or not isfinite(latency_value)
                     or latency_value < 0):
                 raise ValueError("latency_seconds must be finite and non-negative")
-            latencies.extend([latency_value] * count)
+            latency_counts.append((latency_value, count))
     return {
         "sample_count": len(observations),
         "successful_outputs": successes,
@@ -488,7 +505,7 @@ def summarize_workload_economics(observations):
             total_cost / Decimal(successes)
             if cost_complete and successes else None
         ),
-        "p50_latency_seconds": _nearest_rank(latencies, 0.50),
-        "p95_latency_seconds": _nearest_rank(latencies, 0.95),
+        "p50_latency_seconds": _weighted_nearest_rank(latency_counts, 0.50),
+        "p95_latency_seconds": _weighted_nearest_rank(latency_counts, 0.95),
         "cost_coverage_complete": cost_complete,
     }
