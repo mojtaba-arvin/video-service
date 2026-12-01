@@ -75,6 +75,17 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         self.repository = WorkflowRepository(
             None, engine=self.engine, create_schema=True
         )
+        # The PostgreSQL acceptance job reuses one database across test cases.
+        # Remove capacity fixtures so an enabled pool cannot alter unrelated
+        # executor tests that intentionally use unowned legacy fixtures.
+        with self.repository._session.begin() as session:
+            for model in (
+                    CapacityReservationRecord,
+                    CapacityPoolAuditRecord,
+                    TenantCapacityPolicyAuditRecord,
+                    TenantCapacityPolicyRecord,
+                    CapacityPoolRecord):
+                session.query(model).delete(synchronize_session=False)
         self.job_id = str(uuid4())
         self.plan = {
             "schema_version": 1,
