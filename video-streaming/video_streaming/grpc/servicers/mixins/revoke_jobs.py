@@ -1,6 +1,9 @@
 import json
 import logging
+from celery.exceptions import CeleryError
 from celery.result import AsyncResult
+from kombu.exceptions import OperationalError
+from redis.exceptions import RedisError
 from video_streaming.celery import celery_app
 from video_streaming.cache import RedisCache
 from video_streaming.core.constants import CacheKeysTemplates
@@ -97,12 +100,12 @@ class RevokeJobsMixin(object):
             # not migrated to durable Attempt leases.
             try:
                 result = self._revoke_job(request_id)
-            except Exception:
+            except (RedisError, OperationalError, CeleryError, OSError):
                 # PostgreSQL has already accepted the durable cancellation.
-                # Redis/Celery are legacy best-effort wake-up signals and must
-                # not turn that committed request into an RPC failure.
+                # Redis/Celery are legacy best-effort wake-up signals; report
+                # their unavailability without claiming that a signal was sent.
                 logger.warning(
-                    "Legacy Redis/Celery revoke signal failed after durable cancellation",
+                    "Legacy Redis/Celery revoke signal unavailable after durable cancellation",
                     exc_info=True,
                     extra={"tracking_id": request_id},
                 )
@@ -111,11 +114,12 @@ class RevokeJobsMixin(object):
                     result is None
                     or result.has_been_sent
                     == self.pb2.RevokeSignalStatus.REQUEST_NOT_FOUND):
-                # The durable cancellation is authoritative even when this
-                # Job has no legacy Redis projection.
                 result = self.pb2.RevokeDetails(
                     tracking_id=request_id,
-                    has_been_sent=self.pb2.RevokeSignalStatus.REVOKE_SIGNAL_SENT,
+                    has_been_sent=(
+                        self.pb2.RevokeSignalStatus
+                        .DURABLE_CANCELLATION_ACCEPTED_SIGNAL_UNAVAILABLE
+                    ),
                 )
             results.append(result)
         response = self.pb2.RevokeJobsResponse(results=results)
