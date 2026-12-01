@@ -217,11 +217,11 @@ def upgrade():
     )
     op.execute("""
         CREATE FUNCTION workflow_reject_capacity_audit_mutation()
-        RETURNS trigger AS $
+        RETURNS trigger AS $$
         BEGIN
             RAISE EXCEPTION 'capacity audit records are append-only';
         END;
-        $ LANGUAGE plpgsql
+        $$ LANGUAGE plpgsql
     """)
     op.execute("""
         CREATE TRIGGER workflow_capacity_pool_audit_immutable
