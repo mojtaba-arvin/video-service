@@ -237,6 +237,53 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             ).one()
             self.assertEqual(active.cpu_units, 1)
 
+    def test_expired_worker_recovery_expires_capacity_reservation(self):
+        tenant = "capacity-expiry-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        self._seed_capacity([tenant], pool_cpu=1, tenant_attempts=1, tenant_cpu=1)
+        attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
+            job_id, "check", lease_owner="worker-lost"
+        )
+        expired_at = utcnow() - timedelta(seconds=1)
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            attempt.lease_expires_at = expired_at
+            reservation.lease_expires_at = expired_at
+
+        self.repository._recover_expired_attempt_for_stage(job_id, "check")
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(reservation.state, "EXPIRED")
+            self.assertIsNotNone(reservation.released_at)
+            attempt = session.get(AttemptRecord, attempt_id)
+            self.assertEqual(attempt.state, "RETRYABLE")
+            self.assertIsNone(attempt.lease_token_hash)
+
+    def test_job_cancellation_releases_capacity_reservation(self):
+        tenant = "capacity-cancel-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        self._seed_capacity([tenant], pool_cpu=1, tenant_attempts=1, tenant_cpu=1)
+        attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
+            job_id, "check", lease_owner="worker-cancel"
+        )
+        self.assertTrue(self.repository.cancel_attempt(
+            job_id, "check", attempt_id,
+            reason="operator cancelled", lease_token=token,
+        ))
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(reservation.state, "RELEASED")
+            self.assertEqual(
+                reservation.decision_json["release_reason"], "attempt_cancelled"
+            )
+
     def test_global_capacity_serializes_claims_across_tenants(self):
         if not os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"):
             self.skipTest("row-lock concurrency acceptance requires PostgreSQL")
