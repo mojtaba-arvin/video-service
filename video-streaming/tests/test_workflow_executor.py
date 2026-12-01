@@ -135,9 +135,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         return job_id
 
     def _seed_capacity(self, tenants, pool_cpu=4, tenant_attempts=2, tenant_cpu=4):
+        pool_id = "cpu-test-" + str(uuid4())
         with self.repository._session.begin() as session:
             session.add(CapacityPoolRecord(
-                pool_id="cpu-test-pool",
+                pool_id=pool_id,
                 pool_kind="CPU",
                 cpu_capacity_units=pool_cpu,
                 enabled=True,
@@ -154,7 +155,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
     def test_capacity_reservation_is_created_renewed_and_released_on_success(self):
         tenant = "capacity-success-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
-        self._seed_capacity([tenant], pool_cpu=2, tenant_attempts=2, tenant_cpu=2)
+        pool_id = self._seed_capacity([tenant], pool_cpu=2, tenant_attempts=2, tenant_cpu=2)
 
         attempt_id, _number, token, expiry = self.repository.claim_node_attempt(
             job_id, "check", lease_owner="capacity-worker", cpu_units=2
@@ -164,7 +165,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 attempt_id=attempt_id
             ).one()
             self.assertEqual(reservation.state, "RESERVED")
-            self.assertEqual(reservation.pool_id, "cpu-test-pool")
+            self.assertEqual(reservation.pool_id, pool_id)
             self.assertEqual(reservation.cpu_units, 2)
             self.assertEqual(reservation.lease_owner, "capacity-worker")
             self.assertEqual(
@@ -239,7 +240,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.skipTest("row-lock concurrency acceptance requires PostgreSQL")
         tenants = ["capacity-global-a-" + str(uuid4()), "capacity-global-b-" + str(uuid4())]
         jobs = [self._create_tenant_job(tenant) for tenant in tenants]
-        self._seed_capacity(tenants, pool_cpu=1, tenant_attempts=1, tenant_cpu=1)
+        pool_id = self._seed_capacity(tenants, pool_cpu=1, tenant_attempts=1, tenant_cpu=1)
         barrier = threading.Barrier(2)
 
         def claim(job_id, index):
@@ -260,7 +261,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         self.assertEqual(sum(item[0] == "deferred" for item in outcomes), 1)
         with self.repository._session() as session:
             active = session.query(CapacityReservationRecord).filter_by(
-                pool_id="cpu-test-pool", state="RESERVED"
+                pool_id=pool_id, state="RESERVED"
             ).all()
             self.assertEqual(len(active), 1)
             self.assertEqual(sum(item.cpu_units for item in active), 1)
