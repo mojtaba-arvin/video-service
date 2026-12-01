@@ -3262,6 +3262,32 @@ class WorkflowRepositoryTests(unittest.TestCase):
             for event in snapshot["events"]
         ))
         self.assertIsNotNone(sibling_token)
+        self.assertTrue(self.repository.finish_stage(
+            job_id,
+            "output-b",
+            sibling_attempt,
+            artifacts=[{
+                "artifact_type": "media_artifact",
+                "logical_name": "output-b.mp4",
+                "uri": "s3://vod-output/output-b.mp4",
+                "media_type": "video/mp4",
+                "size_bytes": 1024,
+            }],
+            lease_token=sibling_token,
+        ))
+        completed = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(completed["status"], JobState.FINISHED.value)
+        completed_stages = {
+            stage["key"]: stage for stage in completed["stages"]
+        }
+        self.assertEqual(
+            completed_stages["output-a"]["status"],
+            StageState.CANCELLED.value,
+        )
+        self.assertEqual(
+            completed_stages["output-b"]["status"],
+            StageState.FINISHED.value,
+        )
 
     def test_cancel_attempt_is_lease_fenced_and_clears_lease_tuple(self):
         job_id = self.create_job("p0")
