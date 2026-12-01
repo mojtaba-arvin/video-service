@@ -7,7 +7,7 @@ import importlib.util
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from video_streaming import settings
@@ -293,6 +293,90 @@ class MCPServerIntegrationTests(unittest.TestCase):
                     self.assertEqual(status_payload["status"], "CANCEL_REQUESTED")
 
             asyncio.run(exercise())
+
+    def test_streamable_http_requires_a_valid_signed_bearer_token(self):
+        import jwt
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from mcp.server.transport_security import TransportSecuritySettings
+        from starlette.testclient import TestClient
+
+        self.configure()
+        signing_key = rsa.generate_private_key(
+            public_exponent=65537, key_size=2048
+        )
+        wrong_signing_key = rsa.generate_private_key(
+            public_exponent=65537, key_size=2048
+        )
+        now = datetime.now(timezone.utc)
+        claims = {
+            "iss": "https://issuer.example.test/",
+            "aud": "http://127.0.0.1:3000/mcp",
+            "sub": "http-integration-user",
+            "tenant_id": "http-integration-tenant",
+            "exp": int((now + timedelta(minutes=5)).timestamp()),
+            "scope": "video.jobs:create video.jobs:read video.jobs:cancel",
+            "roles": [],
+        }
+        valid_token = jwt.encode(claims, signing_key, algorithm="RS256")
+        invalid_token = jwt.encode(
+            claims, wrong_signing_key, algorithm="RS256"
+        )
+        jwks_client = Mock()
+        jwks_client.get_signing_key_from_jwt.return_value.key = (
+            signing_key.public_key()
+        )
+
+        request = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "http-auth-test", "version": "1.0"},
+            },
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        transport_security = TransportSecuritySettings(
+            allowed_hosts=["127.0.0.1:3000"],
+            allowed_origins=[],
+        )
+
+        with patch(
+            "video_streaming.security.oidc.jwt.PyJWKClient",
+            return_value=jwks_client,
+        ):
+            server = mcp_server.build_server()
+            app = server.streamable_http_app(
+                streamable_http_path="/mcp",
+                json_response=True,
+                stateless_http=True,
+                transport_security=transport_security,
+            )
+            with TestClient(
+                    app, base_url="http://127.0.0.1:3000") as client:
+                missing = client.post("/mcp", headers=headers, json=request)
+                self.assertEqual(missing.status_code, 401)
+
+                invalid = client.post(
+                    "/mcp",
+                    headers=dict(headers, Authorization="Bearer " + invalid_token),
+                    json=request,
+                )
+                self.assertEqual(invalid.status_code, 401)
+
+                accepted = client.post(
+                    "/mcp",
+                    headers=dict(headers, Authorization="Bearer " + valid_token),
+                    json=request,
+                )
+                self.assertEqual(accepted.status_code, 200, accepted.text)
+                self.assertEqual(
+                    jwks_client.get_signing_key_from_jwt.call_count, 2
+                )
 
     def test_tool_scope_is_enforced_by_shared_service(self):
         from mcp import Client
