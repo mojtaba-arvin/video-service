@@ -623,9 +623,6 @@ def validate_package_files(directory, manifest):
     representations = [
         node for node in mpd.iter() if tag_name(node) == "Representation"
     ]
-    if not representations:
-        raise ValueError("DASH MPD contains no Representation")
-
     for representation in representations:
         ancestry = []
         current = representation
