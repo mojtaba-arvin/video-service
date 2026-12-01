@@ -139,6 +139,45 @@ class VideoOperationServiceTests(unittest.TestCase):
         self.assertEqual(thumbnail["parameters"]["scale_width"], 640)
         self.assertNotIn("command", thumbnail["parameters"])
 
+    def test_object_keys_are_preserved_exactly_in_authorization_and_plan(self):
+        input_key = "source/video.mp4 "
+        self.service.probe_video(
+            "input-bucket", input_key, "preserve-input-key", self.owner
+        )
+        input_node = next(
+            node for node in self.repository.commands[-1]["execution_plan"]["nodes"]
+            if node["operation"] == "video.input.check"
+        )
+        self.assertEqual(input_node["parameters"]["key"], input_key)
+
+        output_key = "thumbs/cover.jpg "
+        self.service.generate_thumbnail(
+            "input-bucket", "source/video.mp4",
+            "output-bucket", output_key,
+            "00:00:12", "preserve-output-key", self.owner,
+        )
+        output_node = next(
+            node for node in self.repository.commands[-1]["execution_plan"]["nodes"]
+            if node["operation"] == "video.output.key.check"
+        )
+        self.assertEqual(output_node["parameters"]["key"], output_key)
+
+    def test_thumbnail_idempotency_hash_uses_normalized_timestamp(self):
+        first = self.service.generate_thumbnail(
+            "input-bucket", "source/video.mp4",
+            "output-bucket", "thumbs/canonical.jpg",
+            "00:00:12", "canonical-time-key", self.owner,
+        )
+        second = self.service.generate_thumbnail(
+            "input-bucket", "source/video.mp4",
+            "output-bucket", "thumbs/canonical.jpg",
+            " 00:00:12 ", "canonical-time-key", self.owner,
+        )
+        self.assertEqual(first["job_id"], second["job_id"])
+        self.assertTrue(first["created"])
+        self.assertFalse(second["created"])
+        self.assertEqual(len(self.repository.commands), 1)
+
     def test_transcode_accepts_only_typed_protocol_and_codec_choices(self):
         self.service.transcode_video(
             "input-bucket", "source/video.mp4",
@@ -172,6 +211,12 @@ class VideoOperationServiceTests(unittest.TestCase):
                 "input-bucket", "source/video.mp4",
                 "output-bucket", "out", "hls",
                 "bad-codec", self.owner, encode_format="arbitrary-command",
+            )
+        with self.assertRaisesRegex(ValueError, "unsupported profiles"):
+            self.service.transcode_video(
+                "input-bucket", "source/video.mp4",
+                "output-bucket", "out", "hls",
+                "bad-quality", self.owner, quality_names=["900p"],
             )
 
     def test_idempotent_replay_returns_original_job_without_second_dispatch(self):
