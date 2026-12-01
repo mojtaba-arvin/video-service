@@ -124,6 +124,15 @@ class MCPServerIntegrationTests(unittest.TestCase):
             "OIDC_JWKS_TIMEOUT_SECONDS": 5,
             "WORKFLOW_DURABLE_DISPATCH_ENABLED": True,
             "TENANT_JOB_QUOTA_ENFORCEMENT_ENABLED": True,
+            "TENANT_STORAGE_NAMESPACE_MAP": {
+                "mcp-integration-tenant": {
+                    "input": [{
+                        "bucket": "input-bucket",
+                        "prefix": "media/",
+                    }],
+                    "output": [],
+                },
+            },
         }
         for name, value in values.items():
             patcher = patch.object(settings, name, value, create=True)
