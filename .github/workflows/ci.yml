@@ -64,7 +64,7 @@ jobs:
           durable_dispatch_changed=false
           while IFS= read -r -d '' path; do
             case "$path" in
-              video-streaming/tests/test_workflow_redis_celery.py|video-streaming/video_streaming/workflows/scheduling.py|video-streaming/tests/test_workflow_scheduling.py)
+              video-streaming/tests/test_workflow_redis_celery.py|video-streaming/tests/test_workflow_tracing.py|video-streaming/video_streaming/workflows/tracing.py|video-streaming/video_streaming/workflows/scheduling.py|video-streaming/tests/test_workflow_scheduling.py)
                 runtime_changed=true
                 durable_dispatch_changed=true
                 ;;
