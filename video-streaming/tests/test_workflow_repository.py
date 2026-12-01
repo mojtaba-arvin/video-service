@@ -3,6 +3,8 @@
 import os
 import threading
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from sqlalchemy import select, func, event, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -41,6 +43,68 @@ from video_streaming.workflows.artifacts import attempt_scoped_object_key
     "PostgreSQL workflow integration job supplies WORKFLOW_DATABASE_URL",
 )
 class WorkflowRepositoryTests(unittest.TestCase):
+    def test_start_publishing_checks_lease_after_job_lock(self):
+        events = []
+        stage = SimpleNamespace(
+            id=1,
+            workflow_id=2,
+            stage_key="publish",
+            status=StageState.PROCESSING.value,
+        )
+        attempt = SimpleNamespace(
+            id=3,
+            stage_id=1,
+            state=AttemptState.RUNNING.value,
+        )
+        job = SimpleNamespace(
+            id="job-lease-order",
+            state=JobState.RUNNING.value,
+        )
+
+        class Result:
+            @staticmethod
+            def scalar_one_or_none():
+                return job
+
+        class Session:
+            def begin(self):
+                return self
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            @staticmethod
+            def get(model, _record_id):
+                if model is AttemptRecord:
+                    return attempt
+                raise AssertionError("unexpected ORM lookup")
+
+            @staticmethod
+            def execute(_statement):
+                events.append("job_lock")
+                return Result()
+
+        with patch.object(
+            self.repository, "_session", return_value=Session()
+        ), patch.object(
+            self.repository, "_find_stage", return_value=stage
+        ), patch.object(
+            self.repository, "_assert_attempt_lease",
+            side_effect=lambda *_args, **_kwargs: events.append("lease_check"),
+        ), patch.object(
+            self.repository, "_transition"
+        ), patch(
+            "video_streaming.workflows.repository._record_event"
+        ):
+            self.repository.start_publishing(
+                "job-lease-order", "publish", 3, lease_token="lease-token"
+            )
+
+        self.assertEqual(events, ["job_lock", "lease_check"])
+
 
     @classmethod
     def setUpClass(cls):
