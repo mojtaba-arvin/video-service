@@ -14,6 +14,7 @@ from video_streaming.execution.attempt_scope import attempt_cgroup_scope
 
 from video_streaming.workflows.domain import (
     AttemptLeaseLost,
+    CapacityUnavailable,
     InvalidStateTransition,
     StageAlreadyRunning,
 )
@@ -161,6 +162,13 @@ class WorkflowNodeExecutor:
             )
         except StageAlreadyRunning:
             return {"status": "already_running", "node_id": node_id}
+        except CapacityUnavailable as exc:
+            return {
+                "status": "capacity_deferred",
+                "node_id": node_id,
+                "reason_codes": list(exc.reason_codes),
+                "retry_after_seconds": exc.retry_after_seconds,
+            }
         except InvalidStateTransition:
             stage = self.repository.get_stage_snapshot(job_id, stage_key)
             job = self.repository.get_job_snapshot(job_id)
