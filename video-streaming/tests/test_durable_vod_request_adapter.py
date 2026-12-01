@@ -30,7 +30,7 @@ class DurableVODRequestAdapterTests(unittest.TestCase):
 
     def setUp(self):
         self.storage_policy_patch = patch(
-            "video_streaming.settings.TENANT_STORAGE_NAMESPACE_MAP",
+            "video_streaming.workflows.application.settings.TENANT_STORAGE_NAMESPACE_MAP",
             {
                 "tenant-a": {
                     "input": [
