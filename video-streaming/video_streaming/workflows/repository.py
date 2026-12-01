@@ -2527,6 +2527,10 @@ class WorkflowRepository:
             raise TypeError("enqueue_dispatch must be a boolean")
         if not isinstance(quota_enforcement_enabled, bool):
             raise TypeError("quota_enforcement_enabled must be a boolean")
+        if quota_enforcement_enabled and owner_principal is None:
+            raise ValueError(
+                "quota enforcement requires an authenticated Job owner"
+            )
         if enqueue_dispatch and plan is None:
             raise ValueError(
                 "dispatch outbox requires a persisted immutable execution plan"
@@ -2712,6 +2716,13 @@ class WorkflowRepository:
                                 )
                         return concurrent_existing.id, False
 
+                    # The Job row inserted below is the durable quota
+                    # reservation and idempotency record. It is committed in
+                    # this same transaction as the workflow and outbox; any
+                    # later failure rolls it all back. Replays return before
+                    # this count, and terminal Job states release the slot.
+                    # The policy-row lock serializes admissions per tenant;
+                    # quota state is never kept in Redis.
                     active_jobs = session.execute(
                         select(func.count()).select_from(JobRecord).where(
                             JobRecord.owner_tenant_id == owner_principal.tenant_id,
