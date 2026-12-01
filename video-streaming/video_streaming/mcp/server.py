@@ -74,18 +74,26 @@ def _principal_from_access_token(access_token):
 
 
 def _safe_tool_call(operation, callback):
+    """Expose expected contract failures as MCP ToolError, not opaque crashes."""
     try:
         return callback()
-    except AuthorizationError:
-        raise PermissionError("Resource not found or access denied") from None
-    except TenantQuotaExceeded:
-        raise ValueError("Tenant Job quota exceeded") from None
-    except TenantQuotaPolicyMissing:
-        raise ValueError("Tenant Job quota policy is not configured") from None
-    except IdempotencyConflict:
-        raise ValueError("Idempotency key was already used for a different request") from None
-    except (ValueError, PermissionError):
-        raise
+    except AuthorizationError as exc:
+        from mcp.server.mcpserver.exceptions import ToolError
+        raise ToolError("Resource not found or access denied") from exc
+    except TenantQuotaExceeded as exc:
+        from mcp.server.mcpserver.exceptions import ToolError
+        raise ToolError("Tenant Job quota exceeded") from exc
+    except TenantQuotaPolicyMissing as exc:
+        from mcp.server.mcpserver.exceptions import ToolError
+        raise ToolError("Tenant Job quota policy is not configured") from exc
+    except IdempotencyConflict as exc:
+        from mcp.server.mcpserver.exceptions import ToolError
+        raise ToolError(
+            "Idempotency key was already used for a different request"
+        ) from exc
+    except (ValueError, PermissionError) as exc:
+        from mcp.server.mcpserver.exceptions import ToolError
+        raise ToolError(str(exc)) from exc
     except Exception:
         logger.exception("MCP operation failed", extra={"operation": operation})
         raise RuntimeError("The operation could not be completed") from None
