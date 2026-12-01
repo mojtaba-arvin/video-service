@@ -335,41 +335,8 @@ def upload_file(self,
     )
     attempt_id = kwargs.get("attempt_id")
 
-    if durable_stage is not None and durable_stage.get("status") in (
-            "VALIDATED", "RETRY_WAIT", "PUBLISHING"):
-        processing_attempt = next((
-            item for item in durable_stage.get("attempts", [])
-            if item.get("id") == attempt_id
-        ), None)
-        if (
-                processing_attempt is not None
-                and processing_attempt.get("status") == "SUCCEEDED"):
-            return _publish_leased_file(
-                self,
-                repository,
-                file_path,
-                file_size,
-                s3_output_key,
-                s3_output_bucket,
-                request_id,
-                output_id,
-                attempt_id,
-                kwargs,
-            )
-
-    if self.is_forced_to_stop(request_id) or self.is_output_forced_to_stop(
-            request_id, output_id):
-        # This task does not own the processing Attempt's process-local token.
-        # The processing worker observes the cancellation flag and closes its
-        # own lease; the publisher must not attempt an unfenced cancellation.
-        if self.is_forced_to_stop(request_id):
-            raise self.raise_revoke(request_id)
-        raise self.raise_revoke_output(request_id, output_id)
-
     if durable_stage is not None:
-        # If recovery closed a lost publisher attempt, start a new durable
-        # attempt and re-attach the already persisted validation report.
-        if durable_stage["status"] == "FINISHED":
+        if durable_stage.get("status") == "FINISHED":
             previous_attempt = (
                 durable_stage["attempts"][-1]
                 if durable_stage.get("attempts") else {}
@@ -394,33 +361,43 @@ def upload_file(self,
                 "durable_stage_status": "FINISHED",
                 "replayed": True,
             }
-
-        if durable_stage["status"] == "RETRY_WAIT":
-            validation_report = kwargs.get("validation_report")
-            if not validation_report:
-                raise RuntimeError(
-                    "A recovered file publication requires its validation report"
+        if durable_stage.get("status") in (
+                "VALIDATED", "RETRY_WAIT", "PUBLISHING"):
+            processing_attempt = next((
+                item for item in durable_stage.get("attempts", [])
+                if item.get("id") == attempt_id
+            ), None)
+            if (
+                    processing_attempt is not None
+                    and processing_attempt.get("status") == "SUCCEEDED"):
+                return _publish_leased_file(
+                    self,
+                    repository,
+                    file_path,
+                    file_size,
+                    s3_output_key,
+                    s3_output_bucket,
+                    request_id,
+                    output_id,
+                    attempt_id,
+                    kwargs,
                 )
-            attempt_id, _ = repository.start_attempt(
-                job_id=request_id,
-                stage_key=output_id,
-                execution_backend="celery",
-                execution_ref=self.request.id.__str__(),
-            )
-            validated = repository.mark_validated(
-                request_id, output_id, attempt_id, validation_report
-            )
-            if validated is False and _job_cancellation_requested(
-                    repository, request_id):
-                raise self.raise_revoke_output(request_id, output_id)
+        # Durable Stages may only publish through the lease-fenced path above.
+        # Keep the legacy untracked upload path exclusively for legacy Jobs
+        # that have no durable Stage record.
+        raise RuntimeError(
+            "Durable file publication requires a successful processing Attempt"
+        )
 
-        if not attempt_id:
-            raise RuntimeError(
-                "Durable file publication requires the attempt_id from its render stage"
-            )
-        started = repository.start_publishing(request_id, output_id, attempt_id)
-        if started is False and _job_cancellation_requested(repository, request_id):
-            raise self.raise_revoke_output(request_id, output_id)
+    if self.is_forced_to_stop(request_id) or self.is_output_forced_to_stop(
+            request_id, output_id):
+        # This task does not own the processing Attempt's process-local token.
+        # The processing worker observes the cancellation flag and closes its
+        # own lease; the publisher must not attempt an unfenced cancellation.
+        if self.is_forced_to_stop(request_id):
+            raise self.raise_revoke(request_id)
+        raise self.raise_revoke_output(request_id, output_id)
+
 
     self.save_output_status(
         self.output_status.UPLOADING, output_id, request_id
@@ -442,93 +419,9 @@ def upload_file(self,
             callback=partial(file_progress_callback, file_size),
         )
 
-        if durable_stage is not None:
-            details = self.s3_service.head(
-                key=s3_output_key, bucket_name=s3_output_bucket
-            )
-            if not details or int(details.get("ContentLength", -1)) != file_size:
-                raise RuntimeError(
-                    "Uploaded file is not visible with the expected size"
-                )
-            first_byte = self.s3_service.read_range(
-                key=s3_output_key,
-                bucket_name=s3_output_bucket,
-                start=0,
-                end=0,
-            )
-            if not first_byte:
-                raise RuntimeError(
-                    "Uploaded file is not readable through storage"
-                )
 
-            artifact_type = kwargs.get("artifact_type") or "media_artifact"
-            media_type = kwargs.get("media_type") or (
-                mimetypes.guess_type(file_path)[0]
-                or "application/octet-stream"
-            )
-            finished = repository.finish_stage(
-                job_id=request_id,
-                stage_key=output_id,
-                attempt_id=attempt_id,
-                artifacts=[{
-                    "artifact_type": artifact_type,
-                    "logical_name": os.path.basename(s3_output_key),
-                    "uri": "s3://{}/{}".format(
-                        s3_output_bucket, s3_output_key
-                    ),
-                    "media_type": media_type,
-                    "size_bytes": file_size,
-                    "metadata": {
-                        "readback_verified": True,
-                    },
-                }],
-                metrics={
-                    "cpu_seconds": kwargs.get("cpu_seconds"),
-                    "peak_memory_bytes": (
-                        kwargs.get("peak_memory_bytes")
-                        or self.cache.get(
-                            CacheKeysTemplates.OUTPUT_END_MEMORY_RSS.format(
-                                request_id=request_id,
-                                output_id=output_id,
-                            )
-                        )
-                    ),
-                    "memory_duration_ms": kwargs.get("memory_duration_ms"),
-                    "input_bytes": int(kwargs.get("input_bytes") or 0),
-                    "output_bytes": file_size,
-                    "artifact_count": 1,
-                },
-                pricing=configured_pricing(settings),
-            )
-            if finished is False and _job_cancellation_requested(
-                    repository, request_id):
-                cancelled = True
     except Exception as exc:
-        if durable_stage is not None:
-            retries_available = (
-                self.request.retries < settings.TASK_RETRY_BACKOFF_MAX
-            )
-            if retries_available:
-                raise self.retry(
-                    exc=exc,
-                    max_retries=settings.TASK_RETRY_BACKOFF_MAX,
-                )
-            repository.fail_attempt(
-                job_id=request_id,
-                stage_key=output_id,
-                attempt_id=attempt_id,
-                retryable=False,
-                error_code="FILE_PUBLICATION_FAILED",
-                error_message=str(exc),
-                metrics={
-                    "input_bytes": int(kwargs.get("input_bytes") or 0),
-                    "output_bytes": file_size,
-                    "cpu_seconds": kwargs.get("cpu_seconds"),
-                    "peak_memory_bytes": kwargs.get("peak_memory_bytes"),
-                    "memory_duration_ms": kwargs.get("memory_duration_ms"),
-                },
-                pricing=configured_pricing(settings),
-            )
+
         self.save_job_stop_reason(
             self.stop_reason.INTERNAL_ERROR, request_id
         )
