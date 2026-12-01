@@ -4779,14 +4779,15 @@ class WorkflowRepository:
             session, attempt, now):
         reservation = session.execute(
             select(CapacityReservationRecord)
-            .where(
-                CapacityReservationRecord.attempt_id == attempt.id,
-                CapacityReservationRecord.state == "RESERVED",
-            )
+            .where(CapacityReservationRecord.attempt_id == attempt.id)
             .with_for_update()
         ).scalar_one_or_none()
         if reservation is None:
             return False
+        if reservation.state != "RESERVED":
+            raise AttemptLeaseLost(
+                "Capacity reservation is quarantined and cannot be renewed"
+            )
         if (
                 attempt.lease_token_hash is None
                 or not hmac.compare_digest(
