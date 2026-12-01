@@ -33,7 +33,7 @@ A unique constraint on reservation.attempt_id and the Stage row lock make duplic
 - A stale worker cannot release a reservation attached to a newer Attempt.
 - Success, terminal failure, cancellation, timeout, and retryable failure release the matching reservation in the same transaction as the Attempt/Stage transition and workflow event.
 - Expired-lease recovery locks the expired Attempt and reservation, clears the Attempt lease, and moves the reservation to RECONCILE_REQUIRED. The quarantined CPU remains charged to pool and tenant budgets until reconciliation moves it to EXPIRED. It must not create a replacement reservation until a new claim passes admission.
-- The periodic recovery sweep closes expired Attempt leases and marks reservations for reconciliation even when the durable-dispatch feature flag is off; it must never enable dispatch or free quarantined capacity as a side effect.
+- A flag-independent periodic sweep moves expired RESERVED rows to RECONCILE_REQUIRED without changing Attempt state or freeing capacity. When durable dispatch is disabled, cancellation-only Attempt recovery remains separate; the sweep must never enable dispatch.
 - A reservation with no valid Attempt/lease, including a lease-identity mismatch, is quarantined and is not counted as free capacity until the repair transaction resolves it.
 
 ## Data model
