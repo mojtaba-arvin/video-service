@@ -215,9 +215,36 @@ def upgrade():
         "workflow_capacity_reservations",
         ["tenant_id", "state"],
     )
+    op.execute("""
+        CREATE FUNCTION workflow_reject_capacity_audit_mutation()
+        RETURNS trigger AS $
+        BEGIN
+            RAISE EXCEPTION 'capacity audit records are append-only';
+        END;
+        $ LANGUAGE plpgsql
+    """)
+    op.execute("""
+        CREATE TRIGGER workflow_capacity_pool_audit_immutable
+        BEFORE UPDATE OR DELETE ON workflow_capacity_pool_audit
+        FOR EACH ROW EXECUTE FUNCTION workflow_reject_capacity_audit_mutation()
+    """)
+    op.execute("""
+        CREATE TRIGGER workflow_tenant_capacity_policy_audit_immutable
+        BEFORE UPDATE OR DELETE ON workflow_tenant_capacity_policy_audit
+        FOR EACH ROW EXECUTE FUNCTION workflow_reject_capacity_audit_mutation()
+    """)
 
 
 def downgrade():
+    op.execute(
+        "DROP TRIGGER IF EXISTS workflow_tenant_capacity_policy_audit_immutable "
+        "ON workflow_tenant_capacity_policy_audit"
+    )
+    op.execute(
+        "DROP TRIGGER IF EXISTS workflow_capacity_pool_audit_immutable "
+        "ON workflow_capacity_pool_audit"
+    )
+    op.execute("DROP FUNCTION IF EXISTS workflow_reject_capacity_audit_mutation()")
     op.drop_index(
         "ix_workflow_capacity_reservations_tenant_state",
         table_name="workflow_capacity_reservations",
