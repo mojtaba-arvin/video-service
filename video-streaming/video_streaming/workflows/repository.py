@@ -4533,14 +4533,14 @@ class WorkflowRepository:
         )
         if (
                 decision.status != AdmissionStatus.ADMITTED
-                or decision.selected_pool_id is None):
+                or decision.pool_id is None):
             raise CapacityUnavailable(
                 decision.reason_codes,
                 15 if decision.status == AdmissionStatus.DEFERRED else 30,
             )
         selected_pool = next(
             pool for pool in pools
-            if pool.pool_id == decision.selected_pool_id
+            if pool.pool_id == decision.pool_id
         )
 
         reservation_id = new_id()
