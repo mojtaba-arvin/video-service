@@ -179,6 +179,37 @@ class VideoOperationServiceTests(unittest.TestCase):
             self.repository.commands[1]["idempotency_key"],
         )
 
+    def test_idempotency_scope_encoding_cannot_collide_on_backslash_zero(self):
+        first_owner = RequestPrincipal(
+            issuer=self.owner.issuer,
+            subject="a",
+            tenant_id=self.owner.tenant_id,
+            scopes=self.owner.scopes,
+            roles=self.owner.roles,
+            authentication_method="bearer",
+            expires_at=self.owner.expires_at,
+        )
+        second_owner = RequestPrincipal(
+            issuer=self.owner.issuer,
+            subject="a\\0b",
+            tenant_id=self.owner.tenant_id,
+            scopes=self.owner.scopes,
+            roles=self.owner.roles,
+            authentication_method="bearer",
+            expires_at=self.owner.expires_at,
+        )
+        first = self.service.probe_video(
+            "input-bucket", "source/video.mp4", "b\\0c", first_owner
+        )
+        second = self.service.probe_video(
+            "input-bucket", "source/video.mp4", "c", second_owner
+        )
+        self.assertNotEqual(first["job_id"], second["job_id"])
+        self.assertNotEqual(
+            self.repository.commands[0]["idempotency_key"],
+            self.repository.commands[1]["idempotency_key"],
+        )
+
     def test_submission_fails_closed_when_durable_dispatch_is_disabled(self):
         disabled = VideoOperationService(
             self.repository, durable_dispatch_enabled=False
