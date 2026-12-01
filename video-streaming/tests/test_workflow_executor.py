@@ -321,6 +321,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 attempt_id=attempt_id
             ).one()
             attempt.lease_expires_at = expired_at
+            attempt.lease_token_hash = "f" * 64
             reservation.lease_expires_at = expired_at
 
         self.repository._recover_expired_attempt_for_stage(job_id, "check")
@@ -330,6 +331,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             ).one()
             self.assertEqual(reservation.state, "RECONCILE_REQUIRED")
             self.assertIsNone(reservation.released_at)
+            self.assertFalse(
+                reservation.decision_json["reservation_lease_matches_attempt"]
+            )
             attempt = session.get(AttemptRecord, attempt_id)
             self.assertEqual(attempt.state, "RETRYABLE")
             self.assertIsNone(attempt.lease_token_hash)
