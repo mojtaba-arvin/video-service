@@ -239,10 +239,16 @@ class VideoOperationService:
         # Job IDs, so the caller's idempotency key safely deduplicates submits.
         request_payload = dict(request)
         caller_idempotency_key = request_payload.pop("idempotency_key")
-        owner_scope = "\\0".join((
-            principal.tenant_id, principal.issuer, principal.subject,
-            caller_idempotency_key,
-        ))
+        owner_scope = json.dumps(
+            [
+                principal.tenant_id,
+                principal.issuer,
+                principal.subject,
+                caller_idempotency_key,
+            ],
+            separators=(",", ":"),
+            ensure_ascii=True,
+        )
         scoped_idempotency_key = "mcp:" + hashlib.sha256(
             owner_scope.encode("utf-8")
         ).hexdigest()
