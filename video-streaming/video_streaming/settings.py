@@ -520,6 +520,16 @@ WORKFLOW_HANDLER_FACTORY = env_config.get(
     cast=str)
 
 
+# Cancellation finalization is safety-critical even while durable dispatch
+# remains default-off. In that mode the task only recovers CANCEL_REQUESTED
+# Jobs and cannot retry/dispatch ordinary work.
+CELERY_BEAT_SCHEDULE["recover-expired-workflow-attempts"] = {
+    "task": "video_streaming.workflows.recover_expired_attempts",
+    "schedule": 15.0,
+    "options": {"expires": 14},
+}
+
+
 # Start the transactional outbox relay only when the durable backend has been
 # explicitly enabled. The relay itself validates the complete handler registry
 # before claiming rows.
@@ -531,11 +541,6 @@ if WORKFLOW_DURABLE_DISPATCH_ENABLED:
     }
     CELERY_BEAT_SCHEDULE["reconcile-expired-durable-workflows"] = {
         "task": "video_streaming.workflows.reconcile_expired_attempts",
-        "schedule": 15.0,
-        "options": {"expires": 14},
-    }
-    CELERY_BEAT_SCHEDULE["recover-expired-durable-attempts"] = {
-        "task": "video_streaming.workflows.recover_expired_attempts",
         "schedule": 15.0,
         "options": {"expires": 14},
     }
