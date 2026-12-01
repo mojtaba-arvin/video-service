@@ -97,3 +97,17 @@ Follow the repository's [canonical GitHub Issue title convention](docs/engineeri
 ## Human-authored branch naming
 
 Before creating a task branch, create or reuse a relevant Issue in this repository and use the exact issue-linked format defined in [the canonical branch naming policy](docs/engineering/branch-naming.md): `<type>/issue-<number>-<lowercase-kebab-slug>`, where type is one of `feat|fix|test|docs|refactor|perf|ci|build|chore|audit|quality`. The only human-authored exception is exactly `main`; the repository default must be migrated to `main`. Never use `develop`, `experiment`, `ops`, agent/session identifiers or opaque run metadata as new human branch names. Validate before push with `python3 scripts/validate_branch_name.py "$(git branch --show-current)"`. Existing legacy refs/open PR heads are preserved and inventoried; do not rename or delete them casually.
+
+
+## Conflict-safe GitHub integration (mandatory)
+
+The maintainer delegates branch synchronization and merge-conflict resolution to the agent. Do not ask the maintainer to resolve routine Git conflicts or paste conflict hunks. The agent owns prevention, diagnosis, resolution, verification, and GitHub tracking.
+
+1. Before opening or updating a PR, inspect its base/head refs and compare the head against the latest target branch. Prefer short-lived, issue-linked branches and serialize merges when changes touch shared migrations, protobuf contracts, workflow schemas, or shared runtime files.
+2. Before merging any PR, refresh the target branch and determine whether the PR is behind or has conflicts. Synchronize the branch using a non-destructive merge of the target branch; never force-push, reset, rebase published history, squash, or overwrite another contributor's work.
+3. Resolve conflicts by inspecting both sides and their surrounding call sites/tests. Preserve compatible changes from both sides; do not mechanically choose ours/theirs. If semantics cannot be established from code, tests, contracts, and issue acceptance, document the unresolved decision rather than guessing.
+4. After resolution, run focused tests for every affected behavior, relevant migration/protobuf/codegen checks, the repository regression suite, formatting/lint, and diff/whitespace checks as applicable. Verify there are no unmerged paths and no conflict markers before committing.
+5. Push only a normal fast-forward update to the existing PR branch. Never force-push. Confirm the new head SHA, mergeability, exact-head CI and Dependency Review before considering the PR mergeable.
+6. If the available GitHub connector cannot push branch commits, use an available authenticated GitHub workflow/contents operation only when it preserves the full tree and commit ancestry; otherwise keep working through other independent PRs and report the precise external limitation. Do not ask the maintainer to perform routine conflict resolution as a workaround.
+7. Record each material conflict, resolution rationale, tests, and remaining dependency in the PR/Issue comments. Keep the maintainer informed of genuine product/legal/operational decisions, not routine Git mechanics.
+8. Merge only with the repository's permitted non-squash method and only after required checks and review gates pass. Never dismiss a review, bypass branch protection, or claim unobserved CI/review success.

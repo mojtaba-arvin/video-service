@@ -207,14 +207,6 @@ jobs:
           cd video-streaming/scripts
           sh generate_grpc_codes.sh
 
-      - name: Generate synthetic VOD fixture for FFmpeg regression
-        run: |
-          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y ffmpeg
-          fi
-          python video-streaming/tests/fixtures/synthetic-vod-v1/generate.py --output-dir /tmp/synthetic-vod-v1
-
       - name: Run regression suite
         env:
           PYTHONPATH: video-streaming
@@ -654,7 +646,8 @@ jobs:
                   cursor.execute(
                       "SELECT to_regclass('public.workflow_jobs'), "
                       "to_regclass('public.workflow_outbox'), "
-                      "to_regclass('public.playback_sessions')"
+                      "to_regclass('public.playback_sessions'), "
+                      "to_regclass('public.cdn_delivery_events')"
                   )
                   remaining = cursor.fetchone()
                   if any(remaining):
@@ -684,7 +677,7 @@ jobs:
               with connection.cursor() as cursor:
                   cursor.execute("SELECT version_num FROM alembic_version")
                   revisions = [row[0] for row in cursor.fetchall()]
-                  if revisions != ["0017_incremental_ingestion"]:
+                  if revisions != ["0018_cdn_delivery_telemetry"]:
                       raise SystemExit(
                           "Re-upgrade did not reach the expected head: {!r}".format(
                               revisions
