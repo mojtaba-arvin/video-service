@@ -84,6 +84,7 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
         ("0014_creative_project_typed_references.py", "workflow_creative_project_revision_references", "creative project revision references"),
         ("0015_creative_asset_provenance.py", "workflow_creative_asset_provenance", "asset provenance"),
         ("0017_incremental_ingestion.py", "workflow_ingestions", "incremental ingestion"),
+        ("0018_cdn_delivery_telemetry.py", "cdn_delivery_events", "retained CDN delivery evidence"),
     )
 
     def test_downgrade_refuses_to_discard_existing_state(self):
