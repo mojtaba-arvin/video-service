@@ -74,6 +74,9 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                 return None
 
             def head(self, **_kwargs):
+                callback = getattr(self, "on_head", None)
+                if callback is not None:
+                    callback()
                 return {"ContentLength": 4}
 
             def read_range(self, **_kwargs):
@@ -85,15 +88,14 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
 
             def __init__(self):
                 self.s3_service = Storage()
-                self.stop_checks = 0
+                self.output_revoked = False
 
             @staticmethod
             def is_forced_to_stop(_job_id):
                 return False
 
             def is_output_forced_to_stop(self, _job_id, _output_id):
-                self.stop_checks += 1
-                return not revoke_after_upload or self.stop_checks >= 2
+                return self.output_revoked
 
             @staticmethod
             def save_output_status(*_args):
@@ -105,6 +107,12 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
 
         repository = Repository()
         task = Task()
+        if revoke_after_upload:
+            # Model the revoke arriving while the uploaded object is being
+            # validated by the storage HEAD/read-back checks.
+            task.s3_service.on_head = lambda: setattr(
+                task, "output_revoked", True
+            )
         with tempfile.NamedTemporaryFile(delete=False) as scratch:
             scratch_path = scratch.name
             scratch.write(b"data")
