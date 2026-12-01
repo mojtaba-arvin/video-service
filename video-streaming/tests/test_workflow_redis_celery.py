@@ -693,6 +693,19 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             self, WORKER_LOG_SECRET_CANARY, rendered_logs, "Celery worker logs"
         )
         metadata = celery_app.backend.get_task_meta(result.id)
+        backend_exception = metadata.get("result")
+        if isinstance(backend_exception, BaseException):
+            # Celery decodes exception results into exception objects. Assert
+            # their redacted payload before converting to JSON for the canary
+            # scan; json.dumps cannot serialize exception instances directly.
+            self.assertEqual(backend_exception.args, ("RuntimeError",))
+            metadata = dict(
+                metadata,
+                result={
+                    "exception_type": type(backend_exception).__name__,
+                    "exception_args": list(backend_exception.args),
+                },
+            )
         assert_canary_absent(
             self,
             WORKER_LOG_SECRET_CANARY,
@@ -730,7 +743,9 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                     owner="trace-propagation-integration",
                     queue=self.queue,
                 )
-                with tracing.workflow_span("workflow.test.root"):
+                # Only allowlisted span names are exported. Use the
+                # generic workflow.operation name for this test root.
+                with tracing.workflow_span("workflow.operation"):
                     result = relay.run_once()
                 self.assertEqual(result["published"], 1)
                 self._wait_for_finished(job_id, timeout=30)
