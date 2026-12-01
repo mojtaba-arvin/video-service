@@ -3334,24 +3334,42 @@ class WorkflowRepositoryTests(unittest.TestCase):
             for event in snapshot["events"]
         ))
         self.assertIsNotNone(sibling_token)
-        self.repository.start_publishing(
+        self.repository.complete_processing_attempt(
             job_id,
             "output-b",
             sibling_attempt,
+            {"valid": True, "errors": []},
             lease_token=sibling_token,
+        )
+        sibling_publication, _, sibling_publication_token, _ = (
+            self.repository.claim_publication_attempt(
+                job_id,
+                "output-b",
+                lease_owner="sibling-publisher",
+                processing_attempt_id=sibling_attempt,
+                package_output_key="vod/output-b/master.m3u8",
+                package_output_bucket="vod-output",
+            )
+        )
+        self.repository.start_publishing(
+            job_id,
+            "output-b",
+            sibling_publication,
+            lease_token=sibling_publication_token,
         )
         self.assertTrue(self.repository.finish_stage(
             job_id,
             "output-b",
-            sibling_attempt,
+            sibling_publication,
             artifacts=[{
-                "artifact_type": "media_artifact",
-                "logical_name": "output-b.mp4",
-                "uri": "s3://vod-output/output-b.mp4",
-                "media_type": "video/mp4",
+                "artifact_type": "streaming_manifest",
+                "logical_name": "master",
+                "uri": "s3://vod-output/vod/output-b/master.m3u8",
+                "media_type": "application/vnd.apple.mpegurl",
                 "size_bytes": 1024,
+                "checksum_sha256": "a" * 64,
             }],
-            lease_token=sibling_token,
+            lease_token=sibling_publication_token,
         ))
         completed = self.repository.get_job_snapshot(job_id)
         self.assertEqual(completed["status"], JobState.FINISHED.value)
