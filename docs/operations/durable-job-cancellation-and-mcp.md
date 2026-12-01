@@ -14,11 +14,11 @@ Job and Workflow cancellation are two-phase:
 
 The cancellation request is one database transaction. It:
 
-1. Locks Stage rows in ordinal order, then locks the Job row. This preserves the Stage-before-Job lock order used by claims, completion and Attempt acknowledgement.
+1. Locks pending Outbox rows, Stage rows in ordinal order, Attempt rows in deterministic Stage/Attempt order, then the Job row. This is the cancellation lock order; it is consistent with the relay's Outbox-before-Job fencing and avoids acquiring these resources in reverse order.
 2. Authorizes `video.jobs:cancel` against the immutable tenant, issuer and subject ownership tuple before changing state.
 3. Moves Job and Workflow to `CANCEL_REQUESTED` and appends `JOB_CANCELLATION_REQUESTED`.
-4. Marks stages without a running Attempt as `CANCELLED`, appending `STAGE_CANCELLED`. A Stage with a running Attempt remains active until its lease owner acknowledges termination.
-5. Moves pending and processing outbox rows to `DEAD`, clears relay lease material, and records `job_cancel_requested`. A message already accepted by a broker can still arrive, but its consumer cannot claim a new Attempt after the Job state transition.
+4. Marks only eligible nonterminal Stages without a running Attempt as `CANCELLED`, appending `STAGE_CANCELLED`. Terminal Stages such as `FINISHED`, `FAILED` and `CANCELLED` are preserved. A Stage with a running Attempt remains active until its lease owner acknowledges termination.
+5. Moves pending and processing outbox rows to `CANCELLED`, clears relay lease material, and records `job_cancel_requested` as the error marker. A message already accepted by a broker can still arrive, but its consumer cannot claim a new Attempt after the Job state transition.
 
 The request does not revoke or clear an active Attempt lease. The lease owner must terminate its process tree and call the existing lease-fenced `cancel_attempt()`. The acknowledgement persists Attempt and Stage cancellation, usage accounting, and lease cleanup. A worker that independently detects cancellation may initiate the same Job-wide request while holding its valid Attempt lease.
 
