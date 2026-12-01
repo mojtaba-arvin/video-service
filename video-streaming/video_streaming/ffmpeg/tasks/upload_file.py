@@ -19,6 +19,13 @@ from .base import BaseStreamingTask
 from .mixins import UploadFileMixin
 
 
+def _job_cancellation_requested(repository, job_id):
+    snapshot = repository.get_job_snapshot(job_id)
+    return snapshot is None or snapshot.get("status") in (
+        "CANCEL_REQUESTED", "CANCELLED"
+    )
+
+
 def _publish_leased_file(
         task,
         repository,
@@ -80,9 +87,13 @@ def _publish_leased_file(
             raise task.raise_revoke(request_id)
         raise task.raise_revoke_output(request_id, output_id)
 
-    repository.start_publishing(
+    started = repository.start_publishing(
         request_id, output_id, publication_id, lease_token=lease_token
     )
+    if started is False and _job_cancellation_requested(repository, request_id):
+        if task.is_forced_to_stop(request_id):
+            raise task.raise_revoke(request_id)
+        raise task.raise_revoke_output(request_id, output_id)
     cancelled = False
     resource_meter = ProcessResourceMeter().start()
     try:
@@ -152,7 +163,7 @@ def _publish_leased_file(
                 or "application/octet-stream"
             )
             heartbeat.assert_owned()
-            repository.finish_stage(
+            finished = repository.finish_stage(
                 job_id=request_id,
                 stage_key=output_id,
                 attempt_id=publication_id,
@@ -172,6 +183,9 @@ def _publish_leased_file(
                 pricing=configured_pricing(settings),
                 lease_token=lease_token,
             )
+            if finished is False and _job_cancellation_requested(
+                    repository, request_id):
+                cancelled = True
     except AttemptLeaseLost:
         # A stale publisher cannot commit an Artifact pointer. Its object key
         # is unique to this Attempt and is therefore not authoritative.
@@ -378,15 +392,20 @@ def upload_file(self,
                 execution_backend="celery",
                 execution_ref=self.request.id.__str__(),
             )
-            repository.mark_validated(
+            validated = repository.mark_validated(
                 request_id, output_id, attempt_id, validation_report
             )
+            if validated is False and _job_cancellation_requested(
+                    repository, request_id):
+                raise self.raise_revoke_output(request_id, output_id)
 
         if not attempt_id:
             raise RuntimeError(
                 "Durable file publication requires the attempt_id from its render stage"
             )
-        repository.start_publishing(request_id, output_id, attempt_id)
+        started = repository.start_publishing(request_id, output_id, attempt_id)
+        if started is False and _job_cancellation_requested(repository, request_id):
+            raise self.raise_revoke_output(request_id, output_id)
 
     self.save_output_status(
         self.output_status.UPLOADING, output_id, request_id
@@ -399,6 +418,7 @@ def upload_file(self,
         request_id=request_id,
     ).file_progress
 
+    cancelled = False
     try:
         self.s3_service.upload_file_by_path(
             key=s3_output_key,
@@ -431,7 +451,7 @@ def upload_file(self,
                 mimetypes.guess_type(file_path)[0]
                 or "application/octet-stream"
             )
-            repository.finish_stage(
+            finished = repository.finish_stage(
                 job_id=request_id,
                 stage_key=output_id,
                 attempt_id=attempt_id,
@@ -465,6 +485,9 @@ def upload_file(self,
                 },
                 pricing=configured_pricing(settings),
             )
+            if finished is False and _job_cancellation_requested(
+                    repository, request_id):
+                cancelled = True
     except Exception as exc:
         if durable_stage is not None:
             retries_available = (
@@ -498,6 +521,11 @@ def upload_file(self,
             message=self.error_messages.CAN_NOT_UPLOAD_FILE,
             request_kwargs=self.request.kwargs,
         )
+
+    if cancelled:
+        if self.is_forced_to_stop(request_id):
+            raise self.raise_revoke(request_id)
+        raise self.raise_revoke_output(request_id, output_id)
 
     self.cache.set(
         CacheKeysTemplates.OUTPUT_SIZE.format(
