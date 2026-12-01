@@ -4746,13 +4746,14 @@ class WorkflowRepository:
             lease_expires_at = reservation.lease_expires_at
             if lease_expires_at.tzinfo is None or lease_expires_at.utcoffset() is None:
                 lease_expires_at = lease_expires_at.replace(tzinfo=timezone.utc)
-            if (
-                    attempt.lease_token_hash is None
-                    or not hmac.compare_digest(
-                        reservation.lease_token_hash, attempt.lease_token_hash
-                    )
-                    or lease_expires_at > now):
+            if lease_expires_at > now:
                 return False
+            lease_identity_matches = (
+                attempt.lease_token_hash is not None
+                and hmac.compare_digest(
+                    reservation.lease_token_hash, attempt.lease_token_hash
+                )
+            )
             next_state = "RECONCILE_REQUIRED"
         else:
             expected_hash = lease_token_hash
@@ -4779,6 +4780,8 @@ class WorkflowRepository:
             "lease_expired_pending_process_reconciliation"
             if expired else reason[:128]
         )
+        if expired:
+            decision["reservation_lease_matches_attempt"] = lease_identity_matches
         reservation.decision_json = decision
         return True
 
