@@ -2,6 +2,7 @@ from sqlalchemy import CheckConstraint, UniqueConstraint
 
 from video_streaming.workflows.repository import (
     Base,
+    CapacityPoolAuditRecord,
     CapacityPoolRecord,
     CapacityReservationRecord,
     TenantCapacityPolicyRecord,
@@ -11,6 +12,7 @@ from video_streaming.workflows.repository import (
 def test_capacity_reservation_tables_are_registered_with_base_metadata():
     assert {
         "workflow_capacity_pools",
+        "workflow_capacity_pool_audit",
         "workflow_tenant_capacity_policies",
         "workflow_capacity_reservations",
     }.issubset(Base.metadata.tables)
@@ -23,6 +25,28 @@ def test_capacity_pools_fail_closed_and_keep_unsupported_adapters_disabled():
         isinstance(constraint, CheckConstraint)
         and "pool_kind = 'CPU' OR enabled = false" in str(constraint.sqltext)
         for constraint in table.constraints
+    )
+
+
+def test_capacity_pool_changes_have_an_append_only_operator_audit():
+    table = CapacityPoolAuditRecord.__table__
+    assert {
+        "pool_id",
+        "operator_issuer",
+        "operator_subject",
+        "reason",
+        "previous_cpu_capacity_units",
+        "previous_enabled",
+        "cpu_capacity_units",
+        "enabled",
+        "policy_version",
+    }.issubset(table.c.keys())
+    assert table.c.reason.nullable is False
+    assert table.c.operator_issuer.nullable is False
+    assert table.c.operator_subject.nullable is False
+    assert any(
+        index.name == "ix_workflow_capacity_pool_audit_pool_created"
+        for index in table.indexes
     )
 
 
