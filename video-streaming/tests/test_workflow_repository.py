@@ -5,7 +5,7 @@ import threading
 import unittest
 
 from sqlalchemy import select, func, event, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -4119,6 +4119,143 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ),
             (second_id, True),
         )
+
+    def test_quota_enforcement_requires_an_authenticated_owner(self):
+        with self.assertRaisesRegex(ValueError, "authenticated Job owner"):
+            self.repository.create_job(
+                job_id=str(uuid4()),
+                idempotency_key="quota-owner-required-" + str(uuid4()),
+                request_hash="o" * 64,
+                quota_enforcement_enabled=True,
+            )
+
+    def test_tenant_quota_reservations_are_isolated_between_tenants(self):
+        tenant_a = "quota-isolation-a-" + str(uuid4())
+        tenant_b = "quota-isolation-b-" + str(uuid4())
+        principal_a = self.make_owner_principal(tenant=tenant_a)
+        principal_b = self.make_owner_principal(tenant=tenant_b)
+        operator = self.make_owner_principal(
+            tenant="quota-operator", scopes=["video.tenant.quota.admin"]
+        )
+        self.repository.provision_tenant_job_quota_policy(
+            tenant_a, 1, operator, "Tenant A admission test"
+        )
+        self.repository.provision_tenant_job_quota_policy(
+            tenant_b, 1, operator, "Tenant B admission test"
+        )
+
+        self.repository.create_job(
+            job_id=str(uuid4()),
+            idempotency_key="quota-isolation-a-" + str(uuid4()),
+            request_hash="a" * 64,
+            owner_principal=principal_a,
+            quota_enforcement_enabled=True,
+        )
+        tenant_b_job = str(uuid4())
+        self.assertEqual(
+            self.repository.create_job(
+                job_id=tenant_b_job,
+                idempotency_key="quota-isolation-b-" + str(uuid4()),
+                request_hash="b" * 64,
+                owner_principal=principal_b,
+                quota_enforcement_enabled=True,
+            ),
+            (tenant_b_job, True),
+        )
+        with self.assertRaises(TenantQuotaExceeded):
+            self.repository.create_job(
+                job_id=str(uuid4()),
+                idempotency_key="quota-isolation-a-over-" + str(uuid4()),
+                request_hash="c" * 64,
+                owner_principal=principal_a,
+                quota_enforcement_enabled=True,
+            )
+
+    def test_concurrent_quota_idempotent_replays_reserve_one_slot(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        tenant = "quota-replay-race-" + str(uuid4())
+        principal = self.make_owner_principal(tenant=tenant)
+        self.repository.provision_tenant_job_quota_policy(
+            tenant, 1,
+            self.make_owner_principal(
+                tenant="quota-operator", scopes=["video.tenant.quota.admin"]
+            ),
+            "Concurrent idempotent replay test setup",
+        )
+        barrier = Barrier(2)
+        idempotency_key = "quota-replay-" + str(uuid4())
+
+        def submit(_index):
+            barrier.wait(timeout=10)
+            return self.repository.create_job(
+                job_id=str(uuid4()),
+                idempotency_key=idempotency_key,
+                request_hash="r" * 64,
+                owner_principal=principal,
+                quota_enforcement_enabled=True,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(submit, (1, 2)))
+        self.assertEqual(len({result[0] for result in results}), 1)
+        self.assertEqual(sum(bool(result[1]) for result in results), 1)
+        self.assertEqual(sum(not result[1] for result in results), 1)
+
+    def test_failed_job_insert_rolls_back_its_quota_reservation(self):
+        tenant = "quota-rollback-" + str(uuid4())
+        principal = self.make_owner_principal(tenant=tenant)
+        self.repository.provision_tenant_job_quota_policy(
+            tenant, 2,
+            self.make_owner_principal(
+                tenant="quota-operator", scopes=["video.tenant.quota.admin"]
+            ),
+            "Quota transaction rollback test setup",
+        )
+        existing_job_id = str(uuid4())
+        self.repository.create_job(
+            job_id=existing_job_id,
+            idempotency_key="quota-rollback-first-" + str(uuid4()),
+            request_hash="f" * 64,
+            owner_principal=principal,
+            quota_enforcement_enabled=True,
+        )
+
+        # A duplicate primary key fails after the quota check. The failed
+        # transaction must not leave a second active reservation behind.
+        with self.assertRaises(IntegrityError):
+            self.repository.create_job(
+                job_id=existing_job_id,
+                idempotency_key="quota-rollback-failed-" + str(uuid4()),
+                request_hash="g" * 64,
+                owner_principal=principal,
+                quota_enforcement_enabled=True,
+            )
+
+        second_job_id = str(uuid4())
+        self.assertEqual(
+            self.repository.create_job(
+                job_id=second_job_id,
+                idempotency_key="quota-rollback-after-" + str(uuid4()),
+                request_hash="h" * 64,
+                owner_principal=principal,
+                quota_enforcement_enabled=True,
+            ),
+            (second_job_id, True),
+        )
+        with self.repository._session() as session:
+            active = session.execute(
+                select(func.count()).select_from(JobRecord).where(
+                    JobRecord.owner_tenant_id == tenant,
+                    JobRecord.state.in_([
+                        JobState.QUEUED.value,
+                        JobState.RUNNING.value,
+                        JobState.CANCEL_REQUESTED.value,
+                    ]),
+                )
+            ).scalar_one()
+        self.assertEqual(active, 2)
 
     def test_concurrent_tenant_admissions_cannot_exceed_policy(self):
         from concurrent.futures import ThreadPoolExecutor
