@@ -4227,6 +4227,192 @@ class WorkflowRepository:
                 session, stage, attempt, utcnow(), pricing
             )
 
+    @staticmethod
+    def _validated_capacity_cpu_units(cpu_units):
+        if (
+                isinstance(cpu_units, bool)
+                or not isinstance(cpu_units, int)
+                or cpu_units < 1
+                or cpu_units > 1000000):
+            raise ValueError("cpu_units must be an integer between 1 and 1000000")
+        return cpu_units
+
+    def _reserve_capacity_for_attempt_in_session(
+            self, session, job, workflow, stage, attempt_id, lease_owner,
+            lease_token_hash, lease_expires_at, cpu_units, now):
+        """Reserve CPU and tenant budget under pool/policy row locks.
+
+        No enabled CPU pool means capacity enforcement is not activated.
+        Once a pool is enabled, tenant policy and capacity are fail-closed.
+        Expired reservations continue to consume capacity until reconciled.
+        """
+        pools = session.execute(
+            select(CapacityPoolRecord)
+            .where(
+                CapacityPoolRecord.pool_kind == "CPU",
+                CapacityPoolRecord.enabled.is_(True),
+            )
+            .order_by(CapacityPoolRecord.pool_id)
+            .with_for_update()
+        ).scalars().all()
+        if not pools:
+            return None
+        tenant_id = job.owner_tenant_id
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise InvalidStateTransition(
+                "Enabled CPU capacity requires a tenant-owned Job"
+            )
+        policy = session.execute(
+            select(TenantCapacityPolicyRecord)
+            .where(TenantCapacityPolicyRecord.tenant_id == tenant_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if policy is None:
+            raise InvalidStateTransition(
+                "Tenant capacity policy is required while CPU capacity is enabled"
+            )
+
+        tenant_count, tenant_cpu = session.execute(
+            select(
+                func.count(CapacityReservationRecord.id),
+                func.coalesce(func.sum(CapacityReservationRecord.cpu_units), 0),
+            ).where(
+                CapacityReservationRecord.tenant_id == tenant_id,
+                CapacityReservationRecord.state == "RESERVED",
+            )
+        ).one()
+        if tenant_count + 1 > policy.max_active_attempts:
+            raise InvalidStateTransition("Tenant active Attempt capacity is exhausted")
+        if tenant_cpu + cpu_units > policy.max_cpu_units:
+            raise InvalidStateTransition("Tenant CPU capacity is exhausted")
+
+        pool_usage = dict(session.execute(
+            select(
+                CapacityReservationRecord.pool_id,
+                func.coalesce(func.sum(CapacityReservationRecord.cpu_units), 0),
+            ).where(
+                CapacityReservationRecord.state == "RESERVED",
+            ).group_by(CapacityReservationRecord.pool_id)
+        ).all())
+        selected_pool = next((
+            pool for pool in pools
+            if pool_usage.get(pool.pool_id, 0) + cpu_units
+            <= pool.cpu_capacity_units
+        ), None)
+        if selected_pool is None:
+            raise InvalidStateTransition("Global CPU capacity is temporarily exhausted")
+
+        reservation_id = new_id()
+        session.add(CapacityReservationRecord(
+            id=reservation_id,
+            job_id=job.id,
+            workflow_id=workflow.id,
+            stage_id=stage.id,
+            attempt_id=attempt_id,
+            tenant_id=tenant_id,
+            pool_id=selected_pool.pool_id,
+            cpu_units=cpu_units,
+            policy_version=policy.policy_version,
+            lease_owner=lease_owner,
+            lease_token_hash=lease_token_hash,
+            lease_expires_at=lease_expires_at,
+            state="RESERVED",
+            decision_json={
+                "reason_codes": ["CAPACITY_RESERVED"],
+                "pool_policy_version": selected_pool.policy_version,
+                "tenant_policy_version": policy.policy_version,
+            },
+            created_at=now,
+            updated_at=now,
+        ))
+        _record_event(
+            session,
+            job.id,
+            workflow.id,
+            "ATTEMPT_CAPACITY_RESERVED",
+            stage_id=stage.id,
+            attempt_id=attempt_id,
+            payload={
+                "reservation_id": reservation_id,
+                "pool_id": selected_pool.pool_id,
+                "cpu_units": cpu_units,
+                "tenant_policy_version": policy.policy_version,
+            },
+        )
+        return reservation_id
+
+    @staticmethod
+    def _renew_capacity_reservation_in_session(
+            session, attempt, now):
+        reservation = session.execute(
+            select(CapacityReservationRecord)
+            .where(
+                CapacityReservationRecord.attempt_id == attempt.id,
+                CapacityReservationRecord.state == "RESERVED",
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if reservation is None:
+            return False
+        if (
+                attempt.lease_token_hash is None
+                or not hmac.compare_digest(
+                    reservation.lease_token_hash, attempt.lease_token_hash
+                )
+                or reservation.lease_owner != attempt.lease_owner):
+            raise AttemptLeaseLost("Capacity reservation lease no longer matches Attempt")
+        reservation.lease_expires_at = attempt.lease_expires_at
+        reservation.updated_at = now
+        return True
+
+    @staticmethod
+    def _release_capacity_reservation_in_session(
+            session, attempt, lease_token=None, now=None, expired=False,
+            reason="attempt_terminal"):
+        reservation = session.execute(
+            select(CapacityReservationRecord)
+            .where(
+                CapacityReservationRecord.attempt_id == attempt.id,
+                CapacityReservationRecord.state == "RESERVED",
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if reservation is None:
+            return False
+        now = now or utcnow()
+        if expired:
+            lease_expires_at = reservation.lease_expires_at
+            if lease_expires_at.tzinfo is None or lease_expires_at.utcoffset() is None:
+                lease_expires_at = lease_expires_at.replace(tzinfo=timezone.utc)
+            if (
+                    attempt.lease_token_hash is None
+                    or not hmac.compare_digest(
+                        reservation.lease_token_hash, attempt.lease_token_hash
+                    )
+                    or lease_expires_at > now):
+                return False
+            next_state = "EXPIRED"
+        else:
+            if (
+                    not isinstance(lease_token, str)
+                    or attempt.lease_token_hash is None
+                    or not hmac.compare_digest(
+                        reservation.lease_token_hash,
+                        hashlib.sha256(lease_token.encode("utf-8")).hexdigest(),
+                    )
+                    or not hmac.compare_digest(
+                        reservation.lease_token_hash, attempt.lease_token_hash
+                    )):
+                raise AttemptLeaseLost("Capacity reservation lease is no longer valid")
+            next_state = "RELEASED"
+        reservation.state = next_state
+        reservation.released_at = now
+        reservation.updated_at = now
+        decision = dict(reservation.decision_json or {})
+        decision["release_reason"] = reason[:128]
+        reservation.decision_json = decision
+        return True
+
     def claim_attempt(
             self,
             job_id,
@@ -4236,7 +4422,8 @@ class WorkflowRepository:
             execution_backend="celery",
             execution_ref=None,
             pricing=None,
-            require_dependencies=False):
+            require_dependencies=False,
+            cpu_units=1):
         """Atomically claim a stage and return a one-time worker lease token.
 
         The raw token is returned only to the claiming process. Only its SHA-256
@@ -4248,6 +4435,7 @@ class WorkflowRepository:
                 or len(lease_owner) > 255):
             raise ValueError("lease_owner must contain 1 to 255 characters")
         ttl = self._validated_lease_ttl(lease_ttl_seconds)
+        cpu_units = self._validated_capacity_cpu_units(cpu_units)
         self._recover_expired_attempt_for_stage(
             job_id, stage_key, pricing=pricing
         )
@@ -4429,6 +4617,19 @@ class WorkflowRepository:
                 heartbeat_at=now,
                 started_at=now,
             ))
+            if execution_backend == "workflow_node":
+                self._reserve_capacity_for_attempt_in_session(
+                    session,
+                    job,
+                    workflow,
+                    stage,
+                    attempt_id,
+                    lease_owner.strip(),
+                    lease_token_hash,
+                    lease_expires_at,
+                    cpu_units,
+                    now,
+                )
             stage.status = StageState.PROCESSING.value
             stage.updated_at = now
             stage.version += 1
@@ -4460,7 +4661,7 @@ class WorkflowRepository:
 
     def claim_node_attempt(
             self, job_id, stage_key, lease_owner, lease_ttl_seconds=60,
-            execution_ref=None):
+            execution_ref=None, cpu_units=1):
         """Claim a DAG node only after every durable dependency is FINISHED."""
         return self.claim_attempt(
             job_id,
@@ -4470,6 +4671,7 @@ class WorkflowRepository:
             execution_backend="workflow_node",
             execution_ref=execution_ref,
             require_dependencies=True,
+            cpu_units=cpu_units,
         )
 
     def complete_node_attempt(
