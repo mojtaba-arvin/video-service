@@ -254,7 +254,7 @@ class MCPServerIntegrationTests(unittest.TestCase):
             ))
             stack.enter_context(patch.object(
                 auth_context, "get_access_token",
-                return_value=token_without_create,
+                return_value=self.token,
             ))
             server = mcp_server.build_server()
 
