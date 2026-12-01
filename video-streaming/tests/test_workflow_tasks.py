@@ -95,7 +95,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                 return False
 
             def is_output_forced_to_stop(self, _job_id, _output_id):
-                return self.output_revoked
+                return not revoke_during_validation or self.output_revoked
 
             @staticmethod
             def save_output_status(*_args):
