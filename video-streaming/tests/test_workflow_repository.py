@@ -2789,7 +2789,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     candidate_id, key, request_hash,
                     stage_specs=[{
                         "stage_key": "p0",
-                        "operation": operation,
+                        "operation": "video.package_and_publish",
                     }],
                 )
                 results.append(result)
@@ -4568,7 +4568,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             stage_specs=[
                 {
                     "stage_key": key,
-                    "operation": "video.package_and_publish",
+                    "operation": operation,
                     "input": {"protocol": "hls"},
                 }
                 for key in stage_keys
