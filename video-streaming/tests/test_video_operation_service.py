@@ -215,7 +215,7 @@ class VideoOperationServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsupported profiles"):
             self.service.transcode_video(
                 "input-bucket", "source/video.mp4",
-                "output-bucket", "out", "hls",
+                "output-bucket", "vod/out.m3u8", "hls",
                 "bad-quality", self.owner, quality_names=["900p"],
             )
 
