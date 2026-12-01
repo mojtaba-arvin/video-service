@@ -4375,6 +4375,67 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         self.assertEqual(snapshot["stages"][0]["status"], StageState.CANCELLED.value)
 
+    def test_start_attempt_cannot_replay_or_reopen_cancel_requested_job(self):
+        owner = self.make_owner_principal(
+            tenant="cancel-start-attempt-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:cancel"],
+        )
+        job_id = self.create_owned_job(["active"], owner)
+        attempt_id, _number, _token, _expiry = self.repository.claim_attempt(
+            job_id, "active", lease_owner="cancel-start-attempt-worker"
+        )
+        self.repository.request_job_cancellation(
+            job_id, owner, reason="operator requested"
+        )
+
+        with self.assertRaises(InvalidStateTransition):
+            self.repository.start_attempt(
+                job_id,
+                "active",
+                execution_ref="cancel-start-attempt-worker",
+            )
+
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.CANCEL_REQUESTED.value)
+        self.assertEqual(
+            snapshot["stages"][0]["attempts"][-1]["id"], attempt_id
+        )
+        self.assertEqual(
+            snapshot["stages"][0]["attempts"][-1]["status"],
+            AttemptState.RUNNING.value,
+        )
+
+    def test_stale_recovery_acknowledges_cancel_requested_job_without_retry(self):
+        owner = self.make_owner_principal(
+            tenant="cancel-stale-recovery-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:cancel"],
+        )
+        job_id = self.create_owned_job(["active"], owner)
+        attempt_id, _number = self.repository.start_attempt(
+            job_id, "active", execution_ref="stale-cancelled-worker"
+        )
+        self.repository.request_job_cancellation(
+            job_id, owner, reason="operator requested"
+        )
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.started_at = utcnow() - timedelta(minutes=5)
+
+        recovered = self.repository.recover_stale_attempts(
+            older_than=utcnow() - timedelta(minutes=1),
+            limit=1000,
+        )
+        self.assertGreaterEqual(recovered, 1)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.CANCELLED.value)
+        self.assertEqual(
+            snapshot["stages"][0]["attempts"][-1]["status"],
+            AttemptState.CANCELLED.value,
+        )
+        self.assertEqual(
+            snapshot["stages"][0]["status"], StageState.CANCELLED.value
+        )
+
     def test_claim_racing_with_cancellation_cannot_start_after_request(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
