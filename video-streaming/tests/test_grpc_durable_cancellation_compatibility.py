@@ -28,16 +28,18 @@ class RevokeJobsCompatibilityTests(unittest.TestCase):
             pb2 = streaming_pb2
 
             def _revoke_job(self, job_id):
+                order.append(("legacy-revoke", job_id))
                 if job_id == "job-a":
-                    return streaming_pb2.RevokeDetails(
-                        tracking_id=job_id,
-                        has_been_sent=(
-                            streaming_pb2.RevokeSignalStatus.REVOKE_SIGNAL_SENT
-                        ),
-                    )
-                # The durable cancellation must still be reported when Redis
-                # has no legacy JOB_DETAILS projection.
-                return None
+                    status = streaming_pb2.RevokeSignalStatus.REVOKE_SIGNAL_SENT
+                else:
+                    # Match the production response when Redis has no legacy
+                    # JOB_DETAILS projection; the adapter must preserve the
+                    # durable cancellation result in this case.
+                    status = streaming_pb2.RevokeSignalStatus.REQUEST_NOT_FOUND
+                return streaming_pb2.RevokeDetails(
+                    tracking_id=job_id,
+                    has_been_sent=status,
+                )
 
         request = streaming_pb2.RevokeJobsRequest(
             tracking_ids=["job-a", "job-b"]
@@ -63,7 +65,9 @@ class RevokeJobsCompatibilityTests(unittest.TestCase):
             ("authorize", "job-a"),
             ("authorize", "job-b"),
             ("cancel", "job-a"),
+            ("legacy-revoke", "job-a"),
             ("cancel", "job-b"),
+            ("legacy-revoke", "job-b"),
         ])
         self.assertEqual(len(response.results), 2)
         self.assertEqual(
