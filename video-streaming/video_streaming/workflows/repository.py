@@ -5559,9 +5559,23 @@ class WorkflowRepository:
                         "video.output.upload_file",
                     )
                 ]
-            if completion_stages and all(
-                    item.status == StageState.FINISHED.value
-                    for item in completion_stages):
+            if (
+                    completion_stages
+                    and all(
+                        item.status in (
+                            StageState.FINISHED.value,
+                            StageState.CANCELLED.value,
+                        )
+                        for item in completion_stages
+                    )
+                    and any(
+                        item.status == StageState.FINISHED.value
+                        for item in completion_stages
+                    )
+            ):
+                # An output-only revoke is terminal for that output, not for
+                # its Job. Finish the Job when every sibling is terminal and
+                # at least one output completed successfully.
                 workflow.state = WorkflowState.FINISHED.value
                 workflow.updated_at = finished_at
                 job.state = JobState.FINISHED.value
