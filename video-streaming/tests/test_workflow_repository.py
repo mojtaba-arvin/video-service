@@ -9,6 +9,8 @@ from sqlalchemy.exc import DBAPIError
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+from secret_canary_assertions import assert_canary_absent
+
 from video_streaming.workflows.domain import (
     AttemptLeaseLost,
     AttemptState,
@@ -3040,7 +3042,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 event_type="STAGE_PUBLICATION_ATTEMPT_CLAIMED",
             ).one()
 
-        self.assertNotIn(publication_token, repr(event.payload_json))
+        assert_canary_absent(
+            self, publication_token, repr(event.payload_json), "workflow event payload"
+        )
         self.assertNotIn("lease_token", event.payload_json)
         self.assertEqual(
             event.payload_json["lease_owner"], "worker-event-redaction"
@@ -3947,7 +3951,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ).one()
 
         serialized_payload = repr(event.payload_json)
-        self.assertNotIn(token, serialized_payload)
+        assert_canary_absent(self, token, serialized_payload, "workflow event payload")
         self.assertNotIn("lease_token", event.payload_json)
         self.assertEqual(
             event.payload_json["lease_owner"], "worker-event-audit"
@@ -4009,7 +4013,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
         snapshot = self.repository.get_stage_snapshot(job_id, "p0")
         serialized_snapshot = repr(snapshot)
-        self.assertNotIn(token, serialized_snapshot)
+        assert_canary_absent(self, token, serialized_snapshot, "stage snapshot")
         self.assertNotIn("lease_token_hash", serialized_snapshot)
         self.assertEqual(snapshot["attempts"][0]["id"], attempt_id)
 
