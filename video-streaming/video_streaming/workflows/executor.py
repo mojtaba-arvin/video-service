@@ -18,7 +18,10 @@ from video_streaming.workflows.domain import (
     InvalidStateTransition,
     StageAlreadyRunning,
 )
-from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
+from video_streaming.workflows.execution_plan import (
+    PLAN_OPERATIONS,
+    resource_profile_cpu_units,
+)
 from video_streaming.workflows.operation_contracts import OPERATION_CONTRACTS
 from video_streaming.workflows.tracing import workflow_span
 
@@ -158,6 +161,9 @@ class WorkflowNodeExecutor:
                     lease_owner=self.worker_id,
                     lease_ttl_seconds=self.lease_ttl_seconds,
                     execution_ref=execution_ref,
+                    cpu_units=resource_profile_cpu_units(
+                        node.get("resource_profile", "control")
+                    ),
                 )
             )
         except StageAlreadyRunning:
