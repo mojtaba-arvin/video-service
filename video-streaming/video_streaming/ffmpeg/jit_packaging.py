@@ -7,12 +7,13 @@ encoder or silently falls back to re-encoding.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections import deque
+import math
 import fcntl
 import hashlib
 import json
 import os
 import re
-import resource
 from pathlib import Path
 import shutil
 import subprocess
@@ -108,10 +109,21 @@ class AtomicPackageCache:
 
     @staticmethod
     def _manifest_path(directory: Path, relative_manifest: str) -> Path:
-        candidate = (directory / relative_manifest).resolve()
+        unresolved = directory / relative_manifest
+        if unresolved.is_symlink():
+            raise ValueError("package manifests cannot be symlinks")
+        candidate = unresolved.resolve()
         if directory.resolve() not in candidate.parents:
             raise ValueError("manifest must remain inside the package directory")
         return candidate
+
+    def _reclaim_staging_directories(self, key: str):
+        """Remove abandoned same-key staging dirs while holding the key lock."""
+        for candidate in self.root.glob(key + ".tmp-*"):
+            if candidate.is_symlink() or not candidate.is_dir():
+                candidate.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(candidate, ignore_errors=True)
 
     def get_or_create(
         self,
@@ -121,12 +133,26 @@ class AtomicPackageCache:
     ) -> PackageResult:
         key = identity.cache_key()
         final_dir, lock_path = self._paths(key)
+        manifest_name = (
+            "master.m3u8" if identity.protocol == "hls" else "manifest.mpd"
+        )
+
+        def validate_candidate(directory, manifest):
+            if any(path.is_symlink() for path in directory.rglob("*")):
+                raise ValueError("package contains a symlink")
+            # Structural validation is mandatory for every cache caller.
+            validate_package_files(directory, manifest)
+            # Callers may add FFprobe/workload-specific checks, never replace
+            # the package-reference and containment checks above.
+            if validate is not None:
+                validate(directory, manifest)
+
         with self._locked(lock_path):
-            existing_manifest = final_dir / ("master.m3u8" if identity.protocol == "hls" else "manifest.mpd")
+            self._reclaim_staging_directories(key)
+            existing_manifest = final_dir / manifest_name
             if existing_manifest.is_file() and existing_manifest.stat().st_size:
                 try:
-                    if validate:
-                        validate(final_dir, existing_manifest)
+                    validate_candidate(final_dir, existing_manifest)
                     return PackageResult(final_dir, existing_manifest, True, 0.0)
                 except Exception:
                     # An invalid entry is never served; rebuild it under lock.
@@ -136,11 +162,19 @@ class AtomicPackageCache:
             staging = Path(tempfile.mkdtemp(prefix=key + ".tmp-", dir=str(self.root)))
             try:
                 relative_manifest = build(staging)
+                if (
+                        not isinstance(relative_manifest, str)
+                        or Path(relative_manifest).as_posix() != manifest_name):
+                    raise ValueError(
+                        "package manifest must use the canonical root name {}"
+                        .format(manifest_name)
+                    )
                 manifest = self._manifest_path(staging, relative_manifest)
                 if not manifest.is_file() or manifest.stat().st_size == 0:
-                    raise RuntimeError("packager did not produce a non-empty root manifest")
-                if validate:
-                    validate(staging, manifest)
+                    raise RuntimeError(
+                        "packager did not produce a non-empty root manifest"
+                    )
+                validate_candidate(staging, manifest)
                 # The cache key is immutable. A stale/invalid entry is removed
                 # only while holding its key lock; publication is one rename.
                 if final_dir.exists():
@@ -148,11 +182,14 @@ class AtomicPackageCache:
                 os.replace(str(staging), str(final_dir))
                 published_manifest = self._manifest_path(final_dir, relative_manifest)
                 return PackageResult(
-                    final_dir, published_manifest, False, time.perf_counter() - started
+                    final_dir, published_manifest, False,
+                    time.perf_counter() - started,
                 )
-            except Exception:
-                shutil.rmtree(staging, ignore_errors=True)
-                raise
+            finally:
+                # Also runs for KeyboardInterrupt/SystemExit; process death is
+                # handled by _reclaim_staging_directories on the next lookup.
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)
 
     def invalidate(self, identity: PackageIdentity) -> bool:
         final_dir, lock_path = self._paths(identity.cache_key())
@@ -213,27 +250,92 @@ def run_ffmpeg_copy_package(
     timeout_seconds: int = 180,
     drm_profile: str = "clear",
 ) -> dict:
+    if not hasattr(os, "wait4"):
+        raise RuntimeError("per-process FFmpeg CPU accounting requires os.wait4")
+    if timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be positive")
     command = ffmpeg_copy_command(
         ffmpeg_bin, input_path, output_dir, protocol, segment_seconds, drm_profile
     )
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    started = time.perf_counter()
-    completed = subprocess.run(
-        command, check=False, capture_output=True, text=True,
-        timeout=timeout_seconds,
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
         cwd=str(Path(output_dir).resolve()),
     )
+    tail_chunks = deque()
+    tail_size = [0]
+    tail_limit = 2000
+
+    def drain_stderr():
+        while True:
+            chunk = process.stderr.read(1024)
+            if not chunk:
+                return
+            tail_chunks.append(chunk)
+            tail_size[0] += len(chunk)
+            while tail_size[0] > tail_limit:
+                excess = tail_size[0] - tail_limit
+                first = tail_chunks[0]
+                if len(first) <= excess:
+                    tail_chunks.popleft()
+                    tail_size[0] -= len(first)
+                else:
+                    tail_chunks[0] = first[excess:]
+                    tail_size[0] -= excess
+
+    reader = threading.Thread(
+        target=drain_stderr, name="ffmpeg-stderr-drain", daemon=True
+    )
+    reader.start()
+    started = time.perf_counter()
+    deadline = started + timeout_seconds
+    timed_out = False
+    while True:
+        try:
+            child_pid, status, usage = os.wait4(process.pid, os.WNOHANG)
+        except InterruptedError:
+            continue
+        if child_pid == process.pid:
+            process.returncode = os.waitstatus_to_exitcode(status)
+            break
+        if time.monotonic() >= deadline:
+            timed_out = True
+            process.kill()
+            while True:
+                try:
+                    child_pid, status, usage = os.wait4(process.pid, 0)
+                    break
+                except InterruptedError:
+                    continue
+            process.returncode = os.waitstatus_to_exitcode(status)
+            break
+        time.sleep(0.01)
+
+    reader.join(timeout=5)
+    if reader.is_alive():
+        process.stderr.close()
+        reader.join(timeout=1)
+    else:
+        process.stderr.close()
     elapsed = time.perf_counter() - started
-    if completed.returncode:
-        # Keep diagnostics bounded; never expose command arguments in logs.
+    stderr_tail = "".join(tail_chunks)[-tail_limit:]
+    if timed_out:
+        raise subprocess.TimeoutExpired(
+            command, timeout_seconds, stderr=stderr_tail
+        )
+    if process.returncode:
+        # Only the bounded tail is retained; stdout is discarded while running.
         raise RuntimeError(
             "packaging-only FFmpeg failed (exit {}): {}".format(
-                completed.returncode, (completed.stderr or "")[-2000:]
+                process.returncode, stderr_tail
             )
         )
     return {
         "wall_seconds": elapsed,
-        "process_cpu_seconds": max(0.0, (lambda after: after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime)(resource.getrusage(resource.RUSAGE_CHILDREN))),
+        "process_cpu_seconds": max(0.0, usage.ru_utime + usage.ru_stime),
         "command": command,
     }
 
@@ -253,7 +355,13 @@ def directory_bytes(directory: Union[str, Path]) -> int:
 
 
 def validate_track_timing(streams, tolerance_seconds=0.25):
-    """Reject audio/video/subtitle tracks whose declared starts drift apart."""
+    """Reject missing, non-finite or materially misaligned track start times."""
+    if (
+            not isinstance(tolerance_seconds, (int, float))
+            or isinstance(tolerance_seconds, bool)
+            or not math.isfinite(tolerance_seconds)
+            or tolerance_seconds < 0):
+        raise ValueError("tolerance_seconds must be finite and non-negative")
     timed = []
     for stream in streams:
         if stream.get("codec_type") not in ("video", "audio", "subtitle"):
@@ -261,7 +369,10 @@ def validate_track_timing(streams, tolerance_seconds=0.25):
         value = stream.get("start_time")
         if value is None:
             raise ValueError("timed media stream is missing start_time")
-        timed.append(float(value))
+        start = float(value)
+        if not math.isfinite(start):
+            raise ValueError("timed media stream has a non-finite start_time")
+        timed.append(start)
     if len(timed) < 2:
         return True
     if max(timed) - min(timed) > tolerance_seconds:
