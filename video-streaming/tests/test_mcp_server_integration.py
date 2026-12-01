@@ -244,14 +244,18 @@ class MCPServerIntegrationTests(unittest.TestCase):
             def authenticate(self, _token):
                 return owner
 
-        with patch.object(mcp_server, "OIDCAuthenticator", FakeAuthenticator), \\
-                patch.object(
-                    mcp_server, "get_workflow_repository",
-                    return_value=self.repository,
-                ), patch.object(
-                    auth_context, "get_access_token",
-                    return_value=self.token,
-                ):
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch.object(mcp_server, "OIDCAuthenticator", FakeAuthenticator)
+            )
+            stack.enter_context(patch.object(
+                mcp_server, "get_workflow_repository",
+                return_value=self.repository,
+            ))
+            stack.enter_context(patch.object(
+                auth_context, "get_access_token",
+                return_value=token_without_create,
+            ))
             server = mcp_server.build_server()
 
             async def exercise():
