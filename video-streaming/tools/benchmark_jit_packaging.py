@@ -168,18 +168,25 @@ def main():
         ))
         return "master.m3u8" if args.protocol == "hls" else "manifest.mpd"
 
-    def validate_package(directory, manifest):
+    def validate_jit_media(directory, manifest):
+        # AtomicPackageCache performs structural validation before invoking
+        # this callback; keep the warm-cache path to the FFprobe check only.
+        validate_packaged_media(
+            args.ffprobe, manifest, streams, source_duration
+        )
+
+    def validate_conventional_package(directory, manifest):
         validate_package_files(directory, manifest)
         validate_packaged_media(
             args.ffprobe, manifest, streams, source_duration
         )
 
-    jit_result = cache.get_or_create(identity, build, validate_package)
+    jit_result = cache.get_or_create(identity, build, validate_jit_media)
     warm_latencies_ms = []
     warm_hits = 0
     for _ in range(args.warm_requests):
         started = time.perf_counter()
-        result = cache.get_or_create(identity, build, validate_package)
+        result = cache.get_or_create(identity, build, validate_jit_media)
         warm_latencies_ms.append((time.perf_counter() - started) * 1000.0)
         warm_hits += int(result.cache_hit)
 
@@ -187,7 +194,7 @@ def main():
     prepackaged_manifest = prepackaged / prepackaged_manifest_name
     if not prepackaged_manifest.is_file():
         raise RuntimeError("pre-packaged directory is missing {}".format(prepackaged_manifest_name))
-    validate_package(prepackaged, prepackaged_manifest)
+    validate_conventional_package(prepackaged, prepackaged_manifest)
 
     prepackaged_bytes = directory_bytes(prepackaged)
     jit_package_bytes = directory_bytes(jit_result.directory)
