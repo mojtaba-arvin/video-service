@@ -6077,6 +6077,12 @@ class WorkflowRepository:
                 JobState.FAILED.value,
                 JobState.FINISHED.value,
             )
+            if output_only_cancel:
+                # The Job remains RUNNING, but its observable version and
+                # workflow timestamp still advance with the output revocation.
+                job.updated_at = now
+                job.version += 1
+                workflow.updated_at = now
             if not output_only_cancel and job.state not in (
                     JobState.CANCEL_REQUESTED.value,
                     JobState.CANCELLED.value,
