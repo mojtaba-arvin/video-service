@@ -1445,6 +1445,75 @@ class WorkflowRepository:
             "updated_at": updated_at,
         }
 
+    def provision_tenant_capacity_policy(
+            self, tenant_id, max_active_attempts, max_cpu_units,
+            operator_principal, reason):
+        """Version and audit the tenant's active-Attempt/CPU reservation budget."""
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise ValueError("tenant_id must be a non-empty string")
+        tenant_id = tenant_id.strip()
+        if len(tenant_id) > 255:
+            raise ValueError("tenant_id must contain at most 255 characters")
+        for value, name in (
+                (max_active_attempts, "max_active_attempts"),
+                (max_cpu_units, "max_cpu_units")):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError("{} must be a nonnegative integer".format(name))
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("an operator reason is required")
+        reason = reason.strip()
+        if len(reason) > 1000:
+            raise ValueError("reason must contain at most 1000 characters")
+
+        now = utcnow()
+        with self._session.begin() as session:
+            policy = session.execute(
+                select(TenantCapacityPolicyRecord)
+                .where(TenantCapacityPolicyRecord.tenant_id == tenant_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            previous_attempts = (
+                None if policy is None else policy.max_active_attempts
+            )
+            previous_cpu = None if policy is None else policy.max_cpu_units
+            version = 1 if policy is None else policy.policy_version + 1
+            if policy is None:
+                session.add(TenantCapacityPolicyRecord(
+                    tenant_id=tenant_id,
+                    max_active_attempts=max_active_attempts,
+                    max_cpu_units=max_cpu_units,
+                    policy_version=version,
+                    updated_at=now,
+                ))
+            else:
+                policy.max_active_attempts = max_active_attempts
+                policy.max_cpu_units = max_cpu_units
+                policy.policy_version = version
+                policy.updated_at = now
+            session.add(TenantCapacityPolicyAuditRecord(
+                id=new_id(),
+                tenant_id=tenant_id,
+                operator_issuer=operator_principal.issuer,
+                operator_subject=operator_principal.subject,
+                reason=reason,
+                previous_max_active_attempts=previous_attempts,
+                previous_max_cpu_units=previous_cpu,
+                max_active_attempts=max_active_attempts,
+                max_cpu_units=max_cpu_units,
+                policy_version=version,
+                created_at=now,
+            ))
+        return {
+            "tenant_id": tenant_id,
+            "max_active_attempts": max_active_attempts,
+            "max_cpu_units": max_cpu_units,
+            "policy_version": version,
+            "updated_at": now,
+        }
+
     @staticmethod
     def _canonical_project_content(content):
         """Return a detached JSON value and its deterministic SHA-256 digest."""
