@@ -135,7 +135,11 @@ class MCPServerIntegrationTests(unittest.TestCase):
             },
         }
         for name, value in values.items():
-            patcher = patch.object(settings, name, value, create=True)
+            patcher = (
+                patch("video_streaming.settings." + name, value, create=True)
+                if name == "TENANT_STORAGE_NAMESPACE_MAP"
+                else patch.object(settings, name, value, create=True)
+            )
             patcher.start()
             self.addCleanup(patcher.stop)
     def test_tools_are_typed_and_delegate_to_shared_application_services(self):
