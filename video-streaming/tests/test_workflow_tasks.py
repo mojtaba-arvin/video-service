@@ -276,7 +276,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         self.assertEqual(
             result,
             {
-                "status": "cancellation_recovery_only",
+                "status": "capacity_quarantine_and_cancellation_recovery_only",
                 "recovered": 2,
                 "capacity_reservations_quarantined": 4,
             },
