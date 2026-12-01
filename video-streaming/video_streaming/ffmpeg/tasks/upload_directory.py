@@ -18,7 +18,7 @@ from .mixins import UploadDirectoryMixin
 def _job_cancellation_requested(repository, job_id):
     snapshot = repository.get_job_snapshot(job_id)
     return snapshot is None or snapshot.get("status") in (
-        "CANCEL_REQUESTED", "CANCELLED"
+        "CANCEL_REQUESTED", "CANCELLED", "FAILED"
     )
 
 
@@ -215,7 +215,7 @@ def upload_directory(self,
         retries_available = (
             self.request.retries < settings.TASK_RETRY_BACKOFF_MAX
         )
-        repository.fail_attempt(
+        failed = repository.fail_attempt(
             job_id=request_id,
             stage_key=output_id,
             attempt_id=publication_id,
@@ -229,6 +229,10 @@ def upload_directory(self,
             pricing=configured_pricing(settings),
             lease_token=lease_token,
         )
+        if failed is False:
+            if self.is_forced_to_stop(request_id):
+                raise self.raise_revoke(request_id)
+            raise self.raise_revoke_output(request_id, output_id)
         if retries_available:
             raise self.retry(
                 exc=exc,
