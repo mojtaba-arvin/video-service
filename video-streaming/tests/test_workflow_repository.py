@@ -3213,6 +3213,56 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
 
 
+    def test_output_only_revoke_preserves_job_and_sibling_output(self):
+        owner = self.make_owner_principal(
+            tenant="output-revoke-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:read"],
+        )
+        job_id = self.create_owned_job(["output-a", "output-b"], owner)
+        output_attempt, _, output_token, _ = self.repository.claim_attempt(
+            job_id, "output-a", lease_owner="output-revoke-worker"
+        )
+        sibling_attempt, _, sibling_token, _ = self.repository.claim_attempt(
+            job_id, "output-b", lease_owner="sibling-output-worker"
+        )
+
+        self.assertTrue(self.repository.cancel_attempt(
+            job_id,
+            "output-a",
+            output_attempt,
+            reason="OUTPUT_REVOKED",
+            lease_token=output_token,
+            output_only=True,
+        ))
+        # Repeated output revoke is an idempotent no-op after the lease closes.
+        self.assertFalse(self.repository.cancel_attempt(
+            job_id,
+            "output-a",
+            output_attempt,
+            reason="OUTPUT_REVOKED",
+            lease_token=output_token,
+            output_only=True,
+        ))
+
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.RUNNING.value)
+        stages = {stage["key"]: stage for stage in snapshot["stages"]}
+        self.assertEqual(stages["output-a"]["status"], StageState.CANCELLED.value)
+        self.assertEqual(stages["output-b"]["status"], StageState.PROCESSING.value)
+        self.assertEqual(
+            stages["output-a"]["attempts"][-1]["status"],
+            AttemptState.CANCELLED.value,
+        )
+        self.assertEqual(
+            stages["output-b"]["attempts"][-1]["status"],
+            AttemptState.RUNNING.value,
+        )
+        self.assertFalse(any(
+            event["type"] == "JOB_CANCELLATION_REQUESTED"
+            for event in snapshot["events"]
+        ))
+        self.assertIsNotNone(sibling_token)
+
     def test_cancel_attempt_is_lease_fenced_and_clears_lease_tuple(self):
         job_id = self.create_job("p0")
         attempt_id, _, token, _ = self.repository.claim_attempt(
