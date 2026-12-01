@@ -11,7 +11,15 @@ from video_streaming.workflows.application import (
     VideoOperationService,
 )
 from video_streaming.workflows.domain import IdempotencyConflict
-from video_streaming.mcp.server import _principal_from_access_token
+from video_streaming.mcp.server import (
+    _principal_from_access_token,
+    _safe_tool_call,
+)
+from video_streaming.workflows.domain import (
+    IdempotencyConflict,
+    TenantQuotaExceeded,
+    TenantQuotaPolicyMissing,
+)
 
 
 class FakeRepository:
@@ -271,6 +279,25 @@ class VideoOperationServiceTests(unittest.TestCase):
 
 
 class MCPIdentityTests(unittest.TestCase):
+    def test_expected_operation_failures_are_protocol_tool_errors(self):
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        expected_errors = (
+            AuthorizationError("denied"),
+            TenantQuotaExceeded("quota"),
+            TenantQuotaPolicyMissing("missing policy"),
+            IdempotencyConflict("idempotency conflict"),
+            ValueError("invalid request"),
+            PermissionError("denied"),
+        )
+        for expected in expected_errors:
+            def fail(error=expected):
+                raise error
+
+            with self.subTest(error=type(expected).__name__):
+                with self.assertRaises(ToolError):
+                    _safe_tool_call("video_test", fail)
+
     def test_verified_mcp_claims_become_the_shared_request_principal(self):
         expiry = int((datetime.now(timezone.utc) + timedelta(minutes=2)).timestamp())
         token = SimpleNamespace(
