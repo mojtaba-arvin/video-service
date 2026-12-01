@@ -2789,7 +2789,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     candidate_id, key, request_hash,
                     stage_specs=[{
                         "stage_key": "p0",
-                        "operation": "video.package_and_publish",
+                        "operation": operation,
                     }],
                 )
                 results.append(result)
@@ -3220,7 +3220,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         job_id = self.create_owned_job(
             ["output-a", "output-b"], owner,
-            execution_backend="durable_vod_v1",
+            operation="video.output.upload_file",
         )
         output_attempt, _, output_token, _ = self.repository.claim_attempt(
             job_id, "output-a", lease_owner="output-revoke-worker"
@@ -4555,7 +4555,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ).scalar_one()
         self.assertEqual(active, 1)
 
-    def create_owned_job(self, stage_keys, principal, execution_backend=None):
+    def create_owned_job(
+            self, stage_keys, principal, execution_backend=None,
+            operation="video.package_and_publish"):
         job_id = str(uuid4())
         self.repository.create_job(
             job_id=job_id,
