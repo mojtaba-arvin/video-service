@@ -27,7 +27,14 @@ class RevokeJobsCompatibilityTests(unittest.TestCase):
         class Servicer(RevokeJobsMixin):
             pb2 = streaming_pb2
 
-            def _revoke_job(self, _job_id):
+            def _revoke_job(self, job_id):
+                if job_id == "job-a":
+                    return streaming_pb2.RevokeDetails(
+                        tracking_id=job_id,
+                        has_been_sent=(
+                            streaming_pb2.RevokeSignalStatus.REVOKE_SIGNAL_SENT
+                        ),
+                    )
                 # The durable cancellation must still be reported when Redis
                 # has no legacy JOB_DETAILS projection.
                 return None
@@ -63,7 +70,8 @@ class RevokeJobsCompatibilityTests(unittest.TestCase):
             [item.has_been_sent for item in response.results],
             [
                 streaming_pb2.RevokeSignalStatus.REVOKE_SIGNAL_SENT,
-                streaming_pb2.RevokeSignalStatus.REVOKE_SIGNAL_SENT,
+                streaming_pb2.RevokeSignalStatus
+                .DURABLE_CANCELLATION_ACCEPTED_SIGNAL_UNAVAILABLE,
             ],
         )
 
@@ -99,7 +107,8 @@ class RevokeJobsCompatibilityTests(unittest.TestCase):
         self.assertEqual(len(response.results), 1)
         self.assertEqual(
             response.results[0].has_been_sent,
-            streaming_pb2.RevokeSignalStatus.REVOKE_SIGNAL_SENT,
+            streaming_pb2.RevokeSignalStatus
+            .DURABLE_CANCELLATION_ACCEPTED_SIGNAL_UNAVAILABLE,
         )
 
     def test_terminal_success_is_not_rewritten_as_a_revoke(self):
