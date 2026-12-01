@@ -20,11 +20,13 @@ from video_streaming.workflows.tracing import (
     inject_trace_context,
     traced_task,
 )
+from video_streaming.workflows.delivery_repository import DeliveryTelemetryRepository
 
 
 def _trace_headers_kwargs():
     headers = inject_trace_context()
     return {"headers": headers} if headers else {}
+
 
 DISPATCH_TASK = "video_streaming.workflows.dispatch_plan"
 EXECUTE_NODE_TASK = "video_streaming.workflows.execute_node"
@@ -252,3 +254,25 @@ def recover_expired_workflow_attempts():
     repository = get_workflow_repository()
     recovered = repository.recover_expired_attempts(limit=100)
     return {"status": "recovered", "recovered": recovered}
+
+
+@celery_app.task(
+    name="video_streaming.workflows.purge_delivery_telemetry",
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def purge_delivery_telemetry():
+    """Delete one bounded batch of expired, privacy-minimized CDN events."""
+    if not settings.WORKFLOW_DATABASE_URL:
+        return {"status": "disabled", "deleted": 0}
+    repository = get_workflow_repository(required=True)
+    telemetry = DeliveryTelemetryRepository(
+        repository,
+        retention_days=settings.CDN_TELEMETRY_RETENTION_DAYS,
+    )
+    deleted = telemetry.purge_expired(limit=5000)
+    return {
+        "status": "purged",
+        "deleted": deleted,
+        "retention_days": settings.CDN_TELEMETRY_RETENTION_DAYS,
+    }
