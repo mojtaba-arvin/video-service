@@ -42,6 +42,42 @@ def upgrade():
         ),
     )
     op.create_table(
+        "workflow_capacity_pool_audit",
+        sa.Column("id", sa.String(length=36), primary_key=True),
+        sa.Column("pool_id", sa.String(length=128), nullable=False),
+        sa.Column("pool_kind", sa.String(length=16), nullable=False),
+        sa.Column("operator_issuer", sa.String(length=512), nullable=False),
+        sa.Column("operator_subject", sa.String(length=255), nullable=False),
+        sa.Column("reason", sa.String(length=1000), nullable=False),
+        sa.Column("previous_cpu_capacity_units", sa.Integer(), nullable=True),
+        sa.Column("previous_enabled", sa.Boolean(), nullable=True),
+        sa.Column("cpu_capacity_units", sa.Integer(), nullable=False),
+        sa.Column("enabled", sa.Boolean(), nullable=False),
+        sa.Column("policy_version", sa.Integer(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.CheckConstraint(
+            "pool_kind IN ('CPU', 'GPU', 'SPOT')",
+            name="ck_workflow_capacity_pool_audit_kind",
+        ),
+        sa.CheckConstraint(
+            "cpu_capacity_units > 0",
+            name="ck_workflow_capacity_pool_audit_cpu_positive",
+        ),
+        sa.CheckConstraint(
+            "pool_kind = 'CPU' OR enabled = false",
+            name="ck_workflow_capacity_pool_audit_unsupported_disabled",
+        ),
+        sa.CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_capacity_pool_audit_policy_version",
+        ),
+    )
+    op.create_index(
+        "ix_workflow_capacity_pool_audit_pool_created",
+        "workflow_capacity_pool_audit",
+        ["pool_id", "created_at"],
+    )
+    op.create_table(
         "workflow_tenant_capacity_policies",
         sa.Column("tenant_id", sa.String(length=255), primary_key=True),
         sa.Column("max_active_attempts", sa.Integer(), nullable=False),
@@ -196,5 +232,10 @@ def downgrade():
         table_name="workflow_tenant_capacity_policy_audit",
     )
     op.drop_table("workflow_tenant_capacity_policy_audit")
+    op.drop_index(
+        "ix_workflow_capacity_pool_audit_pool_created",
+        table_name="workflow_capacity_pool_audit",
+    )
+    op.drop_table("workflow_capacity_pool_audit")
     op.drop_table("workflow_tenant_capacity_policies")
     op.drop_table("workflow_capacity_pools")
