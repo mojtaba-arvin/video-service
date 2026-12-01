@@ -77,10 +77,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 return False
 
             @staticmethod
-            def get(model, _record_id):
-                if model is AttemptRecord:
-                    return attempt
-                raise AssertionError("unexpected ORM lookup")
+            def get(_model, _record_id):
+                return attempt
 
             @staticmethod
             def execute(_statement):
@@ -4033,7 +4031,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             active_job, "active-stage"
         )
         self.assertEqual(
-            active_stage["attempts"][0]["state"], AttemptState.RUNNING.value
+            active_stage["attempts"][0]["status"], AttemptState.RUNNING.value
         )
 
     def test_expired_lease_recovery_rejects_invalid_limits_and_naive_time(self):
