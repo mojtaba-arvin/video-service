@@ -160,19 +160,25 @@ def authorize_tenant_storage_request(principal, request):
 
 
 def authorize_tenant_storage_plan(principal, execution_plan):
-    """Re-check every plan storage reference at the shared submission boundary."""
+    """Re-check every storage-bearing plan node at the shared submission boundary."""
     if not isinstance(execution_plan, dict):
         raise ValueError("execution_plan must be an object")
-    nodes = execution_plan.get("nodes")
-    if not isinstance(nodes, list) or not nodes:
-        raise ValueError("execution_plan must contain nodes")
+    nodes = execution_plan.get("nodes", [])
+    if not isinstance(nodes, list):
+        raise ValueError("execution_plan nodes must be a list")
     for node in nodes:
+        # SubmitJobService is also used by non-VOD workflows whose nodes do
+        # not carry storage references. Enforce this boundary whenever a node
+        # actually names a storage object; do not reject unrelated plan shapes.
         if not isinstance(node, dict):
-            raise ValueError("execution_plan nodes must be objects")
+            continue
         operation = node.get("operation")
         parameters = node.get("parameters", {})
-        if not isinstance(operation, str) or not isinstance(parameters, dict):
-            raise ValueError("execution_plan node identity is invalid")
+        if not isinstance(parameters, dict):
+            if isinstance(operation, str) and operation.startswith(
+                    ("video.input.", "video.output.")):
+                raise AuthorizationError("Resource not found or access denied")
+            continue
         if any(name in parameters for name in (
                 "input_bucket", "input_key", "output_bucket", "output_key")):
             raise AuthorizationError("Resource not found or access denied")
@@ -180,6 +186,8 @@ def authorize_tenant_storage_plan(principal, execution_plan):
         has_key = "key" in parameters
         if not has_bucket and not has_key:
             continue
+        if not isinstance(operation, str):
+            raise AuthorizationError("Resource not found or access denied")
         if operation.startswith("video.input."):
             if not has_bucket or not has_key:
                 raise AuthorizationError("Resource not found or access denied")
