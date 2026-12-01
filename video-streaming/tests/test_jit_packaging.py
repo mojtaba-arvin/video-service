@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import shutil
 import subprocess
 import hashlib
@@ -132,8 +133,17 @@ class JitPackageCacheTests(unittest.TestCase):
 
     def test_invalidation_removes_only_the_selected_version(self):
         first = self.cache.get_or_create(self.identity, self.build)
+        newer = PackageIdentity(
+            asset_id="asset-1", asset_version="v4",
+            profile_version="h264-720p-v1", source_sha256="a" * 64,
+            protocol="hls",
+        )
+        second = self.cache.get_or_create(newer, self.build)
         self.assertTrue(self.cache.invalidate(self.identity))
         self.assertFalse(first.directory.exists())
+        self.assertTrue(second.directory.exists())
+        self.assertTrue(second.manifest.is_file())
+        self.assertTrue(self.cache.get_or_create(newer, self.build).cache_hit)
         self.assertFalse(self.cache.invalidate(self.identity))
 
     def test_failed_build_never_publishes_partial_directory(self):
@@ -267,6 +277,68 @@ class JitPackageCacheTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "escapes its root"):
             validate_package_files(package, manifest)
 
+    def test_dash_representation_overrides_inherit_parent_template(self):
+        package = self.root / "dash-representation-inheritance"
+        package.mkdir()
+        (package / "init.m4s").write_bytes(b"init")
+        (package / "segment-00005.m4s").write_bytes(b"segment")
+        manifest = package / "manifest.mpd"
+        manifest.write_text(
+            '<MPD><Period><AdaptationSet>'
+            '<SegmentTemplate startNumber="1" initialization="init.m4s" '
+            'media="segment-$Number%05d$.m4s">'
+            '<SegmentTimeline><S d="4000" r="0"/></SegmentTimeline>'
+            '</SegmentTemplate><Representation id="v">'
+            '<SegmentTemplate startNumber="5"/>'
+            '</Representation></AdaptationSet></Period></MPD>',
+            encoding="utf-8",
+        )
+        self.assertTrue(validate_package_files(package, manifest))
+
+    def test_dash_references_are_relative_to_the_mpd_and_baseurl_requires_directory(self):
+        package = self.root / "dash-mpd-directory"
+        subdir = package / "sub"
+        subdir.mkdir(parents=True)
+        (subdir / "init.m4s").write_bytes(b"init")
+        (subdir / "segment-00001.m4s").write_bytes(b"segment")
+        manifest = subdir / "manifest.mpd"
+        manifest.write_text(
+            '<MPD><Period><AdaptationSet><SegmentTemplate '
+            'initialization="init.m4s" media="segment-$Number%05d$.m4s">'
+            '<SegmentTimeline><S d="4000" r="0"/></SegmentTimeline>'
+            '</SegmentTemplate><Representation id="v"/>'
+            '</AdaptationSet></Period></MPD>',
+            encoding="utf-8",
+        )
+        self.assertTrue(validate_package_files(package, manifest))
+
+        manifest.write_text(
+            '<MPD><BaseURL>media</BaseURL><Period><AdaptationSet>'
+            '<SegmentTemplate initialization="init.m4s" media="segment-$Number$.m4s">'
+            '<SegmentTimeline><S d="4000" r="0"/></SegmentTimeline>'
+            '</SegmentTemplate><Representation id="v"/>'
+            '</AdaptationSet></Period></MPD>',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "BaseURL form"):
+            validate_package_files(package, manifest)
+
+    def test_dash_number_format_width_is_bounded_before_padding(self):
+        package = self.root / "dash-wide-number"
+        package.mkdir()
+        (package / "init.m4s").write_bytes(b"init")
+        manifest = package / "manifest.mpd"
+        manifest.write_text(
+            '<MPD><Period><AdaptationSet><SegmentTemplate '
+            'initialization="init.m4s" media="segment-$Number%999999999d$.m4s">'
+            '<SegmentTimeline><S d="4000" r="0"/></SegmentTimeline>'
+            '</SegmentTemplate><Representation id="v"/>'
+            '</AdaptationSet></Period></MPD>',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "width exceeds"):
+            validate_package_files(package, manifest)
+
     def test_dash_rejects_manifest_without_media_references(self):
         package = self.root / "dash-empty"
         package.mkdir()
@@ -359,6 +431,56 @@ class JitPackageCacheTests(unittest.TestCase):
                 lambda directory: "../outside.m3u8",
             )
 
+    def test_cache_always_validates_and_reclaims_abandoned_staging(self):
+        key = self.identity.cache_key()
+        abandoned = self.root / "cache" / (key + ".tmp-abandoned")
+        abandoned.mkdir()
+        (abandoned / "partial.m4s").write_bytes(b"partial")
+        result = self.cache.get_or_create(self.identity, self.build)
+        self.assertTrue(result.manifest.is_file())
+        self.assertFalse(abandoned.exists())
+
+        invalid_identity = PackageIdentity(
+            asset_id="asset-invalid", asset_version="v1",
+            profile_version="h264-v1", source_sha256="b" * 64,
+            protocol="hls",
+        )
+        def invalid_build(directory):
+            (directory / "master.m3u8").write_text(
+                "#EXTM3U\\n", encoding="utf-8"
+            )
+            return "master.m3u8"
+        with self.assertRaisesRegex(ValueError, "no media segment"):
+            self.cache.get_or_create(invalid_identity, invalid_build)
+        self.assertFalse(
+            (self.root / "cache" / invalid_identity.cache_key()).exists()
+        )
+
+    def test_cache_rejects_noncanonical_manifest_names_and_symlinks(self):
+        def nested_manifest(directory):
+            nested = directory / "nested"
+            nested.mkdir()
+            (nested / "master.m3u8").write_text(
+                "#EXTM3U\\n#EXTINF:4.0,\\nsegment.m4s\\n#EXT-X-ENDLIST\\n",
+                encoding="utf-8",
+            )
+            (nested / "segment.m4s").write_bytes(b"segment")
+            return "nested/master.m3u8"
+        with self.assertRaisesRegex(ValueError, "canonical root name"):
+            self.cache.get_or_create(self.identity, nested_manifest)
+
+        external = self.root / "external.m3u8"
+        external.write_text(
+            "#EXTM3U\\n#EXTINF:4.0,\\nsegment.m4s\\n#EXT-X-ENDLIST\\n",
+            encoding="utf-8",
+        )
+        def symlink_manifest(directory):
+            (directory / "segment.m4s").write_bytes(b"segment")
+            (directory / "master.m3u8").symlink_to(external)
+            return "master.m3u8"
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            self.cache.get_or_create(self.identity, symlink_manifest)
+
     def test_copy_command_never_reencodes(self):
         command = ffmpeg_copy_command(
             "ffmpeg", self.root / "encoded.mp4", self.root / "out", "hls"
@@ -367,6 +489,13 @@ class JitPackageCacheTests(unittest.TestCase):
         self.assertIn("copy", command)
         self.assertNotIn("libx264", command)
         self.assertNotIn("-preset", command)
+
+        codec_index = command.index("-c")
+        self.assertEqual(command[codec_index:codec_index + 2], ["-c", "copy"])
+        self.assertFalse(any(
+            token.startswith("-c:") or token.startswith("-codec:")
+            for token in command
+        ))
 
     def test_drm_is_rejected_for_conventional_fallback(self):
         with self.assertRaises(ValueError):
@@ -398,6 +527,16 @@ class JitPackageCacheTests(unittest.TestCase):
                 {"codec_type": "video", "start_time": "0"},
                 {"codec_type": "audio"},
             ])
+
+
+    def test_non_finite_track_start_times_are_rejected(self):
+        for value in ("nan", "inf", "-inf"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "non-finite"):
+                    validate_track_timing([
+                        {"codec_type": "video", "start_time": value},
+                        {"codec_type": "audio", "start_time": "0"},
+                    ])
 
 
 class JitFfmpegIntegrationTests(unittest.TestCase):
