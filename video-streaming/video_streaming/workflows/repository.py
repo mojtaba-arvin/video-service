@@ -4632,6 +4632,9 @@ class WorkflowRepository:
         Once a pool is enabled, tenant policy and capacity are fail-closed.
         Expired reservations continue to consume capacity until reconciled.
         """
+        from video_streaming.workflows.execution_plan import (
+            RESOURCE_PROFILE_CPU_UNITS_VERSION,
+        )
         from video_streaming.workflows.scheduling import (
             AdmissionStatus,
             CapacityKind,
@@ -4753,6 +4756,7 @@ class WorkflowRepository:
                 "reason_codes": list(decision.reason_codes),
                 "pool_policy_version": selected_pool.policy_version,
                 "tenant_policy_version": policy.policy_version,
+                "resource_profile_mapping_version": RESOURCE_PROFILE_CPU_UNITS_VERSION,
             },
             created_at=now,
             updated_at=now,
@@ -4769,6 +4773,7 @@ class WorkflowRepository:
                 "pool_id": selected_pool.pool_id,
                 "cpu_units": cpu_units,
                 "tenant_policy_version": policy.policy_version,
+                "resource_profile_mapping_version": RESOURCE_PROFILE_CPU_UNITS_VERSION,
                 "reason_codes": list(decision.reason_codes),
             },
         )
