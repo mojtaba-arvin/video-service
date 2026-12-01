@@ -15,12 +15,18 @@ from video_streaming.celery import celery_app
 from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.relay import WorkflowOutboxRelay
-from video_streaming.workflows.tracing import inject_trace_context, traced_task
+from video_streaming.workflows.tracing import (
+    SafeTaskError,
+    inject_trace_context,
+    traced_task,
+)
+from video_streaming.workflows.delivery_repository import DeliveryTelemetryRepository
 
 
 def _trace_headers_kwargs():
     headers = inject_trace_context()
     return {"headers": headers} if headers else {}
+
 
 DISPATCH_TASK = "video_streaming.workflows.dispatch_plan"
 EXECUTE_NODE_TASK = "video_streaming.workflows.execute_node"
@@ -103,7 +109,7 @@ def _assert_dispatch_identity(repository, job_id, workflow_id, plan_version,
 def dispatch_plan(job_id, workflow_id, plan_version, plan_fingerprint):
     """Fan out idempotent node references for one immutable plan."""
     if not settings.WORKFLOW_DURABLE_DISPATCH_ENABLED:
-        raise RuntimeError("durable workflow dispatch is disabled")
+        raise SafeTaskError("durable workflow dispatch is disabled")
     repository = get_workflow_repository()
     snapshot = _assert_dispatch_identity(
         repository, job_id, workflow_id, plan_version, plan_fingerprint
@@ -137,7 +143,7 @@ def dispatch_plan(job_id, workflow_id, plan_version, plan_fingerprint):
 def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
     """Execute one node and re-drive the immutable plan after progress."""
     if not settings.WORKFLOW_DURABLE_DISPATCH_ENABLED:
-        raise RuntimeError("durable workflow dispatch is disabled")
+        raise SafeTaskError("durable workflow dispatch is disabled")
     repository = get_workflow_repository()
     snapshot = _assert_dispatch_identity(
         repository, job_id, workflow_id, plan_version, plan_fingerprint
@@ -228,4 +234,26 @@ def reconcile_expired_workflow_attempts():
         "status": "reconciled",
         "jobs": len(job_ids),
         "dispatched": dispatched,
+    }
+
+
+@celery_app.task(
+    name="video_streaming.workflows.purge_delivery_telemetry",
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def purge_delivery_telemetry():
+    """Delete one bounded batch of expired, privacy-minimized CDN events."""
+    if not settings.WORKFLOW_DATABASE_URL:
+        return {"status": "disabled", "deleted": 0}
+    repository = get_workflow_repository(required=True)
+    telemetry = DeliveryTelemetryRepository(
+        repository,
+        retention_days=settings.CDN_TELEMETRY_RETENTION_DAYS,
+    )
+    deleted = telemetry.purge_expired(limit=5000)
+    return {
+        "status": "purged",
+        "deleted": deleted,
+        "retention_days": settings.CDN_TELEMETRY_RETENTION_DAYS,
     }

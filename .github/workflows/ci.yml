@@ -58,7 +58,6 @@ jobs:
             echo "runtime=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
             echo "durable_dispatch=true" >> "$GITHUB_OUTPUT"
-            echo "jit_cmaf=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -72,7 +71,7 @@ jobs:
                 runtime_changed=true
                 jit_cmaf_changed=true
                 ;;
-              video-streaming/tests/test_workflow_redis_celery.py|video-streaming/video_streaming/workflows/scheduling.py|video-streaming/tests/test_workflow_scheduling.py)
+              video-streaming/tests/test_workflow_redis_celery.py|video-streaming/tests/test_workflow_tracing.py|video-streaming/video_streaming/workflows/tracing.py|video-streaming/video_streaming/workflows/scheduling.py|video-streaming/tests/test_workflow_scheduling.py)
                 runtime_changed=true
                 durable_dispatch_changed=true
                 ;;
@@ -710,7 +709,8 @@ jobs:
                   cursor.execute(
                       "SELECT to_regclass('public.workflow_jobs'), "
                       "to_regclass('public.workflow_outbox'), "
-                      "to_regclass('public.playback_sessions')"
+                      "to_regclass('public.playback_sessions'), "
+                      "to_regclass('public.cdn_delivery_events')"
                   )
                   remaining = cursor.fetchone()
                   if any(remaining):
@@ -740,7 +740,7 @@ jobs:
               with connection.cursor() as cursor:
                   cursor.execute("SELECT version_num FROM alembic_version")
                   revisions = [row[0] for row in cursor.fetchall()]
-                  if revisions != ["0017_incremental_ingestion"]:
+                  if revisions != ["0018_cdn_delivery_telemetry"]:
                       raise SystemExit(
                           "Re-upgrade did not reach the expected head: {!r}".format(
                               revisions
