@@ -2,6 +2,25 @@ name: Durable dispatch AWS-free acceptance
 
 on:
   workflow_dispatch:
+  # Run the real PostgreSQL + Redis/Celery fault-recovery suite on develop
+  # after merges that change durable workflow behavior or its acceptance harness.
+  push:
+    branches: [develop]
+    paths:
+      - ".github/workflows/durable-dispatch-acceptance.yml"
+      - ".github/workflows/ci.yml"
+      - "docker-compose.durable-dispatch.yml"
+      - ".docker-compose/durable-dispatch/**"
+      - "scripts/run_durable_dispatch_acceptance.*"
+      - "video-streaming/video_streaming/workflows/**"
+      - "video-streaming/tests/test_workflow_redis_celery.py"
+      - "video-streaming/tests/test_workflow_tracing.py"
+      - "video-streaming/tests/test_workflow_scheduling.py"
+      - "video-streaming/tests/test_durable_workflow*.py"
+      - "video-streaming/alembic/**"
+      - "video-streaming/alembic.ini"
+      - "requirements-integration-py39.txt"
+      - "requirements-integration-py312.txt"
 
 permissions:
   contents: read
