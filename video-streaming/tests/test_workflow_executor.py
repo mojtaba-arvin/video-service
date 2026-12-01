@@ -289,11 +289,37 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             reservation = session.query(CapacityReservationRecord).filter_by(
                 attempt_id=attempt_id
             ).one()
-            self.assertEqual(reservation.state, "EXPIRED")
-            self.assertIsNotNone(reservation.released_at)
+            self.assertEqual(reservation.state, "RECONCILE_REQUIRED")
+            self.assertIsNone(reservation.released_at)
             attempt = session.get(AttemptRecord, attempt_id)
             self.assertEqual(attempt.state, "RETRYABLE")
             self.assertIsNone(attempt.lease_token_hash)
+
+        operator = RequestPrincipal(
+            issuer="https://issuer.example",
+            subject="capacity-recovery-operator",
+            tenant_id="platform",
+            scopes=frozenset(["video.capacity.admin"]),
+            roles=frozenset(["operator"]),
+            authentication_method="test",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        reconciled = self.repository.reconcile_capacity_reservation(
+            attempt_id,
+            operator,
+            "cgroup-exit-record:worker-process-confirmed-dead",
+            "supervisor confirmed worker process termination",
+        )
+        self.assertEqual(reconciled["state"], "EXPIRED")
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(reservation.state, "EXPIRED")
+            self.assertIsNotNone(reservation.released_at)
+            self.assertIn(
+                "termination_evidence_sha256", reservation.decision_json
+            )
 
     def test_job_cancellation_releases_capacity_reservation(self):
         tenant = "capacity-cancel-" + str(uuid4())
