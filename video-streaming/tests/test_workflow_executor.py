@@ -483,6 +483,42 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 reservation.decision_json["release_reason"], "attempt_cancelled"
             )
 
+    def test_duplicate_node_delivery_creates_only_one_capacity_reservation(self):
+        if not os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"):
+            self.skipTest("duplicate-claim concurrency acceptance requires PostgreSQL")
+        tenant = "capacity-duplicate-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        self._seed_capacity([tenant], pool_cpu=2, tenant_attempts=2, tenant_cpu=2)
+        started = threading.Event()
+        release = threading.Event()
+
+        def handler(_node, _context):
+            started.set()
+            self.assertTrue(release.wait(timeout=10))
+            return {"validation_report": dict(VALID)}
+
+        executor = self.executor(handler)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(executor.execute, job_id, "check")
+            self.assertTrue(started.wait(timeout=10))
+            duplicate = executor.execute(job_id, "check")
+            self.assertEqual(duplicate["status"], "already_running")
+            with self.repository._session() as session:
+                active = session.query(CapacityReservationRecord).filter_by(
+                    job_id=job_id, state="RESERVED"
+                ).all()
+                self.assertEqual(len(active), 1)
+            release.set()
+            completed = first.result(timeout=15)
+
+        self.assertEqual(completed["status"], "completed")
+        with self.repository._session() as session:
+            reservations = session.query(CapacityReservationRecord).filter_by(
+                job_id=job_id
+            ).all()
+            self.assertEqual(len(reservations), 1)
+            self.assertEqual(reservations[0].state, "RELEASED")
+
     def test_global_capacity_serializes_claims_across_tenants(self):
         if not os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"):
             self.skipTest("row-lock concurrency acceptance requires PostgreSQL")
