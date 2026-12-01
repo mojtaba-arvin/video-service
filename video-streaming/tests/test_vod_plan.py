@@ -175,6 +175,12 @@ class VODPlanBuilderTests(unittest.TestCase):
         with self.assertRaisesRegex(VODPlanBuildError, "must be hls or dash"):
             build_vod_execution_plan("job-123", request)
 
+    def test_rejects_unsupported_quality_names_before_dispatch(self):
+        request = request_with_all_branches()
+        request["playlists"][0]["quality_names"] = ["900p"]
+        with self.assertRaisesRegex(VODPlanBuildError, "unsupported profiles"):
+            build_vod_execution_plan("job-unsupported-quality", request)
+
     def test_rejects_non_finite_thumbnail_time_and_non_boolean_flags(self):
         request = {
             "video": {"bucket": "source", "key": "input.mp4"},

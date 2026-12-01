@@ -1,10 +1,20 @@
 import json
+import logging
+from celery.exceptions import CeleryError
 from celery.result import AsyncResult
+from kombu.exceptions import OperationalError
+from redis.exceptions import RedisError
 from video_streaming.celery import celery_app
 from video_streaming.cache import RedisCache
 from video_streaming.core.constants import CacheKeysTemplates
 from video_streaming.grpc.protos import streaming_pb2
 from video_streaming.grpc.servicers.mixins.job_authorization import require_job_access
+from video_streaming.grpc.authentication import get_request_principal
+from video_streaming.workflows.application import CancelJobService
+from video_streaming.workflows.service import get_workflow_repository
+
+
+logger = logging.getLogger(__name__)
 
 
 class RevokeJobsMixin(object):
@@ -14,7 +24,7 @@ class RevokeJobsMixin(object):
 
     def _revoke_job(self,
                     request_id: str
-                    ) -> None or streaming_pb2.ResultDetails:
+                    ) -> streaming_pb2.RevokeDetails:
 
         job_details: dict = self.cache.get(
             CacheKeysTemplates.JOB_DETAILS.format(
@@ -68,11 +78,50 @@ class RevokeJobsMixin(object):
         for request_id in request.tracking_ids:
             require_job_access(request_id, "video.jobs:cancel", context)
 
+        if not request.tracking_ids:
+            return self.pb2.RevokeJobsResponse(results=[])
+
+        repository = get_workflow_repository(required=True)
+        cancellation = CancelJobService(repository)
+        principal = get_request_principal()
+
         results: list[streaming_pb2.RevokeDetails] = []
         for request_id in request.tracking_ids:
-            result = self._revoke_job(request_id)
-            if result:
-                results.append(result)
+            outcome = cancellation.execute(
+                request_id, principal, "grpc_revoke_requested"
+            )
+            if outcome.status not in ("CANCEL_REQUESTED", "CANCELLED"):
+                results.append(self.pb2.RevokeDetails(
+                    tracking_id=request_id,
+                    has_been_sent=self.pb2.RevokeSignalStatus.REQUEST_NOT_FOUND,
+                ))
+                continue
+            # Preserve the legacy Redis/Celery signal for workers that have
+            # not migrated to durable Attempt leases.
+            try:
+                result = self._revoke_job(request_id)
+            except (RedisError, OperationalError, CeleryError, OSError):
+                # PostgreSQL has already accepted the durable cancellation.
+                # Redis/Celery are legacy best-effort wake-up signals; report
+                # their unavailability without claiming that a signal was sent.
+                logger.warning(
+                    "Legacy Redis/Celery revoke signal unavailable after durable cancellation",
+                    exc_info=True,
+                    extra={"tracking_id": request_id},
+                )
+                result = None
+            if (
+                    result is None
+                    or result.has_been_sent
+                    == self.pb2.RevokeSignalStatus.REQUEST_NOT_FOUND):
+                result = self.pb2.RevokeDetails(
+                    tracking_id=request_id,
+                    has_been_sent=(
+                        self.pb2.RevokeSignalStatus
+                        .DURABLE_CANCELLATION_ACCEPTED_SIGNAL_UNAVAILABLE
+                    ),
+                )
+            results.append(result)
         response = self.pb2.RevokeJobsResponse(results=results)
         return response
 

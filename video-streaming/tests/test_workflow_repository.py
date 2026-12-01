@@ -3,9 +3,11 @@
 import os
 import threading
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from sqlalchemy import select, func, event, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -41,6 +43,62 @@ from video_streaming.workflows.artifacts import attempt_scoped_object_key
     "PostgreSQL workflow integration job supplies WORKFLOW_DATABASE_URL",
 )
 class WorkflowRepositoryTests(unittest.TestCase):
+    def test_start_publishing_checks_lease_after_job_lock(self):
+        events = []
+        stage = SimpleNamespace(
+            id=1,
+            workflow_id=2,
+            stage_key="publish",
+            status=StageState.PROCESSING.value,
+        )
+        attempt = SimpleNamespace(
+            id=3,
+            stage_id=1,
+            state=AttemptState.RUNNING.value,
+        )
+        job = SimpleNamespace(
+            id="job-lease-order",
+            state=JobState.RUNNING.value,
+        )
+
+        class Result:
+            @staticmethod
+            def scalar_one_or_none():
+                return job
+
+        class Session:
+            def begin(self):
+                return self
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            @staticmethod
+            def get(_model, _record_id):
+                return attempt
+
+            @staticmethod
+            def execute(_statement):
+                events.append("job_lock")
+                return Result()
+
+        repository = object.__new__(WorkflowRepository)
+        repository._session = Session()
+        repository._find_stage = lambda *_args, **_kwargs: stage
+        repository._assert_attempt_lease = (
+            lambda *_args, **_kwargs: events.append("lease_check")
+        )
+        repository._transition = lambda *_args, **_kwargs: None
+        with patch("video_streaming.workflows.repository._record_event"):
+            repository.start_publishing(
+                "job-lease-order", "publish", 3, lease_token="lease-token"
+            )
+
+        self.assertEqual(events, ["job_lock", "lease_check"])
+
 
     @classmethod
     def setUpClass(cls):
@@ -3927,6 +3985,51 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertEqual(stage["status"], "RETRY_WAIT")
             self.assertEqual(stage["attempts"][0]["error_code"], "WORKER_LEASE_EXPIRED")
 
+    def test_cancel_only_expired_lease_recovery_does_not_retry_active_jobs(self):
+        owner = self.make_owner_principal(
+            tenant="cancel-only-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:cancel"],
+        )
+        cancelled_job = self.create_owned_job(["cancelled-stage"], owner)
+        active_job = self.create_owned_job(["active-stage"], owner)
+        _cancel_attempt, _, _cancel_token, cancel_expiry = (
+            self.repository.claim_attempt(
+                cancelled_job,
+                "cancelled-stage",
+                lease_owner="cancel-only-cancelled",
+                lease_ttl_seconds=30,
+            )
+        )
+        _, _, _, active_expiry = self.repository.claim_attempt(
+            active_job,
+            "active-stage",
+            lease_owner="cancel-only-active",
+            lease_ttl_seconds=30,
+        )
+        self.repository.request_job_cancellation(
+            cancelled_job, owner, reason="cancel-only recovery test"
+        )
+
+        recovered = self.repository.recover_expired_attempts(
+            now=max(cancel_expiry, active_expiry) + timedelta(seconds=1),
+            cancel_only=True,
+        )
+        self.assertEqual(recovered, 1)
+        self.assertEqual(
+            self.repository.get_job_snapshot(cancelled_job)["status"],
+            JobState.CANCELLED.value,
+        )
+        self.assertEqual(
+            self.repository.get_job_snapshot(active_job)["status"],
+            JobState.RUNNING.value,
+        )
+        active_stage = self.repository.get_stage_snapshot(
+            active_job, "active-stage"
+        )
+        self.assertEqual(
+            active_stage["attempts"][0]["status"], AttemptState.RUNNING.value
+        )
+
     def test_expired_lease_recovery_rejects_invalid_limits_and_naive_time(self):
         for limit in (True, False, 0, -1, 1001, 1.0):
             with self.subTest(limit=limit):
@@ -4089,9 +4192,24 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 quota_enforcement_enabled=True,
             )
 
+        # A pending cancellation still owns its active quota slot until
+        # the worker acknowledges cancellation and the Job is terminal.
         with self.repository._session.begin() as session:
             job = session.get(JobRecord, job_id)
-            job.state = JobState.FINISHED.value
+            job.state = JobState.CANCEL_REQUESTED.value
+
+        with self.assertRaises(TenantQuotaExceeded):
+            self.repository.create_job(
+                job_id=str(uuid4()),
+                idempotency_key="quota-during-cancel-" + str(uuid4()),
+                request_hash="d" * 64,
+                owner_principal=principal,
+                quota_enforcement_enabled=True,
+            )
+
+        with self.repository._session.begin() as session:
+            job = session.get(JobRecord, job_id)
+            job.state = JobState.CANCELLED.value
 
         second_id = str(uuid4())
         self.assertEqual(
@@ -4104,6 +4222,143 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ),
             (second_id, True),
         )
+
+    def test_quota_enforcement_requires_an_authenticated_owner(self):
+        with self.assertRaisesRegex(ValueError, "authenticated Job owner"):
+            self.repository.create_job(
+                job_id=str(uuid4()),
+                idempotency_key="quota-owner-required-" + str(uuid4()),
+                request_hash="o" * 64,
+                quota_enforcement_enabled=True,
+            )
+
+    def test_tenant_quota_reservations_are_isolated_between_tenants(self):
+        tenant_a = "quota-isolation-a-" + str(uuid4())
+        tenant_b = "quota-isolation-b-" + str(uuid4())
+        principal_a = self.make_owner_principal(tenant=tenant_a)
+        principal_b = self.make_owner_principal(tenant=tenant_b)
+        operator = self.make_owner_principal(
+            tenant="quota-operator", scopes=["video.tenant.quota.admin"]
+        )
+        self.repository.provision_tenant_job_quota_policy(
+            tenant_a, 1, operator, "Tenant A admission test"
+        )
+        self.repository.provision_tenant_job_quota_policy(
+            tenant_b, 1, operator, "Tenant B admission test"
+        )
+
+        self.repository.create_job(
+            job_id=str(uuid4()),
+            idempotency_key="quota-isolation-a-" + str(uuid4()),
+            request_hash="a" * 64,
+            owner_principal=principal_a,
+            quota_enforcement_enabled=True,
+        )
+        tenant_b_job = str(uuid4())
+        self.assertEqual(
+            self.repository.create_job(
+                job_id=tenant_b_job,
+                idempotency_key="quota-isolation-b-" + str(uuid4()),
+                request_hash="b" * 64,
+                owner_principal=principal_b,
+                quota_enforcement_enabled=True,
+            ),
+            (tenant_b_job, True),
+        )
+        with self.assertRaises(TenantQuotaExceeded):
+            self.repository.create_job(
+                job_id=str(uuid4()),
+                idempotency_key="quota-isolation-a-over-" + str(uuid4()),
+                request_hash="c" * 64,
+                owner_principal=principal_a,
+                quota_enforcement_enabled=True,
+            )
+
+    def test_concurrent_quota_idempotent_replays_reserve_one_slot(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        tenant = "quota-replay-race-" + str(uuid4())
+        principal = self.make_owner_principal(tenant=tenant)
+        self.repository.provision_tenant_job_quota_policy(
+            tenant, 1,
+            self.make_owner_principal(
+                tenant="quota-operator", scopes=["video.tenant.quota.admin"]
+            ),
+            "Concurrent idempotent replay test setup",
+        )
+        barrier = Barrier(2)
+        idempotency_key = "quota-replay-" + str(uuid4())
+
+        def submit(_index):
+            barrier.wait(timeout=10)
+            return self.repository.create_job(
+                job_id=str(uuid4()),
+                idempotency_key=idempotency_key,
+                request_hash="r" * 64,
+                owner_principal=principal,
+                quota_enforcement_enabled=True,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(submit, (1, 2)))
+        self.assertEqual(len({result[0] for result in results}), 1)
+        self.assertEqual(sum(bool(result[1]) for result in results), 1)
+        self.assertEqual(sum(not result[1] for result in results), 1)
+
+    def test_failed_job_insert_rolls_back_its_quota_reservation(self):
+        tenant = "quota-rollback-" + str(uuid4())
+        principal = self.make_owner_principal(tenant=tenant)
+        self.repository.provision_tenant_job_quota_policy(
+            tenant, 2,
+            self.make_owner_principal(
+                tenant="quota-operator", scopes=["video.tenant.quota.admin"]
+            ),
+            "Quota transaction rollback test setup",
+        )
+        existing_job_id = str(uuid4())
+        self.repository.create_job(
+            job_id=existing_job_id,
+            idempotency_key="quota-rollback-first-" + str(uuid4()),
+            request_hash="f" * 64,
+            owner_principal=principal,
+            quota_enforcement_enabled=True,
+        )
+
+        # A duplicate primary key fails after the quota check. The failed
+        # transaction must not leave a second active reservation behind.
+        with self.assertRaises(IntegrityError):
+            self.repository.create_job(
+                job_id=existing_job_id,
+                idempotency_key="quota-rollback-failed-" + str(uuid4()),
+                request_hash="g" * 64,
+                owner_principal=principal,
+                quota_enforcement_enabled=True,
+            )
+
+        second_job_id = str(uuid4())
+        self.assertEqual(
+            self.repository.create_job(
+                job_id=second_job_id,
+                idempotency_key="quota-rollback-after-" + str(uuid4()),
+                request_hash="h" * 64,
+                owner_principal=principal,
+                quota_enforcement_enabled=True,
+            ),
+            (second_job_id, True),
+        )
+        with self.repository._session() as session:
+            active = session.execute(
+                select(func.count()).select_from(JobRecord).where(
+                    JobRecord.owner_tenant_id == tenant,
+                    JobRecord.state.in_([
+                        JobState.QUEUED.value,
+                        JobState.RUNNING.value,
+                        JobState.CANCEL_REQUESTED.value,
+                    ]),
+                )
+            ).scalar_one()
+        self.assertEqual(active, 2)
 
     def test_concurrent_tenant_admissions_cannot_exceed_policy(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -4147,6 +4402,347 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 )
             ).scalar_one()
         self.assertEqual(active, 1)
+
+    def create_owned_job(self, stage_keys, principal):
+        job_id = str(uuid4())
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="cancel-" + str(uuid4()),
+            request_hash="d" * 64,
+            workflow_name="video.vod",
+            stage_specs=[
+                {
+                    "stage_key": key,
+                    "operation": "video.package_and_publish",
+                    "input": {"protocol": "hls"},
+                }
+                for key in stage_keys
+            ],
+            owner_principal=principal,
+        )
+        return job_id
+
+    def test_job_cancellation_authorizes_owner_before_mutating_state(self):
+        owner = self.make_owner_principal(
+            tenant="cancel-owner-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:cancel"],
+        )
+        job_id = self.create_owned_job(["pending"], owner)
+        foreign = self.make_owner_principal(
+            tenant="cancel-foreign-" + str(uuid4()),
+            scopes=["video.jobs:cancel"],
+        )
+
+        with self.assertRaises(AuthorizationError):
+            self.repository.request_job_cancellation(
+                job_id, foreign, reason="unauthorized"
+            )
+
+        self.assertEqual(
+            self.repository.get_job_snapshot(job_id)["status"],
+            JobState.QUEUED.value,
+        )
+
+    def test_job_cancellation_suppresses_pending_stages_and_outbox(self):
+        owner = self.make_owner_principal(
+            tenant="cancel-pending-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:cancel"],
+        )
+        job_id = self.create_owned_job(["pending-a", "pending-b"], owner)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        workflow_id = snapshot["workflow"]["id"]
+        outbox_id = str(uuid4())
+        with self.repository._session.begin() as session:
+            session.add(OutboxRecord(
+                id=outbox_id,
+                job_id=job_id,
+                workflow_id=workflow_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+                schema_version=1,
+                plan_version="1",
+                plan_fingerprint="e" * 64,
+                dedupe_key="cancel-outbox-" + outbox_id,
+                payload_json={"schema_version": 1},
+                state="PENDING",
+                attempts=0,
+            ))
+            processing_id = str(uuid4())
+            session.add(OutboxRecord(
+                id=processing_id,
+                job_id=job_id,
+                workflow_id=workflow_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+                schema_version=1,
+                plan_version="1",
+                plan_fingerprint="e" * 64,
+                dedupe_key="cancel-processing-" + processing_id,
+                payload_json={"schema_version": 1},
+                state="PROCESSING",
+                attempts=1,
+                locked_by="relay-worker",
+                lock_token_hash="f" * 64,
+                lease_expires_at=utcnow() + timedelta(seconds=60),
+            ))
+
+        result = self.repository.request_job_cancellation(
+            job_id, owner, reason="operator requested"
+        )
+        self.assertTrue(result["requested"])
+        self.assertEqual(result["status"], JobState.CANCELLED.value)
+        cancelled = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(cancelled["status"], JobState.CANCELLED.value)
+        self.assertEqual(
+            {stage["status"] for stage in cancelled["stages"]},
+            {StageState.CANCELLED.value},
+        )
+        self.assertEqual(
+            [event["type"] for event in cancelled["events"]].count(
+                "JOB_CANCELLATION_REQUESTED"
+            ),
+            1,
+        )
+        self.assertEqual(
+            [event["type"] for event in cancelled["events"]].count(
+                "JOB_CANCELLED"
+            ),
+            1,
+        )
+        with self.repository._session() as session:
+            outbox = session.get(OutboxRecord, outbox_id)
+            self.assertEqual(outbox.state, "CANCELLED")
+            self.assertEqual(outbox.last_error, "job_cancel_requested")
+            self.assertIsNone(outbox.lock_token_hash)
+            self.assertIsNone(outbox.lease_expires_at)
+            processing = session.get(OutboxRecord, processing_id)
+            self.assertEqual(processing.state, "CANCELLED")
+            self.assertEqual(processing.last_error, "job_cancel_requested")
+            self.assertIsNone(processing.locked_by)
+            self.assertIsNone(processing.lock_token_hash)
+            self.assertIsNone(processing.lease_expires_at)
+
+        repeated = self.repository.request_job_cancellation(
+            job_id, owner, reason="duplicate request"
+        )
+        self.assertFalse(repeated["requested"])
+        self.assertEqual(repeated["status"], JobState.CANCELLED.value)
+
+    def test_active_attempt_must_acknowledge_before_job_is_terminal(self):
+        owner = self.make_owner_principal(
+            tenant="cancel-active-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:cancel"],
+        )
+        job_id = self.create_owned_job(["active", "pending"], owner)
+        attempt_id, _, token, _ = self.repository.claim_attempt(
+            job_id, "active", lease_owner="cancel-active-worker"
+        )
+
+        result = self.repository.request_job_cancellation(
+            job_id, owner, reason="operator requested"
+        )
+        self.assertEqual(result["status"], "CANCEL_REQUESTED")
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], "CANCEL_REQUESTED")
+        stages = {stage["key"]: stage for stage in snapshot["stages"]}
+        self.assertEqual(stages["active"]["status"], StageState.PROCESSING.value)
+        self.assertEqual(stages["pending"]["status"], StageState.CANCELLED.value)
+        self.assertEqual(
+            stages["active"]["attempts"][-1]["status"], AttemptState.RUNNING.value
+        )
+        with self.assertRaises(InvalidStateTransition):
+            self.repository.claim_attempt(
+                job_id, "pending", lease_owner="late-dispatch"
+            )
+
+        self.assertTrue(self.repository.cancel_attempt(
+            job_id, "active", attempt_id,
+            reason="worker stopped process tree",
+            lease_token=token,
+        ))
+        terminal = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(terminal["status"], JobState.CANCELLED.value)
+        stages = {stage["key"]: stage for stage in terminal["stages"]}
+        self.assertEqual(stages["active"]["status"], StageState.CANCELLED.value)
+        self.assertEqual(
+            stages["active"]["attempts"][-1]["status"],
+            AttemptState.CANCELLED.value,
+        )
+        self.assertTrue(any(
+            event["type"] == "JOB_CANCELLED"
+            for event in terminal["events"]
+        ))
+
+    def test_retryable_failure_after_cancellation_is_acknowledgement_not_retry(self):
+        owner = self.make_owner_principal(
+            tenant="cancel-retry-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:cancel"],
+        )
+        job_id = self.create_owned_job(["active"], owner)
+        attempt_id, _, token, _ = self.repository.claim_attempt(
+            job_id, "active", lease_owner="cancel-retry-worker"
+        )
+        self.repository.request_job_cancellation(
+            job_id, owner, reason="operator requested"
+        )
+
+        self.assertFalse(self.repository.fail_attempt(
+            job_id, "active", attempt_id,
+            retryable=True,
+            error_code="WORKER_INTERRUPTED",
+            error_message="worker stopped during cancellation",
+            lease_token=token,
+        ))
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.CANCELLED.value)
+        self.assertEqual(
+            snapshot["stages"][0]["attempts"][-1]["status"],
+            AttemptState.CANCELLED.value,
+        )
+        self.assertEqual(snapshot["stages"][0]["status"], StageState.CANCELLED.value)
+
+    def test_expired_active_attempt_acknowledges_cancellation_without_retry(self):
+        owner = self.make_owner_principal(
+            tenant="cancel-expired-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:cancel"],
+        )
+        job_id = self.create_owned_job(["active"], owner)
+        attempt_id, _, _token, _ = self.repository.claim_attempt(
+            job_id, "active", lease_owner="cancel-expired-worker"
+        )
+        self.repository.request_job_cancellation(
+            job_id, owner, reason="operator requested"
+        )
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.lease_expires_at = utcnow() - timedelta(seconds=1)
+
+        recovered = self.repository.recover_expired_attempts(
+            now=utcnow() + timedelta(seconds=1), limit=1000
+        )
+        # The sweep may also recover unrelated expired leases left by other
+        # integration fixtures; the Job/Stage/Attempt assertions below prove
+        # that this cancellation was actually finalized.
+        self.assertGreaterEqual(recovered, 1)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.CANCELLED.value)
+        self.assertEqual(
+            snapshot["stages"][0]["attempts"][-1]["status"],
+            AttemptState.CANCELLED.value,
+        )
+        self.assertEqual(snapshot["stages"][0]["status"], StageState.CANCELLED.value)
+
+    def test_start_attempt_cannot_replay_or_reopen_cancel_requested_job(self):
+        owner = self.make_owner_principal(
+            tenant="cancel-start-attempt-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:cancel"],
+        )
+        job_id = self.create_owned_job(["active"], owner)
+        attempt_id, _number, _token, _expiry = self.repository.claim_attempt(
+            job_id,
+            "active",
+            execution_ref="cancel-start-attempt-worker",
+            lease_owner="cancel-start-attempt-worker",
+        )
+        self.repository.request_job_cancellation(
+            job_id, owner, reason="operator requested"
+        )
+
+        with self.assertRaises(InvalidStateTransition):
+            self.repository.start_attempt(
+                job_id,
+                "active",
+                execution_ref="cancel-start-attempt-worker",
+            )
+
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.CANCEL_REQUESTED.value)
+        self.assertEqual(
+            snapshot["stages"][0]["attempts"][-1]["id"], attempt_id
+        )
+        self.assertEqual(
+            snapshot["stages"][0]["attempts"][-1]["status"],
+            AttemptState.RUNNING.value,
+        )
+
+    def test_stale_recovery_acknowledges_cancel_requested_job_without_retry(self):
+        owner = self.make_owner_principal(
+            tenant="cancel-stale-recovery-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:cancel"],
+        )
+        job_id = self.create_owned_job(["active"], owner)
+        attempt_id, _number = self.repository.start_attempt(
+            job_id, "active", execution_ref="stale-cancelled-worker"
+        )
+        self.repository.request_job_cancellation(
+            job_id, owner, reason="operator requested"
+        )
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.started_at = utcnow() - timedelta(minutes=5)
+
+        recovered = self.repository.recover_stale_attempts(
+            older_than=utcnow() - timedelta(minutes=1),
+            limit=1000,
+        )
+        self.assertGreaterEqual(recovered, 1)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.CANCELLED.value)
+        self.assertEqual(
+            snapshot["stages"][0]["attempts"][-1]["status"],
+            AttemptState.CANCELLED.value,
+        )
+        self.assertEqual(
+            snapshot["stages"][0]["status"], StageState.CANCELLED.value
+        )
+
+    def test_claim_racing_with_cancellation_cannot_start_after_request(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        owner = self.make_owner_principal(
+            tenant="cancel-race-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:cancel"],
+        )
+        job_id = self.create_owned_job(["race"], owner)
+        barrier = Barrier(2)
+
+        def claim():
+            barrier.wait(timeout=10)
+            try:
+                return self.repository.claim_attempt(
+                    job_id, "race", lease_owner="racing-worker"
+                )
+            except InvalidStateTransition:
+                return None
+
+        def cancel():
+            barrier.wait(timeout=10)
+            return self.repository.request_job_cancellation(
+                job_id, owner, reason="racing cancellation"
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claim_future = pool.submit(claim)
+            cancel_future = pool.submit(cancel)
+            claimed = claim_future.result(timeout=30)
+            cancellation = cancel_future.result(timeout=30)
+
+        self.assertTrue(cancellation["requested"])
+        if claimed is not None:
+            attempt_id, _number, token, _expiry = claimed
+            snapshot = self.repository.get_job_snapshot(job_id)
+            self.assertEqual(snapshot["status"], "CANCEL_REQUESTED")
+            self.repository.cancel_attempt(
+                job_id, "race", attempt_id,
+                reason="worker observed cancellation",
+                lease_token=token,
+            )
+        self.assertEqual(
+            self.repository.get_job_snapshot(job_id)["status"],
+            JobState.CANCELLED.value,
+        )
+
+
+
 
 
 

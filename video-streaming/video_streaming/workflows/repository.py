@@ -2527,6 +2527,10 @@ class WorkflowRepository:
             raise TypeError("enqueue_dispatch must be a boolean")
         if not isinstance(quota_enforcement_enabled, bool):
             raise TypeError("quota_enforcement_enabled must be a boolean")
+        if quota_enforcement_enabled and owner_principal is None:
+            raise ValueError(
+                "quota enforcement requires an authenticated Job owner"
+            )
         if enqueue_dispatch and plan is None:
             raise ValueError(
                 "dispatch outbox requires a persisted immutable execution plan"
@@ -2712,12 +2716,20 @@ class WorkflowRepository:
                                 )
                         return concurrent_existing.id, False
 
+                    # The Job row inserted below is the durable quota
+                    # reservation and idempotency record. It is committed in
+                    # this same transaction as the workflow and outbox; any
+                    # later failure rolls it all back. Replays return before
+                    # this count, and terminal Job states release the slot.
+                    # The policy-row lock serializes admissions per tenant;
+                    # quota state is never kept in Redis.
                     active_jobs = session.execute(
                         select(func.count()).select_from(JobRecord).where(
                             JobRecord.owner_tenant_id == owner_principal.tenant_id,
                             JobRecord.state.in_([
                                 JobState.QUEUED.value,
                                 JobState.RUNNING.value,
+                                JobState.CANCEL_REQUESTED.value,
                             ]),
                         )
                     ).scalar_one()
@@ -3861,6 +3873,7 @@ class WorkflowRepository:
                 report.status = "INVALIDATED"
 
         if job is None or job.state in (
+                JobState.CANCEL_REQUESTED.value,
                 JobState.CANCELLED.value,
                 JobState.FAILED.value,
                 JobState.FINISHED.value):
@@ -3898,6 +3911,10 @@ class WorkflowRepository:
                     stage_id=stage.id,
                     attempt_id=attempt.id,
                     payload={"job_state": job.state},
+                )
+                self._finalize_job_cancellation_if_idle(
+                    session, job, workflow, now,
+                    "expired worker lease acknowledged cancellation",
                 )
             return True
 
@@ -4065,12 +4082,19 @@ class WorkflowRepository:
             if require_dependencies:
                 job = session.get(JobRecord, job_id)
                 if job is None or job.state in (
+                        JobState.CANCEL_REQUESTED.value,
                         JobState.CANCELLED.value,
                         JobState.FAILED.value,
                         JobState.FINISHED.value):
                     raise InvalidStateTransition(
                         "A terminal or missing Job cannot claim a workflow node"
                     )
+                # Do not lock dependency Stages after locking the target
+                # Stage: cancellation locks all Stages in ordinal order, and
+                # this reverse acquisition can deadlock with a child claim.
+                # A snapshot read is safe here: unfinished dependencies reject
+                # the claim, while the target Stage and final Job fence still
+                # serialize ownership and cancellation.
                 dependency_rows = session.execute(
                     select(StageRecord)
                     .join(
@@ -4081,7 +4105,6 @@ class WorkflowRepository:
                         StageDependencyRecord.stage_id == stage.id,
                         StageDependencyRecord.workflow_id == stage.workflow_id,
                     )
-                    .with_for_update()
                 ).scalars().all()
                 if any(
                         dependency.status != StageState.FINISHED.value
@@ -4189,6 +4212,7 @@ class WorkflowRepository:
                 ).with_for_update().execution_options(populate_existing=True)
             ).scalar_one_or_none()
             if job is None or job.state in (
+                    JobState.CANCEL_REQUESTED.value,
                     JobState.CANCELLED.value,
                     JobState.FAILED.value,
                     JobState.FINISHED.value):
@@ -4331,6 +4355,7 @@ class WorkflowRepository:
             if job is None:
                 raise InvalidStateTransition("Workflow Job no longer exists")
             if job.state in (
+                    JobState.CANCEL_REQUESTED.value,
                     JobState.CANCELLED.value,
                     JobState.FAILED.value,
                     JobState.FINISHED.value):
@@ -4362,6 +4387,10 @@ class WorkflowRepository:
                     from_state=previous_status, to_state=StageState.CANCELLED.value,
                     stage_id=stage.id, attempt_id=attempt_id,
                     payload={"reason": terminal_reason},
+                )
+                workflow = session.get(WorkflowRecord, stage.workflow_id)
+                self._finalize_job_cancellation_if_idle(
+                    session, job, workflow, now, terminal_reason
                 )
                 return False
             now = utcnow()
@@ -4523,7 +4552,7 @@ class WorkflowRepository:
             ).scalar_one_or_none()
             job = session.get(JobRecord, job_id)
             if workflow is None or job is None or job.state in (
-                    JobState.CANCELLED.value, JobState.FAILED.value,
+                    JobState.CANCEL_REQUESTED.value, JobState.CANCELLED.value, JobState.FAILED.value,
                     JobState.FINISHED.value):
                 return []
             stages = session.execute(
@@ -4792,6 +4821,7 @@ class WorkflowRepository:
                 ).with_for_update()
             ).scalar_one_or_none()
             if job is None or job.state in (
+                    JobState.CANCEL_REQUESTED.value,
                     JobState.CANCELLED.value,
                     JobState.FAILED.value,
                     JobState.FINISHED.value):
@@ -4887,6 +4917,20 @@ class WorkflowRepository:
         """Start or idempotently recover the currently-running stage attempt."""
         with self._session.begin() as session:
             stage = self._find_stage(session, job_id, stage_key, lock=True)
+            # Match cancellation's Stage -> Job lock order. A retry or
+            # idempotent execution_ref replay must never reopen a cancelled
+            # or terminal Job.
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None or job.state not in (
+                    JobState.QUEUED.value,
+                    JobState.RUNNING.value):
+                raise InvalidStateTransition(
+                    "Cannot start an Attempt for a missing or terminal Job"
+                )
             if stage.status in (
                     StageState.PROCESSING.value,
                     StageState.VALIDATED.value,
@@ -4934,7 +4978,6 @@ class WorkflowRepository:
             workflow = session.get(WorkflowRecord, stage.workflow_id)
             workflow.state = WorkflowState.RUNNING.value
             workflow.updated_at = utcnow()
-            job = session.get(JobRecord, job_id)
             job.state = JobState.RUNNING.value
             job.updated_at = utcnow()
             job.version += 1
@@ -4992,6 +5035,25 @@ class WorkflowRepository:
             if attempt is None or attempt.stage_id != stage.id:
                 raise ValueError("Attempt does not belong to workflow stage")
             self._assert_attempt_lease(attempt, lease_token)
+            if attempt.state == AttemptState.RUNNING.value:
+                job = session.execute(
+                    select(JobRecord).where(
+                        JobRecord.id == job_id
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                if job is None:
+                    raise InvalidStateTransition("Workflow Job no longer exists")
+                if job.state in (
+                        JobState.CANCEL_REQUESTED.value,
+                        JobState.CANCELLED.value,
+                        JobState.FAILED.value,
+                        JobState.FINISHED.value):
+                    workflow = session.get(WorkflowRecord, stage.workflow_id)
+                    return self._acknowledge_attempt_cancellation(
+                        session, job, workflow, stage, attempt,
+                        "JOB_{}_BEFORE_STAGE_VALIDATION".format(job.state),
+                        metrics=metrics, pricing=pricing,
+                    )
             if stage.status == StageState.VALIDATED.value:
                 existing = session.execute(
                     select(ArtifactRecord).where(
@@ -5132,16 +5194,39 @@ class WorkflowRepository:
             attempt = session.get(AttemptRecord, attempt_id)
             if attempt is None or attempt.stage_id != stage.id:
                 raise ValueError("Attempt does not belong to workflow stage")
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                raise InvalidStateTransition("Workflow Job no longer exists")
+            # The Job lock can block behind cancellation/terminal-state
+            # transitions. Check the lease immediately after obtaining it,
+            # before interpreting the Attempt's state, so an expired/replaced
+            # lease is consistently reported as AttemptLeaseLost.
             self._assert_attempt_lease(attempt, lease_token)
-            if stage.status == StageState.PUBLISHING.value:
-                if attempt.state == AttemptState.RUNNING.value:
-                    return False
+            if (
+                    stage.status == StageState.PUBLISHING.value
+                    and attempt.state != AttemptState.RUNNING.value):
                 raise StageAlreadyRunning(
                     "Stage {} is already being published by another attempt"
                     .format(stage_key)
                 )
             if attempt.state != AttemptState.RUNNING.value:
                 raise InvalidStateTransition("Attempt is not running")
+            if job.state in (
+                    JobState.CANCEL_REQUESTED.value,
+                    JobState.CANCELLED.value,
+                    JobState.FAILED.value,
+                    JobState.FINISHED.value):
+                workflow = session.get(WorkflowRecord, stage.workflow_id)
+                return self._acknowledge_attempt_cancellation(
+                    session, job, workflow, stage, attempt,
+                    "JOB_{}_BEFORE_PUBLICATION".format(job.state),
+                )
+            if stage.status == StageState.PUBLISHING.value:
+                return False
             previous_status = stage.status
             self._transition(stage, StageState.PUBLISHING)
             _record_event(
@@ -5390,6 +5475,17 @@ class WorkflowRepository:
                 self._assert_attempt_lease(attempt, lease_token)
                 raise InvalidStateTransition("Attempt is not running")
             self._assert_attempt_lease(attempt, lease_token)
+            if job.state in (
+                    JobState.CANCEL_REQUESTED.value,
+                    JobState.CANCELLED.value,
+                    JobState.FAILED.value,
+                    JobState.FINISHED.value):
+                workflow = session.get(WorkflowRecord, stage.workflow_id)
+                return self._acknowledge_attempt_cancellation(
+                    session, job, workflow, stage, attempt,
+                    "JOB_{}_BEFORE_STAGE_FINISH".format(job.state),
+                    metrics=metrics, pricing=pricing,
+                )
             previous_status = stage.status
             self._transition(stage, StageState.FINISHED)
             finished_at = utcnow()
@@ -5523,6 +5619,7 @@ class WorkflowRepository:
                 ).with_for_update()
             ).scalar_one_or_none()
             if job is None or job.state in (
+                    JobState.CANCEL_REQUESTED.value,
                     JobState.CANCELLED.value,
                     JobState.FAILED.value,
                     JobState.FINISHED.value):
@@ -5554,6 +5651,11 @@ class WorkflowRepository:
                     stage_id=stage.id,
                     attempt_id=attempt_id,
                     payload={"reason": "JOB_TERMINAL_BEFORE_ATTEMPT_FAILURE"},
+                )
+                workflow = session.get(WorkflowRecord, stage.workflow_id)
+                self._finalize_job_cancellation_if_idle(
+                    session, job, workflow, now,
+                    "JOB_TERMINAL_BEFORE_ATTEMPT_FAILURE",
                 )
                 return False
             previous_status = stage.status
@@ -5639,6 +5741,233 @@ class WorkflowRepository:
             )
         return True
 
+    def _finalize_job_cancellation_if_idle(
+            self, session, job, workflow, now, reason):
+        """Make cancellation terminal only after every worker lease is closed."""
+        if job.state != JobState.CANCEL_REQUESTED.value:
+            return False
+        active_attempts = session.execute(
+            select(func.count(AttemptRecord.id))
+            .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
+            .where(
+                StageRecord.workflow_id == workflow.id,
+                AttemptRecord.state == AttemptState.RUNNING.value,
+            )
+        ).scalar_one()
+        if active_attempts:
+            return False
+        job.state = JobState.CANCELLED.value
+        job.updated_at = now
+        job.version += 1
+        workflow.state = WorkflowState.CANCELLED.value
+        workflow.updated_at = now
+        _record_event(
+            session, job.id, workflow.id, "JOB_CANCELLED",
+            from_state=JobState.CANCEL_REQUESTED.value,
+            to_state=JobState.CANCELLED.value,
+            payload={"reason": reason[:500]},
+        )
+        return True
+
+    def _acknowledge_attempt_cancellation(
+            self, session, job, workflow, stage, attempt, reason,
+            metrics=None, pricing=None, now=None):
+        """Close one active Attempt under its lease after a Job cancel request."""
+        now = now or utcnow()
+        if attempt.state != AttemptState.RUNNING.value:
+            return False
+        if StageState.CANCELLED not in ALLOWED_STAGE_TRANSITIONS[
+                StageState(stage.status)]:
+            raise InvalidStateTransition(
+                "Cannot acknowledge cancellation from {}".format(stage.status)
+            )
+        previous_status = stage.status
+        self._transition(stage, StageState.CANCELLED)
+        started = attempt.started_at
+        if started.tzinfo is None or started.utcoffset() is None:
+            started = started.replace(tzinfo=timezone.utc)
+        duration_ms = max(
+            0, int((now - started).total_seconds() * 1000)
+        )
+        usage = dict(metrics or {})
+        usage["duration_ms"] = duration_ms
+        attempt.state = AttemptState.CANCELLED.value
+        attempt.finished_at = now
+        attempt.duration_ms = duration_ms
+        attempt.cpu_seconds = usage.get("cpu_seconds")
+        attempt.peak_memory_bytes = usage.get("peak_memory_bytes")
+        attempt.input_bytes = usage.get("input_bytes")
+        attempt.output_bytes = usage.get("output_bytes")
+        self._apply_attempt_accounting(attempt, usage, pricing)
+        self._clear_attempt_lease(attempt)
+        attempt.error_code = "CANCELLED"
+        attempt.error_message = reason[:500]
+        _record_event(
+            session, job.id, workflow.id, "STAGE_CANCELLED",
+            from_state=previous_status,
+            to_state=StageState.CANCELLED.value,
+            stage_id=stage.id,
+            attempt_id=attempt.id,
+            payload={"reason": reason[:500]},
+        )
+        self._finalize_job_cancellation_if_idle(
+            session, job, workflow, now, reason
+        )
+        return False
+
+    def request_job_cancellation(self, job_id, principal, reason="CANCELLED"):
+        """Durably request cancellation and suppress not-yet-started work.
+
+        Lock order is Outbox -> Stage -> Attempt -> Job. This matches the
+        relay's outbox-before-Job cancellation check and prevents lock inversion.
+        Active Attempts retain their lease and must acknowledge cancellation.
+        """
+        from video_streaming.security import (
+            AuthorizationError,
+            authorize_tenant_resource,
+            require_scope,
+        )
+
+        if (
+                not isinstance(reason, str)
+                or not reason.strip()
+                or len(reason) > 500
+                or any(ord(char) < 32 for char in reason)):
+            raise ValueError("reason must contain 1 to 500 safe characters")
+        if principal is None:
+            raise AuthorizationError("Resource not found or access denied")
+        require_scope(principal, "video.jobs:cancel")
+        with self._session.begin() as session:
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == job_id
+                )
+            ).scalar_one_or_none()
+            if workflow is None:
+                raise AuthorizationError("Resource not found or access denied")
+            outbox_rows = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == job_id,
+                    OutboxRecord.state.in_(("PENDING", "PROCESSING")),
+                ).order_by(OutboxRecord.id).with_for_update()
+            ).scalars().all()
+            stages = session.execute(
+                select(StageRecord).where(
+                    StageRecord.workflow_id == workflow.id
+                ).order_by(StageRecord.ordinal, StageRecord.id)
+                .with_for_update()
+            ).scalars().all()
+            attempts = session.execute(
+                select(AttemptRecord)
+                .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
+                .where(StageRecord.workflow_id == workflow.id)
+                .order_by(
+                    StageRecord.ordinal,
+                    AttemptRecord.attempt_number,
+                    AttemptRecord.id,
+                )
+                .with_for_update(of=AttemptRecord)
+            ).scalars().all()
+            active_stage_ids = {
+                attempt.stage_id for attempt in attempts
+                if attempt.state == AttemptState.RUNNING.value
+            }
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                raise AuthorizationError("Resource not found or access denied")
+            authorize_tenant_resource(
+                principal, job.owner_tenant_id, "video.jobs:cancel"
+            )
+            if (
+                    job.owner_issuer != principal.issuer
+                    or job.owner_subject != principal.subject):
+                raise AuthorizationError(
+                    "Resource not found or access denied"
+                )
+            if job.state in (
+                    JobState.FINISHED.value,
+                    JobState.FAILED.value,
+                    JobState.CANCELLED.value,
+                    JobState.CANCEL_REQUESTED.value):
+                return {
+                    "job_id": job_id,
+                    "status": job.state,
+                    "requested": False,
+                }
+
+            now = utcnow()
+            previous_job_state = job.state
+            job.state = JobState.CANCEL_REQUESTED.value
+            job.updated_at = now
+            job.version += 1
+            workflow.state = WorkflowState.CANCEL_REQUESTED.value
+            workflow.updated_at = now
+            _record_event(
+                session, job_id, workflow.id, "JOB_CANCELLATION_REQUESTED",
+                from_state=previous_job_state,
+                to_state=JobState.CANCEL_REQUESTED.value,
+                payload={
+                    "reason": reason.strip(),
+                    "requested_by_issuer": principal.issuer,
+                    "requested_by_subject": principal.subject,
+                },
+            )
+
+            for stage in stages:
+                if stage.id in active_stage_ids:
+                    # Only the lease owner may terminate and acknowledge it.
+                    continue
+                current = StageState(stage.status)
+                if (
+                        current in (
+                            StageState.FINISHED,
+                            StageState.FAILED,
+                            StageState.CANCELLED,
+                        )
+                        or StageState.CANCELLED
+                        not in ALLOWED_STAGE_TRANSITIONS[current]):
+                    continue
+                previous_stage_state = stage.status
+                self._transition(stage, StageState.CANCELLED)
+                _record_event(
+                    session, job_id, workflow.id, "STAGE_CANCELLED",
+                    from_state=previous_stage_state,
+                    to_state=StageState.CANCELLED.value,
+                    stage_id=stage.id,
+                    payload={"reason": reason.strip()},
+                )
+
+            # Invalidate even in-flight relay leases. A relay that already
+            # published may deliver a duplicate message, but the worker's
+            # durable claim is fenced by CANCEL_REQUESTED and cannot start.
+            for row in outbox_rows:
+                row.state = "CANCELLED"
+                row.locked_by = None
+                row.lock_token_hash = None
+                row.lease_expires_at = None
+                row.last_error = "job_cancel_requested"
+                row.updated_at = now
+                _record_event(
+                    session,
+                    row.job_id,
+                    row.workflow_id,
+                    "OUTBOX_CANCELLED_BEFORE_DISPATCH",
+                    payload={"outbox_id": row.id, "attempt": row.attempts},
+                )
+
+            self._finalize_job_cancellation_if_idle(
+                session, job, workflow, now, reason.strip()
+            )
+            return {
+                "job_id": job_id,
+                "status": job.state,
+                "requested": True,
+            }
+
     def cancel_attempt(
             self,
             job_id,
@@ -5648,12 +5977,66 @@ class WorkflowRepository:
             metrics=None,
             pricing=None,
             lease_token=None):
-        """Persist cancellation of a running attempt and its workflow stage."""
+        """Acknowledge cancellation under a live Attempt lease.
+
+        A worker holding the lease may initiate a Job-wide cancellation when
+        it detects a local cancellation condition. The request and acknowledgement
+        share this transaction, and all Stage locks are acquired in the same
+        ordinal order as the external cancellation path.
+        """
+        if (
+                not isinstance(reason, str)
+                or not reason.strip()
+                or len(reason) > 500
+                or any(ord(char) < 32 for char in reason)):
+            raise ValueError("reason must contain 1 to 500 safe characters")
         with self._session.begin() as session:
-            stage = self._find_stage(session, job_id, stage_key, lock=True)
-            attempt = session.get(AttemptRecord, attempt_id)
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == job_id
+                )
+            ).scalar_one_or_none()
+            if workflow is None:
+                raise InvalidStateTransition("Workflow Job no longer exists")
+            outbox_rows = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == job_id,
+                    OutboxRecord.state.in_(("PENDING", "PROCESSING")),
+                ).order_by(OutboxRecord.id).with_for_update()
+            ).scalars().all()
+            stages = session.execute(
+                select(StageRecord).where(
+                    StageRecord.workflow_id == workflow.id
+                ).order_by(StageRecord.ordinal, StageRecord.id)
+                .with_for_update()
+            ).scalars().all()
+            stage = next(
+                (item for item in stages if item.stage_key == stage_key),
+                None,
+            )
+            if stage is None:
+                raise InvalidStateTransition("Workflow stage does not exist")
+            attempts = session.execute(
+                select(AttemptRecord)
+                .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
+                .where(StageRecord.workflow_id == workflow.id)
+                .order_by(
+                    StageRecord.ordinal,
+                    AttemptRecord.attempt_number,
+                    AttemptRecord.id,
+                )
+                .with_for_update(of=AttemptRecord)
+            ).scalars().all()
+            attempt = next(
+                (item for item in attempts if item.id == attempt_id),
+                None,
+            )
             if attempt is None or attempt.stage_id != stage.id:
                 raise ValueError("Attempt does not belong to workflow stage")
+            active_stage_ids = {
+                item.stage_id for item in attempts
+                if item.state == AttemptState.RUNNING.value
+            }
             self._assert_attempt_lease(attempt, lease_token)
             if attempt.state != AttemptState.RUNNING.value:
                 return False
@@ -5664,18 +6047,80 @@ class WorkflowRepository:
             ).scalar_one_or_none()
             if job is None:
                 raise InvalidStateTransition("Workflow Job no longer exists")
+
+            now = utcnow()
+            if job.state not in (
+                    JobState.CANCEL_REQUESTED.value,
+                    JobState.CANCELLED.value,
+                    JobState.FAILED.value,
+                    JobState.FINISHED.value):
+                previous_job_state = job.state
+                job.state = JobState.CANCEL_REQUESTED.value
+                job.updated_at = now
+                job.version += 1
+                workflow.state = WorkflowState.CANCEL_REQUESTED.value
+                workflow.updated_at = now
+                _record_event(
+                    session, job_id, workflow.id,
+                    "JOB_CANCELLATION_REQUESTED",
+                    from_state=previous_job_state,
+                    to_state=JobState.CANCEL_REQUESTED.value,
+                    payload={
+                        "reason": reason[:500],
+                        "requested_by": "workflow_executor",
+                    },
+                )
+                for candidate in stages:
+                    if candidate.id == stage.id:
+                        continue
+                    if candidate.id in active_stage_ids:
+                        continue
+                    current = StageState(candidate.status)
+                    if (
+                            current not in (
+                                StageState.FINISHED,
+                                StageState.FAILED,
+                                StageState.CANCELLED,
+                            )
+                            and StageState.CANCELLED
+                            in ALLOWED_STAGE_TRANSITIONS[current]):
+                        previous = candidate.status
+                        self._transition(candidate, StageState.CANCELLED)
+                        _record_event(
+                            session, job_id, workflow.id,
+                            "STAGE_CANCELLED",
+                            from_state=previous,
+                            to_state=StageState.CANCELLED.value,
+                            stage_id=candidate.id,
+                            payload={"reason": reason[:500]},
+                        )
+                for row in outbox_rows:
+                    row.state = "CANCELLED"
+                    row.locked_by = None
+                    row.lock_token_hash = None
+                    row.lease_expires_at = None
+                    row.last_error = "job_cancel_requested"
+                    row.updated_at = now
+                    _record_event(
+                        session,
+                        row.job_id,
+                        row.workflow_id,
+                        "OUTBOX_CANCELLED_BEFORE_DISPATCH",
+                        payload={"outbox_id": row.id, "attempt": row.attempts},
+                    )
+
             if StageState.CANCELLED not in ALLOWED_STAGE_TRANSITIONS[
-                    StageState(stage.status)]:
+                    StageState(stage.status)
+            ]:
                 raise InvalidStateTransition(
                     "Cannot cancel stage {} from {}".format(
                         stage_key, stage.status
                     )
                 )
-            now = utcnow()
             previous_status = stage.status
             self._transition(stage, StageState.CANCELLED)
             started = attempt.started_at
-            if started.tzinfo is None:
+            if started.tzinfo is None or started.utcoffset() is None:
                 started = started.replace(tzinfo=timezone.utc)
             attempt.state = AttemptState.CANCELLED.value
             attempt.finished_at = now
@@ -5691,35 +6136,21 @@ class WorkflowRepository:
             self._apply_attempt_accounting(attempt, metrics, pricing)
             self._clear_attempt_lease(attempt)
             attempt.error_code = "CANCELLED"
-            attempt.error_message = reason
-            workflow = session.get(WorkflowRecord, stage.workflow_id)
-            # A sibling may already have failed the Job (or the workflow may
-            # have reached another terminal state). Stop this Attempt without
-            # rewriting that authoritative terminal outcome as CANCELLED.
-            if job.state not in (
-                    JobState.CANCELLED.value,
-                    JobState.FAILED.value,
-                    JobState.FINISHED.value):
-                workflow.state = WorkflowState.CANCELLED.value
-                workflow.updated_at = now
-                job.state = JobState.CANCELLED.value
-                job.updated_at = now
-                job.version += 1
+            attempt.error_message = reason[:500]
             _record_event(
-                session,
-                job_id,
-                workflow.id,
-                "STAGE_CANCELLED",
+                session, job_id, workflow.id, "STAGE_CANCELLED",
                 from_state=previous_status,
                 to_state=StageState.CANCELLED.value,
-                stage_id=stage.id,
-                attempt_id=attempt_id,
-                payload={"reason": reason},
+                stage_id=stage.id, attempt_id=attempt_id,
+                payload={"reason": reason[:500]},
+            )
+            self._finalize_job_cancellation_if_idle(
+                session, job, workflow, now, reason
             )
         return True
 
-
-    def recover_expired_attempts(self, now=None, pricing=None, limit=100):
+    def recover_expired_attempts(
+            self, now=None, pricing=None, limit=100, cancel_only=False):
         """Recover only running attempts whose durable worker lease has expired.
 
         Candidate discovery is unlocked. Mutations lock Stage then Attempt,
@@ -5727,17 +6158,40 @@ class WorkflowRepository:
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 1000:
             raise ValueError("limit must be between 1 and 1000")
+        if not isinstance(cancel_only, bool):
+            raise ValueError("cancel_only must be a boolean")
         now = now or utcnow()
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
         recovered = 0
         with self._session.begin() as session:
-            candidates = session.execute(
-                select(AttemptRecord.id, AttemptRecord.stage_id).where(
+            # A bounded scan may touch several Stages and Jobs in one
+            # transaction. Serialize sweepers before taking row locks so two
+            # overlapping batches cannot hold different Job locks while each
+            # waits for the other's next candidate.
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                {"lock_id": 0x56535245},
+            )
+            candidate_query = (
+                select(AttemptRecord.id, AttemptRecord.stage_id)
+                .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
+                .join(WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id)
+                .join(JobRecord, WorkflowRecord.job_id == JobRecord.id)
+                .where(
                     AttemptRecord.state == AttemptState.RUNNING.value,
                     AttemptRecord.lease_token_hash.is_not(None),
                     AttemptRecord.lease_expires_at <= now,
-                ).order_by(
+                )
+            )
+            if cancel_only:
+                # When durable dispatch is disabled, still finish cancellation
+                # for lost workers, but never move ordinary Jobs to RETRY_WAIT.
+                candidate_query = candidate_query.where(
+                    JobRecord.state == JobState.CANCEL_REQUESTED.value
+                )
+            candidates = session.execute(
+                candidate_query.order_by(
                     AttemptRecord.lease_expires_at,
                     AttemptRecord.id,
                 ).limit(limit)
@@ -5811,6 +6265,28 @@ class WorkflowRepository:
                         StageState.VALIDATED.value,
                         StageState.PUBLISHING.value):
                     continue
+                workflow = session.get(WorkflowRecord, stage.workflow_id)
+                job = session.execute(
+                    select(JobRecord).where(
+                        JobRecord.id == workflow.job_id
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                if job is None:
+                    continue
+                if job.state == JobState.CANCEL_REQUESTED.value:
+                    self._acknowledge_attempt_cancellation(
+                        session,
+                        job,
+                        workflow,
+                        stage,
+                        attempt,
+                        reason="Recovered expired worker after cancellation request",
+                        metrics={"usage_capture": "incomplete_worker_lost"},
+                        pricing=pricing,
+                        now=now,
+                    )
+                    recovered += 1
+                    continue
                 previous_status = stage.status
                 self._transition(stage, StageState.RETRY_WAIT)
                 attempt.state = AttemptState.RETRYABLE.value
@@ -5828,7 +6304,6 @@ class WorkflowRepository:
                 self._apply_attempt_accounting(attempt, metrics, pricing)
                 attempt.error_code = "WORKER_LOST"
                 attempt.error_message = "Recovered stale running attempt"
-                workflow = session.get(WorkflowRecord, stage.workflow_id)
                 _record_event(
                     session,
                     workflow.job_id,
@@ -6588,6 +7063,7 @@ class WorkflowRepository:
             if job is None:
                 raise InvalidStateTransition("Workflow Job no longer exists")
             if job.state in (
+                    JobState.CANCEL_REQUESTED.value,
                     JobState.CANCELLED.value,
                     JobState.FAILED.value,
                     JobState.FINISHED.value):
