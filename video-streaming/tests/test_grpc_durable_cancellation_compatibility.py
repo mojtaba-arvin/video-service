@@ -67,6 +67,41 @@ class RevokeJobsCompatibilityTests(unittest.TestCase):
             ],
         )
 
+    def test_redis_failure_does_not_undo_or_hide_durable_cancellation(self):
+        class FakeCancellationService:
+            def __init__(self, _repository):
+                pass
+
+            def execute(self, _job_id, _principal, _reason):
+                return SimpleNamespace(status="CANCELLED", requested=True)
+
+        class Servicer(RevokeJobsMixin):
+            pb2 = streaming_pb2
+
+            def _revoke_job(self, _job_id):
+                raise ConnectionError("Redis unavailable")
+
+        request = streaming_pb2.RevokeJobsRequest(tracking_ids=["durable-job"])
+        with patch(
+            "video_streaming.grpc.servicers.mixins.revoke_jobs.require_job_access"
+        ), patch(
+            "video_streaming.grpc.servicers.mixins.revoke_jobs.get_workflow_repository",
+            return_value=object(),
+        ), patch(
+            "video_streaming.grpc.servicers.mixins.revoke_jobs.get_request_principal",
+            return_value=object(),
+        ), patch(
+            "video_streaming.grpc.servicers.mixins.revoke_jobs.CancelJobService",
+            FakeCancellationService,
+        ):
+            response = Servicer()._revoke_jobs(request, SimpleNamespace())
+
+        self.assertEqual(len(response.results), 1)
+        self.assertEqual(
+            response.results[0].has_been_sent,
+            streaming_pb2.RevokeSignalStatus.REVOKE_SIGNAL_SENT,
+        )
+
     def test_terminal_success_is_not_rewritten_as_a_revoke(self):
         class FakeCancellationService:
             def __init__(self, _repository):
