@@ -5194,6 +5194,18 @@ class WorkflowRepository:
             attempt = session.get(AttemptRecord, attempt_id)
             if attempt is None or attempt.stage_id != stage.id:
                 raise ValueError("Attempt does not belong to workflow stage")
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                raise InvalidStateTransition("Workflow Job no longer exists")
+            # The Job lock can block behind cancellation/terminal-state
+            # transitions. Check the lease immediately after obtaining it,
+            # before interpreting the Attempt's state, so an expired/replaced
+            # lease is consistently reported as AttemptLeaseLost.
+            self._assert_attempt_lease(attempt, lease_token)
             if (
                     stage.status == StageState.PUBLISHING.value
                     and attempt.state != AttemptState.RUNNING.value):
@@ -5203,17 +5215,6 @@ class WorkflowRepository:
                 )
             if attempt.state != AttemptState.RUNNING.value:
                 raise InvalidStateTransition("Attempt is not running")
-            job = session.execute(
-                select(JobRecord).where(
-                    JobRecord.id == job_id
-                ).with_for_update()
-            ).scalar_one_or_none()
-            if job is None:
-                raise InvalidStateTransition("Workflow Job no longer exists")
-            # The Job lock can block behind cancellation/terminal-state
-            # transitions. Re-check the lease after obtaining it so a lease
-            # that expires while waiting cannot authorize publication.
-            self._assert_attempt_lease(attempt, lease_token)
             if job.state in (
                     JobState.CANCEL_REQUESTED.value,
                     JobState.CANCELLED.value,
