@@ -3991,6 +3991,54 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertEqual(stage["status"], "RETRY_WAIT")
             self.assertEqual(stage["attempts"][0]["error_code"], "WORKER_LEASE_EXPIRED")
 
+    def test_cancel_only_expired_lease_recovery_does_not_retry_active_jobs(self):
+        owner = self.make_owner_principal(
+            tenant="cancel-only-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:cancel"],
+        )
+        cancelled_job = self.create_owned_job(["cancelled-stage"], owner)
+        active_job = self.create_owned_job(["active-stage"], owner)
+        _cancel_attempt, _, _cancel_token, cancel_expiry = (
+            self.repository.claim_attempt(
+                cancelled_job,
+                "cancelled-stage",
+                lease_owner="cancel-only-cancelled",
+                lease_ttl_seconds=30,
+            )
+        )
+        active_attempt, _, _active_token, active_expiry = (
+            self.repository.claim_attempt(
+                active_job,
+                "active-stage",
+                lease_owner="cancel-only-active",
+                lease_ttl_seconds=30,
+            )
+        )
+        self.repository.request_job_cancellation(
+            cancelled_job, owner, reason="cancel-only recovery test"
+        )
+
+        recovered = self.repository.recover_expired_attempts(
+            now=max(cancel_expiry, active_expiry) + timedelta(seconds=1),
+            cancel_only=True,
+        )
+        self.assertEqual(recovered, 1)
+        self.assertEqual(
+            self.repository.get_job_snapshot(cancelled_job)["status"],
+            JobState.CANCELLED.value,
+        )
+        self.assertEqual(
+            self.repository.get_job_snapshot(active_job)["status"],
+            JobState.RUNNING.value,
+        )
+        active_stage = self.repository.get_stage_snapshot(
+            active_job, "active-stage"
+        )
+        self.assertEqual(active_stage["attempts"][0]["id"], active_attempt)
+        self.assertEqual(
+            active_stage["attempts"][0]["state"], AttemptState.RUNNING.value
+        )
+
     def test_expired_lease_recovery_rejects_invalid_limits_and_naive_time(self):
         for limit in (True, False, 0, -1, 1001, 1.0):
             with self.subTest(limit=limit):
