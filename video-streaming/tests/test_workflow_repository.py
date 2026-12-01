@@ -3334,6 +3334,12 @@ class WorkflowRepositoryTests(unittest.TestCase):
             for event in snapshot["events"]
         ))
         self.assertIsNotNone(sibling_token)
+        self.repository.start_publishing(
+            job_id,
+            "output-b",
+            sibling_attempt,
+            lease_token=sibling_token,
+        )
         self.assertTrue(self.repository.finish_stage(
             job_id,
             "output-b",
