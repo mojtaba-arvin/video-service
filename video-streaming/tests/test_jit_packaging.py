@@ -561,8 +561,6 @@ class JitPackageCacheTests(unittest.TestCase):
                     ])
 
 
-class JitFfmpegIntegrationTests(unittest.TestCase):
-
     def test_ffmpeg_runner_bounds_stderr_and_reports_per_process_cpu(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
