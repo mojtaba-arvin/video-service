@@ -304,7 +304,10 @@ def run_ffmpeg_copy_package(
             break
         if time.monotonic() >= deadline:
             timed_out = True
-            process.kill()
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
             while True:
                 try:
                     child_pid, status, usage = os.wait4(process.pid, 0)
