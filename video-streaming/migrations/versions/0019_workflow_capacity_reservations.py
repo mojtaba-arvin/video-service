@@ -236,6 +236,38 @@ def upgrade():
 
 
 def downgrade():
+    # A downgrade is safe only while every capacity table is empty. Check all
+    # tables before dropping anything so a refusal cannot leave a partial
+    # rollback. This also preserves released reservations and append-only audit
+    # history; operators must explicitly archive/reconcile retained data before
+    # choosing a destructive schema rollback.
+    bind = op.get_bind()
+    retained_rows = {}
+    for table_name in (
+        "workflow_capacity_reservations",
+        "workflow_capacity_pools",
+        "workflow_capacity_pool_audit",
+        "workflow_tenant_capacity_policies",
+        "workflow_tenant_capacity_policy_audit",
+    ):
+        retained_rows[table_name] = bind.execute(
+            sa.text(f"SELECT COUNT(*) FROM {table_name}")
+        ).scalar_one()
+
+    populated = {
+        table_name: count
+        for table_name, count in retained_rows.items()
+        if count
+    }
+    if populated:
+        details = ", ".join(
+            f"{table_name}={count}" for table_name, count in sorted(populated.items())
+        )
+        raise RuntimeError(
+            "Refusing to downgrade capacity reservations while retained capacity "
+            f"data exists ({details}); archive/reconcile it explicitly first."
+        )
+
     op.execute(
         "DROP TRIGGER IF EXISTS workflow_tenant_capacity_policy_audit_immutable "
         "ON workflow_tenant_capacity_policy_audit"
