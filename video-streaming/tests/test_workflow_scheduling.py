@@ -252,6 +252,16 @@ class SchedulingTests(unittest.TestCase):
             datetime(2020, 11, 1, 9, 30, tzinfo=timezone.utc),
         )
 
+    def test_queue_age_uses_utc_instants_across_repeated_local_hour(self):
+        pacific = ZoneInfo("America/Los_Angeles")
+        enqueued = datetime(2020, 11, 1, 1, 30, tzinfo=pacific, fold=0)
+        now = datetime(2020, 11, 1, 1, 15, tzinfo=pacific, fold=1)
+        decision = select_capacity(
+            self.requirements(enqueued_at=enqueued),
+            [cpu_pool()], budget(), TenantConcurrencyUsage(), 8, now,
+        )
+        self.assertEqual(decision.queue_age_seconds, 45 * 60)
+
     def test_incompatible_cpu_exhausted_pool_does_not_cause_deferral(self):
         metadata_pool = cpu_pool(
             workload_classes=frozenset(["metadata"]),
