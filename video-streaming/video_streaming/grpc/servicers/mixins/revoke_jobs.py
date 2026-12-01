@@ -1,4 +1,5 @@
 import json
+import logging
 from celery.result import AsyncResult
 from video_streaming.celery import celery_app
 from video_streaming.cache import RedisCache
@@ -8,6 +9,9 @@ from video_streaming.grpc.servicers.mixins.job_authorization import require_job_
 from video_streaming.grpc.authentication import get_request_principal
 from video_streaming.workflows.application import CancelJobService
 from video_streaming.workflows.service import get_workflow_repository
+
+
+logger = logging.getLogger(__name__)
 
 
 class RevokeJobsMixin(object):
@@ -91,7 +95,18 @@ class RevokeJobsMixin(object):
                 continue
             # Preserve the legacy Redis/Celery signal for workers that have
             # not migrated to durable Attempt leases.
-            result = self._revoke_job(request_id)
+            try:
+                result = self._revoke_job(request_id)
+            except Exception:
+                # PostgreSQL has already accepted the durable cancellation.
+                # Redis/Celery are legacy best-effort wake-up signals and must
+                # not turn that committed request into an RPC failure.
+                logger.warning(
+                    "Legacy Redis/Celery revoke signal failed after durable cancellation",
+                    exc_info=True,
+                    extra={"tracking_id": request_id},
+                )
+                result = None
             if (
                     result is None
                     or result.has_been_sent
