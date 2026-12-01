@@ -40,7 +40,8 @@ RESOURCE_PROFILES = frozenset({
 })
 
 # Capacity units are relative admission units, not physical CPU-core claims.
-# Keep this mapping versioned with the immutable execution-plan resource profile.
+# Bump the version whenever this immutable execution-plan mapping changes.
+RESOURCE_PROFILE_CPU_UNITS_VERSION = 1
 RESOURCE_PROFILE_CPU_UNITS = {
     "control": 1,
     "probe": 1,
