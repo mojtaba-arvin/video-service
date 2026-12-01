@@ -197,6 +197,47 @@ class CapacityPoolRecord(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
+class CapacityPoolAuditRecord(Base):
+    """Append-only audit trail for CPU pool capacity and activation changes."""
+
+    __tablename__ = "workflow_capacity_pool_audit"
+    __table_args__ = (
+        CheckConstraint(
+            "pool_kind IN ('CPU', 'GPU', 'SPOT')",
+            name="ck_workflow_capacity_pool_audit_kind",
+        ),
+        CheckConstraint(
+            "cpu_capacity_units > 0",
+            name="ck_workflow_capacity_pool_audit_cpu_positive",
+        ),
+        CheckConstraint(
+            "pool_kind = 'CPU' OR enabled = false",
+            name="ck_workflow_capacity_pool_audit_unsupported_disabled",
+        ),
+        CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_capacity_pool_audit_policy_version",
+        ),
+        Index(
+            "ix_workflow_capacity_pool_audit_pool_created",
+            "pool_id", "created_at",
+        ),
+    )
+
+    id = Column(String(36), primary_key=True)
+    pool_id = Column(String(128), nullable=False)
+    pool_kind = Column(String(16), nullable=False)
+    operator_issuer = Column(String(512), nullable=False)
+    operator_subject = Column(String(255), nullable=False)
+    reason = Column(String(1000), nullable=False)
+    previous_cpu_capacity_units = Column(Integer, nullable=True)
+    previous_enabled = Column(Boolean, nullable=True)
+    cpu_capacity_units = Column(Integer, nullable=False)
+    enabled = Column(Boolean, nullable=False)
+    policy_version = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
 class TenantCapacityPolicyRecord(Base):
     """Explicit per-tenant active-Attempt and reserved-CPU budget."""
 
@@ -1443,6 +1484,84 @@ class WorkflowRepository:
             "max_active_jobs": max_active_jobs,
             "policy_version": next_version,
             "updated_at": updated_at,
+        }
+
+    def provision_capacity_pool(
+            self, pool_id, cpu_capacity_units, operator_principal, reason,
+            enabled=True, pool_kind="CPU"):
+        """Version and audit a CPU pool; GPU/Spot activation remains forbidden."""
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        if not isinstance(pool_id, str) or not pool_id.strip():
+            raise ValueError("pool_id must be a non-empty string")
+        pool_id = pool_id.strip()
+        if len(pool_id) > 128:
+            raise ValueError("pool_id must contain at most 128 characters")
+        if pool_kind not in ("CPU", "GPU", "SPOT"):
+            raise ValueError("pool_kind must be CPU, GPU or SPOT")
+        if pool_kind != "CPU" and enabled:
+            raise ValueError("GPU and Spot capacity must remain disabled")
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be a boolean")
+        if (
+                isinstance(cpu_capacity_units, bool)
+                or not isinstance(cpu_capacity_units, int)
+                or not 1 <= cpu_capacity_units <= 1000000):
+            raise ValueError("cpu_capacity_units must be between 1 and 1000000")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("an operator reason is required")
+        reason = reason.strip()
+        if len(reason) > 1000:
+            raise ValueError("reason must contain at most 1000 characters")
+
+        now = utcnow()
+        with self._session.begin() as session:
+            pool = session.execute(
+                select(CapacityPoolRecord)
+                .where(CapacityPoolRecord.pool_id == pool_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            previous_cpu = None if pool is None else pool.cpu_capacity_units
+            previous_enabled = None if pool is None else pool.enabled
+            version = 1 if pool is None else pool.policy_version + 1
+            if pool is None:
+                session.add(CapacityPoolRecord(
+                    pool_id=pool_id,
+                    pool_kind=pool_kind,
+                    cpu_capacity_units=cpu_capacity_units,
+                    enabled=enabled,
+                    policy_version=version,
+                    created_at=now,
+                    updated_at=now,
+                ))
+            else:
+                pool.pool_kind = pool_kind
+                pool.cpu_capacity_units = cpu_capacity_units
+                pool.enabled = enabled
+                pool.policy_version = version
+                pool.updated_at = now
+            session.add(CapacityPoolAuditRecord(
+                id=new_id(),
+                pool_id=pool_id,
+                pool_kind=pool_kind,
+                operator_issuer=operator_principal.issuer,
+                operator_subject=operator_principal.subject,
+                reason=reason,
+                previous_cpu_capacity_units=previous_cpu,
+                previous_enabled=previous_enabled,
+                cpu_capacity_units=cpu_capacity_units,
+                enabled=enabled,
+                policy_version=version,
+                created_at=now,
+            ))
+        return {
+            "pool_id": pool_id,
+            "pool_kind": pool_kind,
+            "cpu_capacity_units": cpu_capacity_units,
+            "enabled": enabled,
+            "policy_version": version,
+            "updated_at": now,
         }
 
     def provision_tenant_capacity_policy(
