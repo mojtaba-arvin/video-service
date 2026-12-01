@@ -181,6 +181,25 @@ def authorize_tenant_storage_plan(principal, execution_plan):
                     ("video.input.", "video.output.")):
                 raise AuthorizationError("Resource not found or access denied")
             continue
+        if not isinstance(operation, str):
+            if any(name in parameters for name in (
+                    "input_bucket", "input_key", "output_bucket", "output_key",
+                    "watermark_output_bucket", "watermark_output_key")):
+                raise AuthorizationError("Resource not found or access denied")
+            continue
+
+        watermark_bucket = parameters.get("watermark_output_bucket")
+        watermark_key = parameters.get("watermark_output_key")
+        if watermark_bucket is not None or watermark_key is not None:
+            if operation != "video.watermark.apply":
+                raise AuthorizationError("Resource not found or access denied")
+            if bool(watermark_bucket) != bool(watermark_key):
+                raise AuthorizationError("Resource not found or access denied")
+            if watermark_key:
+                authorize_tenant_storage_reference(
+                    principal, watermark_bucket, watermark_key, "output"
+                )
+
         if any(name in parameters for name in (
                 "input_bucket", "input_key", "output_bucket", "output_key")):
             raise AuthorizationError("Resource not found or access denied")
@@ -188,15 +207,19 @@ def authorize_tenant_storage_plan(principal, execution_plan):
         has_key = "key" in parameters
         if not has_bucket and not has_key:
             continue
-        if not isinstance(operation, str):
-            raise AuthorizationError("Resource not found or access denied")
         if operation.startswith("video.input."):
             if not has_bucket or not has_key:
                 raise AuthorizationError("Resource not found or access denied")
             authorize_tenant_storage_reference(
                 principal, parameters["bucket"], parameters["key"], "input"
             )
-        elif operation.startswith("video.output."):
+        elif (
+                operation.startswith("video.output.")
+                or operation in (
+                    "video.hls.package",
+                    "video.dash.package",
+                    "video.thumbnail.generate",
+                )):
             if parameters.get("create_bucket", False):
                 raise AuthorizationError("Resource not found or access denied")
             if operation == "video.output.bucket.check" and has_bucket and not has_key:
