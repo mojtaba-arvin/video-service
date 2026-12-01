@@ -427,6 +427,53 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(summary["p95_latency_seconds"], 20)
         self.assertTrue(summary["cost_coverage_complete"])
 
+    def test_affordable_exhausted_pool_defers_when_other_pool_exceeds_budget(self):
+        affordable = PoolEconomics(
+            Decimal("0.20"), 10, 20, 100, "cohort-affordable", NOW
+        )
+        over_budget = PoolEconomics(
+            Decimal("0.50"), 10, 20, 100, "cohort-expensive", NOW
+        )
+        decision = select_capacity(
+            self.requirements(max_cost=Decimal("0.30")),
+            [
+                cpu_pool(
+                    pool_id="cpu-affordable-exhausted",
+                    available_cpu_units=0,
+                    economics=affordable,
+                ),
+                cpu_pool(
+                    pool_id="cpu-over-budget",
+                    available_cpu_units=8,
+                    economics=over_budget,
+                ),
+            ],
+            budget(),
+            TenantConcurrencyUsage(),
+            8,
+            NOW,
+        )
+        self.assertEqual(decision.status, AdmissionStatus.DEFERRED)
+        self.assertIn("POOL_CPU_CAPACITY_EXHAUSTED", decision.reason_codes)
+        self.assertIn("COST_BUDGET_EXCEEDED", decision.reason_codes)
+
+    def test_workload_percentiles_use_weighted_counts_without_expansion(self):
+        summary = summarize_workload_economics([
+            {
+                "total_cost": "1000.00",
+                "successful_outputs": 1_000_000_000,
+                "latency_seconds": 10,
+            },
+            {
+                "total_cost": "2000.00",
+                "successful_outputs": 1_000_000_000,
+                "latency_seconds": 20,
+            },
+        ])
+        self.assertEqual(summary["successful_outputs"], 2_000_000_000)
+        self.assertEqual(summary["p50_latency_seconds"], 10)
+        self.assertEqual(summary["p95_latency_seconds"], 20)
+
     def test_missing_cost_is_not_zero_and_percentiles_remain_explicit(self):
         summary = summarize_workload_economics([
             {"total_cost": "1.00", "successful_outputs": 1, "latency_seconds": 10},
