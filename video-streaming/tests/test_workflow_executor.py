@@ -402,6 +402,19 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         second = self.repository.provision_capacity_pool(
             "operator-cpu-pool", 8, operator, "expand CPU pool", enabled=True
         )
+        tenant = "capacity-pool-shrink-" + str(uuid4())
+        self.repository.provision_tenant_capacity_policy(
+            tenant, 2, 4, operator, "grant capacity for shrink guard"
+        )
+        job_id = self._create_tenant_job(tenant)
+        self.repository.claim_node_attempt(
+            job_id, "check", lease_owner="pool-shrink-guard", cpu_units=2
+        )
+        with self.assertRaisesRegex(InvalidStateTransition, "below reserved capacity"):
+            self.repository.provision_capacity_pool(
+                "operator-cpu-pool", 1, operator,
+                "unsafe shrink below active reservation", enabled=True,
+            )
         self.assertEqual(first["policy_version"], 1)
         self.assertEqual(second["policy_version"], 2)
         with self.assertRaisesRegex(ValueError, "must remain disabled"):
@@ -435,6 +448,18 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         second = self.repository.provision_tenant_capacity_policy(
             tenant, 2, 4, operator, "reduce tenant concurrency"
         )
+        self.repository.provision_capacity_pool(
+            "policy-audit-pool-" + str(uuid4()), 4, operator,
+            "CPU pool for policy shrink guard", enabled=True,
+        )
+        job_id = self._create_tenant_job(tenant)
+        attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
+            job_id, "check", lease_owner="policy-shrink-guard", cpu_units=2
+        )
+        with self.assertRaisesRegex(InvalidStateTransition, "below reserved usage"):
+            self.repository.provision_tenant_capacity_policy(
+                tenant, 1, 1, operator, "unsafe policy shrink below active usage"
+            )
         self.assertEqual(first["policy_version"], 1)
         self.assertEqual(second["policy_version"], 2)
         with self.repository._session() as session:
