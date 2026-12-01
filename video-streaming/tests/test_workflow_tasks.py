@@ -35,7 +35,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         # A retry after cleanup must tolerate an already-missing file.
         _cleanup_local_scratch_file(scratch_path)
 
-    def _run_publication_revoke_case(self, revoke_after_upload):
+    def _run_publication_revoke_case(self, revoke_during_validation):
         from types import SimpleNamespace
         from unittest.mock import patch
 
@@ -107,7 +107,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
 
         repository = Repository()
         task = Task()
-        if revoke_after_upload:
+        if revoke_during_validation:
             # Model the revoke arriving while the uploaded object is being
             # validated by the storage HEAD/read-back checks.
             task.s3_service.on_head = lambda: setattr(
@@ -144,10 +144,10 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         self.assertTrue(repository.cancel_kwargs["output_only"])
 
     def test_output_revoke_before_publication_cleans_scratch_file(self):
-        self._run_publication_revoke_case(revoke_after_upload=False)
+        self._run_publication_revoke_case(revoke_during_validation=False)
 
-    def test_output_revoke_after_storage_readback_cleans_scratch_file(self):
-        self._run_publication_revoke_case(revoke_after_upload=True)
+    def test_output_revoke_during_storage_validation_cleans_scratch_file(self):
+        self._run_publication_revoke_case(revoke_during_validation=True)
 
     def test_dispatch_is_disabled_by_default_and_fails_closed(self):
         with patch.object(
