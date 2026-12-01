@@ -11,6 +11,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Sequence
 
+from video_streaming import settings
 from video_streaming.security import AuthorizationError, require_scope
 
 
@@ -40,8 +41,6 @@ class SubmitJobResult:
 
 def _tenant_storage_entries(principal, access):
     """Load one tenant's server-owned input/output namespace policy."""
-    from video_streaming import settings
-
     tenant_id = getattr(principal, "tenant_id", None)
     if not isinstance(tenant_id, str) or not tenant_id.strip():
         raise AuthorizationError("Resource not found or access denied")
