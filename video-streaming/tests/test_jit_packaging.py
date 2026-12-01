@@ -43,7 +43,7 @@ class JitPackageCacheTests(unittest.TestCase):
     def build(self, directory):
         (directory / "segment_00001.m4s").write_bytes(b"segment")
         (directory / "master.m3u8").write_text(
-            "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\nsegment_00001.m4s\n",
+            "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\nsegment_00001.m4s\n#EXT-X-ENDLIST\n",
             encoding="utf-8",
         )
         (directory / "init.mp4").write_bytes(b"init")
@@ -91,7 +91,7 @@ class JitPackageCacheTests(unittest.TestCase):
             (directory / "segment_00001.m4s").write_bytes(b"segment")
             time.sleep(0.08)
             (directory / "master.m3u8").write_text(
-                "#EXTM3U\nsegment_00001.m4s\n", encoding="utf-8"
+                "#EXTM3U\nsegment_00001.m4s\n#EXT-X-ENDLIST\n", encoding="utf-8"
             )
             return "master.m3u8"
 
@@ -167,12 +167,12 @@ class JitPackageCacheTests(unittest.TestCase):
         (package / "segment.m4s").write_bytes(b"segment")
         manifest = package / "master.m3u8"
         manifest.write_text(
-            '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\nsegment.m4s\n',
+            '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\nsegment.m4s\n#EXT-X-ENDLIST\n',
             encoding="utf-8",
         )
         self.assertTrue(validate_package_files(package, manifest))
         manifest.write_text(
-            '#EXTM3U\n#EXT-X-MAP:URI="missing.mp4"\nsegment.m4s\n',
+            '#EXTM3U\n#EXT-X-MAP:URI="missing.mp4"\nsegment.m4s\n#EXT-X-ENDLIST\n',
             encoding="utf-8",
         )
         with self.assertRaises(ValueError):
@@ -353,7 +353,7 @@ class JitPackageCacheTests(unittest.TestCase):
         (package / "audio").mkdir(parents=True)
         (package / "audio" / "segment.aac").write_bytes(b"audio")
         (package / "audio" / "index.m3u8").write_text(
-            "#EXTM3U\n#EXTINF:4.0,\nsegment.aac\n",
+            "#EXTM3U\n#EXTINF:4.0,\nsegment.aac\n#EXT-X-ENDLIST\n",
             encoding="utf-8",
         )
         (package / "video" / "index.m3u8").write_text(
