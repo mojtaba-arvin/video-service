@@ -182,8 +182,11 @@ class TenantConcurrencyBudget:
     max_cpu_units: int
 
     def __post_init__(self):
-        _positive_int(self.max_concurrent_attempts, "max_concurrent_attempts")
-        _positive_int(self.max_cpu_units, "max_cpu_units")
+        _positive_int(
+            self.max_concurrent_attempts, "max_concurrent_attempts",
+            allow_zero=True,
+        )
+        _positive_int(self.max_cpu_units, "max_cpu_units", allow_zero=True)
 
 
 @dataclass(frozen=True)
