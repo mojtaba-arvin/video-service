@@ -245,10 +245,15 @@ def _pool_compatibility_reasons(requirements, pool):
     return reasons
 
 
+def _utc(value):
+    return value.astimezone(timezone.utc) if value is not None else None
+
+
 def _queue_age(requirements, now):
-    if requirements.enqueued_at is None:
+    enqueued_at = _utc(requirements.enqueued_at)
+    if enqueued_at is None:
         return None
-    return max(0.0, (now - requirements.enqueued_at).total_seconds())
+    return max(0.0, (now - enqueued_at).total_seconds())
 
 
 def _finish_time(requirements, pool, now):
@@ -272,6 +277,7 @@ def select_capacity(
     """
     now = now or datetime.now(timezone.utc)
     _aware(now, "now")
+    now = _utc(now)
     _positive_int(global_available_cpu_units, "global_available_cpu_units", allow_zero=True)
     age = _queue_age(requirements, now)
 
@@ -292,10 +298,19 @@ def select_capacity(
 
     compatible = []
     rejected_reasons = set()
+    compatible_cpu_exhausted = False
     for pool in pools:
         reasons = _pool_compatibility_reasons(requirements, pool)
         if reasons:
             rejected_reasons.update(reasons)
+            non_capacity_reasons = [
+                reason for reason in reasons
+                if reason != "POOL_CPU_CAPACITY_EXHAUSTED"
+            ]
+            if (
+                    "POOL_CPU_CAPACITY_EXHAUSTED" in reasons
+                    and not non_capacity_reasons):
+                compatible_cpu_exhausted = True
             continue
         economics = pool.economics
         if economics is not None and economics.currency != requirements.cost_currency:
@@ -313,7 +328,7 @@ def select_capacity(
             if finish_at is None:
                 rejected_reasons.add("DEADLINE_ESTIMATE_UNAVAILABLE")
                 continue
-            if finish_at > requirements.deadline_at:
+            if finish_at > _utc(requirements.deadline_at):
                 rejected_reasons.add("DEADLINE_AT_RISK")
                 continue
         economics = pool.economics
@@ -330,7 +345,7 @@ def select_capacity(
     if not compatible:
         if "COST_BUDGET_EXCEEDED" in rejected_reasons:
             status = AdmissionStatus.REJECTED_BUDGET
-        elif "POOL_CPU_CAPACITY_EXHAUSTED" in rejected_reasons or "GLOBAL_CPU_CAPACITY_EXHAUSTED" in rejected_reasons:
+        elif compatible_cpu_exhausted or "GLOBAL_CPU_CAPACITY_EXHAUSTED" in rejected_reasons:
             status = AdmissionStatus.DEFERRED
         elif "DEADLINE_AT_RISK" in rejected_reasons or "COST_ESTIMATE_UNAVAILABLE" in rejected_reasons or "DEADLINE_ESTIMATE_UNAVAILABLE" in rejected_reasons:
             status = AdmissionStatus.DEFERRED
@@ -393,15 +408,16 @@ def fair_queue_order(requests):
 
     for tenant in grouped:
         grouped[tenant].sort(key=lambda item: (
-            getattr(item, "deadline_at", None) or datetime.max.replace(tzinfo=timezone.utc),
-            item.enqueued_at,
+            _utc(getattr(item, "deadline_at", None))
+            or datetime.max.replace(tzinfo=timezone.utc),
+            _utc(item.enqueued_at),
             getattr(item, "job_id", ""),
         ))
         grouped[tenant] = deque(grouped[tenant])
     tenant_order = sorted(
         grouped,
         key=lambda tenant: (
-            min(item.enqueued_at for item in grouped[tenant]), tenant
+            _utc(grouped[tenant][0].enqueued_at), tenant
         ),
     )
     ordered = []
