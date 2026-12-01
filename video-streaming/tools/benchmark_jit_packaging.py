@@ -169,7 +169,6 @@ def main():
         return "master.m3u8" if args.protocol == "hls" else "manifest.mpd"
 
     def validate_package(directory, manifest):
-        validate_package_files(directory, manifest)
         validate_packaged_media(
             args.ffprobe, manifest, streams, source_duration
         )
@@ -179,7 +178,7 @@ def main():
     warm_hits = 0
     for _ in range(args.warm_requests):
         started = time.perf_counter()
-        result = cache.get_or_create(identity, build, validate_package_files)
+        result = cache.get_or_create(identity, build, validate_package)
         warm_latencies_ms.append((time.perf_counter() - started) * 1000.0)
         warm_hits += int(result.cache_hit)
 
