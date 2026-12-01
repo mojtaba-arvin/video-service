@@ -138,10 +138,17 @@ def upload_directory(self,
     started = repository.start_publishing(
         request_id, output_id, publication_id, lease_token=lease_token
     )
-    if started is False and _job_cancellation_requested(repository, request_id):
-        if self.is_forced_to_stop(request_id):
-            raise self.raise_revoke(request_id)
-        raise self.raise_revoke_output(request_id, output_id)
+    if started is False:
+        if _job_cancellation_requested(repository, request_id):
+            if self.is_forced_to_stop(request_id):
+                raise self.raise_revoke(request_id)
+            raise self.raise_revoke_output(request_id, output_id)
+        # Another publisher owns this Stage; do not upload a duplicate package
+        # or report success from an Attempt that did not start publication.
+        return {
+            "status": "already_publishing",
+            "publication_attempt_id": publication_id,
+        }
     self.save_output_status(
         self.output_status.UPLOADING, output_id, request_id
     )
@@ -189,9 +196,13 @@ def upload_directory(self,
                 pricing=configured_pricing(settings),
                 lease_token=lease_token,
             )
-            if finished is False and _job_cancellation_requested(
-                    repository, request_id):
-                cancelled = True
+            if finished is False:
+                if _job_cancellation_requested(repository, request_id):
+                    cancelled = True
+                else:
+                    raise AttemptLeaseLost(
+                        "publication Attempt did not commit the Artifact"
+                    )
     except AttemptLeaseLost:
         # Attempt-scoped package keys isolate stale publishers. Only the
         # current lease holder may publish the Artifact pointer.
