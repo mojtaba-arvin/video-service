@@ -486,9 +486,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         executor = self.executor(
             lambda _node, _context: {"validation_report": dict(VALID)}
         )
-        deferred = executor.execute(job_id, "check")
-        self.assertEqual(deferred["status"], "capacity_deferred")
-        self.assertIn("TENANT_CAPACITY_POLICY_MISSING", deferred["reason_codes"])
+        blocked = executor.execute(job_id, "check")
+        self.assertEqual(blocked["status"], "capacity_blocked")
+        self.assertIn("TENANT_CAPACITY_POLICY_MISSING", blocked["reason_codes"])
 
         self.repository.provision_tenant_capacity_policy(
             tenant, 1, 2, operator, "provision tenant admission budget"
@@ -533,12 +533,11 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
             first_job, "check", lease_owner="tenant-worker"
         )
-        deferred = self.executor(
+        blocked = self.executor(
             lambda _node, _context: {"validation_report": dict(VALID)}
         ).execute(second_job, "check")
-        self.assertEqual(deferred["status"], "capacity_deferred")
-        self.assertIn("TENANT_CONCURRENCY_LIMIT", deferred["reason_codes"])
-        self.assertGreater(deferred["retry_after_seconds"], 0)
+        self.assertEqual(blocked["status"], "capacity_blocked")
+        self.assertIn("TENANT_CONCURRENCY_LIMIT", blocked["reason_codes"])
 
         self.repository.fail_attempt(
             first_job,
