@@ -14,6 +14,8 @@ All capacity administration RPCs require the authenticated principal scope `vide
 
 ## Provision a CPU pool
 
+Before enabling a CPU pool, stop new workflow submissions and pause durable dispatch/worker claims. Drain all running Attempts that do not already hold an active `RESERVED` or `RECONCILE_REQUIRED` reservation. The repository independently rejects pool activation while any such unreserved Attempt is still running; do not bypass that guard or resume dispatch until the pool and tenant policies are configured.
+
 Use `provision_capacity_pool` with a stable pool ID, positive CPU capacity units, `pool_kind=CPU`, an explicit enabled value, and an operator reason. Read back the persisted pool using `list_capacity_pools`. Review changes through `list_capacity_pool_audit_events`.
 
 ## Set a tenant budget
