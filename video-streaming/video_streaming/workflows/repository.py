@@ -1868,6 +1868,11 @@ class WorkflowRepository:
             if attempt_row is None:
                 return None
             attempt, stage, workflow = attempt_row
+            reservation = session.execute(
+                select(CapacityReservationRecord)
+                .where(CapacityReservationRecord.attempt_id == attempt.id)
+                .with_for_update()
+            ).scalar_one_or_none()
             receipt = session.execute(
                 select(AttemptTerminationReceiptRecord)
                 .where(AttemptTerminationReceiptRecord.attempt_id == attempt.id)
@@ -1884,11 +1889,6 @@ class WorkflowRepository:
                 raise InvalidStateTransition(
                     "stored termination receipt no longer matches its Attempt"
                 )
-            reservation = session.execute(
-                select(CapacityReservationRecord)
-                .where(CapacityReservationRecord.attempt_id == attempt.id)
-                .with_for_update()
-            ).scalar_one_or_none()
             if reservation is None:
                 return {
                     "found": True, "reconciled": False,
