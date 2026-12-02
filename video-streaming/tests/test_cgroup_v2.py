@@ -115,6 +115,19 @@ class AttemptCgroupV2Tests(unittest.TestCase):
             self._remove_fake_cgroup_files(attempt)
             os.rmdir(attempt.path)
 
+    def test_failed_kill_write_does_not_claim_cgroup_kill(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._delegated_root(root)
+            attempt = self._attempt(root)
+            with mock.patch(
+                    "video_streaming.execution.cgroup_v2._write",
+                    side_effect=OSError("cgroup.kill unavailable")):
+                with self.assertRaises(OSError):
+                    attempt.terminate()
+            self.assertFalse(attempt._termination_requested)
+            self._remove_fake_cgroup_files(attempt)
+            os.rmdir(attempt.path)
+
     def test_cleanup_refuses_populated_attempt(self):
         with tempfile.TemporaryDirectory() as root:
             self._delegated_root(root)
