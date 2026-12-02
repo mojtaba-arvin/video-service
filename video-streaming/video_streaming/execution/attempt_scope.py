@@ -2,6 +2,8 @@
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+import base64
+import os
 
 from video_streaming.execution.cgroup_v2 import (
     AttemptCgroupV2,
@@ -19,7 +21,7 @@ def current_attempt_cgroup():
 
 
 @contextmanager
-def attempt_cgroup_scope(attempt_id):
+def attempt_cgroup_scope(attempt_id, receipt_context=None, receipt_sink=None):
     """Own one cgroup for every FFmpeg/FFprobe child in a processing Attempt.
 
     The feature is opt-in. When enabled, missing delegation/controller support
@@ -55,6 +57,35 @@ def attempt_cgroup_scope(attempt_id):
                     raise CgroupV2CleanupError(
                         "Attempt cgroup remained populated after termination"
                     )
+            # Missing/invalid receipt key material never frees capacity. The
+            # repository keeps the existing RECONCILE_REQUIRED/manual path.
+            key_id = os.environ.get("ATTEMPT_TERMINATION_RECEIPT_KEY_ID")
+            private_key_b64 = os.environ.get(
+                "ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64"
+            )
+            if (
+                receipt_context is not None
+                and callable(receipt_sink)
+                and key_id
+                and private_key_b64
+            ):
+                try:
+                    from video_streaming.execution.termination_receipts import (
+                        sign_termination_receipt,
+                    )
+                    private_key = base64.b64decode(
+                        private_key_b64, validate=True
+                    )
+                    payload = cgroup.termination_receipt_payload(
+                        receipt_context
+                    )
+                    receipt_sink(sign_termination_receipt(
+                        payload, key_id, private_key
+                    ))
+                except Exception:
+                    # Do not mask the Attempt result or infer termination from
+                    # an unpersisted receipt. Capacity remains quarantined.
+                    pass
             cgroup.cleanup(
                 timeout_seconds=settings.ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS
             )
