@@ -610,6 +610,14 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             )
         self.assertEqual(first["policy_version"], 1)
         self.assertEqual(second["policy_version"], 2)
+        pools = self.repository.list_capacity_pools(operator, limit=20)
+        self.assertTrue(any(item["pool_id"] == pool_id for item in pools))
+        pool_audit = self.repository.list_capacity_pool_audit_events(
+            operator, pool_id=pool_id, limit=20
+        )
+        self.assertEqual(
+            [item["policy_version"] for item in reversed(pool_audit)], [1, 2]
+        )
         with self.assertRaisesRegex(ValueError, "must remain disabled"):
             self.repository.provision_capacity_pool(
                 "gpu-disabled", 8, operator, "GPU not approved",
@@ -658,6 +666,16 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             )
         self.assertEqual(first["policy_version"], 1)
         self.assertEqual(second["policy_version"], 2)
+        policies = self.repository.list_tenant_capacity_policies(
+            operator, limit=20
+        )
+        self.assertTrue(any(item["tenant_id"] == tenant for item in policies))
+        policy_audit = self.repository.list_tenant_capacity_policy_audit_events(
+            operator, tenant_id=tenant, limit=20
+        )
+        self.assertEqual(
+            [item["policy_version"] for item in reversed(policy_audit)], [1, 2]
+        )
         with self.repository._session() as session:
             audits = session.query(TenantCapacityPolicyAuditRecord).filter_by(
                 tenant_id=tenant
