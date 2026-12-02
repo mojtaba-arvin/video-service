@@ -243,10 +243,11 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                     "retry_after_seconds": 15,
                 }
 
+        repository = Repository()
         with patch.object(
             settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", True
         ), patch.object(
-            tasks, "get_workflow_repository", return_value=Repository()
+            tasks, "get_workflow_repository", return_value=repository
         ), patch.object(
             tasks, "_build_executor", return_value=Executor()
         ), patch.object(
@@ -258,7 +259,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "capacity_deferred")
         self.assertEqual(
-            tasks.get_workflow_repository.return_value.capacity_outcome,
+            repository.capacity_outcome,
             ("job", "root", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",), True, 20),
         )
         publish.assert_called_once_with(
