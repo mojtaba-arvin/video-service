@@ -3734,9 +3734,9 @@ class WorkflowRepository:
             raise ValueError("now must be timezone-aware")
         claimed = []
         with self._session.begin() as session:
-            # Oversample due work before applying tenant round-robin. The
-            # row locks are acquired only for this transaction and only on
-            # outbox rows; unselected candidates are released at commit.
+            # Read a bounded candidate window without locks, then lock only
+            # the rows selected for this relay. Locking the entire candidate
+            # window would make a concurrent relay skip every row.
             candidates = session.execute(
                 select(OutboxRecord, JobRecord.owner_tenant_id)
                 .join(JobRecord, JobRecord.id == OutboxRecord.job_id)
@@ -3756,11 +3756,8 @@ class WorkflowRepository:
                     OutboxRecord.id,
                 )
                 .limit(min(5000, max(limit * 20, limit)))
-                .with_for_update(of=OutboxRecord, skip_locked=True)
             ).all()
-            # Outbox rows, not Job IDs, are the queue identities: a Job may
-            # legitimately have more than one continuation/retry event.
-            # Legacy unowned Jobs share an explicit system tenant bucket.
+
             def _queue_timestamp(value):
                 # SQLite drops timezone metadata even when the application
                 # wrote UTC-aware timestamps. PostgreSQL returns aware values;
@@ -3781,7 +3778,31 @@ class WorkflowRepository:
                 )
                 for row, tenant_id in candidates
             ]
-            rows = [item.row for item in fair_queue_order(queued)]
+            ordered_ids = [item.row.id for item in fair_queue_order(queued)]
+            rows = []
+            offset = 0
+            # SKIP LOCKED is applied in fair-order windows. If another relay
+            # owns the first candidates, continue to the next fair candidates
+            # rather than returning an empty batch or double-claiming rows.
+            while offset < len(ordered_ids) and len(rows) < limit:
+                remaining = limit - len(rows)
+                batch_ids = ordered_ids[offset:offset + remaining]
+                offset += len(batch_ids)
+                locked = session.execute(
+                    select(OutboxRecord).where(
+                        OutboxRecord.id.in_(batch_ids),
+                        OutboxRecord.available_at <= now,
+                        or_(
+                            OutboxRecord.state == "PENDING",
+                            and_(
+                                OutboxRecord.state == "PROCESSING",
+                                OutboxRecord.lease_expires_at <= now,
+                            ),
+                        ),
+                    ).with_for_update(skip_locked=True)
+                ).scalars().all()
+                by_id = {row.id: row for row in locked}
+                rows.extend(by_id[item_id] for item_id in batch_ids if item_id in by_id)
             for row in rows:
                 if len(claimed) >= limit:
                     break
