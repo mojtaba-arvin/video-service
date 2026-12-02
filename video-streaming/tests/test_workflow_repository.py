@@ -4746,6 +4746,95 @@ class WorkflowRepositoryTests(unittest.TestCase):
     )
     @unittest.skipUnless(
         os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
+        "large tenant-head discovery requires PostgreSQL",
+    )
+    def test_large_tenant_backlog_cannot_hide_a_quiet_tenant_head(self):
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
+            session.query(WorkflowTenantDispatchCursorRecord).delete(
+                synchronize_session=False
+            )
+        now = utcnow()
+        run_id = str(uuid4())
+        backlog_tenant = "a-backlog-" + run_id
+        quiet_tenant = "z-quiet-" + run_id
+        job_tenants = {}
+        records = []
+        for tenant_id, count in ((backlog_tenant, 5001), (quiet_tenant, 1)):
+            for index in range(count):
+                job_id = str(uuid4())
+                workflow_id = str(uuid4())
+                outbox_id = str(uuid4())
+                job_tenants[job_id] = tenant_id
+                records.extend([
+                    JobRecord(
+                        id=job_id,
+                        idempotency_key="fair-head-" + job_id,
+                        request_hash="a" * 64,
+                        reference_id="fair-head-test",
+                        owner_tenant_id=tenant_id,
+                        owner_issuer="https://issuer.example",
+                        owner_subject="fair-head-test",
+                        state=JobState.QUEUED.value,
+                    ),
+                    WorkflowRecord(
+                        id=workflow_id,
+                        job_id=job_id,
+                        name="video.vod",
+                        state="QUEUED",
+                        execution_backend="durable_vod_v1",
+                    ),
+                    OutboxRecord(
+                        id=outbox_id,
+                        job_id=job_id,
+                        workflow_id=workflow_id,
+                        event_type="WORKFLOW_PLAN_DISPATCH",
+                        schema_version=1,
+                        plan_version="1",
+                        plan_fingerprint="f" * 64,
+                        dedupe_key="fair-head-" + outbox_id,
+                        payload_json={"schema_version": 1},
+                        state="PENDING",
+                        attempts=0,
+                        available_at=now - timedelta(seconds=1),
+                        created_at=now + timedelta(microseconds=index),
+                        updated_at=now,
+                    ),
+                ])
+        with self.repository._session.begin() as session:
+            session.add_all(
+                record for record in records if isinstance(record, JobRecord)
+            )
+            session.flush()
+            session.add_all(
+                record for record in records if isinstance(record, WorkflowRecord)
+            )
+            session.flush()
+            session.add_all(
+                record for record in records if isinstance(record, OutboxRecord)
+            )
+            session.flush()
+
+        # Existing tenants must be backfilled before enabling head-only claims.
+        self.assertEqual(self.repository.backfill_tenant_dispatch_cursors(), 2)
+        first = self.repository.claim_outbox_batch(
+            "fair-head-relay-a", limit=1, now=now
+        )
+        second = self.repository.claim_outbox_batch(
+            "fair-head-relay-b", limit=1, now=now
+        )
+        self.assertEqual(len(first), 1)
+        self.assertEqual(len(second), 1)
+        self.assertEqual(
+            [
+                job_tenants[first[0]["job_id"]],
+                job_tenants[second[0]["job_id"]],
+            ],
+            [backlog_tenant, quiet_tenant],
+        )
+
+    @unittest.skipUnless(
+        os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
         "concurrent tenant cursor claims require PostgreSQL",
     )
     def test_concurrent_relays_rotate_across_tenants(self):
@@ -4816,9 +4905,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
         now = utcnow()
         outbox_id = str(uuid4())
         with self.repository._session.begin() as session:
-            session.add(WorkflowTenantDispatchCursorRecord(
-                tenant_id=tenant, last_claimed_at=None, updated_at=now,
-            ))
+            cursor = session.get(WorkflowTenantDispatchCursorRecord, tenant)
+            if cursor is None:
+                session.add(WorkflowTenantDispatchCursorRecord(
+                    tenant_id=tenant, last_claimed_at=None, updated_at=now,
+                ))
+            else:
+                cursor.last_claimed_at = None
+                cursor.updated_at = now
             session.add(OutboxRecord(
                 id=outbox_id, job_id=job_id,
                 workflow_id=snapshot["workflow"]["id"],
@@ -4850,9 +4944,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=1) as executor:
                 future = executor.submit(
                     self.repository.claim_outbox_batch,
-                    "cursor-lock-wait-relay",
-                    lease_ttl_seconds=5,
-                    limit=1,
+                    "cursor-lock-wait-relay", lease_ttl_seconds=5, limit=1,
                 )
                 try:
                     self.assertTrue(
