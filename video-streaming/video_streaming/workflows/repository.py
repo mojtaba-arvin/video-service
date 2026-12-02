@@ -3761,11 +3761,21 @@ class WorkflowRepository:
             # Outbox rows, not Job IDs, are the queue identities: a Job may
             # legitimately have more than one continuation/retry event.
             # Legacy unowned Jobs share an explicit system tenant bucket.
+            def _queue_timestamp(value):
+                # SQLite drops timezone metadata even when the application
+                # wrote UTC-aware timestamps. PostgreSQL returns aware values;
+                # restore UTC only for the SQLite test/runtime representation.
+                if value is None:
+                    return now
+                if value.tzinfo is None or value.utcoffset() is None:
+                    return value.replace(tzinfo=timezone.utc)
+                return value
+
             queued = [
                 SimpleNamespace(
                     tenant_id=tenant_id or "system",
                     job_id=row.id,
-                    enqueued_at=row.created_at,
+                    enqueued_at=_queue_timestamp(row.created_at),
                     deadline_at=None,
                     row=row,
                 )
