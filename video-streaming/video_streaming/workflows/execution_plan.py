@@ -30,15 +30,6 @@ PLAN_OPERATIONS = frozenset({
     "video.webhook.deliver",
 })
 
-RESOURCE_PROFILES = frozenset({
-    "control",
-    "probe",
-    "thumbnail",
-    "package",
-    "transcode",
-    "upload",
-})
-
 # Capacity units are relative admission units, not physical CPU-core claims.
 # Bump the version whenever this immutable execution-plan mapping changes.
 RESOURCE_PROFILE_CPU_UNITS_VERSION = 1
@@ -50,6 +41,8 @@ RESOURCE_PROFILE_CPU_UNITS = {
     "transcode": 4,
     "upload": 1,
 }
+# The accepted profiles and their CPU admission units share one source of truth.
+RESOURCE_PROFILES = frozenset(RESOURCE_PROFILE_CPU_UNITS)
 
 
 def resource_profile_cpu_units(resource_profile):
