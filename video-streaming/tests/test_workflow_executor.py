@@ -171,6 +171,42 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 ))
         return pool_id
 
+    def test_capacity_pool_activation_rejects_unreserved_running_attempts(self):
+        tenant = "capacity-unreserved-activation-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
+            job_id, "check", lease_owner="legacy-unreserved-worker"
+        )
+        operator = RequestPrincipal(
+            issuer="https://issuer.example",
+            subject="capacity-admin",
+            tenant_id="platform",
+            scopes=frozenset(["video.capacity.admin"]),
+            roles=frozenset(["operator"]),
+            authentication_method="test",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        pool_id = "activation-guard-" + str(uuid4())
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "draining running Attempts"):
+            self.repository.provision_capacity_pool(
+                pool_id, 2, operator,
+                "enable CPU admission after draining legacy attempts",
+                enabled=True,
+            )
+        with self.repository._session() as session:
+            self.assertEqual(
+                session.get(AttemptRecord, attempt_id).state, "RUNNING"
+            )
+            self.assertIsNone(
+                session.query(CapacityReservationRecord).filter_by(
+                    attempt_id=attempt_id
+                ).one_or_none()
+            )
+            self.assertIsNone(
+                session.get(CapacityPoolRecord, pool_id)
+            )
+
     def _assert_capacity_audit_is_append_only(self, model, record_id):
         if not os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"):
             return
