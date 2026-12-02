@@ -1628,6 +1628,19 @@ class WorkflowRepository:
                 ).scalar_one_or_none()
                 if reservation is None:
                     continue
+                verified_receipt = session.execute(
+                    select(AttemptTerminationReceiptRecord).where(
+                        AttemptTerminationReceiptRecord.attempt_id == attempt_id
+                    )
+                ).scalar_one_or_none()
+                if (
+                    verified_receipt is not None
+                    and self._apply_supervisor_termination_receipt(
+                        session, attempt, reservation, verified_receipt, now
+                    )
+                ):
+                    marked += 1
+                    continue
                 identity_matches = (
                     attempt is not None
                     and attempt.lease_token_hash is not None
