@@ -4795,6 +4795,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                         id=outbox_id,
                         job_id=job_id,
                         workflow_id=workflow_id,
+                        tenant_id=tenant_id,
                         event_type="WORKFLOW_PLAN_DISPATCH",
                         schema_version=1,
                         plan_version="1",
