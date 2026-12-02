@@ -4797,7 +4797,18 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     ),
                 ])
         with self.repository._session.begin() as session:
-            session.add_all(records)
+            session.add_all(
+                record for record in records if isinstance(record, JobRecord)
+            )
+            session.flush()
+            session.add_all(
+                record for record in records if isinstance(record, WorkflowRecord)
+            )
+            session.flush()
+            session.add_all(
+                record for record in records if isinstance(record, OutboxRecord)
+            )
+            session.flush()
 
         # Existing tenants must be backfilled before enabling head-only claims.
         self.assertEqual(self.repository.backfill_tenant_dispatch_cursors(), 2)
