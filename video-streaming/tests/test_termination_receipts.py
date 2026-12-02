@@ -231,11 +231,9 @@ class TerminationReceiptTests(unittest.TestCase):
             result = reconcile_orphaned_attempt_cgroups(
                 repository,
                 root,
-                "worker-key",
-                base64.b64encode(self.private_bytes).decode("ascii"),
-                json.dumps({
-                    "worker-key": base64.b64encode(self.public_bytes).decode("ascii")
-                }),
+                None,
+                None,
+                None,
             )
         self.assertEqual(result["receipts"], 1)
         self.assertEqual(result["failed"], 0)
