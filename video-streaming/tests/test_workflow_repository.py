@@ -4804,8 +4804,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         }
         self.assertEqual(observed_tenants, set(tenants))
 
-    def test_outbox_lease_and_cursor_time_start_after_cursor_lock_wait(
-            self):
+    def test_outbox_lease_starts_after_tenant_cursor_lock_wait(self):
         with self.repository._session.begin() as session:
             session.query(OutboxRecord).delete(synchronize_session=False)
         tenant = "cursor-lock-wait-" + str(uuid4())
@@ -4818,27 +4817,18 @@ class WorkflowRepositoryTests(unittest.TestCase):
         outbox_id = str(uuid4())
         with self.repository._session.begin() as session:
             session.add(WorkflowTenantDispatchCursorRecord(
-                tenant_id=tenant,
-                last_claimed_at=None,
-                updated_at=now,
+                tenant_id=tenant, last_claimed_at=None, updated_at=now,
             ))
             session.add(OutboxRecord(
-                id=outbox_id,
-                job_id=job_id,
+                id=outbox_id, job_id=job_id,
                 workflow_id=snapshot["workflow"]["id"],
-                event_type="WORKFLOW_PLAN_DISPATCH",
-                schema_version=1,
-                plan_version="1",
-                plan_fingerprint="f" * 64,
+                event_type="WORKFLOW_PLAN_DISPATCH", schema_version=1,
+                plan_version="1", plan_fingerprint="f" * 64,
                 dedupe_key="cursor-lock-wait-" + outbox_id,
-                payload_json={"schema_version": 1},
-                state="PENDING",
-                attempts=0,
-                available_at=now - timedelta(seconds=1),
-                created_at=now,
-                updated_at=now,
+                payload_json={"schema_version": 1}, state="PENDING",
+                attempts=0, available_at=now - timedelta(seconds=1),
+                created_at=now, updated_at=now,
             ))
-
         lock_session = self.repository._session()
         lock_transaction = lock_session.begin()
         lock_session.query(WorkflowTenantDispatchCursorRecord).filter_by(
@@ -4850,8 +4840,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 connection, cursor, statement, parameters, context, executemany):
             normalized = statement.upper()
             if (
-                    "WORKFLOW_TENANT_DISPATCH_CURSORS" in normalized
-                    and "FOR UPDATE" in normalized):
+                "WORKFLOW_TENANT_DISPATCH_CURSORS" in normalized
+                and "FOR UPDATE" in normalized
+            ):
                 waiting_on_cursor.set()
 
         event.listen(self.repository.engine, "before_cursor_execute", observe_cursor_lock)
@@ -4866,7 +4857,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 try:
                     self.assertTrue(
                         waiting_on_cursor.wait(timeout=5),
-                        "relay did not reach the blocked cursor lock",
+                        "relay did not reach the tenant cursor lock",
                     )
                     time.sleep(6.2)
                     released_at = utcnow()
@@ -4878,8 +4869,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
                         lock_transaction.rollback()
                     lock_session.close()
         finally:
-            event.remove(self.repository.engine, "before_cursor_execute", observe_cursor_lock)
-
+            event.remove(
+                self.repository.engine, "before_cursor_execute",
+                observe_cursor_lock,
+            )
         self.assertEqual(len(claimed), 1)
         lease_expires_at = datetime.fromisoformat(
             claimed[0]["lease_expires_at"]
