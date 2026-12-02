@@ -384,7 +384,7 @@ def select_capacity(
     )
 
 
-def fair_queue_order(requests):
+def fair_queue_order(requests, tenant_priority=None):
     """Return tenant-round-robin order; preserve deadline/age order per tenant.
 
     Each item must expose tenant_id, enqueued_at and optional deadline_at.
@@ -419,10 +419,13 @@ def fair_queue_order(requests):
             getattr(item, "job_id", ""),
         ))
         grouped[tenant] = deque(grouped[tenant])
+    priority = tenant_priority or {}
     tenant_order = sorted(
         grouped,
         key=lambda tenant: (
-            _utc(grouped[tenant][0].enqueued_at), tenant
+            priority.get(tenant, len(priority)),
+            _utc(grouped[tenant][0].enqueued_at),
+            tenant,
         ),
     )
     ordered = []
