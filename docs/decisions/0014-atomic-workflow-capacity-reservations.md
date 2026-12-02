@@ -13,7 +13,7 @@ The scheduler policy in ADR 0011 is deterministic and explainable, but it does n
 
 Use PostgreSQL as the only source of truth for pool capacity, tenant Attempt/CPU budgets, and reservation lifecycle. A reservation is unique to one Attempt and stores the Job, Workflow, Stage, tenant, pool, CPU units, lease owner/token hash, expiry, state, and the scheduling decision/reason codes.
 
-The first production-capable pool is a single CPU pool. GPU and Spot remain unavailable unless their adapter, idempotency, checkpoint, and recovery contracts are independently verified. Pool capacity is configured explicitly; missing capacity data fails closed rather than being treated as zero-cost or unlimited.
+The first production-capable pool is a single CPU pool. GPU and Spot remain unavailable unless their adapter, idempotency, checkpoint, and recovery contracts are independently verified. With no enabled CPU pool, the current repository deliberately treats reservation enforcement as inactive and permits an unreserved Attempt; this is not evidence of capacity admission and must not be used to claim CPU isolation. Once a CPU pool is enabled, tenant ownership and a tenant capacity policy are mandatory, and missing policy or insufficient capacity defers the claim rather than admitting it unreserved. Pool capacity is configured explicitly; missing capacity data fails closed rather than being treated as zero-cost or unlimited.
 
 ## Transaction boundary
 
