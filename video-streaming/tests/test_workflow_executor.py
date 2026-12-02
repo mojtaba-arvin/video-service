@@ -4,6 +4,7 @@ import os
 import unittest
 import hashlib
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
@@ -23,6 +24,7 @@ from video_streaming.workflows.repository import (
     CapacityPoolAuditRecord,
     CapacityPoolRecord,
     CapacityReservationRecord,
+    JobRecord,
     TenantCapacityPolicyAuditRecord,
     TenantCapacityPolicyRecord,
     WorkflowEventRecord,
@@ -229,6 +231,66 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.assertEqual(
                 reservation.decision_json["release_reason"], "node_completed"
             )
+
+    @unittest.skipUnless(
+        os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
+        "Job row-lock wait requires PostgreSQL",
+    )
+    def test_attempt_lease_expiring_during_job_lock_wait_cannot_release_reservation(self):
+        tenant = "capacity-job-lock-expiry-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        self._seed_capacity([tenant], pool_cpu=2, tenant_attempts=1, tenant_cpu=2)
+        attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
+            job_id,
+            "check",
+            lease_owner="worker-job-lock-expiry",
+            lease_ttl_seconds=1,
+        )
+
+        lock_session = self.repository._session()
+        lock_transaction = lock_session.begin()
+        lock_session.query(JobRecord).filter_by(id=job_id).with_for_update().one()
+        waiting_on_job = threading.Event()
+
+        def observe_job_lock(connection, cursor, statement, parameters, context, executemany):
+            normalized = statement.upper()
+            if "WORKFLOW_JOBS" in normalized and "FOR UPDATE" in normalized:
+                waiting_on_job.set()
+
+        event.listen(self.engine, "before_cursor_execute", observe_job_lock)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(
+                    self.repository.fail_attempt,
+                    job_id,
+                    "check",
+                    attempt_id,
+                    True,
+                    lease_token=token,
+                )
+                self.assertTrue(
+                    waiting_on_job.wait(timeout=5),
+                    "failure transaction did not reach the blocked Job lock",
+                )
+                time.sleep(1.2)
+                lock_transaction.commit()
+                lock_session.close()
+                with self.assertRaises(AttemptLeaseLost):
+                    future.result(timeout=5)
+        finally:
+            event.remove(self.engine, "before_cursor_execute", observe_job_lock)
+            if lock_transaction.is_active:
+                lock_transaction.rollback()
+            lock_session.close()
+
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(attempt.state, "RUNNING")
+            self.assertEqual(reservation.state, "RESERVED")
+            self.assertIsNone(reservation.released_at)
 
     def test_expired_lease_cannot_release_capacity_reservation(self):
         tenant = "capacity-expired-release-" + str(uuid4())
