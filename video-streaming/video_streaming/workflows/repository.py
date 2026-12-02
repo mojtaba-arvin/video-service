@@ -8,6 +8,7 @@ import re
 import secrets
 import uuid
 from copy import deepcopy
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import (
@@ -24,6 +25,7 @@ from .execution_plan import (
     validate_execution_plan,
 )
 from .artifacts import attempt_scoped_object_key
+from .scheduling import fair_queue_order
 from .domain import (
     AttemptLeaseLost,
     AttemptState,
@@ -3597,8 +3599,13 @@ class WorkflowRepository:
             raise ValueError("now must be timezone-aware")
         claimed = []
         with self._session.begin() as session:
-            rows = session.execute(
-                select(OutboxRecord).where(
+            # Oversample due work before applying tenant round-robin. The
+            # row locks are acquired only for this transaction and only on
+            # outbox rows; unselected candidates are released at commit.
+            candidates = session.execute(
+                select(OutboxRecord, JobRecord.owner_tenant_id)
+                .join(JobRecord, JobRecord.id == OutboxRecord.job_id)
+                .where(
                     OutboxRecord.available_at <= now,
                     or_(
                         OutboxRecord.state == "PENDING",
@@ -3607,12 +3614,31 @@ class WorkflowRepository:
                             OutboxRecord.lease_expires_at <= now,
                         ),
                     ),
-                ).order_by(
+                )
+                .order_by(
                     OutboxRecord.available_at,
                     OutboxRecord.created_at,
                     OutboxRecord.id,
-                ).limit(limit).with_for_update(skip_locked=True)
-            ).scalars().all()
+                )
+                .limit(min(5000, max(limit * 20, limit)))
+                .with_for_update(of=OutboxRecord, skip_locked=True)
+            ).all()
+            # Outbox rows, not Job IDs, are the queue identities: a Job may
+            # legitimately have more than one continuation/retry event.
+            # Legacy unowned Jobs share an explicit system tenant bucket.
+            queued = [
+                SimpleNamespace(
+                    tenant_id=tenant_id or "system",
+                    job_id=row.id,
+                    enqueued_at=row.created_at,
+                    deadline_at=None,
+                    row=row,
+                )
+                for row, tenant_id in candidates
+            ]
+            rows = [
+                item.row for item in fair_queue_order(queued)[:limit]
+            ]
             for row in rows:
                 # An expired PROCESSING lease is a durable relay outcome,
                 # whether the row is reclaimed or reaches the retry limit.
