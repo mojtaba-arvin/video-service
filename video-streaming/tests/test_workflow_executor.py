@@ -88,6 +88,18 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     TenantCapacityPolicyRecord,
                     CapacityPoolRecord):
                 session.query(model).delete(synchronize_session=False)
+            # This PostgreSQL database is reused across test cases. Retire
+            # RUNNING Attempts left by earlier cases before testing CPU-pool
+            # activation, whose production guard correctly requires every
+            # legacy unreserved Attempt to be drained first.
+            session.query(AttemptRecord).filter(
+                AttemptRecord.state == "RUNNING"
+            ).update({
+                AttemptRecord.state: "FAILED",
+                AttemptRecord.lease_owner: None,
+                AttemptRecord.lease_token_hash: None,
+                AttemptRecord.lease_expires_at: None,
+            }, synchronize_session=False)
         self.job_id = str(uuid4())
         self.plan = {
             "schema_version": 1,
