@@ -125,8 +125,16 @@ class TerminationReceiptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             scope = os.path.join(root, "attempt-" + attempt_id)
             os.mkdir(scope)
-            with open(os.path.join(scope, "cgroup.events"), "w") as stream:
-                stream.write("populated 0\nfrozen 0\n")
+            events_path = os.path.join(scope, "cgroup.events")
+            with open(events_path, "w") as stream:
+                stream.write("populated 1\nfrozen 0\n")
+            kill_path = os.path.join(scope, "cgroup.kill")
+            with open(kill_path, "w") as stream:
+                stream.write("")
+            def wait_empty(scope_path, timeout_seconds):
+                with open(os.path.join(scope_path, "cgroup.events"), "w") as stream:
+                    stream.write("populated 0\nfrozen 0\n")
+                return True
             public_ring = json.dumps({
                 "worker-key": base64.b64encode(self.public_bytes).decode("ascii")
             })
