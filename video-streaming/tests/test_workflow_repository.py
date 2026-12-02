@@ -4752,7 +4752,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
             for _ in range(count):
                 job_id = self.create_owned_job(
-                    ["pending"], owner, execution_backend="durable_vod_v1"
+                    ["pending"], owner
                 )
                 job_tenants[job_id] = tenant_id
                 snapshot = self.repository.get_job_snapshot(job_id)
