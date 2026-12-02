@@ -1496,8 +1496,13 @@ class WorkflowRepository:
         now = utcnow()
         marked = 0
         with self._session.begin() as session:
-            reservations = session.execute(
-                select(CapacityReservationRecord)
+            candidates = session.execute(
+                select(
+                    CapacityReservationRecord.id,
+                    CapacityReservationRecord.job_id,
+                    CapacityReservationRecord.stage_id,
+                    CapacityReservationRecord.attempt_id,
+                )
                 .where(
                     CapacityReservationRecord.state == "RESERVED",
                     CapacityReservationRecord.lease_expires_at <= now,
@@ -1507,10 +1512,36 @@ class WorkflowRepository:
                     CapacityReservationRecord.id,
                 )
                 .limit(limit)
-                .with_for_update(skip_locked=True)
-            ).scalars().all()
-            for reservation in reservations:
-                attempt = session.get(AttemptRecord, reservation.attempt_id)
+            ).all()
+            for reservation_id, job_id, stage_id, attempt_id in candidates:
+                # Match expired-Attempt recovery's parent-before-child lock
+                # order. The event insert also takes a key-share lock on Job.
+                job = session.execute(
+                    select(JobRecord)
+                    .where(JobRecord.id == job_id)
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if job is None:
+                    continue
+                stage = session.execute(
+                    select(StageRecord)
+                    .where(StageRecord.id == stage_id)
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if stage is None:
+                    continue
+                reservation = session.execute(
+                    select(CapacityReservationRecord)
+                    .where(
+                        CapacityReservationRecord.id == reservation_id,
+                        CapacityReservationRecord.state == "RESERVED",
+                        CapacityReservationRecord.lease_expires_at <= now,
+                    )
+                    .with_for_update(skip_locked=True)
+                ).scalar_one_or_none()
+                if reservation is None:
+                    continue
+                attempt = session.get(AttemptRecord, attempt_id)
                 identity_matches = (
                     attempt is not None
                     and attempt.lease_token_hash is not None
@@ -4820,6 +4851,30 @@ class WorkflowRepository:
             raise ValueError("cpu_units must be an integer between 1 and 1000000")
         return cpu_units
 
+    def _lock_capacity_admission_rows_in_session(self, session, job):
+        """Acquire admission locks before starting the Attempt lease clock."""
+        pools = session.execute(
+            select(CapacityPoolRecord)
+            .where(
+                CapacityPoolRecord.pool_kind == "CPU",
+                CapacityPoolRecord.enabled.is_(True),
+            )
+            .order_by(CapacityPoolRecord.pool_id)
+            .with_for_update()
+        ).scalars().all()
+        if not pools:
+            return
+        tenant_id = job.owner_tenant_id
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise CapacityUnavailable(("TENANT_OWNERSHIP_REQUIRED",), 30)
+        policy = session.execute(
+            select(TenantCapacityPolicyRecord)
+            .where(TenantCapacityPolicyRecord.tenant_id == tenant_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if policy is None:
+            raise CapacityUnavailable(("TENANT_CAPACITY_POLICY_MISSING",), 30)
+
     def _reserve_capacity_for_attempt_in_session(
             self, session, job, workflow, stage, attempt_id, lease_owner,
             lease_token_hash, lease_expires_at, cpu_units, now):
@@ -5030,6 +5085,13 @@ class WorkflowRepository:
             )
             next_state = "RECONCILE_REQUIRED"
         else:
+            lease_expires_at = reservation.lease_expires_at
+            if lease_expires_at.tzinfo is None or lease_expires_at.utcoffset() is None:
+                lease_expires_at = lease_expires_at.replace(tzinfo=timezone.utc)
+            if lease_expires_at <= now:
+                raise AttemptLeaseLost(
+                    "Capacity reservation lease expired before release"
+                )
             expected_hash = lease_token_hash
             if expected_hash is None and isinstance(lease_token, str):
                 expected_hash = hashlib.sha256(
@@ -5240,8 +5302,13 @@ class WorkflowRepository:
                     "A terminal or missing Job cannot claim an Attempt"
                 )
 
+            # Acquire capacity admission locks before starting the lease clock;
+            # otherwise pool/policy lock contention can consume the new lease.
+            if execution_backend == "workflow_node":
+                self._lock_capacity_admission_rows_in_session(session, job)
+
             # The Job row is the final blocking lock in this claim path.
-            # Start the lease only after it is acquired and eligibility passes.
+            # Start the lease only after all admission locks are acquired.
             now = utcnow()
             lease_expires_at = now + timedelta(seconds=ttl)
             previous_status = stage.status
