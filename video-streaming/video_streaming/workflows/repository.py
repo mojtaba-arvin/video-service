@@ -15,10 +15,10 @@ from sqlalchemy import (
     JSON, BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
     ForeignKeyConstraint, Index, Integer, Numeric, PrimaryKeyConstraint, String, Text,
     UniqueConstraint, create_engine, and_, or_,
-    select, func, text,
+    select, func, text, lateral, true,
 )
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.orm import aliased, declarative_base, sessionmaker
 
 from .execution_plan import (
     execution_plan_sha256,
@@ -3970,11 +3970,8 @@ class WorkflowRepository:
             # Select a bounded set of active tenant cursors first. A large
             # backlog for one tenant can no longer hide another tenant's head
             # beyond an arbitrary global Outbox candidate window.
-            tenant_expr = func.coalesce(JobRecord.owner_tenant_id, "system")
-            active_due = select(OutboxRecord.id).join(
-                JobRecord, JobRecord.id == OutboxRecord.job_id
-            ).where(
-                tenant_expr == WorkflowTenantDispatchCursorRecord.tenant_id,
+            active_due = select(OutboxRecord.id).where(
+                OutboxRecord.tenant_id == WorkflowTenantDispatchCursorRecord.tenant_id,
                 OutboxRecord.available_at <= now,
                 or_(
                     OutboxRecord.state == "PENDING",
@@ -3989,7 +3986,6 @@ class WorkflowRepository:
             # cursor window and hide the next eligible tenant.
             exhausted_rows = session.execute(
                 select(OutboxRecord)
-                .join(JobRecord, JobRecord.id == OutboxRecord.job_id)
                 .where(
                     OutboxRecord.state == "PROCESSING",
                     OutboxRecord.lease_expires_at <= now,
@@ -4062,25 +4058,17 @@ class WorkflowRepository:
 
             queued = []
             if tenant_ids and session.bind.dialect.name == "postgresql":
-                # One window query returns at most four due Outbox heads per
-                # active tenant, rather than issuing one query per tenant.
-                ranked_heads = (
+                # LATERAL LIMIT 4 uses the tenant/state/availability index. It
+                # never ranks or scans an unbounded global Outbox candidate set.
+                cursor_alias = aliased(WorkflowTenantDispatchCursorRecord)
+                tenant_heads = (
                     select(
                         OutboxRecord.id.label("outbox_id"),
-                        tenant_expr.label("tenant_id"),
+                        OutboxRecord.tenant_id.label("tenant_id"),
                         OutboxRecord.created_at.label("created_at"),
-                        func.row_number().over(
-                            partition_by=tenant_expr,
-                            order_by=(
-                                OutboxRecord.available_at,
-                                OutboxRecord.created_at,
-                                OutboxRecord.id,
-                            ),
-                        ).label("tenant_head_rank"),
                     )
-                    .join(JobRecord, JobRecord.id == OutboxRecord.job_id)
                     .where(
-                        tenant_expr.in_(tenant_ids),
+                        OutboxRecord.tenant_id == cursor_alias.tenant_id,
                         OutboxRecord.available_at <= now,
                         or_(
                             OutboxRecord.state == "PENDING",
@@ -4090,18 +4078,27 @@ class WorkflowRepository:
                             ),
                         ),
                     )
-                    .subquery()
+                    .order_by(
+                        OutboxRecord.available_at,
+                        OutboxRecord.created_at,
+                        OutboxRecord.id,
+                    )
+                    .limit(4)
+                    .lateral()
                 )
                 head_rows = session.execute(
                     select(
-                        ranked_heads.c.outbox_id,
-                        ranked_heads.c.tenant_id,
-                        ranked_heads.c.created_at,
+                        tenant_heads.c.outbox_id,
+                        tenant_heads.c.tenant_id,
+                        tenant_heads.c.created_at,
                     )
-                    .where(ranked_heads.c.tenant_head_rank <= 4)
+                    .select_from(cursor_alias)
+                    .join(tenant_heads, true())
+                    .where(cursor_alias.tenant_id.in_(tenant_ids))
                     .order_by(
-                        ranked_heads.c.tenant_id,
-                        ranked_heads.c.tenant_head_rank,
+                        cursor_alias.tenant_id,
+                        tenant_heads.c.created_at,
+                        tenant_heads.c.outbox_id,
                     )
                 ).all()
                 queued = [
@@ -4119,9 +4116,8 @@ class WorkflowRepository:
                 for tenant_id in tenant_ids:
                     tenant_heads = session.execute(
                         select(OutboxRecord)
-                        .join(JobRecord, JobRecord.id == OutboxRecord.job_id)
                         .where(
-                            tenant_expr == tenant_id,
+                            OutboxRecord.tenant_id == tenant_id,
                             OutboxRecord.available_at <= now,
                             or_(
                                 OutboxRecord.state == "PENDING",
