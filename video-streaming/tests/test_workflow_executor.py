@@ -1,7 +1,6 @@
 """Durable node-claim, dependency, cancellation and idempotency tests."""
 
 import os
-import base64
 import unittest
 import hashlib
 import threading
@@ -16,7 +15,9 @@ from uuid import uuid4
 from sqlalchemy import create_engine, event, update
 from sqlalchemy.exc import DBAPIError
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption
+from cryptography.hazmat.primitives.serialization import (
+    Encoding, PrivateFormat, PublicFormat, NoEncryption,
+)
 
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
 from video_streaming.workflows.domain import AttemptLeaseLost, InvalidStateTransition
@@ -279,10 +280,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             payload, "worker-key", private_seed
         )
         public_key = private_key.public_key().public_bytes(
-            Encoding.Raw, __import__(
-                "cryptography.hazmat.primitives.serialization",
-                fromlist=["PublicFormat"],
-            ).PublicFormat.Raw
+            Encoding.Raw, PublicFormat.Raw
         )
         first = self.repository.record_supervisor_termination_receipt(
             envelope, {"worker-key": public_key}
