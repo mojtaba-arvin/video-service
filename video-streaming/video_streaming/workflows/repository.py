@@ -15,7 +15,7 @@ from sqlalchemy import (
     JSON, BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
     ForeignKeyConstraint, Index, Integer, Numeric, PrimaryKeyConstraint, String, Text,
     UniqueConstraint, create_engine, and_, or_,
-    select, func, text,
+    select, func, text, event,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import declarative_base, sessionmaker
