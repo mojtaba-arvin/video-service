@@ -145,6 +145,7 @@ class IncrementalIngestionTests(unittest.TestCase):
         )
         self.assertFalse(first["replayed"])
         self.assertTrue(replay["replayed"])
+        self.assertEqual(self.service.get(ingestion_id)["revision"], 1)
         with self.assertRaises(IngestionConflict):
             self.service.accept_chunk(
                 ingestion_id, chunk_id, 0, 0, b"wxyz",
@@ -251,6 +252,7 @@ class IncrementalIngestionTests(unittest.TestCase):
             with self.sessions() as session:
                 row = session.get(IngestionSessionRecord, ingestion_id)
                 self.assertEqual(row.state, "FINALIZING")
+                self.assertEqual(row.revision, 3)
             with self.assertRaises(IngestionConflict):
                 self.service.cancel(ingestion_id)
             payload = b"xxxx"
@@ -264,6 +266,7 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.store.put_file = inspect_publication
         result = self.service.finalize(ingestion_id)
         self.assertEqual(result["state"], "COMPLETE")
+        self.assertEqual(result["revision"], 4)
 
     def test_cancel_cleans_only_its_own_provisional_chunks(self):
         first = self.create(b"abcdefgh")
@@ -274,7 +277,11 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.service.cancel(first)
         second_identity = parse_artifact_uri(second_uri)
         self.assertIn(second_identity, self.s3.objects)
-        self.assertEqual(self.service.get(first)["state"], "CANCELLED")
+        cancelled = self.service.get(first)
+        self.assertEqual(cancelled["state"], "CANCELLED")
+        self.assertEqual(cancelled["revision"], 2)
+        self.service.cancel(first)
+        self.assertEqual(self.service.get(first)["revision"], 2)
         cancelled_view = self.service.progressive_view(first)
         self.assertEqual(cancelled_view["status"], "UNAVAILABLE")
         self.assertEqual(cancelled_view["chunks"], [])
