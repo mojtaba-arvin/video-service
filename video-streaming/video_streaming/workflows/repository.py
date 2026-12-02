@@ -1371,6 +1371,37 @@ def _lock_capacity_activation_gate(session, shared):
     ))
 
 
+def _ensure_tenant_dispatch_cursor(session, job_id, now=None):
+    """Register a tenant cursor atomically when its first outbox row is pending."""
+    tenant_id = session.execute(
+        select(JobRecord.owner_tenant_id).where(JobRecord.id == job_id)
+    ).scalar_one_or_none()
+    if tenant_id is None:
+        return None
+    now = now or utcnow()
+    values = {
+        "tenant_id": tenant_id,
+        "last_claimed_at": None,
+        "updated_at": now,
+    }
+    dialect = session.bind.dialect.name
+    if dialect == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+        statement = insert(WorkflowTenantDispatchCursorRecord).values(
+            **values
+        ).on_conflict_do_nothing(index_elements=["tenant_id"])
+        session.execute(statement)
+    elif dialect == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+        statement = insert(WorkflowTenantDispatchCursorRecord).values(
+            **values
+        ).on_conflict_do_nothing(index_elements=["tenant_id"])
+        session.execute(statement)
+    elif session.get(WorkflowTenantDispatchCursorRecord, tenant_id) is None:
+        session.add(WorkflowTenantDispatchCursorRecord(**values))
+    return tenant_id
+
+
 def _enqueue_durable_dispatch(
         session, workflow, job_id, attempt_id, stage_id, available_at,
         reason, event_type):
@@ -1408,6 +1439,7 @@ def _enqueue_durable_dispatch(
         created_at=utcnow(),
         updated_at=utcnow(),
     ))
+    _ensure_tenant_dispatch_cursor(session, job_id)
     _record_event(
         session,
         job_id,
@@ -3763,6 +3795,7 @@ class WorkflowRepository:
                         attempts=0,
                         available_at=utcnow(),
                     ))
+                    _ensure_tenant_dispatch_cursor(session, job_id)
             return job_id, True
         except IntegrityError:
             # Concurrent duplicate submission: resolve through the unique
@@ -4156,6 +4189,30 @@ class WorkflowRepository:
                     )
                 ).scalars().all()
                 by_id = {row.id: row for row in locked}
+                locked_tenant_ids = sorted({
+                    tenant_by_job_id[row.id]
+                    for row in locked
+                    if tenant_by_job_id.get(row.id) is not None
+                })
+                for row in locked:
+                    _ensure_tenant_dispatch_cursor(
+                        session, row.job_id, now=claim_now
+                    )
+                locked_cursors = []
+                if locked_tenant_ids:
+                    locked_cursors = session.execute(
+                        select(WorkflowTenantDispatchCursorRecord)
+                        .where(
+                            WorkflowTenantDispatchCursorRecord.tenant_id.in_(
+                                locked_tenant_ids
+                            )
+                        )
+                        .order_by(WorkflowTenantDispatchCursorRecord.tenant_id)
+                        .with_for_update()
+                    ).scalars().all()
+                locked_cursor_by_tenant = {
+                    cursor.tenant_id: cursor for cursor in locked_cursors
+                }
                 for item_id in batch_ids:
                     row = by_id.get(item_id)
                     if row is None:
@@ -4199,14 +4256,7 @@ class WorkflowRepository:
                         )
                         continue
                     tenant_id = tenant_by_job_id.get(row.id)
-                    tenant_cursor = session.execute(
-                        select(WorkflowTenantDispatchCursorRecord)
-                        .where(
-                            WorkflowTenantDispatchCursorRecord.tenant_id == tenant_id
-                        )
-                        .with_for_update()
-                        .execution_options(populate_existing=True)
-                    ).scalar_one_or_none()
+                    tenant_cursor = locked_cursor_by_tenant.get(tenant_id)
                     # The delivery lease starts after any cursor-lock wait.
                     lease_now = now if explicit_now else utcnow()
                     if tenant_cursor is not None:
@@ -4627,6 +4677,7 @@ class WorkflowRepository:
             row.locked_by = None
             row.lock_token_hash = None
             row.lease_expires_at = None
+            _ensure_tenant_dispatch_cursor(session, row.job_id, now=now)
             _record_event(
                 session,
                 row.job_id,
