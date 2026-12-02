@@ -1676,6 +1676,9 @@ class WorkflowRepository:
                     "pool_id": reservation.pool_id,
                     "cpu_units": reservation.cpu_units,
                     "termination_evidence_sha256": evidence_hash,
+                    "operator_issuer": operator_principal.issuer,
+                    "operator_subject": operator_principal.subject,
+                    "reason": reason,
                 },
             )
         return {
@@ -3837,7 +3840,9 @@ class WorkflowRepository:
                                 OutboxRecord.lease_expires_at <= now,
                             ),
                         ),
-                    ).with_for_update(skip_locked=True)
+                    ).with_for_update(skip_locked=True).execution_options(
+                        populate_existing=True,
+                    )
                 ).scalars().all()
                 by_id = {row.id: row for row in locked}
                 rows.extend(by_id[item_id] for item_id in batch_ids if item_id in by_id)
