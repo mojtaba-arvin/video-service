@@ -1506,6 +1506,14 @@ class WorkflowRepository:
         now = utcnow()
         marked = 0
         with self._session.begin() as session:
+            # Serialize the quarantine sweep with expired-Attempt recovery
+            # before either batch takes Stage/Attempt/Job locks. The shared
+            # advisory lock prevents cross-batch Job-lock cycles.
+            if session.bind.dialect.name == "postgresql":
+                session.execute(
+                    text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                    {"lock_id": 0x56535245},
+                )
             candidates = session.execute(
                 select(
                     CapacityReservationRecord.id,
@@ -3891,7 +3899,10 @@ class WorkflowRepository:
                     ),
                     row.tenant_id,
                 ))
-                cursor_rows = cursor_rows[:min(len(tenant_ids), limit)]
+                # Keep every tenant represented in the bounded candidate
+                # window. If an earlier tenant is entirely dead-lettered or
+                # skipped, the claim loop can continue to the next tenant
+                # instead of returning an empty poll while work is ready.
                 cursor_by_tenant = {
                     row.tenant_id: row for row in cursor_rows
                 }
@@ -4001,8 +4012,17 @@ class WorkflowRepository:
                         tenant_by_job_id.get(row.id)
                     )
                     if tenant_cursor is not None:
-                        tenant_cursor.last_claimed_at = now
-                        tenant_cursor.updated_at = now
+                        previous_claimed_at = (
+                            _queue_timestamp(tenant_cursor.last_claimed_at)
+                            if tenant_cursor.last_claimed_at is not None
+                            else None
+                        )
+                        claimed_at = max(
+                            now,
+                            previous_claimed_at or now,
+                        )
+                        tenant_cursor.last_claimed_at = claimed_at
+                        tenant_cursor.updated_at = claimed_at
                     claimed.append({
                         "id": row.id,
                         "job_id": row.job_id,
