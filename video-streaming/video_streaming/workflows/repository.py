@@ -4270,6 +4270,17 @@ class WorkflowRepository:
                         session,
                         exhausted.job_id,
                         exhausted.workflow_id,
+                        "OUTBOX_LEASE_LOST",
+                        payload={
+                            "outbox_id": exhausted.id,
+                            "attempt": exhausted.attempts,
+                            "reason": "lease_expired",
+                        },
+                    )
+                    _record_event(
+                        session,
+                        exhausted.job_id,
+                        exhausted.workflow_id,
                         "OUTBOX_DEAD_LETTERED",
                         payload={
                             "outbox_id": exhausted.id,
