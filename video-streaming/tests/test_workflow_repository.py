@@ -4793,6 +4793,67 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(observed, expected)
         self.assertEqual(len(observed), sum(tenant_counts.values()))
 
+    def test_outbox_claim_continues_after_expired_claim_is_dead_lettered(self):
+        now = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        owner = self.make_owner_principal(
+            tenant="outbox-dead-letter-" + str(uuid4()),
+            scopes=["video.jobs:create"],
+        )
+        dead_job = self.create_owned_job(["dead-letter"], owner)
+        pending_job = self.create_owned_job(["pending"], owner)
+        dead_snapshot = self.repository.get_job_snapshot(dead_job)
+        pending_snapshot = self.repository.get_job_snapshot(pending_job)
+        dead_id = str(uuid4())
+        pending_id = str(uuid4())
+        with self.repository._session.begin() as session:
+            session.add(OutboxRecord(
+                id=dead_id,
+                job_id=dead_job,
+                workflow_id=dead_snapshot["workflow"]["id"],
+                event_type="WORKFLOW_PLAN_DISPATCH",
+                schema_version=1,
+                plan_version="1",
+                plan_fingerprint="b" * 64,
+                dedupe_key="dead-letter-" + dead_id,
+                payload_json={"schema_version": 1},
+                state="PROCESSING",
+                attempts=1,
+                available_at=now - timedelta(seconds=2),
+                created_at=now,
+                updated_at=now,
+                locked_by="crashed-relay",
+                lock_token_hash="c" * 64,
+                lease_expires_at=now - timedelta(seconds=1),
+            ))
+            session.add(OutboxRecord(
+                id=pending_id,
+                job_id=pending_job,
+                workflow_id=pending_snapshot["workflow"]["id"],
+                event_type="WORKFLOW_PLAN_DISPATCH",
+                schema_version=1,
+                plan_version="1",
+                plan_fingerprint="d" * 64,
+                dedupe_key="pending-after-dead-letter-" + pending_id,
+                payload_json={"schema_version": 1},
+                state="PENDING",
+                attempts=0,
+                available_at=now - timedelta(seconds=1),
+                created_at=now,
+                updated_at=now,
+            ))
+
+        claimed = self.repository.claim_outbox_batch(
+            "replacement-relay", limit=1, max_attempts=1, now=now
+        )
+        self.assertEqual(len(claimed), 1)
+        self.assertEqual(claimed[0]["id"], pending_id)
+        with self.repository._session() as session:
+            dead = session.get(OutboxRecord, dead_id)
+            pending = session.get(OutboxRecord, pending_id)
+            self.assertEqual(dead.state, "DEAD")
+            self.assertEqual(pending.state, "PROCESSING")
+            self.assertEqual(pending.attempts, 1)
+
     def test_job_cancellation_authorizes_owner_before_mutating_state(self):
         owner = self.make_owner_principal(
             tenant="cancel-owner-" + str(uuid4()),
