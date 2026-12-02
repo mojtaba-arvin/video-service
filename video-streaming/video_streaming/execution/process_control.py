@@ -368,12 +368,19 @@ def run_cancellable_process(
             terminate_process_tree(
                 process, grace_period=terminate_grace_period
             )
-        if process.poll() is None:
-            try:
-                process.communicate(timeout=terminate_grace_period)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
+        try:
+            if process.poll() is None:
+                try:
+                    process.communicate(timeout=terminate_grace_period)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+        finally:
+            # terminate_process_tree may reap the process before communicate()
+            # runs; close both pipes explicitly on every exceptional path.
+            for pipe in (process.stdout, process.stderr):
+                if pipe is not None and not pipe.closed:
+                    pipe.close()
         raise
 
 
