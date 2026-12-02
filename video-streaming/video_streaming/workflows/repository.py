@@ -3956,9 +3956,8 @@ class WorkflowRepository:
                     },
                 )
 
-            # Read the bounded active set without locks to calculate a global
-            # monotonic cursor tick. Lock only the cursors this batch can claim;
-            # concurrent relays skip those rows and take another tenant head.
+            # Read the bounded active tenant set without locks. Cursor updates
+            # are serialized only after distinct Outbox rows have been claimed.
             active_cursor_rows = session.execute(
                 select(WorkflowTenantDispatchCursorRecord)
                 .where(active_due)
@@ -3968,7 +3967,7 @@ class WorkflowRepository:
                 )
                 .limit(256)
             ).scalars().all()
-            active_tenant_ids = [row.tenant_id for row in active_cursor_rows]
+            tenant_ids = [row.tenant_id for row in active_cursor_rows]
             # Cursor rows are read without locks for ordering. Each relay
             # locks the selected tenant cursor only after it has claimed a
             # distinct Outbox row, so parallel relays can drain one tenant's
