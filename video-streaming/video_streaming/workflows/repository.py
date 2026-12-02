@@ -1833,6 +1833,141 @@ class WorkflowRepository:
         }
 
     @staticmethod
+    def _validate_capacity_admin_limit(limit):
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be between 1 and 1000")
+
+    def list_capacity_pools(self, operator_principal, limit=100):
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        self._validate_capacity_admin_limit(limit)
+        with self._session() as session:
+            rows = session.execute(
+                select(CapacityPoolRecord)
+                .order_by(CapacityPoolRecord.pool_id)
+                .limit(limit)
+            ).scalars().all()
+        return [{
+            "pool_id": row.pool_id,
+            "pool_kind": row.pool_kind,
+            "cpu_capacity_units": row.cpu_capacity_units,
+            "enabled": row.enabled,
+            "policy_version": row.policy_version,
+            "updated_at": row.updated_at,
+        } for row in rows]
+
+    def list_capacity_pool_audit_events(
+            self, operator_principal, pool_id=None, limit=100):
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        self._validate_capacity_admin_limit(limit)
+        statement = select(CapacityPoolAuditRecord)
+        if pool_id:
+            statement = statement.where(CapacityPoolAuditRecord.pool_id == pool_id)
+        with self._session() as session:
+            rows = session.execute(
+                statement.order_by(
+                    CapacityPoolAuditRecord.created_at.desc(),
+                    CapacityPoolAuditRecord.id.desc(),
+                ).limit(limit)
+            ).scalars().all()
+        return [{
+            "pool_id": row.pool_id,
+            "pool_kind": row.pool_kind,
+            "operator_issuer": row.operator_issuer,
+            "operator_subject": row.operator_subject,
+            "reason": row.reason,
+            "previous_cpu_capacity_units": row.previous_cpu_capacity_units,
+            "previous_enabled": row.previous_enabled,
+            "cpu_capacity_units": row.cpu_capacity_units,
+            "enabled": row.enabled,
+            "policy_version": row.policy_version,
+            "created_at": row.created_at,
+        } for row in rows]
+
+    def list_tenant_capacity_policies(self, operator_principal, limit=100):
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        self._validate_capacity_admin_limit(limit)
+        with self._session() as session:
+            rows = session.execute(
+                select(TenantCapacityPolicyRecord)
+                .order_by(TenantCapacityPolicyRecord.tenant_id)
+                .limit(limit)
+            ).scalars().all()
+        return [{
+            "tenant_id": row.tenant_id,
+            "max_active_attempts": row.max_active_attempts,
+            "max_cpu_units": row.max_cpu_units,
+            "policy_version": row.policy_version,
+            "updated_at": row.updated_at,
+        } for row in rows]
+
+    def list_tenant_capacity_policy_audit_events(
+            self, operator_principal, tenant_id=None, limit=100):
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        self._validate_capacity_admin_limit(limit)
+        statement = select(TenantCapacityPolicyAuditRecord)
+        if tenant_id:
+            statement = statement.where(
+                TenantCapacityPolicyAuditRecord.tenant_id == tenant_id
+            )
+        with self._session() as session:
+            rows = session.execute(
+                statement.order_by(
+                    TenantCapacityPolicyAuditRecord.created_at.desc(),
+                    TenantCapacityPolicyAuditRecord.id.desc(),
+                ).limit(limit)
+            ).scalars().all()
+        return [{
+            "tenant_id": row.tenant_id,
+            "operator_issuer": row.operator_issuer,
+            "operator_subject": row.operator_subject,
+            "reason": row.reason,
+            "previous_max_active_attempts": row.previous_max_active_attempts,
+            "previous_max_cpu_units": row.previous_max_cpu_units,
+            "max_active_attempts": row.max_active_attempts,
+            "max_cpu_units": row.max_cpu_units,
+            "policy_version": row.policy_version,
+            "created_at": row.created_at,
+        } for row in rows]
+
+    def list_capacity_reservations_requiring_reconciliation(
+            self, operator_principal, limit=100):
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        self._validate_capacity_admin_limit(limit)
+        with self._session() as session:
+            rows = session.execute(
+                select(CapacityReservationRecord)
+                .where(CapacityReservationRecord.state == "RECONCILE_REQUIRED")
+                .order_by(
+                    CapacityReservationRecord.lease_expires_at,
+                    CapacityReservationRecord.id,
+                )
+                .limit(limit)
+            ).scalars().all()
+        # Never expose lease-token hashes or raw termination evidence.
+        return [{
+            "job_id": row.job_id,
+            "workflow_id": row.workflow_id,
+            "stage_id": row.stage_id,
+            "attempt_id": row.attempt_id,
+            "tenant_id": row.tenant_id,
+            "pool_id": row.pool_id,
+            "cpu_units": row.cpu_units,
+            "lease_owner": row.lease_owner,
+            "lease_expires_at": row.lease_expires_at,
+            "state": row.state,
+        } for row in rows]
+
+    @staticmethod
     def _canonical_project_content(content):
         """Return a detached JSON value and its deterministic SHA-256 digest."""
         if not isinstance(content, dict):
