@@ -1375,9 +1375,7 @@ def _ensure_tenant_dispatch_cursor(session, job_id, now=None):
     """Register a tenant cursor atomically when its first outbox row is pending."""
     tenant_id = session.execute(
         select(JobRecord.owner_tenant_id).where(JobRecord.id == job_id)
-    ).scalar_one_or_none()
-    if tenant_id is None:
-        return None
+    ).scalar_one_or_none() or "system"
     now = now or utcnow()
     values = {
         "tenant_id": tenant_id,
