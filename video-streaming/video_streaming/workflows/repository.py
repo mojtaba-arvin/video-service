@@ -1164,6 +1164,67 @@ class WorkflowEventRecord(Base):
     payload_json = Column(JSON, nullable=False, default=dict)
 
 
+class AttemptTerminationReceiptRecord(Base):
+    """Append-only authenticated supervisor evidence for one exact Attempt."""
+
+    __tablename__ = "workflow_attempt_termination_receipts"
+    __table_args__ = (
+        UniqueConstraint("attempt_id", name="uq_workflow_attempt_termination_receipt_attempt"),
+        UniqueConstraint("receipt_sha256", name="uq_workflow_attempt_termination_receipt_hash"),
+        ForeignKeyConstraint(
+            ["attempt_id", "stage_id"],
+            ["workflow_attempts.id", "workflow_attempts.stage_id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_attempt_termination_receipt_attempt_stage",
+        ),
+        ForeignKeyConstraint(
+            ["stage_id", "workflow_id"],
+            ["workflow_stages.id", "workflow_stages.workflow_id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_attempt_termination_receipt_stage_workflow",
+        ),
+        ForeignKeyConstraint(
+            ["workflow_id", "job_id"],
+            ["workflow_workflows.id", "workflow_workflows.job_id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_attempt_termination_receipt_workflow_job",
+        ),
+        CheckConstraint(
+            "length(lease_identity_sha256) = 64",
+            name="ck_workflow_attempt_termination_receipt_lease_hash",
+        ),
+        CheckConstraint(
+            "length(receipt_sha256) = 64",
+            name="ck_workflow_attempt_termination_receipt_hash",
+        ),
+        Index(
+            "ix_workflow_attempt_termination_receipts_job_time",
+            "job_id", "created_at",
+        ),
+    )
+
+    id = Column(String(36), primary_key=True)
+    attempt_id = Column(String(36), nullable=False)
+    stage_id = Column(String(36), nullable=False)
+    workflow_id = Column(String(36), nullable=False)
+    job_id = Column(String(36), nullable=False)
+    lease_identity_sha256 = Column(String(64), nullable=False)
+    worker_id = Column(String(255), nullable=False)
+    scope_id = Column(String(255), nullable=False)
+    scope_device = Column(BigInteger, nullable=False)
+    scope_inode = Column(BigInteger, nullable=False)
+    boot_id = Column(String(64), nullable=False)
+    monotonic_ns = Column(BigInteger, nullable=False)
+    observed_at = Column(DateTime(timezone=True), nullable=False)
+    outcome = Column(String(32), nullable=False)
+    process_exit_codes_json = Column(JSON, nullable=False)
+    key_id = Column(String(128), nullable=False)
+    signature_sha256 = Column(String(64), nullable=False)
+    receipt_sha256 = Column(String(64), nullable=False)
+    payload_json = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
 class WorkflowTenantDispatchCursorRecord(Base):
     """Durable round-robin cursor that prevents cross-batch tenant starvation."""
 
