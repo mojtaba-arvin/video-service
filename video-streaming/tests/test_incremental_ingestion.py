@@ -19,7 +19,9 @@ from video_streaming.workflows.incremental_ingestion import (
     InputContract,
     IngestionSessionRecord,
 )
-from video_streaming.workflows.repository import ArtifactRecord, JobRecord
+from video_streaming.workflows.repository import (
+    ArtifactRecord, JobRecord, OutboxRecord, WorkflowRepository,
+)
 
 
 class _Body(io.BytesIO):
@@ -209,6 +211,67 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.assertFalse(self.service.input_contract_satisfied(
             ingestion_id, InputContract(min_bytes=5)
         ))
+
+    def test_provisional_contract_gates_plan_dispatch_and_attempt_claim(self):
+        ingestion_id = str(uuid4())
+        job_id = str(uuid4())
+        repository = WorkflowRepository(None, engine=self.engine)
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [{
+                "node_id": "check",
+                "operation": "video.input.check",
+                "stage_key": "check",
+                "depends_on": [],
+                "parameters": {},
+                "retry_policy": {
+                    "max_attempts": 3,
+                    "backoff": "exponential",
+                    "initial_delay_seconds": 1,
+                    "max_delay_seconds": 30,
+                },
+                "resource_profile": "control",
+                "input_contract": {
+                    "version": 1,
+                    "ingestion_id": ingestion_id,
+                    "mode": "PROVISIONAL_PREFIX",
+                    "min_bytes": 4,
+                    "min_duration_seconds": 1,
+                },
+            }],
+        }
+        repository.create_job(
+            job_id=job_id,
+            idempotency_key="provisional-contract-" + job_id,
+            request_hash="c" * 64,
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
+        )
+        self.service.create(
+            job_id, "source.mp4", 4,
+            expected_size_bytes=8,
+            ingestion_id=ingestion_id,
+        )
+        with self.sessions() as session:
+            self.assertEqual(session.query(OutboxRecord).count(), 0)
+        with self.assertRaisesRegex(
+                Exception, "provisional input byte threshold"):
+            repository.claim_node_attempt(job_id, "check", "ingest-worker")
+
+        self.add(ingestion_id, 0, b"abcd", 0, 1)
+        with self.sessions() as session:
+            outbox = session.query(OutboxRecord).one()
+            self.assertEqual(outbox.payload_json["source_ingestion_id"], ingestion_id)
+            self.assertEqual(outbox.payload_json["source_revision"], 1)
+            self.assertEqual(outbox.payload_json["eligible_stage_key"], "check")
+        attempt_id, _number, _token, _expiry = repository.claim_node_attempt(
+            job_id, "check", "ingest-worker"
+        )
+        self.assertIsNotNone(attempt_id)
 
     def test_missing_chunk_prevents_finalization_then_retry_succeeds(self):
         source = b"abcdefghij"
