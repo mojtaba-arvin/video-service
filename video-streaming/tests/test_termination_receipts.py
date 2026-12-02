@@ -1,13 +1,20 @@
 """Ed25519 authenticity and tamper-resistance tests for Attempt receipts."""
+import base64
+import json
+import os
+import tempfile
 import unittest
 from datetime import datetime, timezone
 from uuid import uuid4
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import (
     Encoding, PrivateFormat, PublicFormat, NoEncryption,
 )
 
+from video_streaming.execution.supervisor import reconcile_orphaned_attempt_cgroups
 from video_streaming.execution.termination_receipts import (
     TerminationReceiptError,
     sign_termination_receipt,
@@ -66,6 +73,73 @@ class TerminationReceiptTests(unittest.TestCase):
             verify_termination_receipt(
                 tampered, {"worker-key-2026-12": self.public_bytes}
             )
+
+    def test_expired_attempt_cgroup_gets_supervisor_restart_receipt(self):
+        attempt_id = str(uuid4())
+        job_id = str(uuid4())
+        workflow_id = str(uuid4())
+        stage_id = str(uuid4())
+        attempt = SimpleNamespace(
+            id=attempt_id,
+            state="RUNNING",
+            lease_expires_at=datetime.now(timezone.utc),
+            lease_token_hash="b" * 64,
+            lease_owner="worker-restarted",
+        )
+        stage = SimpleNamespace(id=stage_id)
+        workflow = SimpleNamespace(id=workflow_id, job_id=job_id)
+
+        class Result:
+            def all(self):
+                return [(attempt, stage, workflow)]
+
+        class Session:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, statement):
+                return Result()
+
+        class Repository:
+            def __init__(self):
+                self.receipt = None
+
+            def _session(self):
+                return Session()
+
+            def reconcile_recorded_supervisor_termination_receipt(self, unused):
+                return None
+
+            def record_supervisor_termination_receipt(self, envelope, public_keys):
+                self.receipt = (envelope, public_keys)
+                return {"reservation_state": "EXPIRED"}
+
+        repository = Repository()
+        with tempfile.TemporaryDirectory() as root:
+            scope = os.path.join(root, "attempt-" + attempt_id)
+            os.mkdir(scope)
+            with open(os.path.join(scope, "cgroup.events"), "w") as stream:
+                stream.write("populated 0\\nfrozen 0\\n")
+            public_ring = json.dumps({
+                "worker-key": base64.b64encode(self.public_bytes).decode("ascii")
+            })
+            with patch("video_streaming.execution.supervisor.os.rmdir"):
+                result = reconcile_orphaned_attempt_cgroups(
+                    repository,
+                    root,
+                    "worker-key",
+                    base64.b64encode(self.private_bytes).decode("ascii"),
+                    public_ring,
+                )
+        self.assertEqual(result["receipts"], 1)
+        envelope, trusted_keys = repository.receipt
+        self.assertEqual(envelope["payload"]["outcome"], "SUPERVISOR_RESTART")
+        self.assertEqual(envelope["payload"]["attempt_id"], attempt_id)
+        self.assertEqual(envelope["payload"]["lease_identity_sha256"], "b" * 64)
+        self.assertEqual(trusted_keys["worker-key"], self.public_bytes)
 
     def test_payload_cannot_bind_another_attempt_cgroup(self):
         payload = dict(self.payload, scope_id="attempt-" + str(uuid4()))
