@@ -186,7 +186,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         )["id"]
         workflow_id = str(uuid4())
         with self.sessions.begin() as session:
-            session.add(WorkflowRecord(
+            workflow = WorkflowRecord(
                 id=workflow_id,
                 job_id=self.job_id,
                 name="video.vod",
@@ -200,7 +200,9 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     "workflow_version": "1",
                     "nodes": [{"node_id": "preview"}],
                 },
-            ))
+            )
+            session.add(workflow)
+            session.flush()
             session.add(StageRecord(
                 id=str(uuid4()),
                 workflow_id=workflow_id,
