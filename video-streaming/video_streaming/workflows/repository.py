@@ -5780,6 +5780,100 @@ class WorkflowRepository:
             )
             return attempt_id, next_number, lease_token, lease_expires_at
 
+    def record_capacity_admission_outcome(
+            self, job_id, stage_key, reason_codes, retryable,
+            max_deferrals=20):
+        """Persist capacity deferrals and terminalize policy-blocked work.
+
+        Only temporary global/pool exhaustion is retryable. Every deferral is
+        recorded against the Stage; after a bounded number the Job is failed
+        with an auditable reason and must be resubmitted after policy changes.
+        """
+        if not isinstance(reason_codes, (list, tuple)) or not reason_codes:
+            raise ValueError("reason_codes must be a non-empty sequence")
+        normalized = []
+        for code in reason_codes:
+            if (
+                    not isinstance(code, str)
+                    or not re.fullmatch(r"[A-Z0-9_]{1,80}", code)):
+                raise ValueError("reason_codes contains an invalid code")
+            normalized.append(code)
+        if not isinstance(retryable, bool):
+            raise ValueError("retryable must be a boolean")
+        if (
+                isinstance(max_deferrals, bool)
+                or not isinstance(max_deferrals, int)
+                or not 1 <= max_deferrals <= 100):
+            raise ValueError("max_deferrals must be between 1 and 100")
+        retryable_codes = {
+            "GLOBAL_CPU_CAPACITY_EXHAUSTED",
+            "POOL_CPU_CAPACITY_EXHAUSTED",
+        }
+        if retryable and not set(normalized).issubset(retryable_codes):
+            raise ValueError("only temporary CPU exhaustion may be retried")
+
+        now = utcnow()
+        with self._session.begin() as session:
+            stage = self._find_stage(session, job_id, stage_key, lock=True)
+            job = session.execute(
+                select(JobRecord).where(JobRecord.id == job_id).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                raise InvalidStateTransition("Workflow Job no longer exists")
+            if (
+                    stage.status in (
+                        StageState.FINISHED.value,
+                        StageState.FAILED.value,
+                        StageState.CANCELLED.value,
+                    )
+                    or job.state in (
+                        JobState.CANCEL_REQUESTED.value,
+                        JobState.CANCELLED.value,
+                        JobState.FAILED.value,
+                        JobState.FINISHED.value,
+                    )):
+                return False
+            prior_deferrals = session.query(WorkflowEventRecord).filter_by(
+                job_id=job_id,
+                stage_id=stage.id,
+                event_type="ATTEMPT_CAPACITY_DEFERRED",
+            ).count()
+            exhausted = retryable and prior_deferrals >= max_deferrals
+            if retryable and not exhausted:
+                _record_event(
+                    session, job_id, stage.workflow_id,
+                    "ATTEMPT_CAPACITY_DEFERRED",
+                    stage_id=stage.id,
+                    payload={
+                        "reason_codes": normalized,
+                        "deferral_number": prior_deferrals + 1,
+                        "max_deferrals": max_deferrals,
+                    },
+                )
+                return True
+
+            previous_stage = stage.status
+            previous_job = job.state
+            self._transition(stage, StageState.FAILED)
+            job.state = JobState.FAILED.value
+            job.updated_at = now
+            job.version += 1
+            _record_event(
+                session, job_id, stage.workflow_id,
+                "ATTEMPT_CAPACITY_BLOCKED",
+                stage_id=stage.id,
+                from_state=previous_job,
+                to_state=JobState.FAILED.value,
+                payload={
+                    "reason_codes": normalized,
+                    "previous_stage_state": previous_stage,
+                    "deferral_count": prior_deferrals,
+                    "max_deferrals": max_deferrals,
+                    "redrive": "resubmit_after_capacity_policy_or_pool_change",
+                },
+            )
+            return False
+
     def claim_node_attempt(
             self, job_id, stage_key, lease_owner, lease_ttl_seconds=60,
             execution_ref=None, cpu_units=1):
