@@ -51,11 +51,18 @@ Configure `ATTEMPT_TERMINATION_RECEIPT_KEY_ID`,
 `ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64`, and
 `ATTEMPT_TERMINATION_RECEIPT_PUBLIC_KEYS_JSON` through the worker secret
 manager. Never place private key material in the repository or task payloads.
+The private signing seed is removed from both cgroup-launched and fallback
+media subprocess environments; only the trusted worker/supervisor process may
+read it. If worker-side receipt persistence fails, the empty Attempt cgroup is
+retained so the periodic supervisor can retry rather than losing termination
+evidence during cleanup.
+
 A missing/invalid receipt or public-key ring does not free capacity; use the
 existing explicit operator reconciliation procedure. A receipt observed while
-the lease is still live is retained as evidence but cannot release that live
-reservation. The expired-capacity sweep rechecks the exact reservation lease
-before applying the receipt.
+the lease is still live is retained as authenticated evidence but cannot
+release that live reservation. The expiry sweep re-applies already-verified
+stored receipts even after the worker cgroup directory has been removed, and
+rechecks the exact reservation lease before releasing quarantined capacity.
 
 This is not evidence that production cgroup delegation or signing-key
 provisioning is complete. Keep durable dispatch disabled until Linux cgroup
