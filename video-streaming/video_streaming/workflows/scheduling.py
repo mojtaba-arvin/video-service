@@ -12,7 +12,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
-from math import ceil, isfinite
+from fractions import Fraction
+from math import isfinite
 from typing import Optional, Tuple
 
 from .workload import WorkloadClass
@@ -439,22 +440,33 @@ def fair_queue_order(requests, tenant_priority=None):
     return ordered
 
 
+def _percentile_rank(total, percentile):
+    fraction = Fraction(str(percentile))
+    if fraction <= 0 or fraction > 1:
+        raise ValueError("percentile must be in (0, 1]")
+    return max(
+        1,
+        (fraction.numerator * total + fraction.denominator - 1)
+        // fraction.denominator,
+    )
+
+
 def _nearest_rank(values, percentile):
     if not values:
         return None
     ordered = sorted(values)
-    return ordered[max(0, ceil(percentile * len(ordered)) - 1)]
+    return ordered[_percentile_rank(len(ordered), percentile) - 1]
 
 
 def _weighted_nearest_rank(value_counts, percentile):
-    """Compute nearest-rank percentiles without expanding weighted samples."""
+    """Compute exact nearest-rank percentiles without expanding weighted samples."""
     if not value_counts:
         return None
     ordered = sorted(value_counts, key=lambda item: item[0])
     total = sum(count for _value, count in ordered)
     if total <= 0:
         return None
-    target_rank = max(1, ceil(percentile * total))
+    target_rank = _percentile_rank(total, percentile)
     cumulative = 0
     for value, count in ordered:
         cumulative += count
