@@ -1438,6 +1438,7 @@ def _enqueue_durable_dispatch(
         created_at=utcnow(),
         updated_at=utcnow(),
     ))
+    _ensure_tenant_dispatch_cursor(session, job_id)
     _record_event(
         session,
         job_id,
@@ -3761,6 +3762,7 @@ class WorkflowRepository:
                         attempts=0,
                         available_at=utcnow(),
                     ))
+                    _ensure_tenant_dispatch_cursor(session, job_id)
             return job_id, True
         except IntegrityError:
             # Concurrent duplicate submission: resolve through the unique
@@ -4534,6 +4536,7 @@ class WorkflowRepository:
             row.locked_by = None
             row.lock_token_hash = None
             row.lease_expires_at = None
+            _ensure_tenant_dispatch_cursor(session, row.job_id, now=now)
             _record_event(
                 session,
                 row.job_id,
