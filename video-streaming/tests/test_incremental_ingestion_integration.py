@@ -11,7 +11,8 @@ from uuid import uuid4
 
 import boto3
 from botocore.config import Config
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
 from video_streaming.workflows.artifact_store import ArtifactNotFound, S3ArtifactStore
@@ -236,6 +237,15 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 },
                 output_contract_json={},
             ))
+            session.flush()
+        with self.assertRaisesRegex(
+                DBAPIError, "workflow Stage input contract is immutable"):
+            with self.sessions.begin() as session:
+                session.execute(
+                    update(StageRecord)
+                    .where(StageRecord.workflow_id == workflow_id)
+                    .values(input_contract_json={})
+                )
         repository = WorkflowRepository(engine=self.engine)
         self.assertEqual(repository.get_ready_node_ids(self.job_id), [])
         with self.assertRaises(InvalidStateTransition):
