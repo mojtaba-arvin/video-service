@@ -1133,6 +1133,15 @@ class ArtifactRecord(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
+@event.listens_for(OutboxRecord, "before_insert")
+def _populate_outbox_tenant_id(mapper, connection, target):
+    """Derive Outbox tenancy from its authoritative Job row."""
+    owner_tenant_id = connection.execute(
+        select(JobRecord.owner_tenant_id).where(JobRecord.id == target.job_id)
+    ).scalar_one_or_none()
+    target.tenant_id = owner_tenant_id or "system"
+
+
 class WorkflowEventRecord(Base):
     __tablename__ = "workflow_events"
     __table_args__ = (
