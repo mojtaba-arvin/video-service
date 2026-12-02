@@ -1758,6 +1758,26 @@ class WorkflowRepository:
                 raise InvalidStateTransition(
                     "CPU pool cannot be disabled or shrunk below reserved capacity"
                 )
+            if enabled:
+                unreserved_running_attempts = session.query(
+                    AttemptRecord.id
+                ).outerjoin(
+                    CapacityReservationRecord,
+                    CapacityReservationRecord.attempt_id == AttemptRecord.id,
+                ).filter(
+                    AttemptRecord.state == AttemptState.RUNNING.value,
+                    or_(
+                        CapacityReservationRecord.id.is_(None),
+                        ~CapacityReservationRecord.state.in_(
+                            ("RESERVED", "RECONCILE_REQUIRED")
+                        ),
+                    ),
+                ).count()
+                if unreserved_running_attempts:
+                    raise InvalidStateTransition(
+                        "CPU pool activation requires draining running Attempts "
+                        "without an active capacity reservation"
+                    )
             previous_cpu = None if pool is None else pool.cpu_capacity_units
             previous_enabled = None if pool is None else pool.enabled
             version = 1 if pool is None else pool.policy_version + 1
