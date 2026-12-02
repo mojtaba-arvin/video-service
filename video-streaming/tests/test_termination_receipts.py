@@ -74,6 +74,28 @@ class TerminationReceiptTests(unittest.TestCase):
                 tampered, {"worker-key-2026-12": self.public_bytes}
             )
 
+    def test_non_string_receipt_fields_raise_documented_error(self):
+        envelope = sign_termination_receipt(
+            self.payload, "worker-key-2026-12", self.private_bytes
+        )
+        for field, value in (
+                ("outcome", []),
+                ("lease_identity_sha256", None)):
+            malformed = dict(envelope)
+            malformed["payload"] = dict(envelope["payload"], **{field: value})
+            with self.subTest(field=field):
+                with self.assertRaises(TerminationReceiptError):
+                    verify_termination_receipt(
+                        malformed, {"worker-key-2026-12": self.public_bytes}
+                    )
+
+    def test_supervisor_rejects_non_finite_cleanup_timeout(self):
+        with self.assertRaisesRegex(ValueError, "cleanup_timeout_seconds"):
+            reconcile_orphaned_attempt_cgroups(
+                None, None, None, None, None,
+                cleanup_timeout_seconds=float("nan"),
+            )
+
     def test_expired_attempt_cgroup_gets_supervisor_restart_receipt(self):
         attempt_id = str(uuid4())
         job_id = str(uuid4())
