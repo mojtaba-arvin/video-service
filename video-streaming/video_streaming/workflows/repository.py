@@ -3801,12 +3801,12 @@ class WorkflowRepository:
                 select(OutboxRecord, JobRecord.owner_tenant_id)
                 .join(JobRecord, JobRecord.id == OutboxRecord.job_id)
                 .where(
-                    OutboxRecord.available_at <= claim_now,
+                    OutboxRecord.available_at <= now,
                     or_(
                         OutboxRecord.state == "PENDING",
                         and_(
                             OutboxRecord.state == "PROCESSING",
-                            OutboxRecord.lease_expires_at <= claim_now,
+                            OutboxRecord.lease_expires_at <= now,
                         ),
                     ),
                 )
