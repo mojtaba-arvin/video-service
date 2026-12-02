@@ -115,6 +115,16 @@ def reconcile_orphaned_attempt_cgroups(
         events_path = os.path.join(scope_path, "cgroup.events")
         kill_path = os.path.join(scope_path, "cgroup.kill")
         try:
+            existing = repository.reconcile_recorded_supervisor_termination_receipt(
+                attempt.id
+            )
+            if existing is not None:
+                if existing.get("reservation_state") in (
+                        "EXPIRED", "RELEASED", None):
+                    if _read_cgroup_events(events_path).get("populated") == 0:
+                        os.rmdir(scope_path)
+                    receipts += 1
+                continue
             if _read_cgroup_events(events_path).get("populated") != 0:
                 if not os.path.isfile(kill_path):
                     failed += 1
