@@ -229,6 +229,34 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 reservation.decision_json["release_reason"], "node_completed"
             )
 
+    def test_tenant_capacity_policy_rejects_values_above_postgresql_integer(self):
+        operator = RequestPrincipal(
+            issuer="https://issuer.example",
+            subject="capacity-admin",
+            tenant_id="platform",
+            scopes=frozenset(["video.capacity.admin"]),
+            roles=frozenset(["operator"]),
+            authentication_method="test",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        for field in ("max_active_attempts", "max_cpu_units"):
+            with self.subTest(field=field):
+                values = {
+                    "max_active_attempts": 1,
+                    "max_cpu_units": 1,
+                }
+                values[field] = 2147483648
+                with self.assertRaisesRegex(
+                    ValueError, "PostgreSQL INTEGER maximum 2147483647"
+                ):
+                    self.repository.provision_tenant_capacity_policy(
+                        "capacity-range-" + str(uuid4()),
+                        values["max_active_attempts"],
+                        values["max_cpu_units"],
+                        operator,
+                        "reject out-of-range policy",
+                    )
+
     def test_enabled_pool_fails_closed_until_tenant_policy_is_provisioned(self):
         tenant = "capacity-missing-policy-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
