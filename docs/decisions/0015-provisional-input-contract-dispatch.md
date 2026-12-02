@@ -1,6 +1,6 @@
 # ADR 0015: Versioned provisional-input gates for durable Stage dispatch
 
-- Status: Proposed for implementation under issue #302
+- Status: Implemented in Draft PR #344; PostgreSQL race acceptance and exact-head CI pending
 - Date: 2026-12-02
 - Scope: PostgreSQL-authoritative incremental-ingestion eligibility for durable workflow Stages
 - Non-goals: changing the whole-source default, exposing provisional chunks as final Artifacts, or claiming distributed upload quotas
@@ -11,9 +11,9 @@ PR #300 provides a durable chunk ledger, checksum/replay protection, bounded reo
 
 ## Decision
 
-A progressive Stage is eligible only through an immutable, versioned input contract bound to one Job, one ingestion session, and one observed ingestion revision. The PostgreSQL database is authoritative for the binding and its current satisfaction state.
+A progressive Stage is eligible only through an immutable, versioned input contract embedded in the validated execution plan and projected into that Stage's input-contract snapshot. The contract binds one preallocated ingestion UUID to the Job. The PostgreSQL database is authoritative for ingestion state and revision; dispatch intent is committed with the chunk/finalization transition, and Attempt claim re-evaluates the current contiguous prefix under the ingestion-row lock.
 
-The default remains whole-source processing: a Stage without an explicit progressive contract requires a COMPLETE ingestion and the final validated source Artifact. Progressive eligibility is opt-in per Stage and must specify a positive minimum byte prefix, an optional minimum duration, and whether the complete source is required.
+Existing whole-source Artifact workflows remain unchanged. Progressive eligibility is opt-in per Stage and must specify the ingestion UUID, a positive minimum byte prefix, a bounded minimum duration, and either PROVISIONAL_PREFIX or COMPLETE_SOURCE mode. COMPLETE_SOURCE requires the finalized immutable source Artifact.
 
 ## Durable contract and revision
 
