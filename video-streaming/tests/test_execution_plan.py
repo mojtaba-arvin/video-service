@@ -194,6 +194,18 @@ class ExecutionPlanContractTests(unittest.TestCase):
                 ExecutionPlanValidationError, "unknown fields"):
             validate_execution_plan(plan)
 
+    def test_rejects_unrepresentably_large_provisional_duration(self):
+        plan = valid_plan()
+        plan["nodes"][0]["input_contract"] = {
+            "version": 1,
+            "ingestion_id": "00000000-0000-4000-8000-000000000001",
+            "mode": "PROVISIONAL_PREFIX",
+            "min_bytes": 1,
+            "min_duration_seconds": 10 ** 400,
+        }
+        with self.assertRaises(ExecutionPlanValidationError):
+            validate_execution_plan(plan)
+
     def test_rejects_duplicate_node_ids(self):
         plan = valid_plan()
         plan["nodes"][1]["node_id"] = "check-input"
