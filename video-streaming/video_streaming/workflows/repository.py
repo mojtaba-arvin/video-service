@@ -1946,13 +1946,35 @@ class WorkflowRepository:
                 raise InvalidStateTransition(
                     "termination receipt does not match the Attempt workflow identity"
                 )
+            reservation = session.execute(
+                select(CapacityReservationRecord)
+                .where(CapacityReservationRecord.attempt_id == attempt.id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            stored_lease_hash = (
+                attempt.lease_token_hash
+                or (reservation.lease_token_hash if reservation is not None else None)
+            )
+            stored_lease_owner = (
+                attempt.lease_owner
+                or (reservation.lease_owner if reservation is not None else None)
+            )
             if (
-                attempt.lease_token_hash is None
+                stored_lease_hash is None
                 or not hmac.compare_digest(
-                    attempt.lease_token_hash,
+                    stored_lease_hash,
                     payload["lease_identity_sha256"],
                 )
-                or attempt.lease_owner != payload["worker_id"]
+                or stored_lease_owner != payload["worker_id"]
+                or (
+                    attempt.lease_token_hash is None
+                    and attempt.state not in (
+                        AttemptState.SUCCEEDED.value,
+                        AttemptState.FAILED.value,
+                        AttemptState.CANCELLED.value,
+                        AttemptState.RETRYABLE.value,
+                    )
+                )
             ):
                 raise InvalidStateTransition(
                     "termination receipt lease identity does not match the Attempt"
@@ -1972,11 +1994,6 @@ class WorkflowRepository:
             ).scalar_one_or_none()
             if existing is not None:
                 if existing.receipt_sha256 == verified["receipt_sha256"]:
-                    reservation = session.execute(
-                        select(CapacityReservationRecord)
-                        .where(CapacityReservationRecord.attempt_id == attempt.id)
-                        .with_for_update()
-                    ).scalar_one_or_none()
                     reconciled = (
                         self._apply_supervisor_termination_receipt(
                             session, attempt, reservation, existing, now
@@ -2033,11 +2050,6 @@ class WorkflowRepository:
                     "monotonic_ns": receipt.monotonic_ns,
                 },
             )
-            reservation = session.execute(
-                select(CapacityReservationRecord)
-                .where(CapacityReservationRecord.attempt_id == attempt.id)
-                .with_for_update()
-            ).scalar_one_or_none()
             reconciled = False
             if reservation is not None:
                 reconciled = self._apply_supervisor_termination_receipt(
