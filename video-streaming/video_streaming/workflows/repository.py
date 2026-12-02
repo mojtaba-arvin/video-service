@@ -3990,7 +3990,7 @@ class WorkflowRepository:
                         },
                     )
                     tenant_cursor = cursor_by_tenant.get(
-                        tenant_by_job_id.get(row.job_id)
+                        tenant_by_job_id.get(row.id)
                     )
                     if tenant_cursor is not None:
                         tenant_cursor.last_claimed_at = now
