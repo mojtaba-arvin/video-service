@@ -223,7 +223,8 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
     def _assert_capacity_audit_is_append_only(self, model, record_id):
         if not os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"):
             return
-        with self.assertRaises(DBAPIError):
+        with self.assertRaisesRegex(
+                DBAPIError, "capacity audit records are append-only"):
             with self.repository._session.begin() as session:
                 session.execute(
                     update(model)
