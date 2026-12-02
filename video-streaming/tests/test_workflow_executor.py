@@ -491,6 +491,54 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         ).execute(other_job, "check")
         self.assertEqual(resumed["status"], "completed")
 
+    def test_capacity_sweep_and_expired_attempt_recovery_share_lock_order(self):
+        if not os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"):
+            self.skipTest("row-lock concurrency acceptance requires PostgreSQL")
+        tenant = "capacity-sweep-race-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        self._seed_capacity([tenant], pool_cpu=1, tenant_attempts=1, tenant_cpu=1)
+        attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
+            job_id, "check", lease_owner="worker-expired-during-sweep-race"
+        )
+        expired_at = utcnow() - timedelta(seconds=1)
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            attempt.lease_expires_at = expired_at
+            reservation.lease_expires_at = expired_at
+
+        barrier = threading.Barrier(2)
+
+        def quarantine():
+            barrier.wait(timeout=10)
+            return self.repository.mark_expired_capacity_reservations_for_reconciliation(
+                limit=100
+            )
+
+        def recover():
+            barrier.wait(timeout=10)
+            return self.repository.recover_expired_attempts(
+                now=utcnow() + timedelta(seconds=1), limit=100
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            sweep_future = executor.submit(quarantine)
+            recovery_future = executor.submit(recover)
+            sweep_result = sweep_future.result(timeout=15)
+            recovery_result = recovery_future.result(timeout=15)
+
+        self.assertGreaterEqual(sweep_result + recovery_result, 1)
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            attempt = session.get(AttemptRecord, attempt_id)
+            self.assertEqual(reservation.state, "RECONCILE_REQUIRED")
+            self.assertIsNone(reservation.released_at)
+            self.assertIn(attempt.state, ("RUNNING", "RETRYABLE"))
+
     def test_job_cancellation_releases_capacity_reservation(self):
         tenant = "capacity-cancel-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
