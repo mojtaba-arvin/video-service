@@ -2,7 +2,9 @@
 
 import os
 import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -30,7 +32,8 @@ from video_streaming.workflows.repository import (
     StageDependencyRecord, TenantJobQuotaPolicyRecord, TenantJobQuotaAuditRecord,
     CreativeSceneRecord, CreativeAssetRecord,
     CreativeProjectRevisionReferenceRecord,
-    CreativeAssetProvenanceRecord, CreativeAssetProvenanceParentRecord, utcnow
+    CreativeAssetProvenanceRecord, CreativeAssetProvenanceParentRecord,
+    WorkflowTenantDispatchCursorRecord, utcnow
 )
 from video_streaming.security import RequestPrincipal, AuthorizationError
 from video_streaming.workflows.execution_plan import execution_plan_sha256
@@ -4737,17 +4740,223 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         return job_id
 
+    @unittest.skipUnless(
+        os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
+        "cursor lock wait requires PostgreSQL",
+    )
+    @unittest.skipUnless(
+        os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
+        "concurrent tenant cursor claims require PostgreSQL",
+    )
+    def test_concurrent_relays_rotate_across_tenants(self):
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
+        now = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        run_id = str(uuid4())
+        tenants = ["concurrent-a-" + run_id, "concurrent-b-" + run_id]
+        job_tenants = {}
+        with self.repository._session.begin() as session:
+            for tenant in tenants:
+                owner = self.make_owner_principal(
+                    tenant=tenant, scopes=["video.jobs:create"]
+                )
+                job_id = self.create_owned_job(["concurrent"], owner)
+                job_tenants[job_id] = tenant
+                snapshot = self.repository.get_job_snapshot(job_id)
+                outbox_id = str(uuid4())
+                session.add(OutboxRecord(
+                    id=outbox_id,
+                    job_id=job_id,
+                    workflow_id=snapshot["workflow"]["id"],
+                    event_type="WORKFLOW_PLAN_DISPATCH",
+                    schema_version=1,
+                    plan_version="1",
+                    plan_fingerprint="a" * 64,
+                    dedupe_key="concurrent-tenant-" + outbox_id,
+                    payload_json={"schema_version": 1},
+                    state="PENDING",
+                    attempts=0,
+                    available_at=now - timedelta(seconds=1),
+                    created_at=now,
+                    updated_at=now,
+                ))
+
+        barrier = threading.Barrier(2)
+
+        def claim(relay_name):
+            barrier.wait(timeout=5)
+            return self.repository.claim_outbox_batch(
+                relay_name, limit=1, now=now
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(claim, "concurrent-relay-a")
+            second = executor.submit(claim, "concurrent-relay-b")
+            first_batch = first.result(timeout=10)
+            second_batch = second.result(timeout=10)
+
+        self.assertEqual(len(first_batch), 1)
+        self.assertEqual(len(second_batch), 1)
+        self.assertNotEqual(first_batch[0]["id"], second_batch[0]["id"])
+        observed_tenants = {
+            job_tenants[first_batch[0]["job_id"]],
+            job_tenants[second_batch[0]["job_id"]],
+        }
+        self.assertEqual(observed_tenants, set(tenants))
+
+    def test_outbox_lease_and_cursor_time_start_after_cursor_lock_wait(
+            self):
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
+        tenant = "cursor-lock-wait-" + str(uuid4())
+        owner = self.make_owner_principal(
+            tenant=tenant, scopes=["video.jobs:create"]
+        )
+        job_id = self.create_owned_job(["cursor-lock"], owner)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        now = utcnow()
+        outbox_id = str(uuid4())
+        with self.repository._session.begin() as session:
+            session.add(WorkflowTenantDispatchCursorRecord(
+                tenant_id=tenant,
+                last_claimed_at=None,
+                updated_at=now,
+            ))
+            session.add(OutboxRecord(
+                id=outbox_id,
+                job_id=job_id,
+                workflow_id=snapshot["workflow"]["id"],
+                event_type="WORKFLOW_PLAN_DISPATCH",
+                schema_version=1,
+                plan_version="1",
+                plan_fingerprint="f" * 64,
+                dedupe_key="cursor-lock-wait-" + outbox_id,
+                payload_json={"schema_version": 1},
+                state="PENDING",
+                attempts=0,
+                available_at=now - timedelta(seconds=1),
+                created_at=now,
+                updated_at=now,
+            ))
+
+        lock_session = self.repository._session()
+        lock_transaction = lock_session.begin()
+        lock_session.query(WorkflowTenantDispatchCursorRecord).filter_by(
+            tenant_id=tenant
+        ).with_for_update().one()
+        waiting_on_cursor = threading.Event()
+
+        def observe_cursor_lock(
+                connection, cursor, statement, parameters, context, executemany):
+            normalized = statement.upper()
+            if (
+                    "WORKFLOW_TENANT_DISPATCH_CURSORS" in normalized
+                    and "FOR UPDATE" in normalized):
+                waiting_on_cursor.set()
+
+        event.listen(self.repository.engine, "before_cursor_execute", observe_cursor_lock)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(
+                    self.repository.claim_outbox_batch,
+                    "cursor-lock-wait-relay",
+                    lease_ttl_seconds=5,
+                    limit=1,
+                )
+                try:
+                    self.assertTrue(
+                        waiting_on_cursor.wait(timeout=5),
+                        "relay did not reach the blocked cursor lock",
+                    )
+                    time.sleep(6.2)
+                    released_at = utcnow()
+                    lock_transaction.commit()
+                    lock_session.close()
+                    claimed = future.result(timeout=5)
+                finally:
+                    if lock_transaction.is_active:
+                        lock_transaction.rollback()
+                    lock_session.close()
+        finally:
+            event.remove(self.repository.engine, "before_cursor_execute", observe_cursor_lock)
+
+        self.assertEqual(len(claimed), 1)
+        lease_expires_at = datetime.fromisoformat(
+            claimed[0]["lease_expires_at"]
+        )
+        self.assertGreater(lease_expires_at, utcnow())
+        with self.repository._session() as session:
+            cursor = session.get(WorkflowTenantDispatchCursorRecord, tenant)
+            self.assertGreaterEqual(cursor.last_claimed_at, released_at)
+
+    def test_outbox_tenant_cursor_timestamp_never_moves_backwards(self):
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
+        base = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        run_id = str(uuid4())
+        owner = self.make_owner_principal(
+            tenant="cursor-monotonic-" + run_id,
+            scopes=["video.jobs:create"],
+        )
+        jobs = [
+            self.create_owned_job(["cursor"], owner),
+            self.create_owned_job(["cursor"], owner),
+        ]
+        with self.repository._session.begin() as session:
+            for index, job_id in enumerate(jobs):
+                snapshot = self.repository.get_job_snapshot(job_id)
+                outbox_id = str(uuid4())
+                session.add(OutboxRecord(
+                    id=outbox_id,
+                    job_id=job_id,
+                    workflow_id=snapshot["workflow"]["id"],
+                    event_type="WORKFLOW_PLAN_DISPATCH",
+                    schema_version=1,
+                    plan_version="1",
+                    plan_fingerprint="e" * 64,
+                    dedupe_key="cursor-monotonic-" + outbox_id,
+                    payload_json={"schema_version": 1},
+                    state="PENDING",
+                    attempts=0,
+                    available_at=base - timedelta(seconds=1),
+                    created_at=base + timedelta(microseconds=index),
+                    updated_at=base,
+                ))
+        first = self.repository.claim_outbox_batch(
+            "cursor-monotonic-relay", limit=1, now=base
+        )
+        self.assertEqual(len(first), 1)
+        with self.repository._session() as session:
+            cursor = session.get(
+                WorkflowTenantDispatchCursorRecord, owner.tenant_id
+            )
+            first_timestamp = cursor.last_claimed_at
+        older = self.repository.claim_outbox_batch(
+            "cursor-monotonic-relay", limit=1,
+            now=base - timedelta(seconds=1),
+        )
+        self.assertEqual(len(older), 1)
+        with self.repository._session() as session:
+            cursor = session.get(
+                WorkflowTenantDispatchCursorRecord, owner.tenant_id
+            )
+            self.assertEqual(cursor.last_claimed_at, first_timestamp)
+
     def test_outbox_claims_round_robin_across_tenants_in_postgres(self):
         # Isolate this claim from earlier fixtures in the shared PostgreSQL
         # test database; only rows deliberately backdated to this instant are due.
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
         now = datetime(2000, 1, 1, tzinfo=timezone.utc)
         # Keep the 3/2/1 burst shape over many claim cycles so fairness
         # is measured across sustained relay batches, not only one snapshot.
-        tenant_counts = {
-            "fair-tenant-a": 20,
-            "fair-tenant-b": 20,
-            "fair-tenant-c": 20,
-        }
+        run_id = str(uuid4())
+        tenants = [
+            "fair-tenant-a-" + run_id,
+            "fair-tenant-b-" + run_id,
+            "fair-tenant-c-" + run_id,
+        ]
+        tenant_counts = {tenant_id: 20 for tenant_id in tenants}
         job_tenants = {}
         for tenant_id, count in tenant_counts.items():
             owner = self.make_owner_principal(
@@ -4789,20 +4998,27 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertEqual(len(batch), 1)
             claimed.extend(batch)
         observed = [job_tenants[item["job_id"]] for item in claimed]
-        expected = [
-            "fair-tenant-a", "fair-tenant-b", "fair-tenant-c"
-        ] * 20
+        expected = tenants * 20
         self.assertEqual(observed, expected)
         self.assertEqual(len(observed), sum(tenant_counts.values()))
 
     def test_outbox_claim_continues_after_expired_claim_is_dead_lettered(self):
+        # The integration database is shared by test methods. Remove only
+        # ephemeral Outbox rows so this claim sees exactly this fixture's work.
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
         now = datetime(2000, 1, 1, tzinfo=timezone.utc)
-        owner = self.make_owner_principal(
-            tenant="outbox-dead-letter-" + str(uuid4()),
+        run_id = str(uuid4())
+        dead_owner = self.make_owner_principal(
+            tenant="00-dead-letter-" + run_id,
             scopes=["video.jobs:create"],
         )
-        dead_job = self.create_owned_job(["dead-letter"], owner)
-        pending_job = self.create_owned_job(["pending"], owner)
+        pending_owner = self.make_owner_principal(
+            tenant="01-pending-" + run_id,
+            scopes=["video.jobs:create"],
+        )
+        dead_job = self.create_owned_job(["dead-letter"], dead_owner)
+        pending_job = self.create_owned_job(["pending"], pending_owner)
         dead_snapshot = self.repository.get_job_snapshot(dead_job)
         pending_snapshot = self.repository.get_job_snapshot(pending_job)
         dead_id = str(uuid4())
