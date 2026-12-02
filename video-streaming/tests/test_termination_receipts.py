@@ -189,6 +189,58 @@ class TerminationReceiptTests(unittest.TestCase):
         self.assertEqual(repository.record_count, 1)
 
 
+    def test_persisted_receipt_reconciles_after_worker_removed_cgroup(self):
+        attempt = SimpleNamespace(id=str(uuid4()), state="FAILED")
+        stage = SimpleNamespace(id=str(uuid4()))
+        workflow = SimpleNamespace(id=str(uuid4()), job_id=str(uuid4()))
+        reservation = SimpleNamespace(
+            lease_expires_at=datetime.now(timezone.utc),
+            state="RECONCILE_REQUIRED",
+        )
+
+        class Result:
+            def all(self):
+                return [(attempt, stage, workflow, reservation)]
+
+        class Session:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, statement):
+                return Result()
+
+        class Repository:
+            def __init__(self):
+                self.reconciled = []
+
+            def _session(self):
+                return Session()
+
+            def reconcile_recorded_supervisor_termination_receipt(self, attempt_id):
+                self.reconciled.append(attempt_id)
+                return {"reservation_state": "EXPIRED"}
+
+            def record_supervisor_termination_receipt(self, envelope, public_keys):
+                raise AssertionError("an already-persisted receipt must not be re-recorded")
+
+        repository = Repository()
+        with tempfile.TemporaryDirectory() as root:
+            result = reconcile_orphaned_attempt_cgroups(
+                repository,
+                root,
+                "worker-key",
+                base64.b64encode(self.private_bytes).decode("ascii"),
+                json.dumps({
+                    "worker-key": base64.b64encode(self.public_bytes).decode("ascii")
+                }),
+            )
+        self.assertEqual(result["receipts"], 1)
+        self.assertEqual(result["failed"], 0)
+        self.assertEqual(repository.reconciled, [attempt.id])
+
     def test_payload_cannot_bind_another_attempt_cgroup(self):
         payload = dict(self.payload, scope_id="attempt-" + str(uuid4()))
         with self.assertRaises(TerminationReceiptError):
