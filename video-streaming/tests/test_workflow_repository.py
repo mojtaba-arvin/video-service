@@ -4863,20 +4863,22 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     lease_ttl_seconds=5,
                     limit=1,
                 )
-                self.assertTrue(
-                    waiting_on_cursor.wait(timeout=5),
-                    "relay did not reach the blocked cursor lock",
-                )
-                time.sleep(6.2)
-                released_at = utcnow()
-                lock_transaction.commit()
-                lock_session.close()
-                claimed = future.result(timeout=5)
+                try:
+                    self.assertTrue(
+                        waiting_on_cursor.wait(timeout=5),
+                        "relay did not reach the blocked cursor lock",
+                    )
+                    time.sleep(6.2)
+                    released_at = utcnow()
+                    lock_transaction.commit()
+                    lock_session.close()
+                    claimed = future.result(timeout=5)
+                finally:
+                    if lock_transaction.is_active:
+                        lock_transaction.rollback()
+                    lock_session.close()
         finally:
             event.remove(self.repository.engine, "before_cursor_execute", observe_cursor_lock)
-            if lock_transaction.is_active:
-                lock_transaction.rollback()
-            lock_session.close()
 
         self.assertEqual(len(claimed), 1)
         lease_expires_at = datetime.fromisoformat(
