@@ -74,6 +74,34 @@ class AttemptCgroupV2Tests(unittest.TestCase):
                 self._remove_fake_cgroup_files(attempt)
                 os.rmdir(attempt.path)
 
+    def test_spawn_does_not_pass_receipt_signing_seed_to_media_child(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._delegated_root(root)
+            attempt = self._attempt(root)
+            attempt.helper_path = "/trusted/cgroup-exec"
+            process = mock.Mock()
+            with mock.patch.dict(
+                    os.environ,
+                    {"ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64": "secret-seed"}):
+                with mock.patch(
+                        "video_streaming.execution.cgroup_v2.os.path.isfile",
+                        return_value=True), mock.patch(
+                        "video_streaming.execution.cgroup_v2.os.access",
+                        return_value=True), mock.patch(
+                        "video_streaming.execution.cgroup_v2.os.open",
+                        return_value=91), mock.patch(
+                        "video_streaming.execution.cgroup_v2.os.close"), mock.patch(
+                        "video_streaming.execution.cgroup_v2.subprocess.Popen",
+                        return_value=process) as popen:
+                    attempt.spawn(["ffmpeg", "-version"])
+            child_env = popen.call_args.kwargs["env"]
+            self.assertNotIn(
+                "ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64", child_env
+            )
+            self.assertEqual(popen.call_args.kwargs["pass_fds"], (91,))
+            self._remove_fake_cgroup_files(attempt)
+            os.rmdir(attempt.path)
+
     def test_usage_exposes_attempt_wide_kernel_counters(self):
         with tempfile.TemporaryDirectory() as root:
             self._delegated_root(root)
