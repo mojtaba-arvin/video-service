@@ -15,7 +15,7 @@ from sqlalchemy import (
     JSON, BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
     ForeignKeyConstraint, Index, Integer, Numeric, PrimaryKeyConstraint, String, Text,
     UniqueConstraint, create_engine, and_, or_,
-    select, func, text, event,
+    select, func, text, event, update,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -41,6 +41,11 @@ from .domain import (
 
 
 Base = declarative_base()
+
+# Shared by Attempt claims and exclusive CPU-pool activation/configuration.
+# Shared locks preserve concurrent admission while preventing an unreserved
+# claim from racing the first enabled pool into existence.
+_CAPACITY_ADMISSION_LOCK_ID = 0x56534341
 
 
 def utcnow():
@@ -2120,6 +2125,11 @@ class WorkflowRepository:
 
         now = utcnow()
         with self._session.begin() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                session.execute(
+                    text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                    {"lock_id": _CAPACITY_ADMISSION_LOCK_ID},
+                )
             pool = session.execute(
                 select(CapacityPoolRecord)
                 .where(CapacityPoolRecord.pool_id == pool_id)
@@ -5790,6 +5800,11 @@ class WorkflowRepository:
         ).hexdigest()
 
         with self._session.begin() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                session.execute(
+                    text("SELECT pg_advisory_xact_lock_shared(:lock_id)"),
+                    {"lock_id": _CAPACITY_ADMISSION_LOCK_ID},
+                )
             stage = self._find_stage(session, job_id, stage_key, lock=True)
             workflow = session.get(WorkflowRecord, stage.workflow_id)
             ingestion_revision = None
