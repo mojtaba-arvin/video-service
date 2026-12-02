@@ -4893,7 +4893,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         }
         self.assertEqual(observed_tenants, set(tenants))
 
-    def test_outbox_cursor_lock_is_skipped_without_issuing_lease(self):
+    def test_outbox_lease_starts_after_tenant_cursor_lock_wait(self):
         with self.repository._session.begin() as session:
             session.query(OutboxRecord).delete(synchronize_session=False)
         tenant = "cursor-lock-wait-" + str(uuid4())
@@ -4928,7 +4928,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         lock_session.query(WorkflowTenantDispatchCursorRecord).filter_by(
             tenant_id=tenant
         ).with_for_update().one()
-        saw_skip_locked_cursor_query = threading.Event()
+        waiting_on_cursor = threading.Event()
 
         def observe_cursor_lock(
                 connection, cursor, statement, parameters, context, executemany):
@@ -4937,26 +4937,34 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 "WORKFLOW_TENANT_DISPATCH_CURSORS" in normalized
                 and "FOR UPDATE" in normalized
             ):
-                saw_skip_locked_cursor_query.set()
+                waiting_on_cursor.set()
 
         event.listen(self.repository.engine, "before_cursor_execute", observe_cursor_lock)
         try:
-            skipped = self.repository.claim_outbox_batch(
-                "cursor-lock-wait-relay", lease_ttl_seconds=5, limit=1
-            )
-            self.assertTrue(saw_skip_locked_cursor_query.is_set())
-            self.assertEqual(skipped, [])
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(
+                    self.repository.claim_outbox_batch,
+                    "cursor-lock-wait-relay", lease_ttl_seconds=5, limit=1,
+                )
+                try:
+                    self.assertTrue(
+                        waiting_on_cursor.wait(timeout=5),
+                        "relay did not reach the tenant cursor lock",
+                    )
+                    time.sleep(6.2)
+                    released_at = utcnow()
+                    lock_transaction.commit()
+                    lock_session.close()
+                    claimed = future.result(timeout=5)
+                finally:
+                    if lock_transaction.is_active:
+                        lock_transaction.rollback()
+                    lock_session.close()
         finally:
-            lock_transaction.rollback()
-            lock_session.close()
             event.remove(
                 self.repository.engine, "before_cursor_execute",
                 observe_cursor_lock,
             )
-        released_at = utcnow()
-        claimed = self.repository.claim_outbox_batch(
-            "cursor-lock-wait-relay", lease_ttl_seconds=5, limit=1
-        )
         self.assertEqual(len(claimed), 1)
         lease_expires_at = datetime.fromisoformat(
             claimed[0]["lease_expires_at"]
