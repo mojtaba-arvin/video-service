@@ -1854,6 +1854,59 @@ class WorkflowRepository:
         )
         return True
 
+    def reconcile_recorded_supervisor_termination_receipt(self, attempt_id):
+        """Re-apply an already authenticated receipt when an Attempt lease expires."""
+        now = utcnow()
+        with self._session.begin() as session:
+            attempt_row = session.execute(
+                select(AttemptRecord, StageRecord, WorkflowRecord)
+                .join(StageRecord, StageRecord.id == AttemptRecord.stage_id)
+                .join(WorkflowRecord, WorkflowRecord.id == StageRecord.workflow_id)
+                .where(AttemptRecord.id == attempt_id)
+                .with_for_update(of=AttemptRecord)
+            ).one_or_none()
+            if attempt_row is None:
+                return None
+            attempt, stage, workflow = attempt_row
+            receipt = session.execute(
+                select(AttemptTerminationReceiptRecord)
+                .where(AttemptTerminationReceiptRecord.attempt_id == attempt.id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if receipt is None:
+                return None
+            if (
+                receipt.job_id != workflow.job_id
+                or receipt.workflow_id != workflow.id
+                or receipt.stage_id != stage.id
+                or receipt.lease_identity_sha256 is None
+            ):
+                raise InvalidStateTransition(
+                    "stored termination receipt no longer matches its Attempt"
+                )
+            reservation = session.execute(
+                select(CapacityReservationRecord)
+                .where(CapacityReservationRecord.attempt_id == attempt.id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if reservation is None:
+                return {
+                    "found": True, "reconciled": False,
+                    "reservation_state": None,
+                    "receipt_sha256": receipt.receipt_sha256,
+                }
+            reconciled = self._apply_supervisor_termination_receipt(
+                session, attempt, reservation, receipt, now
+            )
+            return {
+                "found": True,
+                "reconciled": reconciled,
+                "reservation_state": (
+                    "EXPIRED" if reconciled else reservation.state
+                ),
+                "receipt_sha256": receipt.receipt_sha256,
+            }
+
     def record_supervisor_termination_receipt(
             self, envelope, trusted_public_keys):
         """Verify and persist one append-only receipt for the exact Attempt lease."""
@@ -1919,11 +1972,25 @@ class WorkflowRepository:
             ).scalar_one_or_none()
             if existing is not None:
                 if existing.receipt_sha256 == verified["receipt_sha256"]:
+                    reservation = session.execute(
+                        select(CapacityReservationRecord)
+                        .where(CapacityReservationRecord.attempt_id == attempt.id)
+                        .with_for_update()
+                    ).scalar_one_or_none()
+                    reconciled = (
+                        self._apply_supervisor_termination_receipt(
+                            session, attempt, reservation, existing, now
+                        )
+                        if reservation is not None else False
+                    )
                     return {
                         "attempt_id": attempt.id,
                         "receipt_sha256": existing.receipt_sha256,
                         "replayed": True,
-                        "reservation_state": None,
+                        "reservation_state": (
+                            "EXPIRED" if reconciled
+                            else reservation.state if reservation is not None else None
+                        ),
                     }
                 raise InvalidStateTransition(
                     "a different termination receipt is already recorded for this Attempt"
