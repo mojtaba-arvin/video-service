@@ -22,6 +22,7 @@ from video_streaming.workflows.incremental_ingestion import (
 from video_streaming.workflows.repository import (
     ArtifactRecord, JobRecord, OutboxRecord, WorkflowRepository,
 )
+from video_streaming.workflows.domain import InvalidStateTransition
 
 
 class _Body(io.BytesIO):
@@ -259,7 +260,7 @@ class IncrementalIngestionTests(unittest.TestCase):
         with self.sessions() as session:
             self.assertEqual(session.query(OutboxRecord).count(), 0)
         with self.assertRaisesRegex(
-                Exception, "provisional input byte threshold"):
+                InvalidStateTransition, "provisional input byte threshold"):
             repository.claim_node_attempt(job_id, "check", "ingest-worker")
 
         self.add(ingestion_id, 0, b"abcd", 0, 1)
