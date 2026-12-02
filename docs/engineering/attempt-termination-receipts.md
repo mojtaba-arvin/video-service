@@ -44,6 +44,27 @@ cleanup still runs, but no receipt is recorded and no capacity is automatically
 released. The reservation remains in the existing `RECONCILE_REQUIRED` path
 for explicit operator reconciliation.
 
+## Worker-loss and supervisor-restart recovery
+
+The periodic `recover_expired_workflow_attempts` task runs its cgroup recovery
+pass before the ordinary capacity-quarantine sweep, even when durable dispatch
+is disabled. It scans only expired RUNNING Attempt leases. For an existing
+Attempt cgroup it checks the kernel population counter, uses `cgroup.kill`
+when descendants remain, and waits for an empty scope before producing a
+`SUPERVISOR_RESTART` receipt. The receipt is bound to the expired Attempt's
+persisted lease hash, worker, Job, Workflow, Stage, boot ID and cgroup device /
+inode. If a valid receipt was already stored during graceful worker shutdown,
+the recovery pass re-applies that same receipt after lease expiry instead of
+creating a conflicting second receipt.
+
+A missing cgroup directory (including after a host reboot), unreadable cgroup
+state, missing signing keys, failed kill, or incomplete evidence is not treated
+as termination. No receipt is fabricated and the reservation remains
+quarantined for manual reconciliation. After worker loss, per-process exit
+codes may be unavailable; the supervisor receipt records an empty exit-code
+list and the authenticated `SUPERVISOR_RESTART` outcome rather than inventing
+process results.
+
 ## Capacity reconciliation
 
 A receipt recorded while the Attempt lease is still live is evidence only; it
