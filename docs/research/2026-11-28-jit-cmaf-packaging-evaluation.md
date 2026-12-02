@@ -219,8 +219,4 @@ cloud-hosted CI runner. The warm lookup is not HTTP/CDN TTFB; the cold JIT
 path was not faster than the pre-packaged cold path in this run. The report's
 storage byte-hours remain a modeled workload, not measured provider billing.
 
-This artifact is a reproducible CI regression signal, not the five-run
-representative-corpus gate above. It does not establish multi-rendition
-behavior, real player compatibility, DRM, long-duration sync, network
-transfer savings, object-store economics or production suitability. The
-conventional pre-packaged path remains the production path.
+This artifact is a reproducible CI regression signal, not the five-run representative-corpus gate above. It does not establish multi-rendition behavior, real player compatibility, DRM, long-duration sync, network transfer savings, object-store economics or production suitability. The conventional pre-packaged path remains the production path.
