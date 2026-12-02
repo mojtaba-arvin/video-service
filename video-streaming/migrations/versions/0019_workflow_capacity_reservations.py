@@ -242,6 +242,15 @@ def downgrade():
     # history; operators must explicitly archive/reconcile retained data before
     # choosing a destructive schema rollback.
     bind = op.get_bind()
+    # Prevent a concurrent capacity write from committing after the emptiness
+    # checks but before DROP TABLE removes its reservation or audit history.
+    bind.execute(
+        sa.text(
+            "LOCK TABLE workflow_capacity_reservations, workflow_capacity_pools, "
+            "workflow_capacity_pool_audit, workflow_tenant_capacity_policies, "
+            "workflow_tenant_capacity_policy_audit IN ACCESS EXCLUSIVE MODE"
+        )
+    )
     retained_rows = {}
     for table_name in (
         "workflow_capacity_reservations",
