@@ -6881,6 +6881,11 @@ class WorkflowRepository:
                     JobRecord.id == job_id
                 ).with_for_update()
             ).scalar_one_or_none()
+            # The worker may have waited on the Job row long enough for its
+            # Attempt lease to expire. Revalidate only after the final blocking
+            # lock, before any Stage/Attempt mutation or reservation release.
+            now = utcnow()
+            self._assert_attempt_lease(attempt, lease_token, now=now)
             if job is None or job.state in (
                     JobState.CANCEL_REQUESTED.value,
                     JobState.CANCELLED.value,
@@ -6888,7 +6893,6 @@ class WorkflowRepository:
                     JobState.FINISHED.value):
                 # A sibling may have made the Job terminal while this worker
                 # was still running. Fence it rather than scheduling a retry.
-                now = utcnow()
                 previous_status = stage.status
                 self._transition(stage, StageState.CANCELLED)
                 attempt.state = AttemptState.CANCELLED.value
@@ -6902,7 +6906,8 @@ class WorkflowRepository:
                 metrics["duration_ms"] = attempt.duration_ms
                 self._apply_attempt_accounting(attempt, metrics, pricing)
                 self._release_capacity_reservation_in_session(
-                    session, attempt, lease_token=lease_token, reason="attempt_cancelled_terminal_job",
+                    session, attempt, lease_token=lease_token, now=now,
+                    reason="attempt_cancelled_terminal_job",
                 )
                 self._clear_attempt_lease(attempt)
                 attempt.error_code = "JOB_TERMINAL"
@@ -6927,7 +6932,7 @@ class WorkflowRepository:
             previous_status = stage.status
             self._transition(stage, target)
             attempt.state = attempt_state.value
-            attempt.finished_at = utcnow()
+            attempt.finished_at = now
             started = attempt.started_at
             if started.tzinfo is None:
                 started = started.replace(tzinfo=timezone.utc)
@@ -6941,7 +6946,8 @@ class WorkflowRepository:
             attempt.output_bytes = metrics.get("output_bytes")
             self._apply_attempt_accounting(attempt, metrics, pricing)
             self._release_capacity_reservation_in_session(
-                session, attempt, lease_token=lease_token, reason="attempt_failed",
+                session, attempt, lease_token=lease_token, now=now,
+                reason="attempt_failed",
             )
             self._clear_attempt_lease(attempt)
             attempt.error_code = error_code
