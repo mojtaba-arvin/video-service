@@ -125,6 +125,7 @@ def reconcile_orphaned_attempt_cgroups(
         if not scope_path.startswith(root + os.sep):
             continue
         try:
+            kill_sent = False
             # A worker may already have removed its cgroup after persisting a
             # receipt. Re-apply that durable receipt before requiring the
             # filesystem evidence to remain present.
@@ -151,6 +152,7 @@ def reconcile_orphaned_attempt_cgroups(
                     continue
                 with open(kill_path, "w", encoding="ascii") as stream:
                     stream.write("1")
+                kill_sent = True
                 if not _wait_for_empty(scope_path, cleanup_timeout_seconds):
                     failed += 1
                     continue
@@ -174,7 +176,7 @@ def reconcile_orphaned_attempt_cgroups(
                 "boot_id": boot_id,
                 "monotonic_ns": time.monotonic_ns(),
                 "observed_at": utcnow().astimezone(timezone.utc).isoformat(),
-                "outcome": "SUPERVISOR_RESTART",
+                "outcome": "CGROUP_KILL" if kill_sent else "SUPERVISOR_RESTART",
                 # Exit codes are unavailable after the worker process is lost;
                 # the signed outcome and empty kernel scope are the evidence.
                 "process_exit_codes": [],
