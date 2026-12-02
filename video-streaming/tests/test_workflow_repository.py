@@ -1,6 +1,7 @@
 """PostgreSQL-backed tests for durable workflow state and recovery."""
 
 import os
+import hashlib
 import threading
 import time
 import unittest
