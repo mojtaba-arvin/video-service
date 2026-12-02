@@ -149,14 +149,14 @@ class TerminationReceiptTests(unittest.TestCase):
                     base64.b64encode(self.private_bytes).decode("ascii"),
                     public_ring,
                 )
+            with open(kill_path, "r") as stream:
+                self.assertEqual(stream.read(), "1")
         self.assertEqual(result["receipts"], 1)
         envelope, trusted_keys = repository.receipt
         self.assertEqual(envelope["payload"]["outcome"], "SUPERVISOR_RESTART")
         self.assertEqual(envelope["payload"]["attempt_id"], attempt_id)
         self.assertEqual(envelope["payload"]["lease_identity_sha256"], "b" * 64)
         self.assertEqual(trusted_keys["worker-key"], self.public_bytes)
-        with open(kill_path, "r") as stream:
-            self.assertEqual(stream.read(), "1")
 
     def test_payload_cannot_bind_another_attempt_cgroup(self):
         payload = dict(self.payload, scope_id="attempt-" + str(uuid4()))
