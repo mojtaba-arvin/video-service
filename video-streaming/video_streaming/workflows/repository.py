@@ -1201,6 +1201,10 @@ class OutboxRecord(Base):
             "state", "available_at", "lease_expires_at",
         ),
         Index("ix_workflow_outbox_job_created", "job_id", "created_at"),
+        Index(
+            "ix_workflow_outbox_tenant_head",
+            "tenant_id", "state", "available_at", "created_at", "id",
+        ),
     )
 
     id = Column(String(36), primary_key=True)
@@ -1211,6 +1215,10 @@ class OutboxRecord(Base):
     workflow_id = Column(
         String(36), ForeignKey("workflow_workflows.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    tenant_id = Column(
+        String(255), nullable=False, default="system",
+        server_default=text("'system'"),
     )
     event_type = Column(String(80), nullable=False)
     schema_version = Column(Integer, nullable=False, default=1)
