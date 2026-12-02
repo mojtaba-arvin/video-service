@@ -3788,6 +3788,7 @@ class WorkflowRepository:
                 or not math.isfinite(float(lease_ttl_seconds))
                 or not 1 <= lease_ttl_seconds <= 3600):
             raise ValueError("lease_ttl_seconds must be between 1 and 3600")
+        explicit_now = now is not None
         now = now or utcnow()
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
@@ -3800,12 +3801,12 @@ class WorkflowRepository:
                 select(OutboxRecord, JobRecord.owner_tenant_id)
                 .join(JobRecord, JobRecord.id == OutboxRecord.job_id)
                 .where(
-                    OutboxRecord.available_at <= now,
+                    OutboxRecord.available_at <= claim_now,
                     or_(
                         OutboxRecord.state == "PENDING",
                         and_(
                             OutboxRecord.state == "PROCESSING",
-                            OutboxRecord.lease_expires_at <= now,
+                            OutboxRecord.lease_expires_at <= claim_now,
                         ),
                     ),
                 )
@@ -3914,6 +3915,10 @@ class WorkflowRepository:
                     item for item in queued
                     if item.tenant_id in cursor_by_tenant
                 ]
+            # Candidate discovery keeps its original cutoff, but a live relay
+            # starts its delivery lease only after any cursor-lock wait. Tests
+            # and deterministic callers that pass now retain that exact time.
+            claim_now = now if explicit_now else utcnow()
             ordered_ids = [
                 item.row.id
                 for item in fair_queue_order(
@@ -3931,12 +3936,12 @@ class WorkflowRepository:
                 locked = session.execute(
                     select(OutboxRecord).where(
                         OutboxRecord.id.in_(batch_ids),
-                        OutboxRecord.available_at <= now,
+                        OutboxRecord.available_at <= claim_now,
                         or_(
                             OutboxRecord.state == "PENDING",
                             and_(
                                 OutboxRecord.state == "PROCESSING",
-                                OutboxRecord.lease_expires_at <= now,
+                                OutboxRecord.lease_expires_at <= claim_now,
                             ),
                         ),
                     ).with_for_update(skip_locked=True).execution_options(
@@ -3972,7 +3977,7 @@ class WorkflowRepository:
                         row.lock_token_hash = None
                         row.lease_expires_at = None
                         row.last_error = "lease_expired_retry_limit"
-                        row.updated_at = now
+                        row.updated_at = claim_now
                         _record_event(
                             session,
                             row.job_id,
@@ -3992,11 +3997,11 @@ class WorkflowRepository:
                     row.lock_token_hash = hashlib.sha256(
                         token.encode("utf-8")
                     ).hexdigest()
-                    row.lease_expires_at = now + timedelta(
+                    row.lease_expires_at = claim_now + timedelta(
                         seconds=float(lease_ttl_seconds)
                     )
                     row.attempts += 1
-                    row.updated_at = now
+                    row.updated_at = claim_now
                     _record_event(
                         session,
                         row.job_id,
@@ -4018,8 +4023,8 @@ class WorkflowRepository:
                             else None
                         )
                         claimed_at = max(
-                            now,
-                            previous_claimed_at or now,
+                            claim_now,
+                            previous_claimed_at or claim_now,
                         )
                         tenant_cursor.last_claimed_at = claimed_at
                         tenant_cursor.updated_at = claimed_at
