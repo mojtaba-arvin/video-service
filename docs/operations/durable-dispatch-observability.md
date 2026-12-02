@@ -110,3 +110,22 @@ Manual replay is restricted to inspected DEAD rows after root cause correction a
 - [Reliability and observability standard](../engineering/reliability-observability-standard.md)
 - [Issue #215](https://github.com/mojtaba-arvin/video-service/issues/215)
 - [Umbrella readiness Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238)
+
+### Supervisor termination evidence metrics
+
+The exporter also exposes fixed-cardinality counters for authenticated cgroup-v2
+supervisor receipts:
+
+- `video_workflow_attempt_termination_receipts_total{outcome}` with only
+  `NATURAL_EXIT`, `CGROUP_KILL`, and `SUPERVISOR_RESTART` outcomes.
+- `video_workflow_capacity_supervisor_reconciliations_total` for reservation
+  releases backed by an exact Attempt/worker/lease-matching receipt.
+
+These are append-only database totals rendered as Prometheus counters. They
+must not add Attempt, Job, tenant, worker, cgroup path, boot ID, or key ID
+labels. A rising `CGROUP_KILL` count is evidence of forced process cleanup,
+not by itself a failure rate; a reconciliation count is not a substitute for
+the receipt audit trail. Do not configure alert thresholds until a staging
+baseline establishes expected rates and operator response. If the receipt
+migration or key ring is unavailable, the scrape fails closed rather than
+reporting a false zero.
