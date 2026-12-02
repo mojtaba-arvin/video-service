@@ -186,6 +186,55 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 ))
         return pool_id
 
+    def test_capacity_deferrals_are_bounded_and_terminally_audited(self):
+        tenant = "capacity-deferral-bound-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        self.assertTrue(self.repository.record_capacity_admission_outcome(
+            job_id, "check", ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
+            retryable=True, max_deferrals=2,
+        ))
+        self.assertTrue(self.repository.record_capacity_admission_outcome(
+            job_id, "check", ["POOL_CPU_CAPACITY_EXHAUSTED"],
+            retryable=True, max_deferrals=2,
+        ))
+        self.assertFalse(self.repository.record_capacity_admission_outcome(
+            job_id, "check", ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
+            retryable=True, max_deferrals=2,
+        ))
+        with self.repository._session() as session:
+            job = session.get(JobRecord, job_id)
+            stage = session.query(StageRecord).filter_by(
+                workflow_id=job.workflow_id
+            ).one()
+            events = session.query(WorkflowEventRecord).filter_by(
+                job_id=job_id
+            ).all()
+            self.assertEqual(job.state, "FAILED")
+            self.assertEqual(stage.status, "FAILED")
+            self.assertEqual(
+                sum(event.event_type == "ATTEMPT_CAPACITY_DEFERRED" for event in events),
+                2,
+            )
+            blocked = [
+                event for event in events
+                if event.event_type == "ATTEMPT_CAPACITY_BLOCKED"
+            ]
+            self.assertEqual(len(blocked), 1)
+            self.assertEqual(
+                blocked[0].payload_json["redrive"],
+                "resubmit_after_capacity_policy_or_pool_change",
+            )
+
+    def test_capacity_policy_refusal_is_terminal_not_retried(self):
+        tenant = "capacity-policy-block-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        self.assertFalse(self.repository.record_capacity_admission_outcome(
+            job_id, "check", ["TENANT_CPU_BUDGET_EXHAUSTED"],
+            retryable=False, max_deferrals=20,
+        ))
+        with self.repository._session() as session:
+            self.assertEqual(session.get(JobRecord, job_id).state, "FAILED")
+
     def test_capacity_pool_activation_rejects_unreserved_running_attempts(self):
         tenant = "capacity-unreserved-activation-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
