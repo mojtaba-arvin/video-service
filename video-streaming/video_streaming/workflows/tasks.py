@@ -10,6 +10,8 @@ import importlib
 import socket
 import uuid
 
+from celery.exceptions import Reject
+
 from video_streaming import settings
 from video_streaming.celery import celery_app
 from video_streaming.workflows.executor import WorkflowNodeExecutor
@@ -156,11 +158,16 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
             **_trace_headers_kwargs()
         )
     elif outcome["status"] in ("retryable_failure", "capacity_deferred"):
-        execute_node.apply_async(
-            args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
-            countdown=outcome["retry_after_seconds"],
-            **_trace_headers_kwargs()
-        )
+        try:
+            execute_node.apply_async(
+                args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
+                countdown=outcome["retry_after_seconds"],
+                **_trace_headers_kwargs()
+            )
+        except Exception as exc:
+            # The current late-acked delivery remains the durable retry signal
+            # if publishing its replacement fails during a broker outage.
+            raise Reject(requeue=True) from exc
     elif outcome["status"] in ("already_running", "lease_lost"):
         # A duplicate delivery must not acquire a second lease. Recheck after
         # the current lease window so an abandoned Attempt can be recovered.
