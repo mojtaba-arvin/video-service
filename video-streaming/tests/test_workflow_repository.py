@@ -4850,6 +4850,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(len(observed), sum(tenant_counts.values()))
 
     def test_outbox_claim_continues_after_expired_claim_is_dead_lettered(self):
+        # The integration database is shared by test methods. Remove only
+        # ephemeral Outbox rows so this claim sees exactly this fixture's work.
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
         now = datetime(2000, 1, 1, tzinfo=timezone.utc)
         run_id = str(uuid4())
         dead_owner = self.make_owner_principal(
