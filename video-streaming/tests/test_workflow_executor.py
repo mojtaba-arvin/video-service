@@ -244,7 +244,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             job_id,
             "check",
             lease_owner="worker-job-lock-expiry",
-            lease_ttl_seconds=1,
+            lease_ttl_seconds=5,
         )
 
         lock_session = self.repository._session()
@@ -272,7 +272,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     waiting_on_job.wait(timeout=5),
                     "failure transaction did not reach the blocked Job lock",
                 )
-                time.sleep(1.2)
+                time.sleep(6.2)
                 lock_transaction.commit()
                 lock_session.close()
                 with self.assertRaises(AttemptLeaseLost):
