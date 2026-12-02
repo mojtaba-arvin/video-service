@@ -4766,6 +4766,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         tenant_counts = [(backlog_tenant, 5001)] + [
             (tenant_id, 1) for tenant_id in quiet_tenants
         ]
+        created_sequence = 0
         for tenant_id, count in tenant_counts:
             for index in range(count):
                 job_id = str(uuid4())
@@ -4803,10 +4804,11 @@ class WorkflowRepositoryTests(unittest.TestCase):
                         state="PENDING",
                         attempts=0,
                         available_at=now - timedelta(seconds=1),
-                        created_at=now + timedelta(microseconds=index),
+                        created_at=now + timedelta(microseconds=created_sequence),
                         updated_at=now,
                     ),
                 ])
+                created_sequence += 1
         with self.repository._session.begin() as session:
             session.add_all(
                 record for record in records if isinstance(record, JobRecord)
