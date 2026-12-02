@@ -496,6 +496,17 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(summary["p50_latency_seconds"], 10)
         self.assertEqual(summary["p95_latency_seconds"], 20)
 
+    def test_weighted_percentile_uses_exact_integer_rank_for_large_counts(self):
+        from video_streaming.workflows.scheduling import _weighted_nearest_rank
+
+        self.assertEqual(
+            _weighted_nearest_rank(
+                [(10, 2 ** 52), (20, 2 ** 52 + 1)],
+                0.50,
+            ),
+            20,
+        )
+
     def test_missing_cost_is_not_zero_and_percentiles_remain_explicit(self):
         summary = summarize_workload_economics([
             {"total_cost": "1.00", "successful_outputs": 1, "latency_seconds": 10},
