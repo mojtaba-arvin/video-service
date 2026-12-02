@@ -3254,7 +3254,10 @@ class WorkflowRepository:
                 # The immutable plan is the only parameter source. Stage rows
                 # are intentionally thin projections to avoid duplicating
                 # secret references or request payloads into status snapshots.
-                "input": {},
+                "input": (
+                    {"provisional_input": node["input_contract"]}
+                    if "input_contract" in node else {}
+                ),
                 "output": {},
             } for index, node in enumerate(plan["nodes"])]
             if stage_specs is None:
@@ -3661,7 +3664,10 @@ class WorkflowRepository:
                             "kms_key_id": envelope.kms_key_id,
                         },
                     )
-                if enqueue_dispatch:
+                has_deferred_input = any(
+                    "input_contract" in node for node in (plan["nodes"] if plan else [])
+                )
+                if enqueue_dispatch and not has_deferred_input:
                     session.add(OutboxRecord(
                         id=new_id(),
                         job_id=job_id,
