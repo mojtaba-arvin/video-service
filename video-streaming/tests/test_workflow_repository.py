@@ -4741,10 +4741,12 @@ class WorkflowRepositoryTests(unittest.TestCase):
         # Isolate this claim from earlier fixtures in the shared PostgreSQL
         # test database; only rows deliberately backdated to this instant are due.
         now = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        # Keep the 3/2/1 burst shape over many claim cycles so fairness
+        # is measured across sustained relay batches, not only one snapshot.
         tenant_counts = {
-            "fair-tenant-a": 3,
-            "fair-tenant-b": 2,
-            "fair-tenant-c": 1,
+            "fair-tenant-a": 30,
+            "fair-tenant-b": 20,
+            "fair-tenant-c": 10,
         }
         job_tenants = {}
         for tenant_id, count in tenant_counts.items():
@@ -4777,22 +4779,21 @@ class WorkflowRepositoryTests(unittest.TestCase):
                         updated_at=now,
                     ))
 
-        claimed = self.repository.claim_outbox_batch(
-            "fairness-relay", limit=6, now=now
-        )
-        self.assertEqual(len(claimed), 6)
+        claimed = []
+        for _ in range(10):
+            batch = self.repository.claim_outbox_batch(
+                "fairness-relay", limit=6, now=now
+            )
+            self.assertEqual(len(batch), 6)
+            claimed.extend(batch)
         observed = [job_tenants[item["job_id"]] for item in claimed]
-        self.assertEqual(
-            observed,
-            [
-                "fair-tenant-a",
-                "fair-tenant-b",
-                "fair-tenant-c",
-                "fair-tenant-a",
-                "fair-tenant-b",
-                "fair-tenant-a",
-            ],
+        expected = (
+            ["fair-tenant-a", "fair-tenant-b", "fair-tenant-c"] * 10
+            + ["fair-tenant-a", "fair-tenant-b"] * 10
+            + ["fair-tenant-a"] * 10
         )
+        self.assertEqual(observed, expected)
+        self.assertEqual(len(observed), sum(tenant_counts.values()))
 
     def test_job_cancellation_authorizes_owner_before_mutating_state(self):
         owner = self.make_owner_principal(
