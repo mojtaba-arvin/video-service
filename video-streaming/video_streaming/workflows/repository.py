@@ -4143,6 +4143,7 @@ class WorkflowRepository:
                             if len(active_cursor_rows) > 1 else timedelta(0)
                         )
                         cursor_tick = max(
+                            lease_now,
                             cursor_tick,
                             (
                                 previous_claimed_at + increment
