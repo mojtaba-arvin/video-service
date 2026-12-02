@@ -267,11 +267,6 @@ def upgrade():
 
 
 def downgrade():
-    op.drop_index(
-        "ix_workflow_outbox_tenant_head",
-        table_name="workflow_outbox",
-    )
-    op.drop_column("workflow_outbox", "tenant_id")
     # A downgrade is safe only while every capacity table is empty. Check all
     # tables before dropping anything so a refusal cannot leave a partial
     # rollback. This also preserves released reservations and append-only audit
@@ -314,6 +309,14 @@ def downgrade():
             "Refusing to downgrade capacity reservations while retained capacity "
             f"data exists ({details}); archive/reconcile it explicitly first."
         )
+
+    # Only remove the denormalized dispatch index after all destructive
+    # capacity-history guards have passed; a refused downgrade is read-only.
+    op.drop_index(
+        "ix_workflow_outbox_tenant_head",
+        table_name="workflow_outbox",
+    )
+    op.drop_column("workflow_outbox", "tenant_id")
 
     op.execute(
         "DROP TRIGGER IF EXISTS workflow_tenant_capacity_policy_audit_immutable "
