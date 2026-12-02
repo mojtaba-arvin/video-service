@@ -1,7 +1,9 @@
 """Bounded-cardinality durable outbox telemetry and private scrape endpoint tests."""
 
+import json
 import threading
 import unittest
+from pathlib import Path
 from datetime import timedelta
 from urllib.error import HTTPError
 from urllib.request import urlopen
@@ -183,6 +185,32 @@ class WorkflowOutboxTelemetryTests(unittest.TestCase):
         self.assertNotIn("worker-secret-", body)
         self.assertNotIn("worker_id", body)
         self.assertNotIn("attempt_id", body)
+
+    def test_dashboard_exposes_receipt_metrics_without_high_cardinality_labels(self):
+        dashboard_path = (
+            Path(__file__).resolve().parents[2]
+            / "docs" / "operations" / "dashboards" / "durable-dispatch.json"
+        )
+        dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        panel_ids = [panel["id"] for panel in dashboard["panels"]]
+        self.assertEqual(len(panel_ids), len(set(panel_ids)))
+        expressions = [
+            target["expr"]
+            for panel in dashboard["panels"]
+            for target in panel.get("targets", [])
+        ]
+        self.assertTrue(any(
+            "video_workflow_attempt_termination_receipts_total" in expr
+            for expr in expressions
+        ))
+        self.assertTrue(any(
+            "video_workflow_capacity_supervisor_reconciliations_total" in expr
+            for expr in expressions
+        ))
+        self.assertFalse(any(
+            label in expr for expr in expressions
+            for label in ("worker_id", "attempt_id", "tenant_id", "key_id")
+        ))
 
     def test_prometheus_labels_reject_secret_canaries_and_untrusted_snapshot_fields(self):
         callback_canary = "callback-canary-" + uuid4().hex
