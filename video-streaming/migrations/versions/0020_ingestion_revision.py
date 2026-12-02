@@ -29,9 +29,35 @@ def upgrade():
         "revision",
         server_default=None,
     )
+    op.execute("""
+        CREATE OR REPLACE FUNCTION prevent_workflow_stage_input_contract_mutation()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $
+        BEGIN
+            IF OLD.input_contract_json IS DISTINCT FROM NEW.input_contract_json THEN
+                RAISE EXCEPTION 'workflow Stage input contract is immutable';
+            END IF;
+            RETURN NEW;
+        END;
+        $;
+    """)
+    op.execute("""
+        CREATE TRIGGER trg_workflow_stage_input_contract_immutable
+        BEFORE UPDATE OF input_contract_json ON workflow_stages
+        FOR EACH ROW
+        EXECUTE FUNCTION prevent_workflow_stage_input_contract_mutation();
+    """)
 
 
 def downgrade():
+    op.execute(
+        "DROP TRIGGER IF EXISTS trg_workflow_stage_input_contract_immutable "
+        "ON workflow_stages"
+    )
+    op.execute(
+        "DROP FUNCTION IF EXISTS prevent_workflow_stage_input_contract_mutation()"
+    )
     bind = op.get_bind()
     bind.execute(
         sa.text("LOCK TABLE workflow_ingestions IN ACCESS EXCLUSIVE MODE")
