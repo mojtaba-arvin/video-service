@@ -10,8 +10,8 @@ zero. Production dispatch must pair this policy with an atomic reservation.
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
-from fractions import Fraction, InvalidOperation
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from enum import Enum
 from math import ceil, isfinite
 from typing import Optional, Tuple
