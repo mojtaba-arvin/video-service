@@ -1,13 +1,13 @@
 """Persist authenticated Attempt-bound worker-supervisor termination receipts.
 
-Revision ID: 0021_attempt_termination_receipts
+Revision ID: 0021_term_receipts
 Revises: 0019_capacity_reservations
 """
 from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0021_attempt_termination_receipts"
+revision = "0021_term_receipts"
 down_revision = "0020_ingestion_revision"
 branch_labels = None
 depends_on = None
