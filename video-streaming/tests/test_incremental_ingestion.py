@@ -274,6 +274,15 @@ class IncrementalIngestionTests(unittest.TestCase):
         )
         self.assertIsNotNone(attempt_id)
 
+        # Once the Stage owns an Attempt, later qualifying revisions must not
+        # create another outbox delivery for a Stage that is already running.
+        self.add(ingestion_id, 1, b"efgh", 1, 2)
+        with self.sessions() as session:
+            self.assertEqual(
+                session.query(OutboxRecord).filter_by(job_id=job_id).count(),
+                1,
+            )
+
     def test_cancelled_ingestion_invalidates_already_enqueued_provisional_dispatch(self):
         ingestion_id = str(uuid4())
         job_id = str(uuid4())
