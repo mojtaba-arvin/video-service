@@ -1,11 +1,13 @@
-"""Durable, resumable chunk ingestion for source media.
+"""Durable, resumable ingestion and contract-gated provisional Stage dispatch.
 
-Chunks are private provisional objects. Only a complete, ordered, checksum-verified
-source is promoted to an immutable final Artifact URI. This module deliberately
-does not dispatch Celery work: callers must satisfy a declared InputContract and
-the existing durable workflow dispatcher remains separately feature-gated.
+Chunks remain private provisional objects. A satisfied versioned InputContract
+creates a PostgreSQL outbox intent with the exact source revision and evidence;
+the durable consumer re-checks the current contract before claiming an Attempt.
+Only a complete, ordered, checksum-verified source is promoted to an immutable
+final Artifact URI.
 """
 import hashlib
+import json
 import math
 import os
 import re
@@ -518,8 +520,23 @@ class IncrementalIngestionService:
                     "workflow_version": workflow.workflow_version,
                     "plan_fingerprint": workflow.execution_plan_fingerprint,
                     "eligible_stage_key": stage.stage_key,
+                    "eligible_stage_id": stage.id,
                     "source_ingestion_id": ingestion.id,
                     "source_revision": ingestion.revision,
+                    "source_state": ingestion.state,
+                    "input_contract_version": contract["version"],
+                    "input_contract_sha256": hashlib.sha256(
+                        json.dumps(
+                            contract, sort_keys=True, separators=(",", ":"),
+                            allow_nan=False,
+                        ).encode("utf-8")
+                    ).hexdigest(),
+                    "eligibility_decision": "SATISFIED",
+                    "contiguous_prefix_bytes": contiguous_bytes,
+                    "contiguous_prefix_duration_seconds": duration_seconds,
+                    "minimum_bytes": contract.get("min_bytes", 1),
+                    "minimum_duration_seconds": minimum_duration,
+                    "evaluated_at": utcnow().isoformat(),
                 },
                 state="PENDING",
                 attempts=0,
