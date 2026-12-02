@@ -4096,7 +4096,7 @@ class WorkflowRepository:
                     max(cursor_times) + timedelta(microseconds=1),
                 )
             ordered_ids = [
-                item.row.id
+                item.job_id
                 for item in fair_queue_order(
                     queued, tenant_priority=tenant_priority
                 )
