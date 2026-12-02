@@ -8,6 +8,7 @@ quarantined.
 """
 import base64
 import json
+import math
 import os
 import time
 from datetime import timezone
@@ -68,7 +69,11 @@ def reconcile_orphaned_attempt_cgroups(
             not isinstance(cleanup_timeout_seconds, (int, float))
             or isinstance(cleanup_timeout_seconds, bool)
             or cleanup_timeout_seconds <= 0
-            or cleanup_timeout_seconds > 120):
+            or cleanup_timeout_seconds > 120
+            or (
+                isinstance(cleanup_timeout_seconds, float)
+                and not math.isfinite(cleanup_timeout_seconds)
+            )):
         raise ValueError("cleanup_timeout_seconds must be between 0 and 120")
 
     now = utcnow()
