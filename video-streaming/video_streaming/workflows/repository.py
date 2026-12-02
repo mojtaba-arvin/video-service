@@ -3636,10 +3636,10 @@ class WorkflowRepository:
                 )
                 for row, tenant_id in candidates
             ]
-            rows = [
-                item.row for item in fair_queue_order(queued)[:limit]
-            ]
+            rows = [item.row for item in fair_queue_order(queued)]
             for row in rows:
+                if len(claimed) >= limit:
+                    break
                 # An expired PROCESSING lease is a durable relay outcome,
                 # whether the row is reclaimed or reaches the retry limit.
                 if row.state == "PROCESSING":
