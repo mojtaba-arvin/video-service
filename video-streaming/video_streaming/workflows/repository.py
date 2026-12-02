@@ -3884,8 +3884,11 @@ class WorkflowRepository:
                     )
                 ).scalars().all()
                 cursor_rows.sort(key=lambda row: (
-                    _queue_timestamp(row.last_claimed_at)
-                    or datetime.min.replace(tzinfo=timezone.utc),
+                    (
+                        _queue_timestamp(row.last_claimed_at)
+                        if row.last_claimed_at is not None
+                        else datetime.min.replace(tzinfo=timezone.utc)
+                    ),
                     row.tenant_id,
                 ))
                 cursor_rows = cursor_rows[:min(len(tenant_ids), limit)]
