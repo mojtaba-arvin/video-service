@@ -157,7 +157,7 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
             args=(job_id, workflow_id, plan_version, plan_fingerprint),
             **_trace_headers_kwargs()
         )
-    elif outcome["status"] in ("retryable_failure", "capacity_deferred"):
+    elif outcome["status"] == "retryable_failure":
         try:
             execute_node.apply_async(
                 args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
@@ -168,6 +168,26 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
             # The current late-acked delivery remains the durable retry signal
             # if publishing its replacement fails during a broker outage.
             raise Reject(requeue=True) from exc
+    elif outcome["status"] in ("capacity_deferred", "capacity_blocked"):
+        should_retry = repository.record_capacity_admission_outcome(
+            job_id,
+            node_id,
+            outcome["reason_codes"],
+            retryable=outcome["status"] == "capacity_deferred",
+            max_deferrals=20,
+        )
+        if should_retry:
+            try:
+                execute_node.apply_async(
+                    args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
+                    countdown=outcome["retry_after_seconds"],
+                    **_trace_headers_kwargs()
+                )
+            except Exception as exc:
+                raise Reject(requeue=True) from exc
+        else:
+            outcome["status"] = "capacity_blocked"
+            outcome["reason_codes"] = list(outcome["reason_codes"])
     elif outcome["status"] in ("already_running", "lease_lost"):
         # A duplicate delivery must not acquire a second lease. Recheck after
         # the current lease window so an abandoned Attempt can be recovered.
