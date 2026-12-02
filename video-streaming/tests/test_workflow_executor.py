@@ -25,6 +25,7 @@ from video_streaming.workflows.repository import (
     CapacityReservationRecord,
     TenantCapacityPolicyAuditRecord,
     TenantCapacityPolicyRecord,
+    WorkflowEventRecord,
     WorkflowRepository,
     utcnow,
 )
@@ -460,6 +461,20 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.assertIsNotNone(reservation.released_at)
             self.assertIn(
                 "termination_evidence_sha256", reservation.decision_json
+            )
+            event = session.query(WorkflowEventRecord).filter_by(
+                attempt_id=attempt_id,
+                event_type="ATTEMPT_CAPACITY_RECONCILED",
+            ).one()
+            self.assertEqual(
+                event.payload_json["operator_issuer"], operator.issuer
+            )
+            self.assertEqual(
+                event.payload_json["operator_subject"], operator.subject
+            )
+            self.assertEqual(
+                event.payload_json["reason"],
+                "supervisor confirmed worker process termination",
             )
 
     def test_flag_independent_capacity_sweep_quarantines_without_releasing(self):
