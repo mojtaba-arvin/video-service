@@ -4819,8 +4819,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 state="PROCESSING",
                 attempts=1,
                 available_at=now - timedelta(seconds=2),
-                created_at=now,
-                updated_at=now,
+                created_at=now - timedelta(seconds=2),
+                updated_at=now - timedelta(seconds=2),
                 locked_by="crashed-relay",
                 lock_token_hash="c" * 64,
                 lease_expires_at=now - timedelta(seconds=1),
@@ -4838,8 +4838,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 state="PENDING",
                 attempts=0,
                 available_at=now - timedelta(seconds=1),
-                created_at=now,
-                updated_at=now,
+                created_at=now - timedelta(seconds=1),
+                updated_at=now - timedelta(seconds=1),
             ))
 
         claimed = self.repository.claim_outbox_batch(
