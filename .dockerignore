@@ -1,6 +1,8 @@
 **
 !video-streaming/
 !video-streaming/**
+!docs/
+!docs/**
 !requirements-integration-py39.txt
 !requirements-integration-py312.txt
 !scripts/
