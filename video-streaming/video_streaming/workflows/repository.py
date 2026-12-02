@@ -15,7 +15,7 @@ from sqlalchemy import (
     JSON, BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
     ForeignKeyConstraint, Index, Integer, Numeric, PrimaryKeyConstraint, String, Text,
     UniqueConstraint, create_engine, and_, or_,
-    select, func, text, lateral, true,
+    select, func, text, lateral, true, event,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased, declarative_base, sessionmaker
@@ -1131,6 +1131,15 @@ class ArtifactRecord(Base):
     status = Column(String(24), nullable=False, default="AVAILABLE")
     metadata_json = Column(JSON, nullable=False, default=dict)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+@event.listens_for(OutboxRecord, "before_insert")
+def _populate_outbox_tenant_id(mapper, connection, target):
+    """Derive Outbox tenancy from its authoritative Job row."""
+    owner_tenant_id = connection.execute(
+        select(JobRecord.owner_tenant_id).where(JobRecord.id == target.job_id)
+    ).scalar_one_or_none()
+    target.tenant_id = owner_tenant_id or "system"
 
 
 class WorkflowEventRecord(Base):
