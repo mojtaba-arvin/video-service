@@ -504,11 +504,15 @@ class IncrementalIngestionService:
             ).one_or_none()
             if existing is not None:
                 continue
+            tenant_id = _ensure_tenant_dispatch_cursor(
+                session, ingestion.job_id, now=utcnow()
+            )
             outbox_id = new_id()
             session.add(OutboxRecord(
                 id=outbox_id,
                 job_id=ingestion.job_id,
                 workflow_id=workflow.id,
+                tenant_id=tenant_id,
                 event_type="WORKFLOW_PLAN_DISPATCH",
                 schema_version=workflow.execution_plan_schema_version,
                 plan_version=workflow.workflow_version,
@@ -544,9 +548,6 @@ class IncrementalIngestionService:
                 created_at=utcnow(),
                 updated_at=utcnow(),
             ))
-            _ensure_tenant_dispatch_cursor(
-                session, ingestion.job_id, now=utcnow()
-            )
             _record_event(
                 session,
                 ingestion.job_id,
