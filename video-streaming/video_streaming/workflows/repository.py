@@ -5876,6 +5876,14 @@ class WorkflowRepository:
             previous_stage = stage.status
             previous_job = job.state
             self._transition(stage, StageState.FAILED)
+            session.execute(
+                update(OutboxRecord)
+                .where(
+                    OutboxRecord.job_id == job_id,
+                    OutboxRecord.state == "PENDING",
+                )
+                .values(state="CANCELLED", updated_at=now)
+            )
             job.state = JobState.FAILED.value
             job.updated_at = now
             job.version += 1
