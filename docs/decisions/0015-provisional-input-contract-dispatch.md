@@ -1,13 +1,13 @@
 # ADR 0015: Versioned provisional-input gates for durable Stage dispatch
 
-- Status: Implemented in Draft PR #344; PostgreSQL race acceptance and exact-head CI pending
+- Status: Implemented in Draft PR #344; exact-head PostgreSQL acceptance and review pending
 - Date: 2026-12-02
 - Scope: PostgreSQL-authoritative incremental-ingestion eligibility for durable workflow Stages
 - Non-goals: changing the whole-source default, exposing provisional chunks as final Artifacts, or claiming distributed upload quotas
 
 ## Context
 
-PR #300 provides a durable chunk ledger, checksum/replay protection, bounded reordering, provisional object storage, and a finalization path that publishes an AVAILABLE source Artifact only after complete assembly and checksum validation. `InputContract` currently exists only as an in-memory predicate. The durable dispatcher does not bind that predicate to a Stage, and a caller-side check can become stale before dispatch or Attempt claim.
+PR #300 provides a durable chunk ledger, checksum/replay protection, bounded reordering, provisional object storage, and a finalization path that publishes an AVAILABLE source Artifact only after complete assembly and checksum validation. A validated execution-plan node may carry an opt-in versioned input contract. The repository projects that contract into the Stage snapshot. Before this change, readiness discovery did not consult the contract and claim-time rejection alone could turn an early dispatch into a failed task.
 
 ## Decision
 
@@ -18,19 +18,19 @@ Existing whole-source Artifact workflows remain unchanged. Progressive eligibili
 ## Durable contract and revision
 
 - Add a monotonically increasing `revision` to each ingestion session. A newly committed chunk, finalization state transition, or cancellation increments it in the same transaction as the state change. Idempotent chunk replays do not increment it.
-- Persist the Stage's immutable contract version and canonical contract fields together with the bound ingestion ID. The Stage binding is write-once; changing the source or contract requires a new Stage/Workflow revision, not an in-place mutation.
-- Persist the last evaluated ingestion revision and satisfaction result. A result is usable only when its evaluated revision equals the ingestion session's current revision.
+- Persist the Stage contract version and canonical fields as part of the immutable execution-plan snapshot, bound to one ingestion UUID and Job. The execution-plan fingerprint protects the application-level binding; a separate database trigger making the Stage JSON write-once is not part of this slice.
+- Persist each satisfied evaluation's source revision, contract digest, contiguous-prefix byte/duration evidence, decision and timestamp in the same PostgreSQL outbox payload as the dispatch intent. Unsatisfied readiness is recomputed from current committed ingestion state; there is no separate per-Stage last-evaluated row.
 - Evaluate the contract from the committed contiguous prefix (stable chunk indices and byte offsets); duration is usable only when all contiguous chunks have valid, continuous time ranges.
 - A contract with `require_complete_source=true` is unsatisfied until ingestion is COMPLETE, even if its byte/duration thresholds are already met.
 
 ## Transaction boundaries
 
-1. Binding locks the Job, Workflow, Stage, and ingestion session in the repository's established order; verifies same-Job ownership; writes the immutable contract and initial evaluation.
-2. A newly committed chunk increments the ingestion revision, evaluates every bound Stage contract, updates its satisfaction/revision fields, and inserts an idempotent `WORKFLOW_PLAN_DISPATCH` outbox row when a Stage becomes eligible—all in the same PostgreSQL transaction as the chunk-ledger insert.
-3. Finalization and cancellation increment the revision and re-evaluate gates in the same transaction as their state transition. Cancellation makes the gate unsatisfied; finalization can satisfy complete-source contracts.
-4. `get_ready_node_ids` consults persisted gate state and rejects stale evaluation revisions.
-5. `claim_attempt` rechecks the same binding, current ingestion revision, and contract satisfaction while holding the Stage/Job transaction locks. A stale dispatch message or a race with a new chunk cannot bypass this check.
-6. Outbox dedupe identity includes Workflow, Stage, ingestion ID, and the newly satisfied ingestion revision. Duplicate chunk deliveries and duplicate dispatch messages cannot create duplicate eligibility transitions.
+1. Workflow creation validates the node contract, persists it in the immutable plan, and projects the same contract into its Stage row. The ingestion UUID must belong to the same Job.
+2. A newly committed chunk increments the ingestion revision, evaluates bound Stage contracts, and inserts an idempotent `WORKFLOW_PLAN_DISPATCH` outbox row when a Stage becomes eligible—all in the same PostgreSQL transaction as the chunk-ledger insert. The outbox payload records the exact source revision, contract digest, contiguous-prefix evidence and decision.
+3. Finalization and cancellation increment the revision. Finalization can satisfy complete-source contracts; cancellation makes the gate unsatisfied and cancels pending dispatch intents.
+4. `get_ready_node_ids` recomputes the gate from the current committed ingestion row and contiguous chunks; a Stage below threshold is not advertised as ready.
+5. `claim_attempt` independently rechecks the same-Job binding, current ingestion state and contract satisfaction while holding the Stage/Job transaction locks. A stale dispatch message or cancellation race cannot bypass this check.
+6. Outbox dedupe identity includes Workflow, Stage, ingestion ID and the newly satisfied ingestion revision. Duplicate chunk deliveries and duplicate dispatch messages cannot create duplicate eligibility transitions.
 
 ## Artifact and privacy boundary
 
@@ -41,15 +41,15 @@ Existing whole-source Artifact workflows remain unchanged. Progressive eligibili
 
 ## Required acceptance
 
-- A Stage without a progressive contract remains blocked until source finalization.
-- A progressive Stage remains blocked below its byte/duration thresholds and becomes ready only after a committed contiguous prefix satisfies the versioned contract.
-- A chunk commit and the newly eligible dispatch intent are atomic; rollback exposes neither.
+- A Stage without a progressive contract remains on the existing whole-source path; a COMPLETE_SOURCE contract remains blocked until finalization.
+- A progressive Stage remains absent from ready-node discovery below its byte/duration thresholds and becomes ready only after a committed contiguous prefix satisfies the versioned contract.
+- A chunk commit and the newly eligible dispatch intent, including its cursor registration, are atomic; rollback exposes neither.
 - Duplicate/replayed chunks do not advance revision or create duplicate dispatch intents.
-- A new chunk, cancellation, or finalization racing with dispatch/claim cannot make a stale revision eligible.
+- A new chunk, cancellation, or finalization racing with dispatch/claim cannot make an unsatisfied or cancelled contract eligible.
 - PostgreSQL tests exercise the real repository/outbox/Attempt path; SQLite is not evidence for row-lock correctness.
 - Provisional chunk objects never appear as final AVAILABLE Artifacts.
 - The feature remains default-off unless a Stage explicitly binds a progressive contract. Staging, monitoring, and secret cutover gates remain #212/#214/#215/#238.
 
 ## Evidence boundary
 
-This ADR is a design contract only. It does not claim that Stage binding, revision persistence, outbox coupling, readiness checks, or claim-time enforcement have been implemented. Those require code, migration, PostgreSQL concurrency tests, and exact-head CI under #302.
+The Draft implementation includes revision persistence, Stage contract projection from the execution plan, atomic eligibility/outbox evidence, tenant cursor registration, current-state ready-node filtering, and claim-time revalidation. The added PostgreSQL + S3 integration test covers below-threshold rejection, eligible dispatch evidence, cursor registration, and cancellation before stale claim. Exact-head PostgreSQL CI and independent review remain pending. A database-level immutable Stage-contract trigger, long-duration multi-worker upload backpressure, and production staging evidence are not claimed.
