@@ -81,25 +81,26 @@ class CapacityReservationSchemaTests(unittest.TestCase):
             and tuple(column.name for column in constraint.columns) == ("attempt_id",)
             for constraint in table.constraints
         )
-        foreign_key_targets = {
-            element.target_fullname
+        foreign_key_pairs = {
+            tuple(
+                (element.parent.name, element.target_fullname)
+                for element in constraint.elements
+            )
             for constraint in table.foreign_key_constraints
-            for element in constraint.elements
         }
         self.assertTrue(unique_attempt)
-        self.assertTrue(
-            {
-                "workflow_jobs.id",
-                "workflow_jobs.owner_tenant_id",
-                "workflow_workflows.id",
-                "workflow_workflows.job_id",
-                "workflow_stages.id",
-                "workflow_stages.workflow_id",
-                "workflow_attempts.id",
-                "workflow_attempts.stage_id",
-                "workflow_capacity_pools.pool_id",
-            }.issubset(foreign_key_targets)
-        )
+        expected_foreign_key_pairs = {
+            (("job_id", "workflow_jobs.id"),),
+            (("tenant_id", "workflow_jobs.owner_tenant_id"),),
+            (("workflow_id", "workflow_workflows.id"),),
+            (("job_id", "workflow_workflows.job_id"),),
+            (("stage_id", "workflow_stages.id"),),
+            (("workflow_id", "workflow_stages.workflow_id"),),
+            (("attempt_id", "workflow_attempts.id"),),
+            (("stage_id", "workflow_attempts.stage_id"),),
+            (("pool_id", "workflow_capacity_pools.pool_id"),),
+        }
+        self.assertTrue(expected_foreign_key_pairs.issubset(foreign_key_pairs))
         self.assertFalse(table.c.lease_owner.nullable)
         self.assertFalse(table.c.lease_token_hash.nullable)
         self.assertFalse(table.c.lease_expires_at.nullable)
@@ -167,7 +168,9 @@ class CapacityReservationSchemaTests(unittest.TestCase):
                         "DELETE FROM {} WHERE id = :id".format(table_name),
                     ):
                         savepoint = connection.begin_nested()
-                        with self.assertRaises(DBAPIError):
+                        with self.assertRaisesRegex(
+                                DBAPIError, "capacity audit records are append-only"
+                        ):
                             connection.execute(text(statement), {"id": row_id})
                         savepoint.rollback()
                 transaction.rollback()
