@@ -3820,13 +3820,12 @@ class WorkflowRepository:
                 for row, tenant_id in candidates
             ]
             ordered_ids = [item.row.id for item in fair_queue_order(queued)]
-            rows = []
             offset = 0
-            # SKIP LOCKED is applied in fair-order windows. If another relay
-            # owns the first candidates, continue to the next fair candidates
-            # rather than returning an empty batch or double-claiming rows.
-            while offset < len(ordered_ids) and len(rows) < limit:
-                remaining = limit - len(rows)
+            # Process each fair-order lock window before moving on. Dead-lettered
+            # expired claims do not consume the caller's claim limit; continue to
+            # later candidates until the batch is full or the bounded window ends.
+            while offset < len(ordered_ids) and len(claimed) < limit:
+                remaining = limit - len(claimed)
                 batch_ids = ordered_ids[offset:offset + remaining]
                 offset += len(batch_ids)
                 locked = session.execute(
@@ -3845,84 +3844,83 @@ class WorkflowRepository:
                     )
                 ).scalars().all()
                 by_id = {row.id: row for row in locked}
-                rows.extend(by_id[item_id] for item_id in batch_ids if item_id in by_id)
-            for row in rows:
-                if len(claimed) >= limit:
-                    break
-                # An expired PROCESSING lease is a durable relay outcome,
-                # whether the row is reclaimed or reaches the retry limit.
-                if row.state == "PROCESSING":
-                    _record_event(
-                        session,
-                        row.job_id,
-                        row.workflow_id,
-                        "OUTBOX_LEASE_LOST",
-                        payload={
-                            "outbox_id": row.id,
-                            "attempt": row.attempts,
-                            "reason": "lease_expired",
-                        },
+                for item_id in batch_ids:
+                    row = by_id.get(item_id)
+                    if row is None:
+                        continue
+                    # An expired PROCESSING lease is a durable relay outcome,
+                    # whether the row is reclaimed or reaches the retry limit.
+                    if row.state == "PROCESSING":
+                        _record_event(
+                            session,
+                            row.job_id,
+                            row.workflow_id,
+                            "OUTBOX_LEASE_LOST",
+                            payload={
+                                "outbox_id": row.id,
+                                "attempt": row.attempts,
+                                "reason": "lease_expired",
+                            },
+                        )
+                    # Expiry consumes the bounded attempt budget too; otherwise
+                    # crash loops never dead-letter.
+                    if (
+                            row.state == "PROCESSING"
+                            and row.attempts >= max_attempts):
+                        row.state = "DEAD"
+                        row.locked_by = None
+                        row.lock_token_hash = None
+                        row.lease_expires_at = None
+                        row.last_error = "lease_expired_retry_limit"
+                        row.updated_at = now
+                        _record_event(
+                            session,
+                            row.job_id,
+                            row.workflow_id,
+                            "OUTBOX_DEAD_LETTERED",
+                            payload={
+                                "outbox_id": row.id,
+                                "attempt": row.attempts,
+                                "error_code": row.last_error,
+                                "reason": "lease_expired",
+                            },
+                        )
+                        continue
+                    token = secrets.token_urlsafe(32)
+                    row.state = "PROCESSING"
+                    row.locked_by = owner.strip()
+                    row.lock_token_hash = hashlib.sha256(
+                        token.encode("utf-8")
+                    ).hexdigest()
+                    row.lease_expires_at = now + timedelta(
+                        seconds=float(lease_ttl_seconds)
                     )
-                # A relay can die after claiming but before it reports a
-                # publish failure. Expiry must therefore consume the bounded
-                # attempt budget too; otherwise crash loops never dead-letter.
-                if (
-                        row.state == "PROCESSING"
-                        and row.attempts >= max_attempts):
-                    row.state = "DEAD"
-                    row.locked_by = None
-                    row.lock_token_hash = None
-                    row.lease_expires_at = None
-                    row.last_error = "lease_expired_retry_limit"
+                    row.attempts += 1
                     row.updated_at = now
                     _record_event(
                         session,
                         row.job_id,
                         row.workflow_id,
-                        "OUTBOX_DEAD_LETTERED",
+                        "OUTBOX_CLAIMED",
                         payload={
                             "outbox_id": row.id,
                             "attempt": row.attempts,
-                            "error_code": row.last_error,
-                            "reason": "lease_expired",
+                            "lease_expires_at": row.lease_expires_at.isoformat(),
                         },
                     )
-                    continue
-                token = secrets.token_urlsafe(32)
-                row.state = "PROCESSING"
-                row.locked_by = owner.strip()
-                row.lock_token_hash = hashlib.sha256(
-                    token.encode("utf-8")
-                ).hexdigest()
-                row.lease_expires_at = now + timedelta(
-                    seconds=float(lease_ttl_seconds)
-                )
-                row.attempts += 1
-                row.updated_at = now
-                _record_event(
-                    session,
-                    row.job_id,
-                    row.workflow_id,
-                    "OUTBOX_CLAIMED",
-                    payload={
-                        "outbox_id": row.id,
-                        "attempt": row.attempts,
+                    claimed.append({
+                        "id": row.id,
+                        "job_id": row.job_id,
+                        "workflow_id": row.workflow_id,
+                        "event_type": row.event_type,
+                        "schema_version": row.schema_version,
+                        "plan_version": row.plan_version,
+                        "plan_fingerprint": row.plan_fingerprint,
+                        "payload": row.payload_json,
+                        "attempts": row.attempts,
+                        "lease_token": token,
                         "lease_expires_at": row.lease_expires_at.isoformat(),
-                    },
-                )
-                claimed.append({
-                    "id": row.id,
-                    "job_id": row.job_id,
-                    "workflow_id": row.workflow_id,
-                    "event_type": row.event_type,
-                    "schema_version": row.schema_version,
-                    "plan_version": row.plan_version,
-                    "plan_fingerprint": row.plan_fingerprint,
-                    "payload": row.payload_json,
-                    "attempts": row.attempts,
-                    "lease_token": token,
-                    "lease_expires_at": row.lease_expires_at.isoformat(),
-                })
+                    })
         return claimed
 
     def mark_outbox_published(self, outbox_id, lease_token, now=None):
