@@ -110,14 +110,21 @@ class TerminationReceiptTests(unittest.TestCase):
         class Repository:
             def __init__(self):
                 self.receipt = None
+                self.record_count = 0
+                self.operations = []
 
             def _session(self):
                 return Session()
 
             def reconcile_recorded_supervisor_termination_receipt(self, unused):
-                return None
+                self.operations.append("reconcile")
+                if self.receipt is None:
+                    return None
+                return {"reservation_state": "EXPIRED"}
 
             def record_supervisor_termination_receipt(self, envelope, public_keys):
+                self.record_count += 1
+                self.operations.append("record")
                 self.receipt = (envelope, public_keys)
                 return {"reservation_state": "EXPIRED"}
 
@@ -157,6 +164,29 @@ class TerminationReceiptTests(unittest.TestCase):
         self.assertEqual(envelope["payload"]["attempt_id"], attempt_id)
         self.assertEqual(envelope["payload"]["lease_identity_sha256"], "b" * 64)
         self.assertEqual(trusted_keys["worker-key"], self.public_bytes)
+        self.assertEqual(repository.record_count, 1)
+
+        # A retry sees the stored receipt, kills any remaining child first,
+        # then re-applies the same receipt without signing a conflicting one.
+        with open(events_path, "w") as stream:
+            stream.write("populated 1\\nfrozen 0\\n")
+        with open(kill_path, "w") as stream:
+            stream.write("")
+        repository.operations.clear()
+        with patch(
+            "video_streaming.execution.supervisor._wait_for_empty",
+            side_effect=wait_empty,
+        ), patch("video_streaming.execution.supervisor.os.rmdir"):
+            replay = reconcile_orphaned_attempt_cgroups(
+                repository,
+                root,
+                "worker-key",
+                base64.b64encode(self.private_bytes).decode("ascii"),
+                public_ring,
+            )
+        self.assertEqual(replay["receipts"], 1)
+        self.assertEqual(repository.record_count, 1)
+        self.assertEqual(repository.operations, ["empty", "reconcile"])
 
     def test_payload_cannot_bind_another_attempt_cgroup(self):
         payload = dict(self.payload, scope_id="attempt-" + str(uuid4()))
