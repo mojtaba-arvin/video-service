@@ -3869,21 +3869,26 @@ class WorkflowRepository:
                         .values(values)
                         .on_conflict_do_nothing(index_elements=["tenant_id"])
                     )
-                # Lock only the least-recently-served tenant heads needed for
-                # this batch. SKIP LOCKED lets concurrent relays take other
-                # tenants rather than dispatching the same tenant concurrently.
+                # Serialize the short tenant-selection transaction. Re-read all
+                # candidate cursors after acquiring their row locks, then select
+                # the least-recently-served heads. This prevents two relays from
+                # both choosing the same stale cursor while still allowing them
+                # to claim distinct Outbox rows after the cursor transaction.
                 cursor_rows = session.execute(
                     select(WorkflowTenantDispatchCursorRecord)
                     .where(
                         WorkflowTenantDispatchCursorRecord.tenant_id.in_(tenant_ids)
                     )
-                    .order_by(
-                        WorkflowTenantDispatchCursorRecord.last_claimed_at.asc().nulls_first(),
-                        WorkflowTenantDispatchCursorRecord.tenant_id,
+                    .with_for_update().execution_options(
+                        populate_existing=True,
                     )
-                    .limit(min(len(tenant_ids), limit))
-                    .with_for_update(skip_locked=True)
                 ).scalars().all()
+                cursor_rows.sort(key=lambda row: (
+                    _queue_timestamp(row.last_claimed_at)
+                    or datetime.min.replace(tzinfo=timezone.utc),
+                    row.tenant_id,
+                ))
+                cursor_rows = cursor_rows[:min(len(tenant_ids), limit)]
                 cursor_by_tenant = {
                     row.tenant_id: row for row in cursor_rows
                 }
