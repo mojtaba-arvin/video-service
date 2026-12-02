@@ -63,6 +63,7 @@ def attempt_cgroup_scope(attempt_id, receipt_context=None, receipt_sink=None):
             private_key_b64 = os.environ.get(
                 "ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64"
             )
+            receipt_persisted = receipt_context is None
             if (
                 receipt_context is not None
                 and callable(receipt_sink)
@@ -82,12 +83,16 @@ def attempt_cgroup_scope(attempt_id, receipt_context=None, receipt_sink=None):
                     receipt_sink(sign_termination_receipt(
                         payload, key_id, private_key
                     ))
+                    receipt_persisted = True
                 except Exception:
-                    # Do not mask the Attempt result or infer termination from
-                    # an unpersisted receipt. Capacity remains quarantined.
-                    pass
-            cgroup.cleanup(
-                timeout_seconds=settings.ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS
-            )
+                    # Preserve the empty cgroup directory. The periodic
+                    # supervisor sweep can then authenticate and persist a
+                    # replacement receipt after a transient worker-side DB
+                    # failure; deleting the scope here would lose that proof.
+                    receipt_persisted = False
+            if receipt_persisted:
+                cgroup.cleanup(
+                    timeout_seconds=settings.ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS
+                )
         finally:
             _CURRENT_ATTEMPT_CGROUP.reset(token)
