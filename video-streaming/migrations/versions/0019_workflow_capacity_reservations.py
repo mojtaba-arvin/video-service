@@ -129,6 +129,12 @@ def upgrade():
         ["tenant_id", "created_at"],
     )
     op.create_table(
+        "workflow_tenant_dispatch_cursors",
+        sa.Column("tenant_id", sa.String(length=255), primary_key=True),
+        sa.Column("last_claimed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+    )
+    op.create_table(
         "workflow_capacity_reservations",
         sa.Column("id", sa.String(length=36), primary_key=True),
         sa.Column("job_id", sa.String(length=36), nullable=False),
@@ -248,7 +254,8 @@ def downgrade():
         sa.text(
             "LOCK TABLE workflow_capacity_reservations, workflow_capacity_pools, "
             "workflow_capacity_pool_audit, workflow_tenant_capacity_policies, "
-            "workflow_tenant_capacity_policy_audit IN ACCESS EXCLUSIVE MODE"
+            "workflow_tenant_capacity_policy_audit, workflow_tenant_dispatch_cursors "
+            "IN ACCESS EXCLUSIVE MODE"
         )
     )
     retained_rows = {}
@@ -258,6 +265,7 @@ def downgrade():
         "workflow_capacity_pool_audit",
         "workflow_tenant_capacity_policies",
         "workflow_tenant_capacity_policy_audit",
+        "workflow_tenant_dispatch_cursors",
     ):
         retained_rows[table_name] = bind.execute(
             sa.text(f"SELECT COUNT(*) FROM {table_name}")
@@ -305,5 +313,6 @@ def downgrade():
         table_name="workflow_capacity_pool_audit",
     )
     op.drop_table("workflow_capacity_pool_audit")
+    op.drop_table("workflow_tenant_dispatch_cursors")
     op.drop_table("workflow_tenant_capacity_policies")
     op.drop_table("workflow_capacity_pools")
