@@ -3594,6 +3594,29 @@ class WorkflowRepository:
                     execution_plan_json=plan,
                 )
                 session.add_all([job, workflow])
+                # Register tenant queue membership in the same transaction as
+                # Job creation. This lets relay discovery use the bounded
+                # cursor registry instead of scanning an arbitrary Outbox prefix.
+                dispatch_tenant_id = (
+                    owner_principal.tenant_id if owner_principal else "system"
+                )
+                if session.bind.dialect.name == "postgresql":
+                    from sqlalchemy.dialects.postgresql import insert
+                elif session.bind.dialect.name == "sqlite":
+                    from sqlalchemy.dialects.sqlite import insert
+                else:
+                    raise RuntimeError(
+                        "tenant-fair dispatch requires PostgreSQL or SQLite"
+                    )
+                session.execute(
+                    insert(WorkflowTenantDispatchCursorRecord)
+                    .values(
+                        tenant_id=dispatch_tenant_id,
+                        last_claimed_at=None,
+                        updated_at=utcnow(),
+                    )
+                    .on_conflict_do_nothing(index_elements=["tenant_id"])
+                )
                 # Parent rows, immutable plan and all stage projections commit
                 # together; no accepted plan can exist without its stages.
                 session.flush()
@@ -3784,6 +3807,58 @@ class WorkflowRepository:
                         )
                 return existing.id, False
 
+    def backfill_tenant_dispatch_cursors(self, limit=1000):
+        """Register active legacy tenants before switching to head-only claims.
+
+        This is a bounded maintenance page. Repeat until it returns zero before
+        enabling the head-only relay on a database with pre-existing Outbox rows.
+        New Jobs register their tenant cursor atomically during create_job.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10000:
+            raise ValueError("limit must be between 1 and 10000")
+        now = utcnow()
+        tenant_expr = func.coalesce(JobRecord.owner_tenant_id, "system")
+        with self._session.begin() as session:
+            missing = session.execute(
+                select(tenant_expr)
+                .select_from(OutboxRecord)
+                .join(JobRecord, JobRecord.id == OutboxRecord.job_id)
+                .outerjoin(
+                    WorkflowTenantDispatchCursorRecord,
+                    WorkflowTenantDispatchCursorRecord.tenant_id == tenant_expr,
+                )
+                .where(
+                    WorkflowTenantDispatchCursorRecord.tenant_id.is_(None),
+                    OutboxRecord.state.in_(("PENDING", "PROCESSING")),
+                )
+                .group_by(tenant_expr)
+                .order_by(tenant_expr)
+                .limit(limit)
+            ).scalars().all()
+            if not missing:
+                return 0
+            if session.bind.dialect.name == "postgresql":
+                from sqlalchemy.dialects.postgresql import insert
+            elif session.bind.dialect.name == "sqlite":
+                from sqlalchemy.dialects.sqlite import insert
+            else:
+                raise RuntimeError(
+                    "tenant-fair dispatch requires PostgreSQL or SQLite"
+                )
+            session.execute(
+                insert(WorkflowTenantDispatchCursorRecord)
+                .values([
+                    {
+                        "tenant_id": tenant_id,
+                        "last_claimed_at": None,
+                        "updated_at": now,
+                    }
+                    for tenant_id in missing
+                ])
+                .on_conflict_do_nothing(index_elements=["tenant_id"])
+            )
+            return len(missing)
+
     def claim_outbox_batch(
             self, owner, lease_ttl_seconds=30, limit=25, now=None,
             max_attempts=20):
@@ -3814,13 +3889,61 @@ class WorkflowRepository:
             raise ValueError("now must be timezone-aware")
         claimed = []
         with self._session.begin() as session:
-            # Read a bounded candidate window without locks, then lock only
-            # the rows selected for this relay. Locking the entire candidate
-            # window would make a concurrent relay skip every row.
-            candidates = session.execute(
-                select(OutboxRecord, JobRecord.owner_tenant_id)
-                .join(JobRecord, JobRecord.id == OutboxRecord.job_id)
-                .where(
+            # Select a bounded set of active tenant cursors first. A large
+            # backlog for one tenant can no longer hide another tenant's head
+            # beyond an arbitrary global Outbox candidate window.
+            tenant_expr = func.coalesce(JobRecord.owner_tenant_id, "system")
+            active_due = select(OutboxRecord.id).join(
+                JobRecord, JobRecord.id == OutboxRecord.job_id
+            ).where(
+                tenant_expr == WorkflowTenantDispatchCursorRecord.tenant_id,
+                OutboxRecord.available_at <= now,
+                or_(
+                    OutboxRecord.state == "PENDING",
+                    and_(
+                        OutboxRecord.state == "PROCESSING",
+                        OutboxRecord.lease_expires_at <= now,
+                    ),
+                ),
+            ).exists()
+            cursor_rows = session.execute(
+                select(WorkflowTenantDispatchCursorRecord)
+                .where(active_due)
+                .order_by(
+                    WorkflowTenantDispatchCursorRecord.last_claimed_at.asc().nullsfirst(),
+                    WorkflowTenantDispatchCursorRecord.tenant_id,
+                )
+                .limit(min(limit, 256))
+                .with_for_update(skip_locked=True)
+                .execution_options(populate_existing=True)
+            ).scalars().all()
+            cursor_rows.sort(key=lambda row: (
+                row.last_claimed_at or datetime.min.replace(tzinfo=timezone.utc),
+                row.tenant_id,
+            ))
+            cursor_by_tenant = {
+                row.tenant_id: row for row in cursor_rows
+            }
+            tenant_ids = list(cursor_by_tenant)
+            if tenant_ids:
+                # A bounded number of heads per active tenant lets the relay
+                # continue past dead-lettered heads without letting a noisy
+                # tenant occupy the entire claim batch.
+                ranked = select(
+                    OutboxRecord.id.label("outbox_id"),
+                    tenant_expr.label("tenant_id"),
+                    func.row_number().over(
+                        partition_by=tenant_expr,
+                        order_by=(
+                            OutboxRecord.available_at,
+                            OutboxRecord.created_at,
+                            OutboxRecord.id,
+                        ),
+                    ).label("tenant_rank"),
+                ).join(
+                    JobRecord, JobRecord.id == OutboxRecord.job_id
+                ).where(
+                    tenant_expr.in_(tenant_ids),
                     OutboxRecord.available_at <= now,
                     or_(
                         OutboxRecord.state == "PENDING",
@@ -3829,16 +3952,14 @@ class WorkflowRepository:
                             OutboxRecord.lease_expires_at <= now,
                         ),
                     ),
-                )
-                .order_by(
-                    OutboxRecord.available_at,
-                    OutboxRecord.created_at,
-                    OutboxRecord.id,
-                )
-                # A wide but bounded candidate window ensures that a
-                # single tenant backlog does not hide other tenant heads.
-                .limit(min(5000, max(limit * 20, 1000)))
-            ).all()
+                ).subquery()
+                head_rows = session.execute(
+                    select(OutboxRecord, ranked.c.tenant_id)
+                    .join(ranked, ranked.c.outbox_id == OutboxRecord.id)
+                    .where(ranked.c.tenant_rank <= 4)
+                ).all()
+            else:
+                head_rows = []
 
             def _queue_timestamp(value):
                 # SQLite drops timezone metadata even when the application
@@ -3852,89 +3973,21 @@ class WorkflowRepository:
 
             queued = [
                 SimpleNamespace(
-                    tenant_id=tenant_id or "system",
+                    tenant_id=tenant_id,
                     job_id=row.id,
                     enqueued_at=_queue_timestamp(row.created_at),
                     deadline_at=None,
                     row=row,
                 )
-                for row, tenant_id in candidates
+                for row, tenant_id in head_rows
             ]
             tenant_by_job_id = {
-                row.id: tenant_id or "system" for row, tenant_id in candidates
+                row.id: tenant_id for row, tenant_id in head_rows
             }
-            tenant_ids = sorted({item.tenant_id for item in queued})
-            cursor_by_tenant = {}
-            tenant_priority = {}
-            if tenant_ids:
-                existing_tenants = set(session.execute(
-                    select(WorkflowTenantDispatchCursorRecord.tenant_id).where(
-                        WorkflowTenantDispatchCursorRecord.tenant_id.in_(tenant_ids)
-                    )
-                ).scalars().all())
-                missing_tenants = [
-                    tenant_id for tenant_id in tenant_ids
-                    if tenant_id not in existing_tenants
-                ]
-                if missing_tenants:
-                    values = [
-                        {
-                            "tenant_id": tenant_id,
-                            "last_claimed_at": None,
-                            "updated_at": now,
-                        }
-                        for tenant_id in missing_tenants
-                    ]
-                    if session.bind.dialect.name == "postgresql":
-                        from sqlalchemy.dialects.postgresql import insert
-                    elif session.bind.dialect.name == "sqlite":
-                        from sqlalchemy.dialects.sqlite import insert
-                    else:
-                        raise RuntimeError(
-                            "tenant-fair dispatch requires PostgreSQL or SQLite"
-                        )
-                    session.execute(
-                        insert(WorkflowTenantDispatchCursorRecord)
-                        .values(values)
-                        .on_conflict_do_nothing(index_elements=["tenant_id"])
-                    )
-                # Serialize the short tenant-selection transaction. Re-read all
-                # candidate cursors after acquiring their row locks, then select
-                # the least-recently-served heads. This prevents two relays from
-                # both choosing the same stale cursor while still allowing them
-                # to claim distinct Outbox rows after the cursor transaction.
-                cursor_rows = session.execute(
-                    select(WorkflowTenantDispatchCursorRecord)
-                    .where(
-                        WorkflowTenantDispatchCursorRecord.tenant_id.in_(tenant_ids)
-                    )
-                    .with_for_update().execution_options(
-                        populate_existing=True,
-                    )
-                ).scalars().all()
-                cursor_rows.sort(key=lambda row: (
-                    (
-                        _queue_timestamp(row.last_claimed_at)
-                        if row.last_claimed_at is not None
-                        else datetime.min.replace(tzinfo=timezone.utc)
-                    ),
-                    row.tenant_id,
-                ))
-                # Keep every tenant represented in the bounded candidate
-                # window. If an earlier tenant is entirely dead-lettered or
-                # skipped, the claim loop can continue to the next tenant
-                # instead of returning an empty poll while work is ready.
-                cursor_by_tenant = {
-                    row.tenant_id: row for row in cursor_rows
-                }
-                tenant_priority = {
-                    row.tenant_id: index
-                    for index, row in enumerate(cursor_rows)
-                }
-                queued = [
-                    item for item in queued
-                    if item.tenant_id in cursor_by_tenant
-                ]
+            tenant_priority = {
+                row.tenant_id: index
+                for index, row in enumerate(cursor_rows)
+            }
             # Candidate discovery keeps its original cutoff, but a live relay
             # starts its delivery lease only after any cursor-lock wait. Tests
             # and deterministic callers that pass now retain that exact time.
@@ -3946,6 +3999,7 @@ class WorkflowRepository:
                 )
             ]
             offset = 0
+            cursor_tick = claim_now
             # Process each fair-order lock window before moving on. Dead-lettered
             # expired claims do not consume the caller's claim limit; continue to
             # later candidates until the batch is full or the bounded window ends.
@@ -4042,12 +4096,14 @@ class WorkflowRepository:
                             if tenant_cursor.last_claimed_at is not None
                             else None
                         )
-                        claimed_at = max(
-                            claim_now,
-                            previous_claimed_at or claim_now,
-                        )
-                        tenant_cursor.last_claimed_at = claimed_at
-                        tenant_cursor.updated_at = claimed_at
+                        if previous_claimed_at is not None:
+                            cursor_tick = max(
+                                cursor_tick,
+                                previous_claimed_at + timedelta(microseconds=1),
+                            )
+                        tenant_cursor.last_claimed_at = cursor_tick
+                        tenant_cursor.updated_at = cursor_tick
+                        cursor_tick += timedelta(microseconds=1)
                     claimed.append({
                         "id": row.id,
                         "job_id": row.job_id,
