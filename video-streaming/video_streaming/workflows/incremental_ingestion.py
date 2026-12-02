@@ -446,8 +446,12 @@ class IncrementalIngestionService:
         workflow = session.query(WorkflowRecord).filter_by(
             job_id=ingestion.job_id
         ).one_or_none()
+        job = session.get(JobRecord, ingestion.job_id)
         if (
-            workflow is None
+            job is None
+            or job.state in ("CANCEL_REQUESTED", "CANCELLED", "FAILED", "FINISHED")
+            or workflow is None
+            or workflow.state in ("CANCELLED", "FAILED", "FINISHED")
             or workflow.execution_plan_json is None
             or workflow.execution_plan_fingerprint is None
             or workflow.workflow_version is None
@@ -484,6 +488,8 @@ class IncrementalIngestionService:
         ).order_by(StageRecord.ordinal).all()
         enqueued = 0
         for stage in stages:
+            if stage.status not in ("PENDING", "RETRY_WAIT"):
+                continue
             contract = (stage.input_contract_json or {}).get(
                 "provisional_input"
             )
