@@ -4075,6 +4075,7 @@ class WorkflowRepository:
                             if len(tenant_ids) > 1 else timedelta(0)
                         )
                         claimed_at = max(
+                            lease_now,
                             cursor_tick,
                             (
                                 previous_claimed_at + increment
