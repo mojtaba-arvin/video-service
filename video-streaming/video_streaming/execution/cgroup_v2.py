@@ -123,10 +123,14 @@ class AttemptCgroupV2:
             )
 
         cgroup_fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        child_env = dict(os.environ if env is None else env)
+        # The worker signs termination receipts; media binaries process
+        # untrusted inputs and must never inherit the receipt-signing seed.
+        child_env.pop("ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64", None)
         try:
             process = subprocess.Popen(
                 [self.helper_path, str(cgroup_fd), "--"] + list(command),
-                stdin=stdin, stdout=stdout, stderr=stderr, env=env,
+                stdin=stdin, stdout=stdout, stderr=stderr, env=child_env,
                 pass_fds=(cgroup_fd,), start_new_session=True, bufsize=0,
             )
         finally:
