@@ -99,6 +99,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 AttemptRecord.lease_owner: None,
                 AttemptRecord.lease_token_hash: None,
                 AttemptRecord.lease_expires_at: None,
+                AttemptRecord.heartbeat_at: None,
             }, synchronize_session=False)
         self.job_id = str(uuid4())
         self.plan = {
