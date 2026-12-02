@@ -1514,21 +1514,29 @@ class WorkflowRepository:
                 .limit(limit)
             ).all()
             for reservation_id, job_id, stage_id, attempt_id in candidates:
-                # Match expired-Attempt recovery's parent-before-child lock
-                # order. The event insert also takes a key-share lock on Job.
+                # Match expired-Attempt recovery's exact lock order:
+                # Stage -> Attempt -> Job -> reservation. Event inserts take
+                # key-share locks on these referenced rows as well.
+                stage = session.execute(
+                    select(StageRecord)
+                    .where(StageRecord.id == stage_id)
+                    .with_for_update(skip_locked=True)
+                ).scalar_one_or_none()
+                if stage is None:
+                    continue
+                attempt = session.execute(
+                    select(AttemptRecord)
+                    .where(AttemptRecord.id == attempt_id)
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if attempt is None:
+                    continue
                 job = session.execute(
                     select(JobRecord)
                     .where(JobRecord.id == job_id)
                     .with_for_update()
                 ).scalar_one_or_none()
                 if job is None:
-                    continue
-                stage = session.execute(
-                    select(StageRecord)
-                    .where(StageRecord.id == stage_id)
-                    .with_for_update()
-                ).scalar_one_or_none()
-                if stage is None:
                     continue
                 reservation = session.execute(
                     select(CapacityReservationRecord)
@@ -1541,7 +1549,6 @@ class WorkflowRepository:
                 ).scalar_one_or_none()
                 if reservation is None:
                     continue
-                attempt = session.get(AttemptRecord, attempt_id)
                 identity_matches = (
                     attempt is not None
                     and attempt.lease_token_hash is not None
