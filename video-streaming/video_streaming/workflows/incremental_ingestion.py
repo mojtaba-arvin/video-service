@@ -52,6 +52,7 @@ class IngestionCancelled(IngestionError):
 class IngestionSessionRecord(Base):
     __tablename__ = "workflow_ingestions"
     __table_args__ = (
+        CheckConstraint("revision >= 0", name="ck_workflow_ingestion_revision"),
         CheckConstraint("chunk_size_bytes > 0", name="ck_workflow_ingestion_chunk_size"),
         CheckConstraint("max_pending_chunks > 0", name="ck_workflow_ingestion_pending_limit"),
         CheckConstraint(
@@ -86,6 +87,7 @@ class IngestionSessionRecord(Base):
     expected_size_bytes = Column(BigInteger, nullable=True)
     expected_sha256 = Column(String(64), nullable=True)
     state = Column(String(16), nullable=False, default="OPEN")
+    revision = Column(Integer, nullable=False, default=0)
     final_artifact_id = Column(String(36), nullable=True)
     final_artifact_uri = Column(String(2048), nullable=True)
     final_size_bytes = Column(BigInteger, nullable=True)
@@ -208,7 +210,8 @@ class IncrementalIngestionService:
     def _snapshot(row, chunks):
         return {
             "id": row.id, "job_id": row.job_id, "source_name": row.source_name,
-            "state": row.state, "chunk_size_bytes": row.chunk_size_bytes,
+            "state": row.state, "revision": row.revision,
+            "chunk_size_bytes": row.chunk_size_bytes,
             "expected_size_bytes": row.expected_size_bytes,
             "expected_sha256": row.expected_sha256,
             "chunks": [{
@@ -361,6 +364,7 @@ class IncrementalIngestionService:
                         object_uri=stored["uri"], start_seconds=start_seconds,
                         end_seconds=end_seconds, created_at=utcnow(),
                     ))
+                    row.revision += 1
                     row.updated_at = utcnow()
             except Exception:
                 with self._sessions() as session:
@@ -497,8 +501,10 @@ class IncrementalIngestionService:
                     raise IngestionCancelled("ingestion was cancelled during assembly")
                 # This row lock is the publication fence: once FINALIZING is
                 # committed, new chunks and cancellation are both rejected.
-                row.state = "FINALIZING"
-                row.updated_at = utcnow()
+                if row.state == "OPEN":
+                    row.state = "FINALIZING"
+                    row.revision += 1
+                    row.updated_at = utcnow()
             published = self._store.put_file(
                 assembled, "ingestions/{}/source/{}".format(ingestion_id, source_name),
                 ingestion_id, media_type="application/octet-stream",
@@ -545,6 +551,7 @@ class IncrementalIngestionService:
             row.final_size_bytes = total
             row.final_sha256 = final_hash
             row.state = "COMPLETE"
+            row.revision += 1
             row.updated_at = utcnow()
         return self.get(ingestion_id)
 
@@ -561,6 +568,7 @@ class IncrementalIngestionService:
                 pass
             else:
                 row.state = "CANCELLED"
+                row.revision += 1
                 row.cleanup_pending = True
                 row.updated_at = utcnow()
         self.cleanup_cancelled(ingestion_id)
