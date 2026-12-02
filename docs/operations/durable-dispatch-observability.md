@@ -127,5 +127,9 @@ labels. A rising `CGROUP_KILL` count is evidence of forced process cleanup,
 not by itself a failure rate; a reconciliation count is not a substitute for
 the receipt audit trail. Do not configure alert thresholds until a staging
 baseline establishes expected rates and operator response. If the receipt
-migration or key ring is unavailable, the scrape fails closed rather than
-reporting a false zero.
+migration is unavailable, the scrape fails closed rather than reporting a
+false zero. The metrics endpoint does not validate the receipt-signing key
+ring: monitor the supervisor sweep's `disabled` or
+`invalid_key_configuration` result separately. Missing signing keys prevent
+new receipts but do not prevent an already-authenticated, persisted receipt
+from being re-applied after lease expiry.
