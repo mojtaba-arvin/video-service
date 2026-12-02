@@ -77,8 +77,9 @@ _NODE_FIELDS = frozenset({
     "parameters",
     "retry_policy",
     "resource_profile",
-    "input_contract",
 })
+
+_OPTIONAL_NODE_FIELDS = frozenset({"input_contract"})
 
 _RETRY_FIELDS = frozenset({
     "max_attempts",
@@ -249,7 +250,7 @@ def validate_execution_plan(plan):
             raise ExecutionPlanValidationError(
                 "{} must be an object".format(node_path)
             )
-        unknown = set(node) - _NODE_FIELDS
+        unknown = set(node) - (_NODE_FIELDS | _OPTIONAL_NODE_FIELDS)
         missing = _NODE_FIELDS - set(node)
         if unknown:
             raise ExecutionPlanValidationError(
