@@ -20,7 +20,7 @@ from video_streaming.workflows.incremental_ingestion import (
     IngestionSessionRecord,
 )
 from video_streaming.workflows.repository import (
-    ArtifactRecord, AttemptRecord, JobRecord, OutboxRecord, StageRecord, WorkflowRepository,
+    ArtifactRecord, AttemptRecord, JobRecord, OutboxRecord, StageRecord, WorkflowRecord, WorkflowRepository,
 )
 from video_streaming.workflows.domain import InvalidStateTransition
 
@@ -335,7 +335,9 @@ class IncrementalIngestionTests(unittest.TestCase):
             self.assertEqual(
                 session.query(AttemptRecord).join(
                     StageRecord, AttemptRecord.stage_id == StageRecord.id
-                ).filter(StageRecord.job_id == job_id).count(), 0
+                ).join(
+                    WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id
+                ).filter(WorkflowRecord.job_id == job_id).count(), 0
             )
             self.assertEqual(
                 session.query(OutboxRecord).filter_by(job_id=job_id).one().state,
