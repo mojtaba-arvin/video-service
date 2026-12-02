@@ -1351,6 +1351,26 @@ def _durable_retry_not_before(workflow, stage_key, attempt):
     return finished_at + timedelta(seconds=delay)
 
 
+def _lock_capacity_activation_gate(session, shared):
+    """Serialize CPU-pool activation against Attempt admission in PostgreSQL.
+
+    Shared locks let normal Attempt claims proceed concurrently. Pool
+    activation takes the exclusive form, so it observes all claims that began
+    before activation or forces later claims to observe the enabled pool.
+    """
+    if session.bind.dialect.name != "postgresql":
+        return
+    lock_function = (
+        "pg_advisory_xact_lock_shared"
+        if shared else "pg_advisory_xact_lock"
+    )
+    session.execute(text(
+        "SELECT {}(hashtext('video-service.capacity-activation'))".format(
+            lock_function
+        )
+    ))
+
+
 def _enqueue_durable_dispatch(
         session, workflow, job_id, attempt_id, stage_id, available_at,
         reason, event_type):
@@ -1737,6 +1757,7 @@ class WorkflowRepository:
 
         now = utcnow()
         with self._session.begin() as session:
+            _lock_capacity_activation_gate(session, shared=False)
             pool = session.execute(
                 select(CapacityPoolRecord)
                 .where(CapacityPoolRecord.pool_id == pool_id)
@@ -1945,12 +1966,17 @@ class WorkflowRepository:
         statement = select(CapacityPoolAuditRecord)
         if pool_id:
             statement = statement.where(CapacityPoolAuditRecord.pool_id == pool_id)
+        ordering = (
+            (CapacityPoolAuditRecord.policy_version.desc(),
+             CapacityPoolAuditRecord.created_at.desc(),
+             CapacityPoolAuditRecord.id.desc())
+            if pool_id else
+            (CapacityPoolAuditRecord.created_at.desc(),
+             CapacityPoolAuditRecord.id.desc())
+        )
         with self._session() as session:
             rows = session.execute(
-                statement.order_by(
-                    CapacityPoolAuditRecord.created_at.desc(),
-                    CapacityPoolAuditRecord.id.desc(),
-                ).limit(limit)
+                statement.order_by(*ordering).limit(limit)
             ).scalars().all()
         return [{
             "pool_id": row.pool_id,
@@ -1996,12 +2022,17 @@ class WorkflowRepository:
             statement = statement.where(
                 TenantCapacityPolicyAuditRecord.tenant_id == tenant_id
             )
+        ordering = (
+            (TenantCapacityPolicyAuditRecord.policy_version.desc(),
+             TenantCapacityPolicyAuditRecord.created_at.desc(),
+             TenantCapacityPolicyAuditRecord.id.desc())
+            if tenant_id else
+            (TenantCapacityPolicyAuditRecord.created_at.desc(),
+             TenantCapacityPolicyAuditRecord.id.desc())
+        )
         with self._session() as session:
             rows = session.execute(
-                statement.order_by(
-                    TenantCapacityPolicyAuditRecord.created_at.desc(),
-                    TenantCapacityPolicyAuditRecord.id.desc(),
-                ).limit(limit)
+                statement.order_by(*ordering).limit(limit)
             ).scalars().all()
         return [{
             "tenant_id": row.tenant_id,
@@ -5478,6 +5509,7 @@ class WorkflowRepository:
         ).hexdigest()
 
         with self._session.begin() as session:
+            _lock_capacity_activation_gate(session, shared=True)
             stage = self._find_stage(session, job_id, stage_key, lock=True)
             workflow = session.get(WorkflowRecord, stage.workflow_id)
             if (
