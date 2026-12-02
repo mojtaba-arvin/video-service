@@ -64,6 +64,14 @@ release that live reservation. The expiry sweep re-applies already-verified
 stored receipts even after the worker cgroup directory has been removed, and
 rechecks the exact reservation lease before releasing quarantined capacity.
 
+The insert path verifies the Ed25519 signature against the configured public-key
+ring. The append-only database row retains the canonical receipt payload,
+key ID, signature digest, and receipt digest, but not the raw signature bytes.
+Replaying an already-authenticated row therefore does not consult the current
+key ring; removing a key prevents authentication of new receipts, not reuse of
+evidence already accepted by the database. Database integrity and audit access
+remain part of this trust boundary.
+
 This is not evidence that production cgroup delegation or signing-key
 provisioning is complete. Keep durable dispatch disabled until Linux cgroup
 acceptance, PostgreSQL receipt/reconciliation tests, staging monitoring, and
