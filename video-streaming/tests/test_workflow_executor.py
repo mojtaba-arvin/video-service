@@ -1273,7 +1273,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 }
 
         @contextmanager
-        def fake_scope(attempt_id):
+        def fake_scope(attempt_id, **_kwargs):
             observed["scope_attempt_id"] = attempt_id
             observed["active"] = True
             try:
@@ -1318,7 +1318,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 raise OSError("synthetic counter read failure")
 
         @contextmanager
-        def fake_scope(_attempt_id):
+        def fake_scope(_attempt_id, **_kwargs):
             yield BrokenCgroup()
 
         contracts = dict(executor_module.OPERATION_CONTRACTS)
