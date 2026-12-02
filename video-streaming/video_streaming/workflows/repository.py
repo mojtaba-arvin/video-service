@@ -1812,7 +1812,7 @@ class WorkflowRepository:
             session,
             reservation.job_id,
             reservation.workflow_id,
-            "ATTEMPT_CAPACITY_RECONCILED_BY_SUPERVISOR",
+            "CAPACITY_RECONCILED_BY_RECEIPT",
             stage_id=reservation.stage_id,
             attempt_id=reservation.attempt_id,
             payload={
@@ -1926,7 +1926,7 @@ class WorkflowRepository:
                 session,
                 workflow.job_id,
                 workflow.id,
-                "ATTEMPT_TERMINATION_RECEIPT_RECORDED",
+                "TERMINATION_RECEIPT_RECORDED",
                 stage_id=stage.id,
                 attempt_id=attempt.id,
                 payload={
