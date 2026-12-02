@@ -30,7 +30,8 @@ from video_streaming.workflows.repository import (
     StageDependencyRecord, TenantJobQuotaPolicyRecord, TenantJobQuotaAuditRecord,
     CreativeSceneRecord, CreativeAssetRecord,
     CreativeProjectRevisionReferenceRecord,
-    CreativeAssetProvenanceRecord, CreativeAssetProvenanceParentRecord, utcnow
+    CreativeAssetProvenanceRecord, CreativeAssetProvenanceParentRecord,
+    WorkflowTenantDispatchCursorRecord, utcnow
 )
 from video_streaming.security import RequestPrincipal, AuthorizationError
 from video_streaming.workflows.execution_plan import execution_plan_sha256
@@ -4737,17 +4738,72 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         return job_id
 
+    def test_outbox_tenant_cursor_timestamp_never_moves_backwards(self):
+        base = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        run_id = str(uuid4())
+        owner = self.make_owner_principal(
+            tenant="cursor-monotonic-" + run_id,
+            scopes=["video.jobs:create"],
+        )
+        jobs = [
+            self.create_owned_job(["cursor"], owner),
+            self.create_owned_job(["cursor"], owner),
+        ]
+        ids = []
+        with self.repository._session.begin() as session:
+            for index, job_id in enumerate(jobs):
+                snapshot = self.repository.get_job_snapshot(job_id)
+                outbox_id = str(uuid4())
+                ids.append(outbox_id)
+                session.add(OutboxRecord(
+                    id=outbox_id,
+                    job_id=job_id,
+                    workflow_id=snapshot["workflow"]["id"],
+                    event_type="WORKFLOW_PLAN_DISPATCH",
+                    schema_version=1,
+                    plan_version="1",
+                    plan_fingerprint="e" * 64,
+                    dedupe_key="cursor-monotonic-" + outbox_id,
+                    payload_json={"schema_version": 1},
+                    state="PENDING",
+                    attempts=0,
+                    available_at=base - timedelta(seconds=1),
+                    created_at=base + timedelta(microseconds=index),
+                    updated_at=base,
+                ))
+        first = self.repository.claim_outbox_batch(
+            "cursor-monotonic-relay", limit=1, now=base
+        )
+        self.assertEqual(len(first), 1)
+        with self.repository._session() as session:
+            cursor = session.get(
+                WorkflowTenantDispatchCursorRecord, owner.tenant_id
+            )
+            first_timestamp = cursor.last_claimed_at
+        older = self.repository.claim_outbox_batch(
+            "cursor-monotonic-relay", limit=1,
+            now=base - timedelta(seconds=1),
+        )
+        self.assertEqual(len(older), 1)
+        with self.repository._session() as session:
+            cursor = session.get(
+                WorkflowTenantDispatchCursorRecord, owner.tenant_id
+            )
+            self.assertEqual(cursor.last_claimed_at, first_timestamp)
+
     def test_outbox_claims_round_robin_across_tenants_in_postgres(self):
         # Isolate this claim from earlier fixtures in the shared PostgreSQL
         # test database; only rows deliberately backdated to this instant are due.
         now = datetime(2000, 1, 1, tzinfo=timezone.utc)
         # Keep the 3/2/1 burst shape over many claim cycles so fairness
         # is measured across sustained relay batches, not only one snapshot.
-        tenant_counts = {
-            "fair-tenant-a": 20,
-            "fair-tenant-b": 20,
-            "fair-tenant-c": 20,
-        }
+        run_id = str(uuid4())
+        tenants = [
+            "fair-tenant-a-" + run_id,
+            "fair-tenant-b-" + run_id,
+            "fair-tenant-c-" + run_id,
+        ]
+        tenant_counts = {tenant_id: 20 for tenant_id in tenants}
         job_tenants = {}
         for tenant_id, count in tenant_counts.items():
             owner = self.make_owner_principal(
@@ -4789,20 +4845,23 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertEqual(len(batch), 1)
             claimed.extend(batch)
         observed = [job_tenants[item["job_id"]] for item in claimed]
-        expected = [
-            "fair-tenant-a", "fair-tenant-b", "fair-tenant-c"
-        ] * 20
+        expected = tenants * 20
         self.assertEqual(observed, expected)
         self.assertEqual(len(observed), sum(tenant_counts.values()))
 
     def test_outbox_claim_continues_after_expired_claim_is_dead_lettered(self):
         now = datetime(2000, 1, 1, tzinfo=timezone.utc)
-        owner = self.make_owner_principal(
-            tenant="outbox-dead-letter-" + str(uuid4()),
+        run_id = str(uuid4())
+        dead_owner = self.make_owner_principal(
+            tenant="00-dead-letter-" + run_id,
             scopes=["video.jobs:create"],
         )
-        dead_job = self.create_owned_job(["dead-letter"], owner)
-        pending_job = self.create_owned_job(["pending"], owner)
+        pending_owner = self.make_owner_principal(
+            tenant="01-pending-" + run_id,
+            scopes=["video.jobs:create"],
+        )
+        dead_job = self.create_owned_job(["dead-letter"], dead_owner)
+        pending_job = self.create_owned_job(["pending"], pending_owner)
         dead_snapshot = self.repository.get_job_snapshot(dead_job)
         pending_snapshot = self.repository.get_job_snapshot(pending_job)
         dead_id = str(uuid4())
