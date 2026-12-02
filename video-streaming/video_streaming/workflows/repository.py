@@ -5263,6 +5263,82 @@ class WorkflowRepository:
         with self._session.begin() as session:
             stage = self._find_stage(session, job_id, stage_key, lock=True)
             workflow = session.get(WorkflowRecord, stage.workflow_id)
+            ingestion_revision = None
+            provisional_contract = (
+                (stage.input_contract_json or {}).get("provisional_input")
+            )
+            if provisional_contract is not None:
+                from video_streaming.workflows.incremental_ingestion import (
+                    IngestionChunkRecord, IngestionSessionRecord,
+                )
+                ingestion = session.execute(
+                    select(IngestionSessionRecord).where(
+                        IngestionSessionRecord.id
+                        == provisional_contract["ingestion_id"],
+                        IngestionSessionRecord.job_id == job_id,
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                if ingestion is None:
+                    raise InvalidStateTransition(
+                        "Stage input ingestion is missing or belongs to another Job"
+                    )
+                ingestion_revision = ingestion.revision
+                if ingestion.state in ("CANCELLED", "FAILED"):
+                    raise InvalidStateTransition(
+                        "Stage input ingestion is cancelled or failed"
+                    )
+                chunks = session.execute(
+                    select(IngestionChunkRecord).where(
+                        IngestionChunkRecord.ingestion_id == ingestion.id
+                    ).order_by(IngestionChunkRecord.chunk_index)
+                ).scalars().all()
+                contiguous_bytes = 0
+                expected_index = 0
+                expected_offset = 0
+                duration_seconds = None
+                for chunk in chunks:
+                    if (
+                        chunk.chunk_index != expected_index
+                        or chunk.byte_offset != expected_offset
+                    ):
+                        break
+                    if chunk.start_seconds is not None:
+                        if (
+                            duration_seconds is not None
+                            and abs(chunk.start_seconds - duration_seconds) > 1e-6
+                        ):
+                            break
+                        duration_seconds = chunk.end_seconds
+                    elif duration_seconds is not None:
+                        break
+                    contiguous_bytes += chunk.size_bytes
+                    expected_offset += chunk.size_bytes
+                    expected_index += 1
+                if provisional_contract["mode"] == "COMPLETE_SOURCE":
+                    if (
+                        ingestion.state != "COMPLETE"
+                        or ingestion.final_artifact_id is None
+                        or ingestion.final_artifact_uri is None
+                    ):
+                        raise InvalidStateTransition(
+                            "Stage requires a COMPLETE immutable source Artifact"
+                        )
+                elif provisional_contract["mode"] != "PROVISIONAL_PREFIX":
+                    raise InvalidStateTransition(
+                        "Stage input contract mode is unsupported"
+                    )
+                if contiguous_bytes < provisional_contract["min_bytes"]:
+                    raise InvalidStateTransition(
+                        "Stage provisional input byte threshold is not satisfied"
+                    )
+                minimum_duration = provisional_contract["min_duration_seconds"]
+                if minimum_duration and (
+                    duration_seconds is None
+                    or duration_seconds < minimum_duration
+                ):
+                    raise InvalidStateTransition(
+                        "Stage provisional input duration threshold is not satisfied"
+                    )
             if (
                     workflow.execution_backend == "durable_vod_v1"
                     and execution_backend != "workflow_node"):
@@ -5476,6 +5552,7 @@ class WorkflowRepository:
                     "execution_ref": execution_ref,
                     "lease_owner": lease_owner.strip(),
                     "lease_expires_at": lease_expires_at.isoformat(),
+                    "ingestion_revision": ingestion_revision,
                 },
             )
             return attempt_id, next_number, lease_token, lease_expires_at
