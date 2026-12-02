@@ -20,7 +20,9 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
-from video_streaming.workflows.domain import AttemptLeaseLost, InvalidStateTransition
+from video_streaming.workflows.domain import (
+    AttemptLeaseLost, CapacityUnavailable, InvalidStateTransition,
+)
 from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.errors import PermanentOperationError
 from video_streaming.workflows.repository import (
@@ -863,15 +865,17 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     job_id, "check", lease_owner="global-worker-" + str(index)
                 )
                 return ("claimed", result[0])
-            except InvalidStateTransition as exc:
-                return ("deferred", str(exc))
+            except CapacityUnavailable as exc:
+                return ("deferred", exc.reason_codes)
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             outcomes = list(executor.map(
                 lambda pair: claim(pair[1], pair[0]), enumerate(jobs)
             ))
         self.assertEqual(sum(item[0] == "claimed" for item in outcomes), 1)
-        self.assertEqual(sum(item[0] == "deferred" for item in outcomes), 1)
+        deferred = [item for item in outcomes if item[0] == "deferred"]
+        self.assertEqual(len(deferred), 1)
+        self.assertIn("GLOBAL_CPU_CAPACITY_EXHAUSTED", deferred[0][1])
         with self.repository._session() as session:
             active = session.query(CapacityReservationRecord).filter_by(
                 pool_id=pool_id, state="RESERVED"
