@@ -93,6 +93,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             expected_sha256=hashlib.sha256(source).hexdigest(),
         )
         ingestion_id = ingestion["id"]
+        self.assertEqual(ingestion["revision"], 0)
         first = source[:chunk_size]
         first_id = str(uuid4())
         first_hash = hashlib.sha256(first).hexdigest()
@@ -100,9 +101,11 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             ingestion_id, first_id, 0, 0, first, first_hash
         )
         self.assertFalse(accepted["replayed"])
+        self.assertEqual(self.service.get(ingestion_id)["revision"], 1)
         self.assertTrue(self.service.accept_chunk(
             ingestion_id, first_id, 0, 0, first, first_hash
         )["replayed"])
+        self.assertEqual(self.service.get(ingestion_id)["revision"], 1)
 
         provisional = self.service.progressive_view(ingestion_id)
         self.assertEqual(provisional["status"], "PROVISIONAL")
@@ -142,8 +145,10 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             third,
             hashlib.sha256(third).hexdigest(),
         )
+        self.assertEqual(restarted.get(ingestion_id)["revision"], 3)
         final = restarted.finalize(ingestion_id)
         self.assertEqual(final["state"], "COMPLETE")
+        self.assertEqual(final["revision"], 5)
         self.assertEqual(final["final_size_bytes"], len(source))
         self.assertEqual(final["final_sha256"], hashlib.sha256(source).hexdigest())
         with tempfile.TemporaryDirectory() as directory:
