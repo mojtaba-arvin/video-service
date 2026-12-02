@@ -386,6 +386,7 @@ class IncrementalIngestionService:
         if snapshot["state"] in ("CANCELLED", "FAILED"):
             return {
                 "status": "UNAVAILABLE",
+                "revision": snapshot["revision"],
                 "chunks": [],
                 "contiguous_bytes": 0,
                 "duration_seconds": None,
@@ -414,6 +415,7 @@ class IncrementalIngestionService:
             expected_offset += chunk["size_bytes"]
         return {
             "status": "PROVISIONAL" if contiguous else "UNAVAILABLE",
+            "revision": snapshot["revision"],
             "chunks": contiguous,
             "contiguous_bytes": expected_offset,
             "duration_seconds": end_seconds,
