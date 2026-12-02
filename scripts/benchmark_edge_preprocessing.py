@@ -82,6 +82,60 @@ def median_known(values):
     return statistics.median(values) if values else None
 
 
+def host_hardware_metadata():
+    """Capture non-identifying host facts; never record hostname, IP or serials."""
+    cpu_model = platform.processor() or None
+    physical_cores = set()
+    try:
+        cpuinfo = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace")
+        for block in cpuinfo.split("\\n\\n"):
+            fields = {}
+            for line in block.splitlines():
+                if ":" in line:
+                    key, value = line.split(":", 1)
+                    fields[key.strip().lower()] = value.strip()
+            cpu_model = cpu_model or fields.get("model name") or fields.get("hardware")
+            if fields.get("physical id") is not None and fields.get("core id") is not None:
+                physical_cores.add((fields["physical id"], fields["core id"]))
+    except OSError:
+        pass
+    memory_total_bytes = None
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+            if line.startswith("MemTotal:"):
+                memory_total_bytes = int(line.split()[1]) * 1024
+                break
+    except (OSError, ValueError, IndexError):
+        pass
+    cpu_governor = None
+    try:
+        cpu_governor = Path(
+            "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+        ).read_text(encoding="ascii").strip()
+    except OSError:
+        pass
+    runner_class = os.environ.get(
+        "EDGE_PILOT_RUNNER_CLASS", "cloud-hosted-ci"
+    )[:64]
+    hardware_declared = (
+        os.environ.get("EDGE_HARDWARE_PILOT") == "1"
+        and runner_class == "dedicated-edge-hardware"
+    )
+    return {
+        "os": platform.system(),
+        "os_release": platform.release(),
+        "machine": platform.machine(),
+        "processor_model": cpu_model[:160] if cpu_model else None,
+        "logical_cpu_count": os.cpu_count(),
+        "physical_core_count": len(physical_cores) or None,
+        "memory_total_bytes": memory_total_bytes,
+        "cpu_governor": cpu_governor,
+        "cgroup_v2_available": Path("/sys/fs/cgroup/cgroup.controllers").is_file(),
+        "runner_class": runner_class,
+        "edge_hardware_separately_provisioned": hardware_declared,
+    }
+
+
 def sampling_rate(duration, interval, max_frames):
     if duration <= 0 or duration > MAX_DURATION_SECONDS or interval <= 0 or max_frames < 1 or max_frames > MAX_FRAME_COUNT:
         raise ValueError("duration must be 1..{} seconds, interval positive and max_frames 1..{}".format(MAX_DURATION_SECONDS, MAX_FRAME_COUNT))
@@ -295,7 +349,11 @@ def benchmark(args):
         "created_at": datetime.now(timezone.utc).isoformat(),
         "execution_environment": {
             "platform": platform.platform(), "python": sys.version.split()[0],
-            "machine": platform.machine(), "edge_hardware_separately_provisioned": False,
+            "machine": platform.machine(),
+            "host_hardware": host_hardware_metadata(),
+            "edge_hardware_separately_provisioned": (
+                host_hardware_metadata()["edge_hardware_separately_provisioned"]
+            ),
         },
         "methodology": {
             "workload": "VOD intake preview: metadata probe and bounded sampled JPEG keyframes",
@@ -307,7 +365,9 @@ def benchmark(args):
             "quality_measure": "exact SHA-256 parity of sampled JPEG outputs; not perceptual quality",
             "failure_rate_scope": "zero failures among completed paired attempts; any path failure aborts the run and fails CI; injected disconnect is reported separately",
             "limitations": [
-                "network transfer time, provider egress charges and real edge hardware are not measured",
+                "network transfer time and provider egress charges are not measured",
+                "hardware metadata is host-reported, not a signed hardware attestation",
+                "a dedicated edge runner is one host, not a representative edge fleet",
                 "resource measurements cover FFmpeg child processes; cloud storage/control-plane costs are excluded",
                 "one public animated trailer is a pilot input, not a representative production corpus",
             ],
