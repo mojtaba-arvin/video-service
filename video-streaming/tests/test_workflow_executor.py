@@ -229,6 +229,42 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 reservation.decision_json["release_reason"], "node_completed"
             )
 
+    def test_expired_lease_cannot_release_capacity_reservation(self):
+        tenant = "capacity-expired-release-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        self._seed_capacity([tenant], pool_cpu=2, tenant_attempts=1, tenant_cpu=2)
+        attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
+            job_id, "check", lease_owner="worker-expired-before-release"
+        )
+        expired_at = utcnow() - timedelta(seconds=1)
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            attempt.lease_expires_at = expired_at
+            reservation.lease_expires_at = expired_at
+
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            with self.assertRaisesRegex(
+                AttemptLeaseLost, "Capacity reservation lease expired before release"
+            ):
+                self.repository._release_capacity_reservation_in_session(
+                    session,
+                    attempt,
+                    lease_token=token,
+                    now=utcnow(),
+                    expired=False,
+                )
+
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(reservation.state, "RESERVED")
+            self.assertIsNone(reservation.released_at)
+
     def test_tenant_capacity_policy_rejects_values_above_postgresql_integer(self):
         operator = RequestPrincipal(
             issuer="https://issuer.example",
