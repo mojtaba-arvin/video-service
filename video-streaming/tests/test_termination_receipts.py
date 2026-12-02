@@ -130,7 +130,10 @@ class TerminationReceiptTests(unittest.TestCase):
             public_ring = json.dumps({
                 "worker-key": base64.b64encode(self.public_bytes).decode("ascii")
             })
-            with patch("video_streaming.execution.supervisor.os.rmdir"):
+            with patch(
+                "video_streaming.execution.supervisor._wait_for_empty",
+                side_effect=wait_empty,
+            ), patch("video_streaming.execution.supervisor.os.rmdir"):
                 result = reconcile_orphaned_attempt_cgroups(
                     repository,
                     root,
@@ -144,6 +147,8 @@ class TerminationReceiptTests(unittest.TestCase):
         self.assertEqual(envelope["payload"]["attempt_id"], attempt_id)
         self.assertEqual(envelope["payload"]["lease_identity_sha256"], "b" * 64)
         self.assertEqual(trusted_keys["worker-key"], self.public_bytes)
+        with open(kill_path, "r") as stream:
+            self.assertEqual(stream.read(), "1")
 
     def test_payload_cannot_bind_another_attempt_cgroup(self):
         payload = dict(self.payload, scope_id="attempt-" + str(uuid4()))
