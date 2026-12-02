@@ -1462,11 +1462,15 @@ def _enqueue_durable_dispatch(
         raise InvalidStateTransition(
             "Durable dispatch requires an immutable execution-plan identity"
         )
+    tenant_id = session.execute(
+        select(JobRecord.owner_tenant_id).where(JobRecord.id == job_id)
+    ).scalar_one_or_none() or "system"
     outbox_id = new_id()
     session.add(OutboxRecord(
         id=outbox_id,
         job_id=job_id,
         workflow_id=workflow.id,
+        tenant_id=tenant_id,
         event_type="WORKFLOW_PLAN_DISPATCH",
         schema_version=workflow.execution_plan_schema_version,
         plan_version=workflow.workflow_version,
@@ -4067,6 +4071,10 @@ class WorkflowRepository:
                         id=new_id(),
                         job_id=job_id,
                         workflow_id=workflow_id,
+                        tenant_id=(
+                            owner_principal.tenant_id
+                            if owner_principal else "system"
+                        ),
                         event_type="WORKFLOW_PLAN_DISPATCH",
                         schema_version=1,
                         plan_version=plan["workflow_version"],
