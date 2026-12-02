@@ -4737,6 +4737,61 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         return job_id
 
+    def test_outbox_claims_round_robin_across_tenants_in_postgres(self):
+        now = utcnow()
+        tenant_counts = {
+            "fair-tenant-a": 3,
+            "fair-tenant-b": 2,
+            "fair-tenant-c": 1,
+        }
+        job_tenants = {}
+        for tenant_id, count in tenant_counts.items():
+            owner = self.make_owner_principal(
+                tenant=tenant_id,
+                scopes=["video.jobs:create"],
+            )
+            for _ in range(count):
+                job_id = self.create_owned_job(
+                    ["pending"], owner, execution_backend="durable_vod_v1"
+                )
+                job_tenants[job_id] = tenant_id
+                snapshot = self.repository.get_job_snapshot(job_id)
+                outbox_id = str(uuid4())
+                with self.repository._session.begin() as session:
+                    session.add(OutboxRecord(
+                        id=outbox_id,
+                        job_id=job_id,
+                        workflow_id=snapshot["workflow"]["id"],
+                        event_type="WORKFLOW_PLAN_DISPATCH",
+                        schema_version=1,
+                        plan_version="1",
+                        plan_fingerprint="a" * 64,
+                        dedupe_key="fair-outbox-" + outbox_id,
+                        payload_json={"schema_version": 1},
+                        state="PENDING",
+                        attempts=0,
+                        available_at=now - timedelta(seconds=1),
+                        created_at=now,
+                        updated_at=now,
+                    ))
+
+        claimed = self.repository.claim_outbox_batch(
+            "fairness-relay", limit=6, now=now
+        )
+        self.assertEqual(len(claimed), 6)
+        observed = [job_tenants[item["job_id"]] for item in claimed]
+        self.assertEqual(
+            observed,
+            [
+                "fair-tenant-a",
+                "fair-tenant-b",
+                "fair-tenant-c",
+                "fair-tenant-a",
+                "fair-tenant-b",
+                "fair-tenant-a",
+            ],
+        )
+
     def test_job_cancellation_authorizes_owner_before_mutating_state(self):
         owner = self.make_owner_principal(
             tenant="cancel-owner-" + str(uuid4()),
