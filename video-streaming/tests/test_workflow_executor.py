@@ -12,7 +12,7 @@ from unittest import mock
 from datetime import timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import create_engine, event, update
+from sqlalchemy import create_engine, event, text, update
 from sqlalchemy.exc import DBAPIError
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import (
@@ -882,6 +882,79 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             ).all()
             self.assertEqual(len(active), 1)
             self.assertEqual(sum(item.cpu_units for item in active), 1)
+
+    @unittest.skipUnless(
+        os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
+        "admission/pool-activation serialization requires PostgreSQL",
+    )
+    def test_first_pool_activation_waits_for_inflight_unreserved_claim(self):
+        tenant = "capacity-activation-race-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        operator = RequestPrincipal(
+            issuer="https://issuer.example",
+            subject="capacity-activation-admin",
+            tenant_id="platform",
+            scopes=frozenset(["video.capacity.admin"]),
+            roles=frozenset(["operator"]),
+            authentication_method="test",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        pool_id = "activation-race-" + str(uuid4())
+
+        holder = self.repository._session()
+        holder_transaction = holder.begin()
+        holder.execute(
+            text("SELECT pg_advisory_xact_lock_shared(:lock_id)"),
+            {"lock_id": 0x56534341},
+        )
+        activation_lock_waiting = threading.Event()
+
+        def observe_activation_lock(
+                connection, cursor, statement, parameters, context, executemany):
+            if "PG_ADVISORY_XACT_LOCK(" in statement.upper():
+                activation_lock_waiting.set()
+
+        event.listen(
+            self.engine, "before_cursor_execute", observe_activation_lock
+        )
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                activation = executor.submit(
+                    self.repository.provision_capacity_pool,
+                    pool_id, 2, operator,
+                    "activate only after unreserved claims drain",
+                    True,
+                )
+                self.assertTrue(
+                    activation_lock_waiting.wait(timeout=5),
+                    "pool activation did not enter the exclusive admission gate",
+                )
+                claim = executor.submit(
+                    self.repository.claim_node_attempt,
+                    job_id, "check", "legacy-worker",
+                )
+                attempt_id = claim.result(timeout=10)[0]
+                self.assertFalse(
+                    activation.done(),
+                    "exclusive pool activation must wait for shared claim holders",
+                )
+                holder_transaction.commit()
+                with self.assertRaisesRegex(
+                        InvalidStateTransition, "draining running Attempts"):
+                    activation.result(timeout=10)
+        finally:
+            event.remove(
+                self.engine, "before_cursor_execute", observe_activation_lock
+            )
+            if holder_transaction.is_active:
+                holder_transaction.rollback()
+            holder.close()
+
+        with self.repository._session() as session:
+            self.assertIsNone(session.get(CapacityPoolRecord, pool_id))
+            self.assertEqual(
+                session.get(AttemptRecord, attempt_id).state, "RUNNING"
+            )
 
     def test_capacity_pool_provisioning_is_versioned_and_audited(self):
         operator = RequestPrincipal(
