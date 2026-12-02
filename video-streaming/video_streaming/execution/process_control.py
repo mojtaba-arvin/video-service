@@ -10,6 +10,16 @@ import uuid
 import psutil
 
 
+_RECEIPT_SIGNING_SEED_ENV = "ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64"
+
+
+def _child_process_environment():
+    """Copy worker environment without exposing the receipt-signing seed."""
+    environment = os.environ.copy()
+    environment.pop(_RECEIPT_SIGNING_SEED_ENV, None)
+    return environment
+
+
 class ProcessTreeTerminationError(RuntimeError):
     """Raised when one or more descendants survive forced termination."""
 
@@ -231,6 +241,7 @@ def _start_managed_process(command, stdin, stdout, stderr, attempt_cgroup=None):
         stdin=stdin,
         stdout=stdout,
         stderr=stderr,
+        env=_child_process_environment(),
         start_new_session=True,
         bufsize=0,
     )
