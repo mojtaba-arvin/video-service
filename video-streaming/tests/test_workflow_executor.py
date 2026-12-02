@@ -268,20 +268,22 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     True,
                     lease_token=token,
                 )
-                self.assertTrue(
-                    waiting_on_job.wait(timeout=5),
-                    "failure transaction did not reach the blocked Job lock",
-                )
-                time.sleep(6.2)
-                lock_transaction.commit()
-                lock_session.close()
-                with self.assertRaises(AttemptLeaseLost):
-                    future.result(timeout=5)
+                try:
+                    self.assertTrue(
+                        waiting_on_job.wait(timeout=5),
+                        "failure transaction did not reach the blocked Job lock",
+                    )
+                    time.sleep(6.2)
+                    lock_transaction.commit()
+                    lock_session.close()
+                    with self.assertRaises(AttemptLeaseLost):
+                        future.result(timeout=5)
+                finally:
+                    if lock_transaction.is_active:
+                        lock_transaction.rollback()
+                    lock_session.close()
         finally:
             event.remove(self.engine, "before_cursor_execute", observe_job_lock)
-            if lock_transaction.is_active:
-                lock_transaction.rollback()
-            lock_session.close()
 
         with self.repository._session() as session:
             attempt = session.get(AttemptRecord, attempt_id)
