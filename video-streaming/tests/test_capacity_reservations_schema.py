@@ -19,6 +19,7 @@ class CapacityReservationSchemaTests(unittest.TestCase):
                 "workflow_capacity_pool_audit",
                 "workflow_tenant_capacity_policies",
                 "workflow_capacity_reservations",
+                "workflow_tenant_dispatch_cursors",
             }.issubset(Base.metadata.tables)
         )
 
