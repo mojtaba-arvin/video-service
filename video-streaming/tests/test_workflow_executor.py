@@ -200,24 +200,34 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             expires_at=utcnow() + timedelta(hours=1),
         )
         pool_id = "activation-guard-" + str(uuid4())
-        with self.assertRaisesRegex(
-                InvalidStateTransition, "draining running Attempts"):
-            self.repository.provision_capacity_pool(
-                pool_id, 2, operator,
-                "enable CPU admission after draining legacy attempts",
-                enabled=True,
-            )
-        with self.repository._session() as session:
-            self.assertEqual(
-                session.get(AttemptRecord, attempt_id).state, "RUNNING"
-            )
-            self.assertIsNone(
-                session.query(CapacityReservationRecord).filter_by(
-                    attempt_id=attempt_id
-                ).one_or_none()
-            )
-            self.assertIsNone(
-                session.get(CapacityPoolRecord, pool_id)
+        try:
+            with self.assertRaisesRegex(
+                    InvalidStateTransition, "draining running Attempts"):
+                self.repository.provision_capacity_pool(
+                    pool_id, 2, operator,
+                    "enable CPU admission after draining legacy attempts",
+                    enabled=True,
+                )
+            with self.repository._session() as session:
+                self.assertEqual(
+                    session.get(AttemptRecord, attempt_id).state, "RUNNING"
+                )
+                self.assertIsNone(
+                    session.query(CapacityReservationRecord).filter_by(
+                        attempt_id=attempt_id
+                    ).one_or_none()
+                )
+                self.assertIsNone(
+                    session.get(CapacityPoolRecord, pool_id)
+                )
+        finally:
+            # Do not leak a deliberately unreserved RUNNING Attempt into the
+            # shared PostgreSQL acceptance database used by later test cases.
+            self.repository.fail_attempt(
+                job_id, "check", attempt_id, retryable=False,
+                error_code="TEST_CLEANUP",
+                error_message="capacity activation guard test cleanup",
+                lease_token=token,
             )
 
     def _assert_capacity_audit_is_append_only(self, model, record_id):
