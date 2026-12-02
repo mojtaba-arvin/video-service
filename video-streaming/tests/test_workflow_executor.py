@@ -121,6 +121,19 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         )
 
     def tearDown(self):
+        # The PostgreSQL acceptance job reuses its database across cases.
+        # Retire any still-running fixture Attempts after assertions so they
+        # cannot leak into the next test's capacity-admission setup.
+        with self.repository._session.begin() as session:
+            session.query(AttemptRecord).filter(
+                AttemptRecord.state == "RUNNING"
+            ).update({
+                AttemptRecord.state: "FAILED",
+                AttemptRecord.lease_owner: None,
+                AttemptRecord.lease_token_hash: None,
+                AttemptRecord.lease_expires_at: None,
+                AttemptRecord.heartbeat_at: None,
+            }, synchronize_session=False)
         self.repository.close()
 
     @staticmethod
