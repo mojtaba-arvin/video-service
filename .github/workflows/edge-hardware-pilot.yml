@@ -1,0 +1,80 @@
+name: Dedicated edge hardware pilot
+
+on:
+  workflow_dispatch:
+    inputs:
+      repetitions:
+        description: Paired local-path repetitions (1-5)
+        required: true
+        default: "3"
+        type: choice
+        options: ["1", "3", "5"]
+
+permissions:
+  contents: read
+
+jobs:
+  hardware:
+    name: Dedicated edge runner measurement
+    runs-on: [self-hosted, linux, edge-pilot]
+    timeout-minutes: 30
+    env:
+      EDGE_HARDWARE_PILOT: "1"
+      EDGE_PILOT_RUNNER_CLASS: dedicated-edge-hardware
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify pre-provisioned runner (no package installation)
+        run: |
+          command -v python
+          command -v ffmpeg
+          command -v ffprobe
+          python -c "import psutil"
+          test -r /proc/cpuinfo
+          test -r /proc/meminfo
+          test -d /sys/fs/cgroup
+          python --version
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+      - name: Download and verify the fixed licensed workload
+        run: |
+          curl --fail --location --retry 3 --retry-all-errors \
+            'https://upload.wikimedia.org/wikipedia/commons/0/06/Sintel_trailer-1080p.ogv' \
+            --output "$RUNNER_TEMP/sintel-trailer-1080p.ogv"
+          echo '771882048f062ab5668d34a2f1383a9d59b3bd87ee9247e5da6dd2d68f1f3236  '"$RUNNER_TEMP"'/sintel-trailer-1080p.ogv' | sha256sum --check
+      - name: Run bounded hardware-local paired measurements
+        run: |
+          python scripts/benchmark_edge_preprocessing.py \
+            --input "$RUNNER_TEMP/sintel-trailer-1080p.ogv" \
+            --output-dir "$RUNNER_TEMP/edge-hardware-results" \
+            --source-url 'https://commons.wikimedia.org/w/index.php?title=File:Sintel_trailer-1080p.ogv&oldid=1212980014' \
+            --license 'CC-BY-3.0' \
+            --attribution '© copyright Blender Foundation | www.sintel.org' \
+            --repetitions "\${{ inputs.repetitions }}" \
+            --exercise-disconnection
+      - name: Verify report identifies this as one declared edge host
+        run: |
+          python - "$RUNNER_TEMP/edge-hardware-results/results.json" <<'PY'
+          import json
+          import sys
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              report = json.load(handle)
+          environment = report["execution_environment"]
+          assert environment["edge_hardware_separately_provisioned"] is True
+          assert environment["host_hardware"]["runner_class"] == "dedicated-edge-hardware"
+          assert report["summary"]["generalized_savings_claim_permitted"] is False
+          assert report["summary"]["measured_network_savings"] is False
+          PY
+      - name: Run edge recovery contract tests
+        run: |
+          PYTHONPATH=scripts python -m unittest \
+            discover -s video-streaming/tests \
+            -p 'test_edge_preprocessing_benchmark.py' -v
+      - name: Retain raw hardware evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: edge-hardware-pilot-\${{ github.run_id }}
+          path: \${{ runner.temp }}/edge-hardware-results/
+          if-no-files-found: warn
+          retention-days: 90
