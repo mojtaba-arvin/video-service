@@ -162,8 +162,8 @@ class AttemptCgroupV2:
     def terminate(self):
         """Kill every process in this Attempt cgroup (including descendants)."""
         if not self._closed:
-            self._termination_requested = True
             _write(os.path.join(self.path, "cgroup.kill"), 1)
+            self._termination_requested = True
 
     def termination_receipt_payload(self, context):
         """Build signed-receipt claims after the kernel reports the cgroup empty."""
