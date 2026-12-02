@@ -182,7 +182,7 @@ class TerminationReceiptTests(unittest.TestCase):
             self.assertEqual(repository.operations, ["empty", "reconcile"])
         self.assertEqual(result["receipts"], 1)
         envelope, trusted_keys = repository.receipt
-        self.assertEqual(envelope["payload"]["outcome"], "SUPERVISOR_RESTART")
+        self.assertEqual(envelope["payload"]["outcome"], "CGROUP_KILL")
         self.assertEqual(envelope["payload"]["attempt_id"], attempt_id)
         self.assertEqual(envelope["payload"]["lease_identity_sha256"], "b" * 64)
         self.assertEqual(trusted_keys["worker-key"], self.public_bytes)
