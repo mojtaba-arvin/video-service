@@ -23,7 +23,7 @@ from sqlalchemy.orm import sessionmaker
 from .artifact_store import parse_artifact_uri
 from .repository import (
     ArtifactRecord, Base, JobRecord, OutboxRecord, StageRecord,
-    WorkflowRecord, _record_event, new_id, utcnow,
+    WorkflowRecord, _ensure_tenant_dispatch_cursor, _record_event, new_id, utcnow,
 )
 
 
@@ -527,6 +527,9 @@ class IncrementalIngestionService:
                 created_at=utcnow(),
                 updated_at=utcnow(),
             ))
+            _ensure_tenant_dispatch_cursor(
+                session, ingestion.job_id, now=utcnow()
+            )
             _record_event(
                 session,
                 ingestion.job_id,
