@@ -4792,7 +4792,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     and "FOR UPDATE" in normalized):
                 waiting_on_cursor.set()
 
-        event.listen(self.engine, "before_cursor_execute", observe_cursor_lock)
+        event.listen(self.repository.engine, "before_cursor_execute", observe_cursor_lock)
         try:
             with ThreadPoolExecutor(max_workers=1) as executor:
                 future = executor.submit(
@@ -4811,7 +4811,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 lock_session.close()
                 claimed = future.result(timeout=5)
         finally:
-            event.remove(self.engine, "before_cursor_execute", observe_cursor_lock)
+            event.remove(self.repository.engine, "before_cursor_execute", observe_cursor_lock)
             if lock_transaction.is_active:
                 lock_transaction.rollback()
             lock_session.close()
