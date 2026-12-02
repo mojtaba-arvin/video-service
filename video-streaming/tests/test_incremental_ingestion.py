@@ -194,6 +194,7 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.assertEqual(view["status"], "PROVISIONAL")
         self.assertEqual(view["contiguous_bytes"], 8)
         self.assertEqual(view["duration_seconds"], 2)
+        self.assertEqual(view["revision"], 2)
         self.assertIsNone(view["final_artifact_uri"])
 
     def test_downstream_contract_requires_declared_verified_prefix_or_final_source(self):
