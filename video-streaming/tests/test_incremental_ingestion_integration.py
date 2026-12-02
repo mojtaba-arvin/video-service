@@ -241,6 +241,21 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             )
             self.assertEqual(outbox.payload_json["source_ingestion_id"], ingestion_id)
             self.assertEqual(outbox.payload_json["source_revision"], 1)
+            self.assertEqual(outbox.payload_json["source_state"], "OPEN")
+            self.assertEqual(outbox.payload_json["input_contract_version"], 1)
+            self.assertEqual(
+                outbox.payload_json["eligibility_decision"], "SATISFIED"
+            )
+            self.assertEqual(
+                outbox.payload_json["contiguous_prefix_bytes"], len(payload)
+            )
+            self.assertEqual(
+                outbox.payload_json["minimum_bytes"], len(payload)
+            )
+            self.assertEqual(
+                len(outbox.payload_json["input_contract_sha256"]), 64
+            )
+            self.assertIn("evaluated_at", outbox.payload_json)
             self.assertEqual(outbox.state, "PENDING")
 
     def test_postgres_cancellation_removes_only_its_own_s3_chunks(self):
