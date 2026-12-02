@@ -4433,6 +4433,21 @@ class WorkflowRepository:
                 ).group_by(WorkflowEventRecord.event_type)
             ).all()
             event_counts = {event_type: int(count) for event_type, count in event_rows}
+            receipt_rows = session.execute(
+                select(
+                    AttemptTerminationReceiptRecord.outcome,
+                    func.count(AttemptTerminationReceiptRecord.id),
+                ).group_by(AttemptTerminationReceiptRecord.outcome)
+            ).all()
+            receipt_counts = {
+                outcome: int(count) for outcome, count in receipt_rows
+            }
+            supervisor_reconciliations = session.execute(
+                select(func.count(WorkflowEventRecord.id)).where(
+                    WorkflowEventRecord.event_type
+                    == "CAPACITY_RECONCILED_BY_RECEIPT"
+                )
+            ).scalar_one()
         return {
             "states": {
                 name.lower(): state_counts.get(name, 0)
@@ -4446,6 +4461,11 @@ class WorkflowRepository:
                 label: event_counts.get(event_type, 0)
                 for label, event_type in outcome_events.items()
             },
+            "termination_receipts": {
+                outcome: receipt_counts.get(outcome, 0)
+                for outcome in ("NATURAL_EXIT", "CGROUP_KILL", "SUPERVISOR_RESTART")
+            },
+            "supervisor_reconciliations_total": int(supervisor_reconciliations or 0),
             "last_success_timestamp_seconds": now.timestamp(),
         }
 
