@@ -15,6 +15,29 @@ depends_on = None
 
 
 def upgrade():
+    # Denormalize tenant ownership onto Outbox rows so tenant-head discovery
+    # can use an ordered composite index and a bounded per-tenant LIMIT.
+    with op.batch_alter_table("workflow_outbox") as batch_op:
+        batch_op.add_column(sa.Column(
+            "tenant_id",
+            sa.String(length=255),
+            nullable=False,
+            server_default=sa.text("'system'"),
+        ))
+    op.execute("""
+        UPDATE workflow_outbox
+        SET tenant_id = COALESCE(
+            (SELECT owner_tenant_id
+             FROM workflow_jobs
+             WHERE workflow_jobs.id = workflow_outbox.job_id),
+            'system'
+        )
+    """)
+    op.create_index(
+        "ix_workflow_outbox_tenant_head",
+        "workflow_outbox",
+        ["tenant_id", "state", "available_at", "created_at", "id"],
+    )
     op.create_table(
         "workflow_capacity_pools",
         sa.Column("pool_id", sa.String(length=128), primary_key=True),
@@ -242,6 +265,12 @@ def upgrade():
 
 
 def downgrade():
+    op.drop_index(
+        "ix_workflow_outbox_tenant_head",
+        table_name="workflow_outbox",
+    )
+    with op.batch_alter_table("workflow_outbox") as batch_op:
+        batch_op.drop_column("tenant_id")
     # A downgrade is safe only while every capacity table is empty. Check all
     # tables before dropping anything so a refusal cannot leave a partial
     # rollback. This also preserves released reservations and append-only audit
