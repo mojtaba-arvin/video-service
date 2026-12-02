@@ -4748,7 +4748,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
         "large tenant-head discovery requires PostgreSQL",
     )
-    def test_large_tenant_backlog_cannot_hide_a_quiet_tenant_head(self):
+    def test_large_tenant_backlog_cannot_hide_multiple_quiet_tenant_heads(self):
         with self.repository._session.begin() as session:
             session.query(OutboxRecord).delete(synchronize_session=False)
             session.query(WorkflowTenantDispatchCursorRecord).delete(
@@ -4757,10 +4757,16 @@ class WorkflowRepositoryTests(unittest.TestCase):
         now = utcnow()
         run_id = str(uuid4())
         backlog_tenant = "a-backlog-" + run_id
-        quiet_tenant = "z-quiet-" + run_id
+        quiet_tenants = [
+            "b-quiet-" + run_id,
+            "c-quiet-" + run_id,
+        ]
         job_tenants = {}
         records = []
-        for tenant_id, count in ((backlog_tenant, 5001), (quiet_tenant, 1)):
+        tenant_counts = [(backlog_tenant, 5001)] + [
+            (tenant_id, 1) for tenant_id in quiet_tenants
+        ]
+        for tenant_id, count in tenant_counts:
             for index in range(count):
                 job_id = str(uuid4())
                 workflow_id = str(uuid4())
@@ -4815,23 +4821,115 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
             session.flush()
 
-        # Existing tenants must be backfilled before enabling head-only claims.
-        self.assertEqual(self.repository.backfill_tenant_dispatch_cursors(), 2)
-        first = self.repository.claim_outbox_batch(
-            "fair-head-relay-a", limit=1, now=now
-        )
+        # Backfill all three tenant heads independently of the 5,001-row
+        # backlog. The relay should service the two quiet heads in the next
+        # two limit=1 polls rather than scanning the heavy tenant's backlog.
+        self.assertEqual(self.repository.backfill_tenant_dispatch_cursors(), 3)
+        outbox_selects = []
+        cursor_locks = []
+
+        def observe_queries(
+                connection, cursor, statement, parameters, context, executemany):
+            normalized = statement.upper()
+            if "SELECT" in normalized and "WORKFLOW_OUTBOX" in normalized:
+                outbox_selects.append(normalized)
+            if (
+                "WORKFLOW_TENANT_DISPATCH_CURSORS" in normalized
+                and "FOR UPDATE" in normalized
+            ):
+                cursor_locks.append(normalized)
+
+        event.listen(self.repository.engine, "before_cursor_execute", observe_queries)
+        try:
+            first = self.repository.claim_outbox_batch(
+                "fair-head-relay-a", limit=1, now=now
+            )
+        finally:
+            event.remove(
+                self.repository.engine, "before_cursor_execute", observe_queries
+            )
         second = self.repository.claim_outbox_batch(
             "fair-head-relay-b", limit=1, now=now
         )
-        self.assertEqual(len(first), 1)
-        self.assertEqual(len(second), 1)
+        third = self.repository.claim_outbox_batch(
+            "fair-head-relay-c", limit=1, now=now
+        )
+        self.assertEqual([len(first), len(second), len(third)], [1, 1, 1])
         self.assertEqual(
             [
                 job_tenants[first[0]["job_id"]],
                 job_tenants[second[0]["job_id"]],
+                job_tenants[third[0]["job_id"]],
             ],
-            [backlog_tenant, quiet_tenant],
+            [backlog_tenant] + quiet_tenants,
         )
+        # One bounded active-cursor query, one exhausted-lease query, at most
+        # one head query per active tenant, and one Outbox claim query.
+        self.assertLessEqual(len(outbox_selects), len(tenant_counts) + 3)
+        self.assertEqual(len(cursor_locks), 1)
+
+    @unittest.skipUnless(
+        os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
+        "bounded tenant cursor rotation requires PostgreSQL",
+    )
+    def test_tenant_outside_256_cursor_window_enters_after_one_full_batch(self):
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
+            session.query(WorkflowTenantDispatchCursorRecord).delete(
+                synchronize_session=False
+            )
+        now = utcnow()
+        run_id = str(uuid4())
+        tenants = ["window-{0:03d}-{1}".format(i, run_id) for i in range(257)]
+        job_tenants = {}
+        with self.repository._session.begin() as session:
+            for index, tenant in enumerate(tenants):
+                job_id = str(uuid4())
+                workflow_id = str(uuid4())
+                outbox_id = str(uuid4())
+                job_tenants[job_id] = tenant
+                session.add(JobRecord(
+                    id=job_id, idempotency_key="window-" + job_id,
+                    request_hash="b" * 64, reference_id="cursor-window-test",
+                    owner_tenant_id=tenant, owner_issuer="https://issuer.example",
+                    owner_subject="cursor-window-test", state=JobState.QUEUED.value,
+                ))
+                session.add(WorkflowRecord(
+                    id=workflow_id, job_id=job_id, name="video.vod",
+                    state="QUEUED", execution_backend="durable_vod_v1",
+                ))
+                session.add(OutboxRecord(
+                    id=outbox_id, job_id=job_id, workflow_id=workflow_id,
+                    event_type="WORKFLOW_PLAN_DISPATCH", schema_version=1,
+                    plan_version="1", plan_fingerprint="e" * 64,
+                    dedupe_key="window-" + outbox_id,
+                    payload_json={"schema_version": 1}, state="PENDING",
+                    attempts=0, available_at=now - timedelta(seconds=1),
+                    created_at=now, updated_at=now,
+                ))
+                session.add(WorkflowTenantDispatchCursorRecord(
+                    tenant_id=tenant,
+                    last_claimed_at=(
+                        now - timedelta(minutes=2)
+                        if index < 256 else now - timedelta(minutes=1)
+                    ),
+                    updated_at=now,
+                ))
+            session.flush()
+
+        # The 257th cursor is outside the first 256 by recency. A full bounded
+        # batch serves the older 256; the next poll must then discover it.
+        first_batch = self.repository.claim_outbox_batch(
+            "cursor-window-relay", limit=256, now=now
+        )
+        self.assertEqual(len(first_batch), 256)
+        quiet_tenant = tenants[256]
+        next_batch = self.repository.claim_outbox_batch(
+            "cursor-window-relay-next", limit=1, now=now
+        )
+        self.assertEqual(len(next_batch), 1)
+        self.assertEqual(job_tenants[next_batch[0]["job_id"]], quiet_tenant)
+
 
     @unittest.skipUnless(
         os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
