@@ -385,11 +385,13 @@ def select_capacity(
 
 
 def fair_queue_order(requests, tenant_priority=None):
-    """Return tenant-round-robin order; preserve deadline/age order per tenant.
+    """Return priority-aware tenant-round-robin order.
 
     Each item must expose tenant_id, enqueued_at and optional deadline_at.
-    The oldest tenant head starts the rotation; one item per tenant is emitted
-    per round so a burst from one tenant cannot occupy the entire dispatch list.
+    Configured tenant priorities determine the rotation order; unlisted tenants
+    use the fallback priority after configured tenants. Among tenants with equal
+    priority, the oldest tenant head starts the rotation. One item per tenant is
+    emitted per round so a burst from one tenant cannot occupy the dispatch list.
     """
     grouped = {}
     seen_job_ids = set()
@@ -454,7 +456,13 @@ def _weighted_nearest_rank(value_counts, percentile):
     total = sum(count for _value, count in ordered)
     if total <= 0:
         return None
-    target_rank = max(1, ceil(percentile * total))
+    fraction = Fraction(str(percentile))
+    target_rank = max(
+        1,
+        (
+            fraction.numerator * total + fraction.denominator - 1
+        ) // fraction.denominator,
+    )
     cumulative = 0
     for value, count in ordered:
         cumulative += count
