@@ -38,3 +38,26 @@ List APIs are bounded to 1–1000 records (default 100). Audit responses expose 
 ## Rollback
 
 To stop new reservations, disable the CPU pool only after all RESERVED and RECONCILE_REQUIRED reservations are released or reconciled. The repository prevents disabling/shrinking below reserved usage. Keep the durable-dispatch feature flag off during rollback; do not use database edits to bypass the audited API.
+## Supervisor-confirmed process termination
+
+On cgroup-v2 workers, a capacity reservation in `RECONCILE_REQUIRED` may be
+released automatically only after an Ed25519-signed termination receipt has
+been persisted for the exact Attempt lease. The receipt must match the stored
+Attempt ID, Job/Workflow/Stage, worker identity, and lease-token digest; the
+supervisor also records the cgroup device/inode, boot ID, monotonic timestamp,
+termination outcome, and process exit codes.
+
+Configure `ATTEMPT_TERMINATION_RECEIPT_KEY_ID`,
+`ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64`, and
+`ATTEMPT_TERMINATION_RECEIPT_PUBLIC_KEYS_JSON` through the worker secret
+manager. Never place private key material in the repository or task payloads.
+A missing/invalid receipt or public-key ring does not free capacity; use the
+existing explicit operator reconciliation procedure. A receipt observed while
+the lease is still live is retained as evidence but cannot release that live
+reservation. The expired-capacity sweep rechecks the exact reservation lease
+before applying the receipt.
+
+This is not evidence that production cgroup delegation or signing-key
+provisioning is complete. Keep durable dispatch disabled until Linux cgroup
+acceptance, PostgreSQL receipt/reconciliation tests, staging monitoring, and
+rollback evidence pass.
