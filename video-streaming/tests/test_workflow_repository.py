@@ -4746,6 +4746,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
     )
     def test_outbox_lease_and_cursor_time_start_after_cursor_lock_wait(
             self):
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
         tenant = "cursor-lock-wait-" + str(uuid4())
         owner = self.make_owner_principal(
             tenant=tenant, scopes=["video.jobs:create"]
@@ -4826,6 +4828,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertGreaterEqual(cursor.last_claimed_at, released_at)
 
     def test_outbox_tenant_cursor_timestamp_never_moves_backwards(self):
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
         base = datetime(2000, 1, 1, tzinfo=timezone.utc)
         run_id = str(uuid4())
         owner = self.make_owner_principal(
@@ -4836,12 +4840,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.create_owned_job(["cursor"], owner),
             self.create_owned_job(["cursor"], owner),
         ]
-        ids = []
         with self.repository._session.begin() as session:
             for index, job_id in enumerate(jobs):
                 snapshot = self.repository.get_job_snapshot(job_id)
                 outbox_id = str(uuid4())
-                ids.append(outbox_id)
                 session.add(OutboxRecord(
                     id=outbox_id,
                     job_id=job_id,
@@ -4881,6 +4883,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
     def test_outbox_claims_round_robin_across_tenants_in_postgres(self):
         # Isolate this claim from earlier fixtures in the shared PostgreSQL
         # test database; only rows deliberately backdated to this instant are due.
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
         now = datetime(2000, 1, 1, tzinfo=timezone.utc)
         # Keep the 3/2/1 burst shape over many claim cycles so fairness
         # is measured across sustained relay batches, not only one snapshot.
