@@ -1,7 +1,7 @@
 """Persist authenticated Attempt-bound worker-supervisor termination receipts.
 
 Revision ID: 0021_term_receipts
-Revises: 0019_capacity_reservations
+Revises: 0020_ingestion_revision
 """
 from alembic import op
 import sqlalchemy as sa
