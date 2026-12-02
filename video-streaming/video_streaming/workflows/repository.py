@@ -3925,41 +3925,35 @@ class WorkflowRepository:
                 row.tenant_id: row for row in cursor_rows
             }
             tenant_ids = list(cursor_by_tenant)
-            if tenant_ids:
-                # A bounded number of heads per active tenant lets the relay
-                # continue past dead-lettered heads without letting a noisy
-                # tenant occupy the entire claim batch.
-                ranked = select(
-                    OutboxRecord.id.label("outbox_id"),
-                    tenant_expr.label("tenant_id"),
-                    func.row_number().over(
-                        partition_by=tenant_expr,
-                        order_by=(
-                            OutboxRecord.available_at,
-                            OutboxRecord.created_at,
-                            OutboxRecord.id,
+            head_rows = []
+            # Each tenant lookup returns at most four candidates and the
+            # active-tenant set is capped above. This bounds rows materialized
+            # by the relay to 4 * 256, independent of any one tenant's backlog.
+            for tenant_id in tenant_ids:
+                tenant_heads = session.execute(
+                    select(OutboxRecord)
+                    .join(JobRecord, JobRecord.id == OutboxRecord.job_id)
+                    .where(
+                        tenant_expr == tenant_id,
+                        OutboxRecord.available_at <= now,
+                        or_(
+                            OutboxRecord.state == "PENDING",
+                            and_(
+                                OutboxRecord.state == "PROCESSING",
+                                OutboxRecord.lease_expires_at <= now,
+                            ),
                         ),
-                    ).label("tenant_rank"),
-                ).join(
-                    JobRecord, JobRecord.id == OutboxRecord.job_id
-                ).where(
-                    tenant_expr.in_(tenant_ids),
-                    OutboxRecord.available_at <= now,
-                    or_(
-                        OutboxRecord.state == "PENDING",
-                        and_(
-                            OutboxRecord.state == "PROCESSING",
-                            OutboxRecord.lease_expires_at <= now,
-                        ),
-                    ),
-                ).subquery()
-                head_rows = session.execute(
-                    select(OutboxRecord, ranked.c.tenant_id)
-                    .join(ranked, ranked.c.outbox_id == OutboxRecord.id)
-                    .where(ranked.c.tenant_rank <= 4)
-                ).all()
-            else:
-                head_rows = []
+                    )
+                    .order_by(
+                        OutboxRecord.available_at,
+                        OutboxRecord.created_at,
+                        OutboxRecord.id,
+                    )
+                    .limit(4)
+                ).scalars().all()
+                head_rows.extend(
+                    (row, tenant_id) for row in tenant_heads
+                )
 
             def _queue_timestamp(value):
                 # SQLite drops timezone metadata even when the application
