@@ -88,7 +88,7 @@ def host_hardware_metadata():
     physical_cores = set()
     try:
         cpuinfo = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace")
-        for block in cpuinfo.split("\\n\\n"):
+        for block in cpuinfo.split("\n\n"):
             fields = {}
             for line in block.splitlines():
                 if ":" in line:
@@ -344,15 +344,16 @@ def benchmark(args):
         )
         if not fallback["frame_hash_parity"]:
             raise BenchmarkError("cloud fallback output did not match cloud reference")
+    host_hardware = host_hardware_metadata()
     report = {
         "schema_version": 1, "run_id": str(uuid.uuid4()),
         "created_at": datetime.now(timezone.utc).isoformat(),
         "execution_environment": {
             "platform": platform.platform(), "python": sys.version.split()[0],
             "machine": platform.machine(),
-            "host_hardware": host_hardware_metadata(),
+            "host_hardware": host_hardware,
             "edge_hardware_separately_provisioned": (
-                host_hardware_metadata()["edge_hardware_separately_provisioned"]
+                host_hardware["edge_hardware_separately_provisioned"]
             ),
         },
         "methodology": {
