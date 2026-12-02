@@ -1412,6 +1412,35 @@ def _durable_retry_not_before(workflow, stage_key, attempt):
     return finished_at + timedelta(seconds=delay)
 
 
+def _ensure_tenant_dispatch_cursor(session, job_id, now=None):
+    """Register a tenant cursor atomically when its first outbox row is pending."""
+    tenant_id = session.execute(
+        select(JobRecord.owner_tenant_id).where(JobRecord.id == job_id)
+    ).scalar_one_or_none() or "system"
+    now = now or utcnow()
+    values = {
+        "tenant_id": tenant_id,
+        "last_claimed_at": None,
+        "updated_at": now,
+    }
+    dialect = session.bind.dialect.name
+    if dialect == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+        statement = insert(WorkflowTenantDispatchCursorRecord).values(
+            **values
+        ).on_conflict_do_nothing(index_elements=["tenant_id"])
+        session.execute(statement)
+    elif dialect == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+        statement = insert(WorkflowTenantDispatchCursorRecord).values(
+            **values
+        ).on_conflict_do_nothing(index_elements=["tenant_id"])
+        session.execute(statement)
+    elif session.get(WorkflowTenantDispatchCursorRecord, tenant_id) is None:
+        session.add(WorkflowTenantDispatchCursorRecord(**values))
+    return tenant_id
+
+
 def _enqueue_durable_dispatch(
         session, workflow, job_id, attempt_id, stage_id, available_at,
         reason, event_type):
