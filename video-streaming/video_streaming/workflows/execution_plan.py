@@ -371,9 +371,9 @@ def validate_execution_plan(plan):
             if (
                 isinstance(duration, bool)
                 or not isinstance(duration, (int, float))
-                or not math.isfinite(duration)
                 or duration < 0
                 or duration > 7 * 24 * 60 * 60
+                or (isinstance(duration, float) and not math.isfinite(duration))
             ):
                 raise ExecutionPlanValidationError(
                     "{}.min_duration_seconds is outside the supported bound".format(contract_path)
