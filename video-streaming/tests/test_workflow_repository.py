@@ -4749,6 +4749,11 @@ class WorkflowRepositoryTests(unittest.TestCase):
         "large tenant-head discovery requires PostgreSQL",
     )
     def test_large_tenant_backlog_cannot_hide_a_quiet_tenant_head(self):
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
+            session.query(WorkflowTenantDispatchCursorRecord).delete(
+                synchronize_session=False
+            )
         now = utcnow()
         run_id = str(uuid4())
         backlog_tenant = "a-backlog-" + run_id
@@ -4900,9 +4905,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
         now = utcnow()
         outbox_id = str(uuid4())
         with self.repository._session.begin() as session:
-            session.add(WorkflowTenantDispatchCursorRecord(
-                tenant_id=tenant, last_claimed_at=None, updated_at=now,
-            ))
+            cursor = session.get(WorkflowTenantDispatchCursorRecord, tenant)
+            if cursor is None:
+                session.add(WorkflowTenantDispatchCursorRecord(
+                    tenant_id=tenant, last_claimed_at=None, updated_at=now,
+                ))
+            else:
+                cursor.last_claimed_at = None
+                cursor.updated_at = now
             session.add(OutboxRecord(
                 id=outbox_id, job_id=job_id,
                 workflow_id=snapshot["workflow"]["id"],
