@@ -279,11 +279,49 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                 "status": "capacity_quarantine_and_cancellation_recovery_only",
                 "recovered": 2,
                 "capacity_reservations_quarantined": 4,
+                "supervisor_termination": {
+                    "status": "disabled", "scanned": 0, "receipts": 0, "failed": 0,
+                },
             },
         )
         self.assertEqual(repository.arguments, (100, True))
         self.assertEqual(repository.quarantine_limit, 100)
         get_repository.assert_called_once_with(required=True)
+
+    def test_expired_lease_recovery_runs_supervisor_even_when_dispatch_is_off(self):
+        class Repository:
+            def mark_expired_capacity_reservations_for_reconciliation(self, limit):
+                return 0
+
+            def recover_expired_attempts(self, limit, cancel_only):
+                self.arguments = (limit, cancel_only)
+                return 0
+
+        repository = Repository()
+        supervisor_result = {
+            "status": "reconciled", "scanned": 1, "receipts": 1, "failed": 0,
+        }
+        with patch.object(
+            settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", False
+        ), patch.object(
+            settings, "WORKFLOW_DATABASE_URL", "postgresql://test"
+        ), patch.object(
+            settings, "ATTEMPT_CGROUP_V2_ENABLED", True
+        ), patch.object(
+            settings, "ATTEMPT_CGROUP_V2_ROOT", "/sys/fs/cgroup/video-service"
+        ), patch.object(
+            settings, "ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS", 10
+        ), patch.object(
+            tasks, "get_workflow_repository", return_value=repository
+        ), patch(
+            "video_streaming.execution.supervisor.reconcile_orphaned_attempt_cgroups",
+            return_value=supervisor_result,
+        ) as supervisor:
+            result = tasks.recover_expired_workflow_attempts.run()
+
+        self.assertEqual(result["supervisor_termination"], supervisor_result)
+        self.assertEqual(repository.arguments, (100, True))
+        supervisor.assert_called_once()
 
     def test_expired_lease_recovery_sweep_runs_full_recovery_when_enabled(self):
         class Repository:
@@ -309,6 +347,9 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             "status": "recovered",
             "recovered": 3,
             "capacity_reservations_quarantined": 5,
+            "supervisor_termination": {
+                "status": "disabled", "scanned": 0, "receipts": 0, "failed": 0,
+            },
         })
         self.assertEqual(repository.arguments, (100, False))
         self.assertEqual(repository.quarantine_limit, 100)
