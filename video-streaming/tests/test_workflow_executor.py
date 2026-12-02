@@ -366,7 +366,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         tenant = "capacity-job-lock-expiry-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
         self._seed_capacity([tenant], pool_cpu=2, tenant_attempts=1, tenant_cpu=2)
-        attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
+        attempt_id, _number, token, lease_expiry = self.repository.claim_node_attempt(
             job_id,
             "check",
             lease_owner="worker-job-lock-expiry",
@@ -377,10 +377,12 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         lock_transaction = lock_session.begin()
         lock_session.query(JobRecord).filter_by(id=job_id).with_for_update().one()
         waiting_on_job = threading.Event()
+        lock_wait_started_at = []
 
         def observe_job_lock(connection, cursor, statement, parameters, context, executemany):
             normalized = statement.upper()
             if "WORKFLOW_JOBS" in normalized and "FOR UPDATE" in normalized:
+                lock_wait_started_at.append(utcnow())
                 waiting_on_job.set()
 
         event.listen(self.engine, "before_cursor_execute", observe_job_lock)
@@ -398,6 +400,16 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     self.assertTrue(
                         waiting_on_job.wait(timeout=5),
                         "failure transaction did not reach the blocked Job lock",
+                    )
+                    normalized_expiry = lease_expiry
+                    if normalized_expiry.tzinfo is None:
+                        normalized_expiry = normalized_expiry.replace(
+                            tzinfo=timezone.utc
+                        )
+                    self.assertLess(
+                        lock_wait_started_at[0],
+                        normalized_expiry,
+                        "the Job lock wait must begin before the Attempt lease expires",
                     )
                     time.sleep(6.2)
                     lock_transaction.commit()
