@@ -1756,6 +1756,11 @@ class WorkflowRepository:
                 (max_cpu_units, "max_cpu_units")):
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError("{} must be a nonnegative integer".format(name))
+            if value > 2147483647:
+                raise ValueError(
+                    "{} must not exceed PostgreSQL INTEGER maximum 2147483647"
+                    .format(name)
+                )
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("an operator reason is required")
         reason = reason.strip()
