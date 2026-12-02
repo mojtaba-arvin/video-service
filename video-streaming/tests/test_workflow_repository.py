@@ -4882,39 +4882,49 @@ class WorkflowRepositoryTests(unittest.TestCase):
         run_id = str(uuid4())
         tenants = ["window-{0:03d}-{1}".format(i, run_id) for i in range(257)]
         job_tenants = {}
+        jobs = []
+        workflows = []
+        outbox_rows = []
+        cursors = []
+        for index, tenant in enumerate(tenants):
+            job_id = str(uuid4())
+            workflow_id = str(uuid4())
+            outbox_id = str(uuid4())
+            job_tenants[job_id] = tenant
+            jobs.append(JobRecord(
+                id=job_id, idempotency_key="window-" + job_id,
+                request_hash="b" * 64, reference_id="cursor-window-test",
+                owner_tenant_id=tenant, owner_issuer="https://issuer.example",
+                owner_subject="cursor-window-test", state=JobState.QUEUED.value,
+            ))
+            workflows.append(WorkflowRecord(
+                id=workflow_id, job_id=job_id, name="video.vod",
+                state="QUEUED", execution_backend="durable_vod_v1",
+            ))
+            outbox_rows.append(OutboxRecord(
+                id=outbox_id, job_id=job_id, workflow_id=workflow_id,
+                event_type="WORKFLOW_PLAN_DISPATCH", schema_version=1,
+                plan_version="1", plan_fingerprint="e" * 64,
+                dedupe_key="window-" + outbox_id,
+                payload_json={"schema_version": 1}, state="PENDING",
+                attempts=0, available_at=now - timedelta(seconds=1),
+                created_at=now, updated_at=now,
+            ))
+            cursors.append(WorkflowTenantDispatchCursorRecord(
+                tenant_id=tenant,
+                last_claimed_at=(
+                    now - timedelta(minutes=2)
+                    if index < 256 else now - timedelta(minutes=1)
+                ),
+                updated_at=now,
+            ))
         with self.repository._session.begin() as session:
-            for index, tenant in enumerate(tenants):
-                job_id = str(uuid4())
-                workflow_id = str(uuid4())
-                outbox_id = str(uuid4())
-                job_tenants[job_id] = tenant
-                session.add(JobRecord(
-                    id=job_id, idempotency_key="window-" + job_id,
-                    request_hash="b" * 64, reference_id="cursor-window-test",
-                    owner_tenant_id=tenant, owner_issuer="https://issuer.example",
-                    owner_subject="cursor-window-test", state=JobState.QUEUED.value,
-                ))
-                session.add(WorkflowRecord(
-                    id=workflow_id, job_id=job_id, name="video.vod",
-                    state="QUEUED", execution_backend="durable_vod_v1",
-                ))
-                session.add(OutboxRecord(
-                    id=outbox_id, job_id=job_id, workflow_id=workflow_id,
-                    event_type="WORKFLOW_PLAN_DISPATCH", schema_version=1,
-                    plan_version="1", plan_fingerprint="e" * 64,
-                    dedupe_key="window-" + outbox_id,
-                    payload_json={"schema_version": 1}, state="PENDING",
-                    attempts=0, available_at=now - timedelta(seconds=1),
-                    created_at=now, updated_at=now,
-                ))
-                session.add(WorkflowTenantDispatchCursorRecord(
-                    tenant_id=tenant,
-                    last_claimed_at=(
-                        now - timedelta(minutes=2)
-                        if index < 256 else now - timedelta(minutes=1)
-                    ),
-                    updated_at=now,
-                ))
+            session.add_all(jobs)
+            session.flush()
+            session.add_all(workflows)
+            session.flush()
+            session.add_all(outbox_rows)
+            session.add_all(cursors)
             session.flush()
 
         # The 257th cursor is outside the first 256 by recency. A full bounded
