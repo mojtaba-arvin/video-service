@@ -3972,36 +3972,6 @@ class WorkflowRepository:
             # locks the selected tenant cursor only after it has claimed a
             # distinct Outbox row, so parallel relays can drain one tenant's
             # backlog without selecting the same Outbox row.
-            head_rows = []
-            # Each tenant lookup returns at most four candidates and the
-            # active-tenant set is capped above. This bounds rows materialized
-            # by the relay to 4 * 256, independent of any one tenant's backlog.
-            for tenant_id in tenant_ids:
-                tenant_heads = session.execute(
-                    select(OutboxRecord)
-                    .join(JobRecord, JobRecord.id == OutboxRecord.job_id)
-                    .where(
-                        tenant_expr == tenant_id,
-                        OutboxRecord.available_at <= now,
-                        or_(
-                            OutboxRecord.state == "PENDING",
-                            and_(
-                                OutboxRecord.state == "PROCESSING",
-                                OutboxRecord.lease_expires_at <= now,
-                            ),
-                        ),
-                    )
-                    .order_by(
-                        OutboxRecord.available_at,
-                        OutboxRecord.created_at,
-                        OutboxRecord.id,
-                    )
-                    .limit(4)
-                ).scalars().all()
-                head_rows.extend(
-                    (row, tenant_id) for row in tenant_heads
-                )
-
             def _queue_timestamp(value):
                 # SQLite drops timezone metadata even when the application
                 # wrote UTC-aware timestamps. PostgreSQL returns aware values;
@@ -4012,18 +3982,95 @@ class WorkflowRepository:
                     return value.replace(tzinfo=timezone.utc)
                 return value
 
-            queued = [
-                SimpleNamespace(
-                    tenant_id=tenant_id,
-                    job_id=row.id,
-                    enqueued_at=_queue_timestamp(row.created_at),
-                    deadline_at=None,
-                    row=row,
+            queued = []
+            if tenant_ids and session.bind.dialect.name == "postgresql":
+                # One window query returns at most four due Outbox heads per
+                # active tenant, rather than issuing one query per tenant.
+                ranked_heads = (
+                    select(
+                        OutboxRecord.id.label("outbox_id"),
+                        tenant_expr.label("tenant_id"),
+                        OutboxRecord.created_at.label("created_at"),
+                        func.row_number().over(
+                            partition_by=tenant_expr,
+                            order_by=(
+                                OutboxRecord.available_at,
+                                OutboxRecord.created_at,
+                                OutboxRecord.id,
+                            ),
+                        ).label("tenant_head_rank"),
+                    )
+                    .join(JobRecord, JobRecord.id == OutboxRecord.job_id)
+                    .where(
+                        tenant_expr.in_(tenant_ids),
+                        OutboxRecord.available_at <= now,
+                        or_(
+                            OutboxRecord.state == "PENDING",
+                            and_(
+                                OutboxRecord.state == "PROCESSING",
+                                OutboxRecord.lease_expires_at <= now,
+                            ),
+                        ),
+                    )
+                    .subquery()
                 )
-                for row, tenant_id in head_rows
-            ]
+                head_rows = session.execute(
+                    select(
+                        ranked_heads.c.outbox_id,
+                        ranked_heads.c.tenant_id,
+                        ranked_heads.c.created_at,
+                    )
+                    .where(ranked_heads.c.tenant_head_rank <= 4)
+                    .order_by(
+                        ranked_heads.c.tenant_id,
+                        ranked_heads.c.tenant_head_rank,
+                    )
+                ).all()
+                queued = [
+                    SimpleNamespace(
+                        tenant_id=row.tenant_id,
+                        job_id=row.outbox_id,
+                        enqueued_at=_queue_timestamp(row.created_at),
+                        deadline_at=None,
+                    )
+                    for row in head_rows
+                ]
+            elif tenant_ids:
+                # SQLite fallback for unit tests; the production PostgreSQL
+                # path above keeps head discovery to one bounded query.
+                for tenant_id in tenant_ids:
+                    tenant_heads = session.execute(
+                        select(OutboxRecord)
+                        .join(JobRecord, JobRecord.id == OutboxRecord.job_id)
+                        .where(
+                            tenant_expr == tenant_id,
+                            OutboxRecord.available_at <= now,
+                            or_(
+                                OutboxRecord.state == "PENDING",
+                                and_(
+                                    OutboxRecord.state == "PROCESSING",
+                                    OutboxRecord.lease_expires_at <= now,
+                                ),
+                            ),
+                        )
+                        .order_by(
+                            OutboxRecord.available_at,
+                            OutboxRecord.created_at,
+                            OutboxRecord.id,
+                        )
+                        .limit(4)
+                    ).scalars().all()
+                    queued.extend(
+                        SimpleNamespace(
+                            tenant_id=tenant_id,
+                            job_id=row.id,
+                            enqueued_at=_queue_timestamp(row.created_at),
+                            deadline_at=None,
+                        )
+                        for row in tenant_heads
+                    )
             tenant_by_job_id = {
-                row.id: tenant_id for row, tenant_id in head_rows
+                item.job_id: item.tenant_id for item in queued
             }
             cursor_by_tenant = {
                 row.tenant_id: row for row in active_cursor_rows
