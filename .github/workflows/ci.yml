@@ -950,7 +950,7 @@ jobs:
           if git cat-file -e "origin/develop:scripts/check_commit_identity.py" 2>/dev/null; then
             git show "origin/develop:scripts/check_commit_identity.py" > "$trusted_validator"
             echo "Using the validator from protected develop."
-          elif git diff --name-only "$BASE_SHA" "$GITHUB_SHA" -- scripts/check_commit_identity.py | grep -Fxq scripts/check_commit_identity.py; then
+          elif git diff --name-only "$BASE_SHA" HEAD -- scripts/check_commit_identity.py | grep -Fxq scripts/check_commit_identity.py; then
             cp scripts/check_commit_identity.py "$trusted_validator"
             echo "::warning::Bootstrapping only the PR that introduces the identity validator."
           else
@@ -995,7 +995,7 @@ jobs:
           if git cat-file -e "origin/develop:scripts/validate_branch_name.py" 2>/dev/null; then
             git show "origin/develop:scripts/validate_branch_name.py" > "$trusted_validator"
             echo "Using the branch-name validator from protected develop."
-          elif git diff --name-only "$BASE_SHA" "$GITHUB_SHA" -- scripts/validate_branch_name.py | grep -Fxq scripts/validate_branch_name.py; then
+          elif git diff --name-only "$BASE_SHA" HEAD -- scripts/validate_branch_name.py | grep -Fxq scripts/validate_branch_name.py; then
             cp scripts/validate_branch_name.py "$trusted_validator"
             echo "::warning::Bootstrapping only the PR that introduces branch-name validation."
           else
