@@ -33,6 +33,10 @@ class _TelemetryRepository:
                 "publish": 0, "retry": 0, "dead_letter": 0,
                 "cancel": 0, "lease_loss": 0, "manual_replay": 0,
             },
+            "termination_receipts": {
+                "NATURAL_EXIT": 0, "CGROUP_KILL": 0, "SUPERVISOR_RESTART": 0,
+            },
+            "supervisor_reconciliations_total": 0,
             "last_success_timestamp_seconds": 1795866000.0,
         }
         self.error = error
@@ -157,6 +161,28 @@ class WorkflowOutboxTelemetryTests(unittest.TestCase):
         self.assertNotIn("job_id", body)
         self.assertNotIn("tenant", body)
         self.assertNotIn(str(uuid4()), body)
+
+    def test_supervisor_receipt_metrics_use_only_fixed_outcome_labels(self):
+        snapshot = _TelemetryRepository().snapshot
+        snapshot["termination_receipts"] = {
+            "NATURAL_EXIT": 4,
+            "CGROUP_KILL": 2,
+            "SUPERVISOR_RESTART": 1,
+            "worker-secret-" + uuid4().hex: 99,
+        }
+        snapshot["supervisor_reconciliations_total"] = 2
+        body = render_prometheus_metrics(snapshot)
+        self.assertIn(
+            'video_workflow_attempt_termination_receipts_total{outcome="CGROUP_KILL"} 2',
+            body,
+        )
+        self.assertIn(
+            "video_workflow_capacity_supervisor_reconciliations_total 2",
+            body,
+        )
+        self.assertNotIn("worker-secret-", body)
+        self.assertNotIn("worker_id", body)
+        self.assertNotIn("attempt_id", body)
 
     def test_prometheus_labels_reject_secret_canaries_and_untrusted_snapshot_fields(self):
         callback_canary = "callback-canary-" + uuid4().hex
