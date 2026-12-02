@@ -1360,7 +1360,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 }
 
         @contextmanager
-        def fake_scope(_attempt_id):
+        def fake_scope(_attempt_id, **_kwargs):
             yield FakeCgroup()
 
         contracts = dict(executor_module.OPERATION_CONTRACTS)
