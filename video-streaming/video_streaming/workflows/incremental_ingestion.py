@@ -142,7 +142,17 @@ class InputContract:
     require_complete_source: bool = False
 
     def __post_init__(self):
-        if self.min_bytes < 1 or self.min_duration_seconds < 0:
+        duration = self.min_duration_seconds
+        if (
+                isinstance(self.min_bytes, bool)
+                or not isinstance(self.min_bytes, int)
+                or self.min_bytes < 1
+                or isinstance(duration, bool)
+                or not isinstance(duration, (int, float))
+                or duration < 0
+                or duration > 7 * 24 * 60 * 60
+                or (isinstance(duration, float) and not math.isfinite(duration))
+        ):
             raise ValueError("input contract bounds are invalid")
 
 
