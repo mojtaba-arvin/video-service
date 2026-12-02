@@ -19,7 +19,10 @@ from video_streaming.workflows.incremental_ingestion import (
     IncrementalIngestionService,
     InputContract,
 )
-from video_streaming.workflows.repository import ArtifactRecord, JobRecord
+from video_streaming.workflows.repository import (
+    ArtifactRecord, JobRecord, OutboxRecord, StageRecord,
+    WorkflowRecord, WorkflowTenantDispatchCursorRecord,
+)
 
 
 @unittest.skipUnless(
@@ -172,6 +175,71 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 1,
             )
         restarted.close()
+
+    def test_postgres_provisional_gate_commits_dispatch_and_tenant_cursor(self):
+        payload = b"ready-prefix"
+        ingestion_id = self.service.create(
+            self.job_id,
+            "progressive.mp4",
+            len(payload),
+            expected_size_bytes=len(payload),
+        )["id"]
+        workflow_id = str(uuid4())
+        with self.sessions.begin() as session:
+            session.add(WorkflowRecord(
+                id=workflow_id,
+                job_id=self.job_id,
+                name="video.vod",
+                state="QUEUED",
+                execution_backend="durable_vod_v1",
+                workflow_version="1",
+                execution_plan_schema_version=1,
+                execution_plan_fingerprint="d" * 64,
+                execution_plan_json={
+                    "schema_version": 1,
+                    "workflow_version": "1",
+                    "nodes": [{"node_id": "preview"}],
+                },
+            ))
+            session.add(StageRecord(
+                id=str(uuid4()),
+                workflow_id=workflow_id,
+                stage_key="preview",
+                operation="video.input.preview",
+                ordinal=0,
+                status="PENDING",
+                input_contract_json={
+                    "provisional_input": {
+                        "version": 1,
+                        "ingestion_id": ingestion_id,
+                        "mode": "PROVISIONAL_PREFIX",
+                        "min_bytes": len(payload),
+                        "min_duration_seconds": 0,
+                    }
+                },
+                output_contract_json={},
+            ))
+        self.service.accept_chunk(
+            ingestion_id,
+            str(uuid4()),
+            0,
+            0,
+            payload,
+            hashlib.sha256(payload).hexdigest(),
+        )
+        with self.sessions() as session:
+            outbox = session.query(OutboxRecord).filter_by(
+                job_id=self.job_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+            ).one()
+            cursor = session.get(WorkflowTenantDispatchCursorRecord, "system")
+            self.assertIsNotNone(cursor)
+            self.assertEqual(
+                outbox.payload_json["eligible_stage_key"], "preview"
+            )
+            self.assertEqual(outbox.payload_json["source_ingestion_id"], ingestion_id)
+            self.assertEqual(outbox.payload_json["source_revision"], 1)
+            self.assertEqual(outbox.state, "PENDING")
 
     def test_postgres_cancellation_removes_only_its_own_s3_chunks(self):
         other_job_id = str(uuid4())
