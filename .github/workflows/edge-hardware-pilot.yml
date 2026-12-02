@@ -50,7 +50,7 @@ jobs:
             --source-url 'https://commons.wikimedia.org/w/index.php?title=File:Sintel_trailer-1080p.ogv&oldid=1212980014' \
             --license 'CC-BY-3.0' \
             --attribution '© copyright Blender Foundation | www.sintel.org' \
-            --repetitions "\${{ inputs.repetitions }}" \
+            --repetitions "${{ inputs.repetitions }}" \
             --exercise-disconnection
       - name: Verify report identifies this as one declared edge host
         run: |
@@ -74,7 +74,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: edge-hardware-pilot-\${{ github.run_id }}
-          path: \${{ runner.temp }}/edge-hardware-results/
+          name: edge-hardware-pilot-${{ github.run_id }}
+          path: ${{ runner.temp }}/edge-hardware-results/
           if-no-files-found: warn
           retention-days: 90
