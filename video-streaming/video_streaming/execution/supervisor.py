@@ -125,16 +125,8 @@ def reconcile_orphaned_attempt_cgroups(
         events_path = os.path.join(scope_path, "cgroup.events")
         kill_path = os.path.join(scope_path, "cgroup.kill")
         try:
-            existing = repository.reconcile_recorded_supervisor_termination_receipt(
-                attempt.id
-            )
-            if existing is not None:
-                if existing.get("reservation_state") in (
-                        "EXPIRED", "RELEASED", None):
-                    if _read_cgroup_events(events_path).get("populated") == 0:
-                        os.rmdir(scope_path)
-                    receipts += 1
-                continue
+            # Empty the exact Attempt scope before creating or re-applying a
+            # receipt. A previously stored receipt must not hide live children.
             if _read_cgroup_events(events_path).get("populated") != 0:
                 if not os.path.isfile(kill_path):
                     failed += 1
@@ -144,6 +136,18 @@ def reconcile_orphaned_attempt_cgroups(
                 if not _wait_for_empty(scope_path, cleanup_timeout_seconds):
                     failed += 1
                     continue
+            if _read_cgroup_events(events_path).get("populated") != 0:
+                failed += 1
+                continue
+            existing = repository.reconcile_recorded_supervisor_termination_receipt(
+                attempt.id
+            )
+            if existing is not None:
+                if existing.get("reservation_state") in (
+                        "EXPIRED", "RELEASED", None):
+                    os.rmdir(scope_path)
+                    receipts += 1
+                continue
             stat = os.stat(scope_path)
             with open("/proc/sys/kernel/random/boot_id", "r", encoding="ascii") as stream:
                 boot_id = stream.read().strip()
