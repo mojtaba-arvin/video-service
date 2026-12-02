@@ -1164,6 +1164,16 @@ class WorkflowEventRecord(Base):
     payload_json = Column(JSON, nullable=False, default=dict)
 
 
+class WorkflowTenantDispatchCursorRecord(Base):
+    """Durable round-robin cursor that prevents cross-batch tenant starvation."""
+
+    __tablename__ = "workflow_tenant_dispatch_cursors"
+
+    tenant_id = Column(String(255), primary_key=True)
+    last_claimed_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
 class OutboxRecord(Base):
     """Durable, leased reference to an immutable workflow execution plan."""
 
@@ -3796,7 +3806,9 @@ class WorkflowRepository:
                     OutboxRecord.created_at,
                     OutboxRecord.id,
                 )
-                .limit(min(5000, max(limit * 20, limit)))
+                # A wide but bounded candidate window ensures that a
+                # single tenant backlog does not hide other tenant heads.
+                .limit(min(5000, max(limit * 20, 1000)))
             ).all()
 
             def _queue_timestamp(value):
@@ -3819,7 +3831,76 @@ class WorkflowRepository:
                 )
                 for row, tenant_id in candidates
             ]
-            ordered_ids = [item.row.id for item in fair_queue_order(queued)]
+            tenant_by_job_id = {
+                row.id: tenant_id or "system" for row, tenant_id in candidates
+            }
+            tenant_ids = sorted({item.tenant_id for item in queued})
+            cursor_by_tenant = {}
+            tenant_priority = {}
+            if tenant_ids:
+                existing_tenants = set(session.execute(
+                    select(WorkflowTenantDispatchCursorRecord.tenant_id).where(
+                        WorkflowTenantDispatchCursorRecord.tenant_id.in_(tenant_ids)
+                    )
+                ).scalars().all())
+                missing_tenants = [
+                    tenant_id for tenant_id in tenant_ids
+                    if tenant_id not in existing_tenants
+                ]
+                if missing_tenants:
+                    values = [
+                        {
+                            "tenant_id": tenant_id,
+                            "last_claimed_at": None,
+                            "updated_at": now,
+                        }
+                        for tenant_id in missing_tenants
+                    ]
+                    if session.bind.dialect.name == "postgresql":
+                        from sqlalchemy.dialects.postgresql import insert
+                    elif session.bind.dialect.name == "sqlite":
+                        from sqlalchemy.dialects.sqlite import insert
+                    else:
+                        raise RuntimeError(
+                            "tenant-fair dispatch requires PostgreSQL or SQLite"
+                        )
+                    session.execute(
+                        insert(WorkflowTenantDispatchCursorRecord)
+                        .values(values)
+                        .on_conflict_do_nothing(index_elements=["tenant_id"])
+                    )
+                # Lock only the least-recently-served tenant heads needed for
+                # this batch. SKIP LOCKED lets concurrent relays take other
+                # tenants rather than dispatching the same tenant concurrently.
+                cursor_rows = session.execute(
+                    select(WorkflowTenantDispatchCursorRecord)
+                    .where(
+                        WorkflowTenantDispatchCursorRecord.tenant_id.in_(tenant_ids)
+                    )
+                    .order_by(
+                        WorkflowTenantDispatchCursorRecord.last_claimed_at.asc().nulls_first(),
+                        WorkflowTenantDispatchCursorRecord.tenant_id,
+                    )
+                    .limit(min(len(tenant_ids), limit))
+                    .with_for_update(skip_locked=True)
+                ).scalars().all()
+                cursor_by_tenant = {
+                    row.tenant_id: row for row in cursor_rows
+                }
+                tenant_priority = {
+                    row.tenant_id: index
+                    for index, row in enumerate(cursor_rows)
+                }
+                queued = [
+                    item for item in queued
+                    if item.tenant_id in cursor_by_tenant
+                ]
+            ordered_ids = [
+                item.row.id
+                for item in fair_queue_order(
+                    queued, tenant_priority=tenant_priority
+                )
+            ]
             offset = 0
             # Process each fair-order lock window before moving on. Dead-lettered
             # expired claims do not consume the caller's claim limit; continue to
@@ -3908,6 +3989,12 @@ class WorkflowRepository:
                             "lease_expires_at": row.lease_expires_at.isoformat(),
                         },
                     )
+                    tenant_cursor = cursor_by_tenant.get(
+                        tenant_by_job_id.get(row.job_id)
+                    )
+                    if tenant_cursor is not None:
+                        tenant_cursor.last_claimed_at = now
+                        tenant_cursor.updated_at = now
                     claimed.append({
                         "id": row.id,
                         "job_id": row.job_id,
