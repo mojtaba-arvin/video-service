@@ -66,7 +66,10 @@ def validate_receipt_payload(payload):
             raise TerminationReceiptError("{} is required".format(field))
     if payload["scope_id"] != "attempt-" + payload["attempt_id"]:
         raise TerminationReceiptError("receipt cgroup scope does not match Attempt")
-    if not _SHA256.fullmatch(payload["lease_identity_sha256"]):
+    if (
+            not isinstance(payload["lease_identity_sha256"], str)
+            or not _SHA256.fullmatch(payload["lease_identity_sha256"])
+    ):
         raise TerminationReceiptError("lease identity hash is invalid")
     for field in ("scope_device", "scope_inode", "monotonic_ns"):
         value = payload[field]
