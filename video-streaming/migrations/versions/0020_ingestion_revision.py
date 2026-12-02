@@ -33,14 +33,14 @@ def upgrade():
         CREATE OR REPLACE FUNCTION prevent_workflow_stage_input_contract_mutation()
         RETURNS trigger
         LANGUAGE plpgsql
-        AS $
+        AS $function$
         BEGIN
             IF OLD.input_contract_json IS DISTINCT FROM NEW.input_contract_json THEN
                 RAISE EXCEPTION 'workflow Stage input contract is immutable';
             END IF;
             RETURN NEW;
         END;
-        $;
+        $function$;
     """)
     op.execute("""
         CREATE TRIGGER trg_workflow_stage_input_contract_immutable
