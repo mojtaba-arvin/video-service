@@ -19,8 +19,8 @@ The first production-capable pool is a single CPU pool. GPU and Spot remain unav
 
 The Attempt claim transaction is the admission boundary because the workflow executor claims an Attempt before invoking the operation. In one PostgreSQL transaction:
 
-1. Lock Job, Workflow, and target Stage in the repository's established order; verify tenant ownership, cancellation state, dependencies, and retry eligibility.
-2. Lock the selected CapacityPool row and the tenant quota policy row in deterministic order.
+1. Lock the target Stage first. Read its Workflow without `FOR UPDATE`, then lock the Job; verify tenant ownership, cancellation state, dependencies, and retry eligibility. Do not reverse this order in cancellation, recovery, or admission paths.
+2. Lock all enabled CPU CapacityPool rows in ascending `pool_id` order, then lock the tenant quota policy row.
 3. Build the policy snapshot from persisted active reservations, not broker counters. Run the explainable scheduler policy and reject/defer if no compatible pool has enough CPU or the tenant would exceed either Attempt or CPU budget.
 4. Create the Attempt with a fresh lease token hash and insert exactly one reservation keyed by Attempt ID. Persist the selected pool, CPU units, policy version, and bounded reason codes.
 5. Commit Attempt and reservation together. No operation starts until this transaction commits. Capacity deferrals are surfaced distinctly and the durable task requeues with a bounded delay, preserving dispatch intent.
@@ -51,7 +51,7 @@ Extend the tenant admission policy with maximum active Attempts and maximum rese
 
 ## Fairness and observability
 
-Use the merged explainable scheduler policy for compatibility and tenant-head rotation/aging. PostgreSQL persists a per-tenant dispatch cursor: a relay locks and refreshes the candidate tenant cursors, selects the least-recently-served heads, claims work in tenant-round-robin order, and advances each cursor in the same transaction as the outbox lease. Cursor selection is serialized briefly across relays; Outbox row claims still use `SKIP LOCKED` to fence duplicate delivery. A bounded candidate scan (1,000–5,000 rows, based on batch size) prevents unbounded queue reads; the current starvation guarantee applies to tenants represented in that candidate window. Large-queue tenant-head discovery beyond that cap requires separate load evidence and remains a follow-up. Admission must be performed from a persisted queue snapshot and record the selected pool and reason codes. Reservation and queue metrics are aggregate and bounded-cardinality (pool, workload class, state); tenant IDs, Job IDs, Attempt IDs, and lease tokens must never be metric labels.
+Use the merged explainable scheduler policy for compatibility and tenant-head rotation/aging. PostgreSQL persists a per-tenant dispatch cursor. Candidate cursor timestamps are read without row locks, so concurrent relays may select from the same cursor snapshot; each relay locks and refreshes the selected cursor only after locking an Outbox row, then advances that cursor in the same transaction as the outbox lease. Outbox row claims use `SKIP LOCKED` to fence duplicate delivery. The current bounded cursor window is 256 active tenants; tenants outside it become eligible as served cursors rotate, and the starvation guarantee is bounded by that window and batch progression, not by an unbounded global queue scan. Larger tenant populations require separate load evidence. Admission must be performed from a persisted queue snapshot and record the selected pool and reason codes. Reservation and queue metrics are aggregate and bounded-cardinality (pool, workload class, state); tenant IDs, Job IDs, Attempt IDs, and lease tokens must never be metric labels.
 
 ## Required acceptance
 
