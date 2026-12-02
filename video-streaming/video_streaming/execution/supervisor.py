@@ -12,6 +12,9 @@ import os
 import time
 from datetime import timezone
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 from sqlalchemy import select
 
 from video_streaming.execution.termination_receipts import (
@@ -50,11 +53,12 @@ def _wait_for_empty(scope_path, timeout_seconds):
 def reconcile_orphaned_attempt_cgroups(
         repository, delegated_root, key_id, private_key_b64,
         public_keys_json, limit=100, cleanup_timeout_seconds=10.0):
-    """Sign receipts for expired Attempts whose cgroups can be proven empty.
+    """Reconcile stored receipts first, then sign evidence for orphaned cgroups.
 
-    The repository re-locks and revalidates the exact Attempt lease when the
-    receipt is persisted. The recovery scan never infers success from a missing
-    directory, an unreadable cgroup, or a timed-out kill.
+    Stored receipts are already authenticated and can be re-applied without
+    the current signing-key configuration or a surviving cgroup directory.
+    New receipts require a valid matching private/public key pair and an
+    inspectable delegated cgroup. Missing evidence never frees capacity.
     """
     if (
             not isinstance(limit, int) or isinstance(limit, bool)
@@ -66,28 +70,6 @@ def reconcile_orphaned_attempt_cgroups(
             or cleanup_timeout_seconds <= 0
             or cleanup_timeout_seconds > 120):
         raise ValueError("cleanup_timeout_seconds must be between 0 and 120")
-    if not (
-            isinstance(key_id, str) and key_id.strip()
-            and isinstance(private_key_b64, str) and private_key_b64
-            and isinstance(public_keys_json, str) and public_keys_json):
-        return {"status": "disabled", "scanned": 0, "receipts": 0, "failed": 0}
-
-    root = os.path.realpath(delegated_root)
-    if not os.path.isdir(root):
-        return {"status": "unavailable", "scanned": 0, "receipts": 0, "failed": 0}
-    try:
-        private_key = base64.b64decode(private_key_b64, validate=True)
-        key_values = json.loads(public_keys_json)
-        if not isinstance(key_values, dict) or not key_values:
-            raise ValueError("trusted public-key ring must be a non-empty object")
-        trusted_keys = {
-            key: base64.b64decode(value, validate=True)
-            for key, value in key_values.items()
-        }
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return {"status": "invalid_key_configuration", "scanned": 0, "receipts": 0, "failed": 1}
-    if len(private_key) != 32 or key_id not in trusted_keys:
-        return {"status": "invalid_key_configuration", "scanned": 0, "receipts": 0, "failed": 1}
 
     now = utcnow()
     with repository._session() as session:
@@ -118,31 +100,97 @@ def reconcile_orphaned_attempt_cgroups(
 
     receipts = 0
     failed = 0
+    new_candidates = []
+    root = os.path.realpath(delegated_root) if delegated_root else None
+
+    # Stored receipts do not need a live cgroup path or the current key ring:
+    # signature verification happened before their append-only DB commit.
     for attempt, stage, workflow, reservation in candidates:
-        scope_path = os.path.realpath(
-            os.path.join(root, "attempt-" + attempt.id)
-        )
-        if not scope_path.startswith(root + os.sep):
-            continue
         try:
-            kill_sent = False
-            # A worker may already have removed its cgroup after persisting a
-            # receipt. Re-apply that durable receipt before requiring the
-            # filesystem evidence to remain present.
             existing = repository.reconcile_recorded_supervisor_termination_receipt(
                 attempt.id
             )
-            if existing is not None:
-                if existing.get("reservation_state") in (
-                        "EXPIRED", "RELEASED", None):
+            if existing is None:
+                new_candidates.append((attempt, stage, workflow, reservation))
+                continue
+            if existing.get("reservation_state") in (
+                    "EXPIRED", "RELEASED", None):
+                if root and os.path.isdir(root):
+                    scope_path = os.path.join(root, "attempt-" + attempt.id)
                     if os.path.isdir(scope_path):
                         events_path = os.path.join(scope_path, "cgroup.events")
                         if _read_cgroup_events(events_path).get("populated") == 0:
                             os.rmdir(scope_path)
-                    receipts += 1
-                continue
-            if not os.path.isdir(scope_path):
-                continue
+                receipts += 1
+            # A stored receipt for a still-live lease is retained, but it does
+            # not authorize release. The next expiry sweep re-applies it.
+        except Exception:
+            failed += 1
+
+    if not new_candidates:
+        return {
+            "status": "reconciled",
+            "scanned": len(candidates),
+            "receipts": receipts,
+            "failed": failed,
+        }
+
+    if not (
+            isinstance(key_id, str) and key_id.strip()
+            and isinstance(private_key_b64, str) and private_key_b64
+            and isinstance(public_keys_json, str) and public_keys_json):
+        return {
+            "status": "disabled",
+            "scanned": len(candidates),
+            "receipts": receipts,
+            "failed": failed,
+        }
+
+    try:
+        private_key = base64.b64decode(private_key_b64, validate=True)
+        key_values = json.loads(public_keys_json)
+        if not isinstance(key_values, dict) or not key_values:
+            raise ValueError("trusted public-key ring must be a non-empty object")
+        trusted_keys = {
+            key: base64.b64decode(value, validate=True)
+            for key, value in key_values.items()
+        }
+        if len(private_key) != 32 or key_id not in trusted_keys:
+            raise ValueError("receipt signing key is not configured")
+        if len(trusted_keys[key_id]) != 32:
+            raise ValueError("trusted receipt public key must be 32 bytes")
+        derived_public_key = Ed25519PrivateKey.from_private_bytes(
+            private_key
+        ).public_key().public_bytes(
+            serialization.Encoding.Raw,
+            serialization.PublicFormat.Raw,
+        )
+        if derived_public_key != trusted_keys[key_id]:
+            raise ValueError("receipt signing seed does not match trusted public key")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {
+            "status": "invalid_key_configuration",
+            "scanned": len(candidates),
+            "receipts": receipts,
+            "failed": failed + 1,
+        }
+
+    if not root or not os.path.isdir(root):
+        return {
+            "status": "unavailable",
+            "scanned": len(candidates),
+            "receipts": receipts,
+            "failed": failed,
+        }
+
+    for attempt, stage, workflow, reservation in new_candidates:
+        scope_path = os.path.realpath(
+            os.path.join(root, "attempt-" + attempt.id)
+        )
+        if not scope_path.startswith(root + os.sep) or not os.path.isdir(scope_path):
+            continue
+        try:
+            kill_sent = False
             events_path = os.path.join(scope_path, "cgroup.events")
             kill_path = os.path.join(scope_path, "cgroup.kill")
             # Empty the exact Attempt scope before creating a new receipt.
@@ -177,15 +225,15 @@ def reconcile_orphaned_attempt_cgroups(
                 "monotonic_ns": time.monotonic_ns(),
                 "observed_at": utcnow().astimezone(timezone.utc).isoformat(),
                 "outcome": "CGROUP_KILL" if kill_sent else "SUPERVISOR_RESTART",
-                # Exit codes are unavailable after the worker process is lost;
-                # the signed outcome and empty kernel scope are the evidence.
                 "process_exit_codes": [],
             }
             envelope = sign_termination_receipt(payload, key_id, private_key)
             result = repository.record_supervisor_termination_receipt(
                 envelope, trusted_keys
             )
-            if result.get("reservation_state") == "EXPIRED" or result.get("reservation_state") is None:
+            if (
+                    result.get("reservation_state") == "EXPIRED"
+                    or result.get("reservation_state") is None):
                 if _read_cgroup_events(events_path).get("populated") == 0:
                     os.rmdir(scope_path)
             receipts += 1
