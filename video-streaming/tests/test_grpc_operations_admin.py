@@ -173,6 +173,37 @@ class OperationsAdminRpcTests(unittest.TestCase):
     @patch(
         "video_streaming.grpc.servicers.mixins.operations_admin.get_request_principal"
     )
+    def test_capacity_admin_rejects_omitted_policy_fields(
+            self, get_principal, get_repository):
+        get_principal.return_value = self.principal
+        get_repository.return_value = self.repository
+        with self.assertRaises(AbortCall) as pool_error:
+            self.service.provision_capacity_pool(
+                streaming_pb2.ProvisionCapacityPoolRequest(
+                    pool_id="cpu-default", cpu_capacity_units=64,
+                    pool_kind="CPU", reason="Missing enabled presence",
+                ),
+                self.context,
+            )
+        self.assertEqual(pool_error.exception.code, grpc.StatusCode.INVALID_ARGUMENT)
+
+        with self.assertRaises(AbortCall) as tenant_error:
+            self.service.provision_tenant_capacity_policy(
+                streaming_pb2.ProvisionTenantCapacityPolicyRequest(
+                    tenant_id="tenant-a", max_cpu_units=32,
+                    reason="Missing attempt budget presence",
+                ),
+                self.context,
+            )
+        self.assertEqual(tenant_error.exception.code, grpc.StatusCode.INVALID_ARGUMENT)
+        self.assertIsNone(self.repository.capacity_args)
+
+    @patch(
+        "video_streaming.grpc.servicers.mixins.operations_admin.get_workflow_repository"
+    )
+    @patch(
+        "video_streaming.grpc.servicers.mixins.operations_admin.get_request_principal"
+    )
     def test_capacity_admin_provision_inventory_and_reconciliation(
             self, get_principal, get_repository):
         get_principal.return_value = self.principal
