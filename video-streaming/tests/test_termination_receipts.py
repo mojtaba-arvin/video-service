@@ -139,6 +139,7 @@ class TerminationReceiptTests(unittest.TestCase):
             with open(kill_path, "w") as stream:
                 stream.write("")
             def wait_empty(scope_path, timeout_seconds):
+                repository.operations.append("empty")
                 with open(os.path.join(scope_path, "cgroup.events"), "w") as stream:
                     stream.write("populated 0\nfrozen 0\n")
                 return True
