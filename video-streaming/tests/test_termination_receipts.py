@@ -122,7 +122,7 @@ class TerminationReceiptTests(unittest.TestCase):
             scope = os.path.join(root, "attempt-" + attempt_id)
             os.mkdir(scope)
             with open(os.path.join(scope, "cgroup.events"), "w") as stream:
-                stream.write("populated 0\\nfrozen 0\\n")
+                stream.write("populated 0\nfrozen 0\n")
             public_ring = json.dumps({
                 "worker-key": base64.b64encode(self.public_bytes).decode("ascii")
             })
