@@ -2,7 +2,9 @@
 
 import os
 import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -4737,6 +4739,87 @@ class WorkflowRepositoryTests(unittest.TestCase):
             owner_principal=principal,
         )
         return job_id
+
+    @unittest.skipUnless(
+        os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
+        "cursor lock wait requires PostgreSQL",
+    )
+    def test_outbox_lease_and_cursor_time_start_after_cursor_lock_wait(self):
+        tenant = "cursor-lock-wait-" + str(uuid4())
+        owner = self.make_owner_principal(
+            tenant=tenant, scopes=["video.jobs:create"]
+        )
+        job_id = self.create_owned_job(["cursor-lock"], owner)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        now = utcnow()
+        outbox_id = str(uuid4())
+        with self.repository._session.begin() as session:
+            session.add(WorkflowTenantDispatchCursorRecord(
+                tenant_id=tenant,
+                last_claimed_at=None,
+                updated_at=now,
+            ))
+            session.add(OutboxRecord(
+                id=outbox_id,
+                job_id=job_id,
+                workflow_id=snapshot["workflow"]["id"],
+                event_type="WORKFLOW_PLAN_DISPATCH",
+                schema_version=1,
+                plan_version="1",
+                plan_fingerprint="f" * 64,
+                dedupe_key="cursor-lock-wait-" + outbox_id,
+                payload_json={"schema_version": 1},
+                state="PENDING",
+                attempts=0,
+                available_at=now - timedelta(seconds=1),
+                created_at=now,
+                updated_at=now,
+            ))
+
+        lock_session = self.repository._session()
+        lock_transaction = lock_session.begin()
+        lock_session.query(WorkflowTenantDispatchCursorRecord).filter_by(
+            tenant_id=tenant
+        ).with_for_update().one()
+        waiting_on_cursor = threading.Event()
+
+        def observe_cursor_lock(connection, cursor, statement, parameters, context, executemany):
+            normalized = statement.upper()
+            if "WORKFLOW_TENANT_DISPATCH_CURSORS" in normalized and "FOR UPDATE" in normalized:
+                waiting_on_cursor.set()
+
+        event.listen(self.engine, "before_cursor_execute", observe_cursor_lock)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(
+                    self.repository.claim_outbox_batch,
+                    "cursor-lock-wait-relay",
+                    lease_ttl_seconds=1,
+                    limit=1,
+                )
+                self.assertTrue(
+                    waiting_on_cursor.wait(timeout=5),
+                    "relay did not reach the blocked cursor lock",
+                )
+                time.sleep(1.2)
+                released_at = utcnow()
+                lock_transaction.commit()
+                lock_session.close()
+                claimed = future.result(timeout=5)
+        finally:
+            event.remove(self.engine, "before_cursor_execute", observe_cursor_lock)
+            if lock_transaction.is_active:
+                lock_transaction.rollback()
+            lock_session.close()
+
+        self.assertEqual(len(claimed), 1)
+        lease_expires_at = datetime.fromisoformat(
+            claimed[0]["lease_expires_at"]
+        )
+        self.assertGreater(lease_expires_at, utcnow())
+        with self.repository._session() as session:
+            cursor = session.get(WorkflowTenantDispatchCursorRecord, tenant)
+            self.assertGreaterEqual(cursor.last_claimed_at, released_at)
 
     def test_outbox_tenant_cursor_timestamp_never_moves_backwards(self):
         base = datetime(2000, 1, 1, tzinfo=timezone.utc)
