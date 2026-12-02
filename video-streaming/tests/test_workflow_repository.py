@@ -4780,11 +4780,13 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     ))
 
         claimed = []
-        for _ in range(10):
+        for index in range(60):
             batch = self.repository.claim_outbox_batch(
-                "fairness-relay", limit=6, now=now
+                "fairness-relay",
+                limit=1,
+                now=now + timedelta(microseconds=index),
             )
-            self.assertEqual(len(batch), 6)
+            self.assertEqual(len(batch), 1)
             claimed.extend(batch)
         observed = [job_tenants[item["job_id"]] for item in claimed]
         expected = [
