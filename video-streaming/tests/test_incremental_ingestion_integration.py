@@ -21,7 +21,7 @@ from video_streaming.workflows.incremental_ingestion import (
 )
 from video_streaming.workflows.repository import (
     ArtifactRecord, JobRecord, OutboxRecord, StageRecord,
-    WorkflowRecord, WorkflowTenantDispatchCursorRecord,
+    WorkflowRecord, WorkflowRepository, WorkflowTenantDispatchCursorRecord,
 )
 
 
@@ -198,7 +198,21 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 execution_plan_json={
                     "schema_version": 1,
                     "workflow_version": "1",
-                    "nodes": [{"node_id": "preview"}],
+                    "nodes": [{
+                        "node_id": "preview",
+                        "operation": "video.input.preview",
+                        "stage_key": "preview",
+                        "depends_on": [],
+                        "parameters": {},
+                        "retry_policy": {},
+                        "input_contract": {
+                            "version": 1,
+                            "ingestion_id": ingestion_id,
+                            "mode": "PROVISIONAL_PREFIX",
+                            "min_bytes": len(payload),
+                            "min_duration_seconds": 0,
+                        },
+                    }],
                 },
             )
             session.add(workflow)
@@ -221,6 +235,8 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 },
                 output_contract_json={},
             ))
+        repository = WorkflowRepository(engine=self.engine)
+        self.assertEqual(repository.get_ready_node_ids(self.job_id), [])
         self.service.accept_chunk(
             ingestion_id,
             str(uuid4()),
@@ -257,6 +273,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             )
             self.assertIn("evaluated_at", outbox.payload_json)
             self.assertEqual(outbox.state, "PENDING")
+        self.assertEqual(repository.get_ready_node_ids(self.job_id), ["preview"])
 
     def test_postgres_cancellation_removes_only_its_own_s3_chunks(self):
         other_job_id = str(uuid4())
