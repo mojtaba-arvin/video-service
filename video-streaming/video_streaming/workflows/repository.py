@@ -3806,6 +3806,7 @@ class WorkflowRepository:
                 or not math.isfinite(float(lease_ttl_seconds))
                 or not 1 <= lease_ttl_seconds <= 3600):
             raise ValueError("lease_ttl_seconds must be between 1 and 3600")
+        explicit_now = now is not None
         now = now or utcnow()
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
@@ -3847,6 +3848,46 @@ class WorkflowRepository:
                     return value.replace(tzinfo=timezone.utc)
                 return value
 
+            # Exhausted expired leases are retired before tenant selection.
+            # They do not consume the delivery limit and must not hide a
+            # different tenant's pending head when the caller's limit is one.
+            exhausted_ids = []
+            if candidates:
+                exhausted_rows = session.execute(
+                    select(OutboxRecord).where(
+                        OutboxRecord.id.in_([row.id for row, _tenant in candidates]),
+                        OutboxRecord.state == "PROCESSING",
+                        OutboxRecord.lease_expires_at <= now,
+                        OutboxRecord.attempts >= max_attempts,
+                    ).with_for_update(skip_locked=True).execution_options(
+                        populate_existing=True,
+                    )
+                ).scalars().all()
+                for exhausted in exhausted_rows:
+                    exhausted.state = "DEAD"
+                    exhausted.locked_by = None
+                    exhausted.lock_token_hash = None
+                    exhausted.lease_expires_at = None
+                    exhausted.last_error = "lease_expired_retry_limit"
+                    exhausted.updated_at = now
+                    _record_event(
+                        session,
+                        exhausted.job_id,
+                        exhausted.workflow_id,
+                        "OUTBOX_DEAD_LETTERED",
+                        payload={
+                            "outbox_id": exhausted.id,
+                            "attempt": exhausted.attempts,
+                            "error_code": exhausted.last_error,
+                            "reason": "lease_expired",
+                        },
+                    )
+                    exhausted_ids.append(exhausted.id)
+            candidates = [
+                (row, tenant_id) for row, tenant_id in candidates
+                if row.id not in set(exhausted_ids)
+            ]
+
             queued = [
                 SimpleNamespace(
                     tenant_id=tenant_id or "system",
@@ -3863,6 +3904,7 @@ class WorkflowRepository:
             tenant_ids = sorted({item.tenant_id for item in queued})
             cursor_by_tenant = {}
             tenant_priority = {}
+            all_cursor_rows = []
             if tenant_ids:
                 existing_tenants = set(session.execute(
                     select(WorkflowTenantDispatchCursorRecord.tenant_id).where(
@@ -3895,37 +3937,46 @@ class WorkflowRepository:
                         .values(values)
                         .on_conflict_do_nothing(index_elements=["tenant_id"])
                     )
-                # Serialize the short tenant-selection transaction. Re-read all
-                # candidate cursors after acquiring their row locks, then select
-                # the least-recently-served heads. This prevents two relays from
-                # both choosing the same stale cursor while still allowing them
-                # to claim distinct Outbox rows after the cursor transaction.
-                cursor_rows = session.execute(
+                all_cursor_rows = session.execute(
                     select(WorkflowTenantDispatchCursorRecord)
                     .where(
                         WorkflowTenantDispatchCursorRecord.tenant_id.in_(tenant_ids)
                     )
-                    .with_for_update().execution_options(
-                        populate_existing=True,
-                    )
+                    .execution_options(populate_existing=True)
                 ).scalars().all()
-                cursor_rows.sort(key=lambda row: (
-                    _queue_timestamp(row.last_claimed_at)
-                    or datetime.min.replace(tzinfo=timezone.utc),
+                all_cursor_rows.sort(key=lambda row: (
+                    (
+                        _queue_timestamp(row.last_claimed_at)
+                        if row.last_claimed_at is not None
+                        else datetime.min.replace(tzinfo=timezone.utc)
+                    ),
                     row.tenant_id,
                 ))
-                cursor_rows = cursor_rows[:min(len(tenant_ids), limit)]
+                # Cursor reads determine fair ordering but are not locked yet.
+                # The relay first claims a distinct Outbox row with SKIP LOCKED,
+                # then locks that tenant cursor to advance its monotonic service
+                # timestamp. This permits concurrent relays to claim different
+                # rows for the same tenant without double-claiming one row.
                 cursor_by_tenant = {
-                    row.tenant_id: row for row in cursor_rows
+                    row.tenant_id: row for row in all_cursor_rows
                 }
                 tenant_priority = {
                     row.tenant_id: index
-                    for index, row in enumerate(cursor_rows)
+                    for index, row in enumerate(all_cursor_rows)
                 }
-                queued = [
-                    item for item in queued
-                    if item.tenant_id in cursor_by_tenant
-                ]
+            # A live relay starts its delivery lease only after cursor locks
+            # are acquired. Explicit timestamps remain deterministic.
+            claim_now = now if explicit_now else utcnow()
+            cursor_times = [
+                _queue_timestamp(row.last_claimed_at)
+                for row in all_cursor_rows if row.last_claimed_at is not None
+            ]
+            cursor_tick = claim_now
+            if len(tenant_ids) > 1 and cursor_times:
+                cursor_tick = max(
+                    cursor_tick,
+                    max(cursor_times) + timedelta(microseconds=1),
+                )
             ordered_ids = [
                 item.row.id
                 for item in fair_queue_order(
@@ -3943,12 +3994,12 @@ class WorkflowRepository:
                 locked = session.execute(
                     select(OutboxRecord).where(
                         OutboxRecord.id.in_(batch_ids),
-                        OutboxRecord.available_at <= now,
+                        OutboxRecord.available_at <= claim_now,
                         or_(
                             OutboxRecord.state == "PENDING",
                             and_(
                                 OutboxRecord.state == "PROCESSING",
-                                OutboxRecord.lease_expires_at <= now,
+                                OutboxRecord.lease_expires_at <= claim_now,
                             ),
                         ),
                     ).with_for_update(skip_locked=True).execution_options(
@@ -3984,7 +4035,7 @@ class WorkflowRepository:
                         row.lock_token_hash = None
                         row.lease_expires_at = None
                         row.last_error = "lease_expired_retry_limit"
-                        row.updated_at = now
+                        row.updated_at = claim_now
                         _record_event(
                             session,
                             row.job_id,
@@ -3998,17 +4049,53 @@ class WorkflowRepository:
                             },
                         )
                         continue
+                    tenant_id = tenant_by_job_id.get(row.id)
+                    tenant_cursor = session.execute(
+                        select(WorkflowTenantDispatchCursorRecord)
+                        .where(
+                            WorkflowTenantDispatchCursorRecord.tenant_id == tenant_id
+                        )
+                        .with_for_update()
+                        .execution_options(populate_existing=True)
+                    ).scalar_one_or_none()
+                    # Cursor-lock waits happen after the Outbox row is locked,
+                    # so another relay can skip that row and claim a sibling.
+                    # Start the delivery lease only after this lock is acquired.
+                    lease_now = now if explicit_now else utcnow()
+                    if tenant_cursor is not None:
+                        previous_claimed_at = (
+                            _queue_timestamp(tenant_cursor.last_claimed_at)
+                            if tenant_cursor.last_claimed_at is not None
+                            else None
+                        )
+                        increment = (
+                            timedelta(microseconds=1)
+                            if len(tenant_ids) > 1 else timedelta(0)
+                        )
+                        claimed_at = max(
+                            lease_now,
+                            cursor_tick,
+                            (
+                                previous_claimed_at + increment
+                                if previous_claimed_at is not None
+                                else cursor_tick
+                            ),
+                        )
+                        tenant_cursor.last_claimed_at = claimed_at
+                        tenant_cursor.updated_at = claimed_at
+                        if len(tenant_ids) > 1:
+                            cursor_tick = claimed_at + timedelta(microseconds=1)
                     token = secrets.token_urlsafe(32)
                     row.state = "PROCESSING"
                     row.locked_by = owner.strip()
                     row.lock_token_hash = hashlib.sha256(
                         token.encode("utf-8")
                     ).hexdigest()
-                    row.lease_expires_at = now + timedelta(
+                    row.lease_expires_at = lease_now + timedelta(
                         seconds=float(lease_ttl_seconds)
                     )
                     row.attempts += 1
-                    row.updated_at = now
+                    row.updated_at = lease_now
                     _record_event(
                         session,
                         row.job_id,
@@ -4020,12 +4107,6 @@ class WorkflowRepository:
                             "lease_expires_at": row.lease_expires_at.isoformat(),
                         },
                     )
-                    tenant_cursor = cursor_by_tenant.get(
-                        tenant_by_job_id.get(row.id)
-                    )
-                    if tenant_cursor is not None:
-                        tenant_cursor.last_claimed_at = now
-                        tenant_cursor.updated_at = now
                     claimed.append({
                         "id": row.id,
                         "job_id": row.job_id,
