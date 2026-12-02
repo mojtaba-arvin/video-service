@@ -1240,7 +1240,9 @@ class OutboxRecord(Base):
 
 @event.listens_for(OutboxRecord, "before_insert")
 def _populate_outbox_tenant_id(mapper, connection, target):
-    """Derive Outbox tenancy from its authoritative Job row."""
+    """Derive default Outbox tenancy from its authoritative Job row."""
+    if target.tenant_id not in (None, "system"):
+        return
     owner_tenant_id = connection.execute(
         select(JobRecord.owner_tenant_id).where(JobRecord.id == target.job_id)
     ).scalar_one_or_none()
