@@ -265,6 +265,7 @@ def downgrade():
         "workflow_capacity_pool_audit",
         "workflow_tenant_capacity_policies",
         "workflow_tenant_capacity_policy_audit",
+        "workflow_tenant_dispatch_cursors",
     ):
         retained_rows[table_name] = bind.execute(
             sa.text(f"SELECT COUNT(*) FROM {table_name}")

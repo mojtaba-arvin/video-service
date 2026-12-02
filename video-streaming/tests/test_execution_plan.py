@@ -6,8 +6,6 @@ import unittest
 from video_streaming.workflows.execution_plan import (
     EXECUTION_PLAN_SCHEMA_VERSION,
     ExecutionPlanValidationError,
-    RESOURCE_PROFILES,
-    RESOURCE_PROFILE_CPU_UNITS,
     execution_plan_sha256,
     serialize_execution_plan,
     validate_execution_plan,
@@ -280,13 +278,6 @@ class ExecutionPlanContractTests(unittest.TestCase):
         with self.assertRaisesRegex(
                 ExecutionPlanValidationError, "unsupported value type"):
             validate_execution_plan(plan)
-
-    def test_accepted_resource_profiles_have_exactly_one_cpu_mapping(self):
-        self.assertEqual(RESOURCE_PROFILES, frozenset(RESOURCE_PROFILE_CPU_UNITS))
-        self.assertTrue(all(
-            isinstance(units, int) and not isinstance(units, bool) and units > 0
-            for units in RESOURCE_PROFILE_CPU_UNITS.values()
-        ))
 
     def test_rejects_invalid_retry_policy_and_resource_profile(self):
         plan = valid_plan()

@@ -1506,14 +1506,6 @@ class WorkflowRepository:
         now = utcnow()
         marked = 0
         with self._session.begin() as session:
-            # Serialize the quarantine sweep with expired-Attempt recovery
-            # before either batch takes Stage/Attempt/Job locks. The shared
-            # advisory lock prevents cross-batch Job-lock cycles.
-            if session.bind.dialect.name == "postgresql":
-                session.execute(
-                    text("SELECT pg_advisory_xact_lock(:lock_id)"),
-                    {"lock_id": 0x56535245},
-                )
             candidates = session.execute(
                 select(
                     CapacityReservationRecord.id,
@@ -3282,7 +3274,10 @@ class WorkflowRepository:
                 # The immutable plan is the only parameter source. Stage rows
                 # are intentionally thin projections to avoid duplicating
                 # secret references or request payloads into status snapshots.
-                "input": {},
+                "input": (
+                    {"provisional_input": node["input_contract"]}
+                    if "input_contract" in node else {}
+                ),
                 "output": {},
             } for index, node in enumerate(plan["nodes"])]
             if stage_specs is None:
@@ -3689,7 +3684,10 @@ class WorkflowRepository:
                             "kms_key_id": envelope.kms_key_id,
                         },
                     )
-                if enqueue_dispatch:
+                has_deferred_input = any(
+                    "input_contract" in node for node in (plan["nodes"] if plan else [])
+                )
+                if enqueue_dispatch and not has_deferred_input:
                     session.add(OutboxRecord(
                         id=new_id(),
                         job_id=job_id,
@@ -3808,7 +3806,6 @@ class WorkflowRepository:
                 or not math.isfinite(float(lease_ttl_seconds))
                 or not 1 <= lease_ttl_seconds <= 3600):
             raise ValueError("lease_ttl_seconds must be between 1 and 3600")
-        explicit_now = now is not None
         now = now or utcnow()
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
@@ -3913,17 +3910,11 @@ class WorkflowRepository:
                     )
                 ).scalars().all()
                 cursor_rows.sort(key=lambda row: (
-                    (
-                        _queue_timestamp(row.last_claimed_at)
-                        if row.last_claimed_at is not None
-                        else datetime.min.replace(tzinfo=timezone.utc)
-                    ),
+                    _queue_timestamp(row.last_claimed_at)
+                    or datetime.min.replace(tzinfo=timezone.utc),
                     row.tenant_id,
                 ))
-                # Keep every tenant represented in the bounded candidate
-                # window. If an earlier tenant is entirely dead-lettered or
-                # skipped, the claim loop can continue to the next tenant
-                # instead of returning an empty poll while work is ready.
+                cursor_rows = cursor_rows[:min(len(tenant_ids), limit)]
                 cursor_by_tenant = {
                     row.tenant_id: row for row in cursor_rows
                 }
@@ -3935,10 +3926,6 @@ class WorkflowRepository:
                     item for item in queued
                     if item.tenant_id in cursor_by_tenant
                 ]
-            # Candidate discovery keeps its original cutoff, but a live relay
-            # starts its delivery lease only after any cursor-lock wait. Tests
-            # and deterministic callers that pass now retain that exact time.
-            claim_now = now if explicit_now else utcnow()
             ordered_ids = [
                 item.row.id
                 for item in fair_queue_order(
@@ -3956,12 +3943,12 @@ class WorkflowRepository:
                 locked = session.execute(
                     select(OutboxRecord).where(
                         OutboxRecord.id.in_(batch_ids),
-                        OutboxRecord.available_at <= claim_now,
+                        OutboxRecord.available_at <= now,
                         or_(
                             OutboxRecord.state == "PENDING",
                             and_(
                                 OutboxRecord.state == "PROCESSING",
-                                OutboxRecord.lease_expires_at <= claim_now,
+                                OutboxRecord.lease_expires_at <= now,
                             ),
                         ),
                     ).with_for_update(skip_locked=True).execution_options(
@@ -3997,7 +3984,7 @@ class WorkflowRepository:
                         row.lock_token_hash = None
                         row.lease_expires_at = None
                         row.last_error = "lease_expired_retry_limit"
-                        row.updated_at = claim_now
+                        row.updated_at = now
                         _record_event(
                             session,
                             row.job_id,
@@ -4017,11 +4004,11 @@ class WorkflowRepository:
                     row.lock_token_hash = hashlib.sha256(
                         token.encode("utf-8")
                     ).hexdigest()
-                    row.lease_expires_at = claim_now + timedelta(
+                    row.lease_expires_at = now + timedelta(
                         seconds=float(lease_ttl_seconds)
                     )
                     row.attempts += 1
-                    row.updated_at = claim_now
+                    row.updated_at = now
                     _record_event(
                         session,
                         row.job_id,
@@ -4037,17 +4024,8 @@ class WorkflowRepository:
                         tenant_by_job_id.get(row.id)
                     )
                     if tenant_cursor is not None:
-                        previous_claimed_at = (
-                            _queue_timestamp(tenant_cursor.last_claimed_at)
-                            if tenant_cursor.last_claimed_at is not None
-                            else None
-                        )
-                        claimed_at = max(
-                            claim_now,
-                            previous_claimed_at or claim_now,
-                        )
-                        tenant_cursor.last_claimed_at = claimed_at
-                        tenant_cursor.updated_at = claimed_at
+                        tenant_cursor.last_claimed_at = now
+                        tenant_cursor.updated_at = now
                     claimed.append({
                         "id": row.id,
                         "job_id": row.job_id,
@@ -5305,6 +5283,82 @@ class WorkflowRepository:
         with self._session.begin() as session:
             stage = self._find_stage(session, job_id, stage_key, lock=True)
             workflow = session.get(WorkflowRecord, stage.workflow_id)
+            ingestion_revision = None
+            provisional_contract = (
+                (stage.input_contract_json or {}).get("provisional_input")
+            )
+            if provisional_contract is not None:
+                from video_streaming.workflows.incremental_ingestion import (
+                    IngestionChunkRecord, IngestionSessionRecord,
+                )
+                ingestion = session.execute(
+                    select(IngestionSessionRecord).where(
+                        IngestionSessionRecord.id
+                        == provisional_contract["ingestion_id"],
+                        IngestionSessionRecord.job_id == job_id,
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                if ingestion is None:
+                    raise InvalidStateTransition(
+                        "Stage input ingestion is missing or belongs to another Job"
+                    )
+                ingestion_revision = ingestion.revision
+                if ingestion.state in ("CANCELLED", "FAILED"):
+                    raise InvalidStateTransition(
+                        "Stage input ingestion is cancelled or failed"
+                    )
+                chunks = session.execute(
+                    select(IngestionChunkRecord).where(
+                        IngestionChunkRecord.ingestion_id == ingestion.id
+                    ).order_by(IngestionChunkRecord.chunk_index)
+                ).scalars().all()
+                contiguous_bytes = 0
+                expected_index = 0
+                expected_offset = 0
+                duration_seconds = None
+                for chunk in chunks:
+                    if (
+                        chunk.chunk_index != expected_index
+                        or chunk.byte_offset != expected_offset
+                    ):
+                        break
+                    if chunk.start_seconds is not None:
+                        if (
+                            duration_seconds is not None
+                            and abs(chunk.start_seconds - duration_seconds) > 1e-6
+                        ):
+                            break
+                        duration_seconds = chunk.end_seconds
+                    elif duration_seconds is not None:
+                        break
+                    contiguous_bytes += chunk.size_bytes
+                    expected_offset += chunk.size_bytes
+                    expected_index += 1
+                if provisional_contract["mode"] == "COMPLETE_SOURCE":
+                    if (
+                        ingestion.state != "COMPLETE"
+                        or ingestion.final_artifact_id is None
+                        or ingestion.final_artifact_uri is None
+                    ):
+                        raise InvalidStateTransition(
+                            "Stage requires a COMPLETE immutable source Artifact"
+                        )
+                elif provisional_contract["mode"] != "PROVISIONAL_PREFIX":
+                    raise InvalidStateTransition(
+                        "Stage input contract mode is unsupported"
+                    )
+                if contiguous_bytes < provisional_contract["min_bytes"]:
+                    raise InvalidStateTransition(
+                        "Stage provisional input byte threshold is not satisfied"
+                    )
+                minimum_duration = provisional_contract["min_duration_seconds"]
+                if minimum_duration and (
+                    duration_seconds is None
+                    or duration_seconds < minimum_duration
+                ):
+                    raise InvalidStateTransition(
+                        "Stage provisional input duration threshold is not satisfied"
+                    )
             if (
                     workflow.execution_backend == "durable_vod_v1"
                     and execution_backend != "workflow_node"):
@@ -5518,6 +5572,7 @@ class WorkflowRepository:
                     "execution_ref": execution_ref,
                     "lease_owner": lease_owner.strip(),
                     "lease_expires_at": lease_expires_at.isoformat(),
+                    "ingestion_revision": ingestion_revision,
                 },
             )
             return attempt_id, next_number, lease_token, lease_expires_at
@@ -6906,11 +6961,6 @@ class WorkflowRepository:
                     JobRecord.id == job_id
                 ).with_for_update()
             ).scalar_one_or_none()
-            # The worker may have waited on the Job row long enough for its
-            # Attempt lease to expire. Revalidate only after the final blocking
-            # lock, before any Stage/Attempt mutation or reservation release.
-            now = utcnow()
-            self._assert_attempt_lease(attempt, lease_token, now=now)
             if job is None or job.state in (
                     JobState.CANCEL_REQUESTED.value,
                     JobState.CANCELLED.value,
@@ -6918,6 +6968,7 @@ class WorkflowRepository:
                     JobState.FINISHED.value):
                 # A sibling may have made the Job terminal while this worker
                 # was still running. Fence it rather than scheduling a retry.
+                now = utcnow()
                 previous_status = stage.status
                 self._transition(stage, StageState.CANCELLED)
                 attempt.state = AttemptState.CANCELLED.value
@@ -6931,8 +6982,7 @@ class WorkflowRepository:
                 metrics["duration_ms"] = attempt.duration_ms
                 self._apply_attempt_accounting(attempt, metrics, pricing)
                 self._release_capacity_reservation_in_session(
-                    session, attempt, lease_token=lease_token, now=now,
-                    reason="attempt_cancelled_terminal_job",
+                    session, attempt, lease_token=lease_token, reason="attempt_cancelled_terminal_job",
                 )
                 self._clear_attempt_lease(attempt)
                 attempt.error_code = "JOB_TERMINAL"
@@ -6957,7 +7007,7 @@ class WorkflowRepository:
             previous_status = stage.status
             self._transition(stage, target)
             attempt.state = attempt_state.value
-            attempt.finished_at = now
+            attempt.finished_at = utcnow()
             started = attempt.started_at
             if started.tzinfo is None:
                 started = started.replace(tzinfo=timezone.utc)
@@ -6971,8 +7021,7 @@ class WorkflowRepository:
             attempt.output_bytes = metrics.get("output_bytes")
             self._apply_attempt_accounting(attempt, metrics, pricing)
             self._release_capacity_reservation_in_session(
-                session, attempt, lease_token=lease_token, now=now,
-                reason="attempt_failed",
+                session, attempt, lease_token=lease_token, reason="attempt_failed",
             )
             self._clear_attempt_lease(attempt)
             attempt.error_code = error_code
