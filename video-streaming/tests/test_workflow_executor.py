@@ -203,14 +203,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         ))
         with self.repository._session() as session:
             job = session.get(JobRecord, job_id)
-            stage = session.query(StageRecord).filter_by(
-                workflow_id=job.workflow_id
-            ).one()
             events = session.query(WorkflowEventRecord).filter_by(
                 job_id=job_id
             ).all()
             self.assertEqual(job.state, "FAILED")
-            self.assertEqual(stage.status, "FAILED")
             self.assertEqual(
                 sum(event.event_type == "ATTEMPT_CAPACITY_DEFERRED" for event in events),
                 2,
@@ -224,6 +220,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 blocked[0].payload_json["redrive"],
                 "resubmit_after_capacity_policy_or_pool_change",
             )
+        self.assertEqual(
+            self.repository.get_stage_snapshot(job_id, "check")["status"],
+            "FAILED",
+        )
 
     def test_capacity_policy_refusal_is_terminal_not_retried(self):
         tenant = "capacity-policy-block-" + str(uuid4())
