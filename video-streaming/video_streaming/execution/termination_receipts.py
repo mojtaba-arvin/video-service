@@ -75,7 +75,10 @@ def validate_receipt_payload(payload):
         value = payload[field]
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise TerminationReceiptError("{} must be a positive integer".format(field))
-    if payload["outcome"] not in _OUTCOMES:
+    if (
+            not isinstance(payload["outcome"], str)
+            or payload["outcome"] not in _OUTCOMES
+    ):
         raise TerminationReceiptError("termination outcome is unsupported")
     try:
         observed = datetime.fromisoformat(payload["observed_at"])
