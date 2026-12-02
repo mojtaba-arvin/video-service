@@ -265,6 +265,25 @@ def recover_expired_workflow_attempts():
         }
     dispatch_enabled = settings.WORKFLOW_DURABLE_DISPATCH_ENABLED
     repository = get_workflow_repository(required=True)
+    supervisor_result = {
+        "status": "disabled", "scanned": 0, "receipts": 0, "failed": 0,
+    }
+    if settings.ATTEMPT_CGROUP_V2_ENABLED:
+        import os
+        from video_streaming.execution.supervisor import (
+            reconcile_orphaned_attempt_cgroups,
+        )
+        supervisor_result = reconcile_orphaned_attempt_cgroups(
+            repository,
+            settings.ATTEMPT_CGROUP_V2_ROOT,
+            os.environ.get("ATTEMPT_TERMINATION_RECEIPT_KEY_ID"),
+            os.environ.get("ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64"),
+            os.environ.get("ATTEMPT_TERMINATION_RECEIPT_PUBLIC_KEYS_JSON"),
+            limit=100,
+            cleanup_timeout_seconds=(
+                settings.ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS
+            ),
+        )
     quarantined = repository.mark_expired_capacity_reservations_for_reconciliation(
         limit=100
     )
@@ -279,6 +298,7 @@ def recover_expired_workflow_attempts():
         ),
         "recovered": recovered,
         "capacity_reservations_quarantined": quarantined,
+        "supervisor_termination": supervisor_result,
     }
 
 
