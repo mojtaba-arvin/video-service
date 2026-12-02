@@ -1,8 +1,11 @@
 """Attempt-scoped cgroup v2 lifecycle and process-launch context."""
 
 from contextlib import contextmanager
+
+logger = logging.getLogger(__name__)
 from contextvars import ContextVar
 import base64
+import logging
 import os
 
 from video_streaming.execution.cgroup_v2 import (
@@ -84,11 +87,16 @@ def attempt_cgroup_scope(attempt_id, receipt_context=None, receipt_sink=None):
                         payload, key_id, private_key
                     ))
                     receipt_persisted = True
-                except Exception:
+                except Exception as exc:
                     # Preserve the empty cgroup directory. The periodic
                     # supervisor sweep can then authenticate and persist a
                     # replacement receipt after a transient worker-side DB
                     # failure; deleting the scope here would lose that proof.
+                    logger.warning(
+                        "attempt termination receipt persistence failed; "
+                        "preserving cgroup for supervisor reconciliation (%s)",
+                        type(exc).__name__,
+                    )
                     receipt_persisted = False
             if receipt_persisted:
                 cgroup.cleanup(
