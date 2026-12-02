@@ -1164,6 +1164,67 @@ class WorkflowEventRecord(Base):
     payload_json = Column(JSON, nullable=False, default=dict)
 
 
+class AttemptTerminationReceiptRecord(Base):
+    """Append-only authenticated supervisor evidence for one exact Attempt."""
+
+    __tablename__ = "workflow_attempt_termination_receipts"
+    __table_args__ = (
+        UniqueConstraint("attempt_id", name="uq_workflow_attempt_termination_receipt_attempt"),
+        UniqueConstraint("receipt_sha256", name="uq_workflow_attempt_termination_receipt_hash"),
+        ForeignKeyConstraint(
+            ["attempt_id", "stage_id"],
+            ["workflow_attempts.id", "workflow_attempts.stage_id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_attempt_termination_receipt_attempt_stage",
+        ),
+        ForeignKeyConstraint(
+            ["stage_id", "workflow_id"],
+            ["workflow_stages.id", "workflow_stages.workflow_id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_attempt_termination_receipt_stage_workflow",
+        ),
+        ForeignKeyConstraint(
+            ["workflow_id", "job_id"],
+            ["workflow_workflows.id", "workflow_workflows.job_id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_attempt_termination_receipt_workflow_job",
+        ),
+        CheckConstraint(
+            "length(lease_identity_sha256) = 64",
+            name="ck_workflow_attempt_termination_receipt_lease_hash",
+        ),
+        CheckConstraint(
+            "length(receipt_sha256) = 64",
+            name="ck_workflow_attempt_termination_receipt_hash",
+        ),
+        Index(
+            "ix_workflow_attempt_termination_receipts_job_time",
+            "job_id", "created_at",
+        ),
+    )
+
+    id = Column(String(36), primary_key=True)
+    attempt_id = Column(String(36), nullable=False)
+    stage_id = Column(String(36), nullable=False)
+    workflow_id = Column(String(36), nullable=False)
+    job_id = Column(String(36), nullable=False)
+    lease_identity_sha256 = Column(String(64), nullable=False)
+    worker_id = Column(String(255), nullable=False)
+    scope_id = Column(String(255), nullable=False)
+    scope_device = Column(BigInteger, nullable=False)
+    scope_inode = Column(BigInteger, nullable=False)
+    boot_id = Column(String(64), nullable=False)
+    monotonic_ns = Column(BigInteger, nullable=False)
+    observed_at = Column(DateTime(timezone=True), nullable=False)
+    outcome = Column(String(32), nullable=False)
+    process_exit_codes_json = Column(JSON, nullable=False)
+    key_id = Column(String(128), nullable=False)
+    signature_sha256 = Column(String(64), nullable=False)
+    receipt_sha256 = Column(String(64), nullable=False)
+    payload_json = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
 class WorkflowTenantDispatchCursorRecord(Base):
     """Durable round-robin cursor that prevents cross-batch tenant starvation."""
 
@@ -1559,6 +1620,19 @@ class WorkflowRepository:
                 ).scalar_one_or_none()
                 if reservation is None:
                     continue
+                verified_receipt = session.execute(
+                    select(AttemptTerminationReceiptRecord).where(
+                        AttemptTerminationReceiptRecord.attempt_id == attempt_id
+                    )
+                ).scalar_one_or_none()
+                if (
+                    verified_receipt is not None
+                    and self._apply_supervisor_termination_receipt(
+                        session, attempt, reservation, verified_receipt, now
+                    )
+                ):
+                    marked += 1
+                    continue
                 identity_matches = (
                     attempt is not None
                     and attempt.lease_token_hash is not None
@@ -1697,6 +1771,191 @@ class WorkflowRepository:
             "released_at": now,
             "termination_evidence_sha256": evidence_hash,
         }
+
+    @staticmethod
+    def _apply_supervisor_termination_receipt(
+            session, attempt, reservation, receipt, now):
+        """Release only an expired lease whose exact worker/cgroup receipt verifies."""
+        if reservation.state not in ("RESERVED", "RECONCILE_REQUIRED"):
+            return False
+        if (
+            not hmac.compare_digest(
+                reservation.lease_token_hash,
+                receipt.lease_identity_sha256,
+            )
+            or reservation.lease_owner != receipt.worker_id
+        ):
+            return False
+        if attempt.state == AttemptState.RUNNING.value:
+            attempt_expiry = attempt.lease_expires_at
+            if attempt_expiry is not None and (
+                    attempt_expiry.tzinfo is None
+                    or attempt_expiry.utcoffset() is None):
+                attempt_expiry = attempt_expiry.replace(tzinfo=timezone.utc)
+            if attempt_expiry is None or attempt_expiry > now:
+                return False
+        elif attempt.lease_token_hash is not None:
+            return False
+        reservation.state = "EXPIRED"
+        reservation.released_at = now
+        reservation.updated_at = now
+        decision = dict(reservation.decision_json or {})
+        decision.update({
+            "release_reason": "authenticated_supervisor_termination_receipt",
+            "termination_receipt_sha256": receipt.receipt_sha256,
+            "termination_receipt_key_id": receipt.key_id,
+            "termination_receipt_outcome": receipt.outcome,
+            "termination_receipt_boot_id": receipt.boot_id,
+        })
+        reservation.decision_json = decision
+        _record_event(
+            session,
+            reservation.job_id,
+            reservation.workflow_id,
+            "CAPACITY_RECONCILED_BY_RECEIPT",
+            stage_id=reservation.stage_id,
+            attempt_id=reservation.attempt_id,
+            payload={
+                "reservation_id": reservation.id,
+                "pool_id": reservation.pool_id,
+                "cpu_units": reservation.cpu_units,
+                "termination_receipt_sha256": receipt.receipt_sha256,
+                "key_id": receipt.key_id,
+            },
+        )
+        return True
+
+    def record_supervisor_termination_receipt(
+            self, envelope, trusted_public_keys):
+        """Verify and persist one append-only receipt for the exact Attempt lease."""
+        from video_streaming.execution.termination_receipts import (
+            verify_termination_receipt,
+        )
+
+        verified = verify_termination_receipt(envelope, trusted_public_keys)
+        payload = verified["payload"]
+        observed_at = datetime.fromisoformat(payload["observed_at"])
+        if observed_at.tzinfo is None or observed_at.utcoffset() is None:
+            raise InvalidStateTransition(
+                "supervisor termination receipt timestamp must be timezone-aware"
+            )
+        now = utcnow()
+        if observed_at > now + timedelta(seconds=30):
+            raise InvalidStateTransition(
+                "supervisor termination receipt timestamp is in the future"
+            )
+        with self._session.begin() as session:
+            attempt_row = session.execute(
+                select(AttemptRecord, StageRecord, WorkflowRecord)
+                .join(StageRecord, StageRecord.id == AttemptRecord.stage_id)
+                .join(WorkflowRecord, WorkflowRecord.id == StageRecord.workflow_id)
+                .where(AttemptRecord.id == payload["attempt_id"])
+                .with_for_update(of=AttemptRecord)
+            ).one_or_none()
+            if attempt_row is None:
+                raise InvalidStateTransition("termination receipt Attempt was not found")
+            attempt, stage, workflow = attempt_row
+            if (
+                payload["job_id"] != workflow.job_id
+                or payload["workflow_id"] != workflow.id
+                or payload["stage_id"] != stage.id
+                or attempt.stage_id != stage.id
+            ):
+                raise InvalidStateTransition(
+                    "termination receipt does not match the Attempt workflow identity"
+                )
+            if (
+                attempt.lease_token_hash is None
+                or not hmac.compare_digest(
+                    attempt.lease_token_hash,
+                    payload["lease_identity_sha256"],
+                )
+                or attempt.lease_owner != payload["worker_id"]
+            ):
+                raise InvalidStateTransition(
+                    "termination receipt lease identity does not match the Attempt"
+                )
+            started_at = attempt.started_at
+            if started_at is not None and (
+                    started_at.tzinfo is None or started_at.utcoffset() is None):
+                started_at = started_at.replace(tzinfo=timezone.utc)
+            if started_at is not None and observed_at < started_at - timedelta(seconds=30):
+                raise InvalidStateTransition(
+                    "termination receipt predates the Attempt start"
+                )
+            existing = session.execute(
+                select(AttemptTerminationReceiptRecord).where(
+                    AttemptTerminationReceiptRecord.attempt_id == attempt.id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if existing is not None:
+                if existing.receipt_sha256 == verified["receipt_sha256"]:
+                    return {
+                        "attempt_id": attempt.id,
+                        "receipt_sha256": existing.receipt_sha256,
+                        "replayed": True,
+                        "reservation_state": None,
+                    }
+                raise InvalidStateTransition(
+                    "a different termination receipt is already recorded for this Attempt"
+                )
+            receipt = AttemptTerminationReceiptRecord(
+                id=new_id(),
+                attempt_id=attempt.id,
+                stage_id=stage.id,
+                workflow_id=workflow.id,
+                job_id=workflow.job_id,
+                lease_identity_sha256=payload["lease_identity_sha256"],
+                worker_id=payload["worker_id"],
+                scope_id=payload["scope_id"],
+                scope_device=payload["scope_device"],
+                scope_inode=payload["scope_inode"],
+                boot_id=payload["boot_id"],
+                monotonic_ns=payload["monotonic_ns"],
+                observed_at=observed_at,
+                outcome=payload["outcome"],
+                process_exit_codes_json=payload["process_exit_codes"],
+                key_id=verified["key_id"],
+                signature_sha256=verified["signature_sha256"],
+                receipt_sha256=verified["receipt_sha256"],
+                payload_json=payload,
+                created_at=now,
+            )
+            session.add(receipt)
+            _record_event(
+                session,
+                workflow.job_id,
+                workflow.id,
+                "TERMINATION_RECEIPT_RECORDED",
+                stage_id=stage.id,
+                attempt_id=attempt.id,
+                payload={
+                    "receipt_sha256": receipt.receipt_sha256,
+                    "key_id": receipt.key_id,
+                    "outcome": receipt.outcome,
+                    "boot_id": receipt.boot_id,
+                    "monotonic_ns": receipt.monotonic_ns,
+                },
+            )
+            reservation = session.execute(
+                select(CapacityReservationRecord)
+                .where(CapacityReservationRecord.attempt_id == attempt.id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            reconciled = False
+            if reservation is not None:
+                reconciled = self._apply_supervisor_termination_receipt(
+                    session, attempt, reservation, receipt, now
+                )
+            return {
+                "attempt_id": attempt.id,
+                "receipt_sha256": receipt.receipt_sha256,
+                "replayed": False,
+                "reservation_state": (
+                    "EXPIRED" if reconciled
+                    else reservation.state if reservation is not None else None
+                ),
+            }
 
     def provision_capacity_pool(
             self, pool_id, cpu_capacity_units, operator_principal, reason,
@@ -4255,6 +4514,21 @@ class WorkflowRepository:
                 ).group_by(WorkflowEventRecord.event_type)
             ).all()
             event_counts = {event_type: int(count) for event_type, count in event_rows}
+            receipt_rows = session.execute(
+                select(
+                    AttemptTerminationReceiptRecord.outcome,
+                    func.count(AttemptTerminationReceiptRecord.id),
+                ).group_by(AttemptTerminationReceiptRecord.outcome)
+            ).all()
+            receipt_counts = {
+                outcome: int(count) for outcome, count in receipt_rows
+            }
+            supervisor_reconciliations = session.execute(
+                select(func.count(WorkflowEventRecord.id)).where(
+                    WorkflowEventRecord.event_type
+                    == "CAPACITY_RECONCILED_BY_RECEIPT"
+                )
+            ).scalar_one()
         return {
             "states": {
                 name.lower(): state_counts.get(name, 0)
@@ -4268,6 +4542,11 @@ class WorkflowRepository:
                 label: event_counts.get(event_type, 0)
                 for label, event_type in outcome_events.items()
             },
+            "termination_receipts": {
+                outcome: receipt_counts.get(outcome, 0)
+                for outcome in ("NATURAL_EXIT", "CGROUP_KILL", "SUPERVISOR_RESTART")
+            },
+            "supervisor_reconciliations_total": int(supervisor_reconciliations or 0),
             "last_success_timestamp_seconds": now.timestamp(),
         }
 
