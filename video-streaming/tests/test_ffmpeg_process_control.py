@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 import psutil
 
@@ -65,7 +66,7 @@ class ProcessTreeTerminationTests(unittest.TestCase):
             "sys.exit(9 if 'ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64' "
             "in os.environ else 0)"
         )
-        with unittest.mock.patch.dict(
+        with mock.patch.dict(
                 os.environ,
                 {"ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64": "secret-seed"}):
             result = run_cancellable_process(
