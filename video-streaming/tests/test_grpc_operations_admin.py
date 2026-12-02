@@ -81,6 +81,40 @@ class FakeRepository:
             "updated_at": datetime(2026, 12, 2, tzinfo=timezone.utc),
         }]
 
+    def list_capacity_pool_audit_events(self, principal, pool_id, limit):
+        return [{
+            "pool_id": "cpu-default", "pool_kind": "CPU",
+            "operator_issuer": principal.issuer, "operator_subject": principal.subject,
+            "reason": "Initial CPU pool", "previous_cpu_capacity_units": None,
+            "previous_enabled": None, "cpu_capacity_units": 64, "enabled": True,
+            "policy_version": 1,
+            "created_at": datetime(2026, 12, 2, tzinfo=timezone.utc),
+        }]
+
+    def provision_tenant_capacity_policy(self, **kwargs):
+        self.capacity_args = kwargs
+        return {
+            "tenant_id": kwargs["tenant_id"], "max_active_attempts": kwargs["max_active_attempts"],
+            "max_cpu_units": kwargs["max_cpu_units"], "policy_version": 1,
+            "updated_at": datetime(2026, 12, 2, tzinfo=timezone.utc),
+        }
+
+    def list_tenant_capacity_policies(self, principal, limit):
+        return [{
+            "tenant_id": "tenant-a", "max_active_attempts": 8,
+            "max_cpu_units": 32, "policy_version": 1,
+            "updated_at": datetime(2026, 12, 2, tzinfo=timezone.utc),
+        }]
+
+    def list_tenant_capacity_policy_audit_events(self, principal, tenant_id, limit):
+        return [{
+            "tenant_id": "tenant-a", "operator_issuer": principal.issuer,
+            "operator_subject": principal.subject, "reason": "Initial tenant budget",
+            "previous_max_active_attempts": None, "previous_max_cpu_units": None,
+            "max_active_attempts": 8, "max_cpu_units": 32, "policy_version": 1,
+            "created_at": datetime(2026, 12, 2, tzinfo=timezone.utc),
+        }]
+
     def list_capacity_reservations_requiring_reconciliation(self, principal, limit):
         return [{
             "job_id": "job-1", "workflow_id": "workflow-1",
@@ -159,6 +193,32 @@ class OperationsAdminRpcTests(unittest.TestCase):
             streaming_pb2.ListCapacityPoolsRequest(limit=20), self.context
         )
         self.assertEqual(pools.pools[0].pool_id, "cpu-default")
+
+        pool_audit = self.service.list_capacity_pool_audit_events(
+            streaming_pb2.ListCapacityPoolAuditEventsRequest(
+                pool_id="cpu-default", limit=20
+            ), self.context
+        )
+        self.assertEqual(pool_audit.events[0].reason, "Initial CPU pool")
+        self.assertFalse(pool_audit.events[0].previous_capacity_available)
+
+        tenant_policy = self.service.provision_tenant_capacity_policy(
+            streaming_pb2.ProvisionTenantCapacityPolicyRequest(
+                tenant_id="tenant-a", max_active_attempts=8,
+                max_cpu_units=32, reason="Initial tenant budget",
+            ), self.context
+        )
+        self.assertEqual(tenant_policy.max_cpu_units, 32)
+        tenant_policies = self.service.list_tenant_capacity_policies(
+            streaming_pb2.ListTenantCapacityPoliciesRequest(limit=20), self.context
+        )
+        self.assertEqual(tenant_policies.policies[0].tenant_id, "tenant-a")
+        tenant_audit = self.service.list_tenant_capacity_policy_audit_events(
+            streaming_pb2.ListTenantCapacityPolicyAuditEventsRequest(
+                tenant_id="tenant-a", limit=20
+            ), self.context
+        )
+        self.assertEqual(tenant_audit.events[0].reason, "Initial tenant budget")
 
         reservations = self.service.list_capacity_reservations_requiring_reconciliation(
             streaming_pb2.ListCapacityReservationsRequest(limit=20), self.context
