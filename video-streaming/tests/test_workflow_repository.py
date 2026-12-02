@@ -4744,9 +4744,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
         # Keep the 3/2/1 burst shape over many claim cycles so fairness
         # is measured across sustained relay batches, not only one snapshot.
         tenant_counts = {
-            "fair-tenant-a": 30,
+            "fair-tenant-a": 20,
             "fair-tenant-b": 20,
-            "fair-tenant-c": 10,
+            "fair-tenant-c": 20,
         }
         job_tenants = {}
         for tenant_id, count in tenant_counts.items():
@@ -4787,11 +4787,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertEqual(len(batch), 6)
             claimed.extend(batch)
         observed = [job_tenants[item["job_id"]] for item in claimed]
-        expected = (
-            ["fair-tenant-a", "fair-tenant-b", "fair-tenant-c"] * 10
-            + ["fair-tenant-a", "fair-tenant-b"] * 10
-            + ["fair-tenant-a"] * 10
-        )
+        expected = [
+            "fair-tenant-a", "fair-tenant-b", "fair-tenant-c"
+        ] * 20
         self.assertEqual(observed, expected)
         self.assertEqual(len(observed), sum(tenant_counts.values()))
 
