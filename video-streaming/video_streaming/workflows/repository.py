@@ -6298,6 +6298,81 @@ class WorkflowRepository:
         with self._session() as session:
             return list(session.execute(statement).scalars().all())
 
+    def _stage_input_contract_satisfied(self, session, job_id, stage):
+        """Read the current committed ingestion prefix for a Stage gate."""
+        contract = (stage.input_contract_json or {}).get("provisional_input")
+        if contract is None:
+            return True
+        if (
+                not isinstance(contract, dict)
+                or contract.get("version") != 1
+                or contract.get("mode") not in (
+                    "PROVISIONAL_PREFIX", "COMPLETE_SOURCE"
+                )
+        ):
+            return False
+        min_bytes = contract.get("min_bytes", 1)
+        min_duration = contract.get("min_duration_seconds", 0)
+        if (
+                isinstance(min_bytes, bool) or not isinstance(min_bytes, int)
+                or min_bytes < 1
+                or isinstance(min_duration, bool)
+                or not isinstance(min_duration, (int, float))
+                or min_duration < 0
+        ):
+            return False
+        from .incremental_ingestion import (
+            IngestionChunkRecord, IngestionSessionRecord,
+        )
+        ingestion = session.execute(
+            select(IngestionSessionRecord).where(
+                IngestionSessionRecord.id == contract.get("ingestion_id"),
+                IngestionSessionRecord.job_id == job_id,
+            )
+        ).scalar_one_or_none()
+        if ingestion is None or ingestion.state in ("CANCELLED", "FAILED"):
+            return False
+        if contract["mode"] == "COMPLETE_SOURCE" and (
+                ingestion.state != "COMPLETE"
+                or ingestion.final_artifact_id is None
+                or ingestion.final_artifact_uri is None
+        ):
+            return False
+        chunks = session.execute(
+            select(IngestionChunkRecord)
+            .where(IngestionChunkRecord.ingestion_id == ingestion.id)
+            .order_by(IngestionChunkRecord.chunk_index)
+        ).scalars().all()
+        contiguous_bytes = 0
+        expected_index = 0
+        expected_offset = 0
+        duration_seconds = None
+        for chunk in chunks:
+            if (
+                    chunk.chunk_index != expected_index
+                    or chunk.byte_offset != expected_offset
+            ):
+                break
+            if chunk.start_seconds is not None:
+                if (
+                        duration_seconds is not None
+                        and abs(chunk.start_seconds - duration_seconds) > 1e-6
+                ):
+                    break
+                duration_seconds = chunk.end_seconds
+            elif duration_seconds is not None:
+                break
+            contiguous_bytes += chunk.size_bytes
+            expected_offset += chunk.size_bytes
+            expected_index += 1
+        if contiguous_bytes < min_bytes:
+            return False
+        if min_duration and (
+                duration_seconds is None or duration_seconds < min_duration
+        ):
+            return False
+        return True
+
     def get_ready_node_ids(self, job_id, now=None):
         """Return only nodes whose dependencies are FINISHED and stage is claimable.
 
@@ -6333,10 +6408,14 @@ class WorkflowRepository:
             claimable = set()
             for stage in stages:
                 if stage.status == StageState.PENDING.value:
-                    claimable.add(stage.stage_key)
+                    if self._stage_input_contract_satisfied(
+                            session, job_id, stage):
+                        claimable.add(stage.stage_key)
                 elif stage.status == StageState.RETRY_WAIT.value:
                     if workflow.execution_backend != "durable_vod_v1":
-                        claimable.add(stage.stage_key)
+                        if self._stage_input_contract_satisfied(
+                                session, job_id, stage):
+                            claimable.add(stage.stage_key)
                     else:
                         latest_attempt = session.execute(
                             select(AttemptRecord).where(
@@ -6347,7 +6426,12 @@ class WorkflowRepository:
                         retry_not_before = _durable_retry_not_before(
                             workflow, stage.stage_key, latest_attempt
                         )
-                        if retry_not_before is None or retry_not_before <= now:
+                        if (
+                                (retry_not_before is None or retry_not_before <= now)
+                                and self._stage_input_contract_satisfied(
+                                    session, job_id, stage
+                                )
+                        ):
                             claimable.add(stage.stage_key)
                 elif stage.status == StageState.PROCESSING.value:
                     running = session.execute(
@@ -6369,7 +6453,10 @@ class WorkflowRepository:
                             running is not None
                             and running.lease_token_hash is not None
                             and expiry is not None
-                            and expiry <= now):
+                            and expiry <= now
+                            and self._stage_input_contract_satisfied(
+                                session, job_id, stage
+                            )):
                         claimable.add(stage.stage_key)
 
             ready = []
