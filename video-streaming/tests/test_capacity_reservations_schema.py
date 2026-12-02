@@ -90,14 +90,22 @@ class CapacityReservationSchemaTests(unittest.TestCase):
         }
         self.assertTrue(unique_attempt)
         expected_foreign_key_pairs = {
-            (("job_id", "workflow_jobs.id"),),
-            (("tenant_id", "workflow_jobs.owner_tenant_id"),),
-            (("workflow_id", "workflow_workflows.id"),),
-            (("job_id", "workflow_workflows.job_id"),),
-            (("stage_id", "workflow_stages.id"),),
-            (("workflow_id", "workflow_stages.workflow_id"),),
-            (("attempt_id", "workflow_attempts.id"),),
-            (("stage_id", "workflow_attempts.stage_id"),),
+            (
+                ("job_id", "workflow_jobs.id"),
+                ("tenant_id", "workflow_jobs.owner_tenant_id"),
+            ),
+            (
+                ("workflow_id", "workflow_workflows.id"),
+                ("job_id", "workflow_workflows.job_id"),
+            ),
+            (
+                ("stage_id", "workflow_stages.id"),
+                ("workflow_id", "workflow_stages.workflow_id"),
+            ),
+            (
+                ("attempt_id", "workflow_attempts.id"),
+                ("stage_id", "workflow_attempts.stage_id"),
+            ),
             (("pool_id", "workflow_capacity_pools.pool_id"),),
         }
         self.assertTrue(expected_foreign_key_pairs.issubset(foreign_key_pairs))
