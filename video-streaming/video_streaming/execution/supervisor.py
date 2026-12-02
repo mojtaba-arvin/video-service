@@ -19,6 +19,7 @@ from video_streaming.execution.termination_receipts import (
 )
 from video_streaming.workflows.repository import (
     AttemptRecord,
+    CapacityReservationRecord,
     StageRecord,
     WorkflowRecord,
     utcnow,
@@ -91,22 +92,31 @@ def reconcile_orphaned_attempt_cgroups(
     now = utcnow()
     with repository._session() as session:
         candidates = session.execute(
-            select(AttemptRecord, StageRecord, WorkflowRecord)
+            select(
+                AttemptRecord, StageRecord, WorkflowRecord,
+                CapacityReservationRecord,
+            )
             .join(StageRecord, StageRecord.id == AttemptRecord.stage_id)
             .join(WorkflowRecord, WorkflowRecord.id == StageRecord.workflow_id)
-            .where(
-                AttemptRecord.state == "RUNNING",
-                AttemptRecord.lease_expires_at <= now,
-                AttemptRecord.lease_token_hash.is_not(None),
-                AttemptRecord.lease_owner.is_not(None),
+            .join(
+                CapacityReservationRecord,
+                CapacityReservationRecord.attempt_id == AttemptRecord.id,
             )
-            .order_by(AttemptRecord.lease_expires_at, AttemptRecord.id)
+            .where(
+                AttemptRecord.state.in_(("RUNNING", "RETRYABLE")),
+                CapacityReservationRecord.state.in_(("RESERVED", "RECONCILE_REQUIRED")),
+                CapacityReservationRecord.lease_expires_at <= now,
+            )
+            .order_by(
+                CapacityReservationRecord.lease_expires_at,
+                AttemptRecord.id,
+            )
             .limit(limit)
         ).all()
 
     receipts = 0
     failed = 0
-    for attempt, stage, workflow in candidates:
+    for attempt, stage, workflow, reservation in candidates:
         scope_path = os.path.realpath(
             os.path.join(root, "attempt-" + attempt.id)
         )
@@ -143,8 +153,8 @@ def reconcile_orphaned_attempt_cgroups(
                 "job_id": workflow.job_id,
                 "workflow_id": workflow.id,
                 "stage_id": stage.id,
-                "lease_identity_sha256": attempt.lease_token_hash,
-                "worker_id": attempt.lease_owner,
+                "lease_identity_sha256": reservation.lease_token_hash,
+                "worker_id": reservation.lease_owner,
                 "scope_id": os.path.basename(scope_path),
                 "scope_device": int(stat.st_dev),
                 "scope_inode": int(stat.st_ino),
