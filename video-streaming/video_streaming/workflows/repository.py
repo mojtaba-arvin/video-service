@@ -3954,41 +3954,18 @@ class WorkflowRepository:
                     ),
                     row.tenant_id,
                 ))
-                # Lock only as many tenant cursors as this batch can claim.
-                # Concurrent relays skip locked tenants and can still claim a
-                # different tenant head in the same polling interval.
-                locked_cursor_rows = session.execute(
-                    select(WorkflowTenantDispatchCursorRecord)
-                    .where(
-                        WorkflowTenantDispatchCursorRecord.tenant_id.in_(tenant_ids)
-                    )
-                    .order_by(
-                        WorkflowTenantDispatchCursorRecord.last_claimed_at.asc().nullsfirst(),
-                        WorkflowTenantDispatchCursorRecord.tenant_id,
-                    )
-                    .limit(min(limit, len(tenant_ids)))
-                    .with_for_update(skip_locked=True)
-                    .execution_options(populate_existing=True)
-                ).scalars().all()
-                locked_cursor_rows.sort(key=lambda row: (
-                    (
-                        _queue_timestamp(row.last_claimed_at)
-                        if row.last_claimed_at is not None
-                        else datetime.min.replace(tzinfo=timezone.utc)
-                    ),
-                    row.tenant_id,
-                ))
+                # Cursor reads determine fair ordering but are not locked yet.
+                # The relay first claims a distinct Outbox row with SKIP LOCKED,
+                # then locks that tenant cursor to advance its monotonic service
+                # timestamp. This permits concurrent relays to claim different
+                # rows for the same tenant without double-claiming one row.
                 cursor_by_tenant = {
-                    row.tenant_id: row for row in locked_cursor_rows
+                    row.tenant_id: row for row in all_cursor_rows
                 }
                 tenant_priority = {
                     row.tenant_id: index
-                    for index, row in enumerate(locked_cursor_rows)
+                    for index, row in enumerate(all_cursor_rows)
                 }
-                queued = [
-                    item for item in queued
-                    if item.tenant_id in cursor_by_tenant
-                ]
             # A live relay starts its delivery lease only after cursor locks
             # are acquired. Explicit timestamps remain deterministic.
             claim_now = now if explicit_now else utcnow()
@@ -4074,17 +4051,52 @@ class WorkflowRepository:
                             },
                         )
                         continue
+                    tenant_id = tenant_by_job_id.get(row.id)
+                    tenant_cursor = session.execute(
+                        select(WorkflowTenantDispatchCursorRecord)
+                        .where(
+                            WorkflowTenantDispatchCursorRecord.tenant_id == tenant_id
+                        )
+                        .with_for_update()
+                        .execution_options(populate_existing=True)
+                    ).scalar_one_or_none()
+                    # Cursor-lock waits happen after the Outbox row is locked,
+                    # so another relay can skip that row and claim a sibling.
+                    # Start the delivery lease only after this lock is acquired.
+                    lease_now = now if explicit_now else utcnow()
+                    if tenant_cursor is not None:
+                        previous_claimed_at = (
+                            _queue_timestamp(tenant_cursor.last_claimed_at)
+                            if tenant_cursor.last_claimed_at is not None
+                            else None
+                        )
+                        increment = (
+                            timedelta(microseconds=1)
+                            if len(tenant_ids) > 1 else timedelta(0)
+                        )
+                        claimed_at = max(
+                            cursor_tick,
+                            (
+                                previous_claimed_at + increment
+                                if previous_claimed_at is not None
+                                else cursor_tick
+                            ),
+                        )
+                        tenant_cursor.last_claimed_at = claimed_at
+                        tenant_cursor.updated_at = claimed_at
+                        if len(tenant_ids) > 1:
+                            cursor_tick = claimed_at + timedelta(microseconds=1)
                     token = secrets.token_urlsafe(32)
                     row.state = "PROCESSING"
                     row.locked_by = owner.strip()
                     row.lock_token_hash = hashlib.sha256(
                         token.encode("utf-8")
                     ).hexdigest()
-                    row.lease_expires_at = claim_now + timedelta(
+                    row.lease_expires_at = lease_now + timedelta(
                         seconds=float(lease_ttl_seconds)
                     )
                     row.attempts += 1
-                    row.updated_at = claim_now
+                    row.updated_at = lease_now
                     _record_event(
                         session,
                         row.job_id,
@@ -4096,23 +4108,6 @@ class WorkflowRepository:
                             "lease_expires_at": row.lease_expires_at.isoformat(),
                         },
                     )
-                    tenant_cursor = cursor_by_tenant.get(
-                        tenant_by_job_id.get(row.id)
-                    )
-                    if tenant_cursor is not None:
-                        previous_claimed_at = (
-                            _queue_timestamp(tenant_cursor.last_claimed_at)
-                            if tenant_cursor.last_claimed_at is not None
-                            else None
-                        )
-                        claimed_at = max(
-                            cursor_tick,
-                            previous_claimed_at or cursor_tick,
-                        )
-                        tenant_cursor.last_claimed_at = claimed_at
-                        tenant_cursor.updated_at = claimed_at
-                        if len(tenant_ids) > 1:
-                            cursor_tick = claimed_at + timedelta(microseconds=1)
                     claimed.append({
                         "id": row.id,
                         "job_id": row.job_id,
