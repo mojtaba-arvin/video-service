@@ -88,10 +88,14 @@ class TerminationReceiptTests(unittest.TestCase):
         )
         stage = SimpleNamespace(id=stage_id)
         workflow = SimpleNamespace(id=workflow_id, job_id=job_id)
+        reservation = SimpleNamespace(
+            lease_token_hash="b" * 64,
+            lease_owner="worker-restarted",
+        )
 
         class Result:
             def all(self):
-                return [(attempt, stage, workflow)]
+                return [(attempt, stage, workflow, reservation)]
 
         class Session:
             def __enter__(self):
