@@ -4744,7 +4744,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
         os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
         "cursor lock wait requires PostgreSQL",
     )
-    def test_outbox_lease_and_cursor_time_start_after_cursor_lock_wait(self):
+    def test_outbox_lease_and_cursor_time_start_after_cursor_lock_wait(
+            self):
         tenant = "cursor-lock-wait-" + str(uuid4())
         owner = self.make_owner_principal(
             tenant=tenant, scopes=["video.jobs:create"]
@@ -4783,9 +4784,12 @@ class WorkflowRepositoryTests(unittest.TestCase):
         ).with_for_update().one()
         waiting_on_cursor = threading.Event()
 
-        def observe_cursor_lock(connection, cursor, statement, parameters, context, executemany):
+        def observe_cursor_lock(
+                connection, cursor, statement, parameters, context, executemany):
             normalized = statement.upper()
-            if "WORKFLOW_TENANT_DISPATCH_CURSORS" in normalized and "FOR UPDATE" in normalized:
+            if (
+                    "WORKFLOW_TENANT_DISPATCH_CURSORS" in normalized
+                    and "FOR UPDATE" in normalized):
                 waiting_on_cursor.set()
 
         event.listen(self.engine, "before_cursor_execute", observe_cursor_lock)
