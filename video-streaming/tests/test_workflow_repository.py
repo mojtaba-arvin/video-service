@@ -4738,7 +4738,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
         return job_id
 
     def test_outbox_claims_round_robin_across_tenants_in_postgres(self):
-        now = utcnow()
+        # Isolate this claim from earlier fixtures in the shared PostgreSQL
+        # test database; only rows deliberately backdated to this instant are due.
+        now = datetime(2000, 1, 1, tzinfo=timezone.utc)
         tenant_counts = {
             "fair-tenant-a": 3,
             "fair-tenant-b": 2,
