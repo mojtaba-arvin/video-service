@@ -19,6 +19,7 @@ from video_streaming.workflows.incremental_ingestion import (
     IncrementalIngestionService,
     InputContract,
 )
+from video_streaming.workflows.domain import InvalidStateTransition
 from video_streaming.workflows.repository import (
     ArtifactRecord, JobRecord, OutboxRecord, StageRecord,
     WorkflowRecord, WorkflowRepository, WorkflowTenantDispatchCursorRecord,
@@ -237,6 +238,10 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             ))
         repository = WorkflowRepository(engine=self.engine)
         self.assertEqual(repository.get_ready_node_ids(self.job_id), [])
+        with self.assertRaises(InvalidStateTransition):
+            repository.claim_node_attempt(
+                self.job_id, "preview", lease_owner="premature-worker"
+            )
         self.service.accept_chunk(
             ingestion_id,
             str(uuid4()),
@@ -274,6 +279,13 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             self.assertIn("evaluated_at", outbox.payload_json)
             self.assertEqual(outbox.state, "PENDING")
         self.assertEqual(repository.get_ready_node_ids(self.job_id), ["preview"])
+        # A stale outbox intent cannot start work after ingestion cancellation.
+        self.service.cancel(ingestion_id)
+        self.assertEqual(repository.get_ready_node_ids(self.job_id), [])
+        with self.assertRaises(InvalidStateTransition):
+            repository.claim_node_attempt(
+                self.job_id, "preview", lease_owner="stale-dispatch-worker"
+            )
 
     def test_postgres_cancellation_removes_only_its_own_s3_chunks(self):
         other_job_id = str(uuid4())
