@@ -1660,6 +1660,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with patch(
                 "video_streaming.workflows.repository.utcnow",
                 return_value=recovery_time):
+            self.assertTrue(
+                self.repository._recover_expired_attempt_for_stage(job_id, "p0")
+            )
             new_id, new_number, new_token, _ = self.repository.claim_attempt(
                 job_id, "p0", lease_owner="worker-new", lease_ttl_seconds=60
             )
@@ -1771,7 +1774,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
             outbox = session.execute(
                 select(OutboxRecord).where(
                     OutboxRecord.job_id == job_id,
-                    OutboxRecord.event_type == "WORKFLOW_RETRY_ENQUEUED",
+                    OutboxRecord.event_type == "WORKFLOW_PLAN_DISPATCH",
+                    OutboxRecord.dedupe_key.like("workflow.retry:%"),
                 )
             ).scalar_one()
             self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
