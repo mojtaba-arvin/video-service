@@ -33,6 +33,7 @@ class PullRequestBranchSyncWorkflowTests(unittest.TestCase):
         self.assertIn('"$head_ref" == "develop" || "$head_ref" == -*', workflow)
         self.assertNotIn("pulls/${PR_NUMBER}/update-branch", workflow)
         self.assertNotIn("--force", workflow)
+        self.assertNotIn("secrets.", workflow)
 
 
 if __name__ == "__main__":
