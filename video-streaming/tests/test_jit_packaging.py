@@ -680,5 +680,22 @@ class JitFfmpegIntegrationTests(unittest.TestCase):
                     self.assertTrue(validate_package_files(output, manifest))
 
 
+class BenchmarkEvidenceDocumentationTests(unittest.TestCase):
+    def test_synthetic_ci_report_keeps_production_claim_boundary_explicit(self):
+        repository_root = Path(__file__).resolve().parents[2]
+        research_doc = repository_root / (
+            "docs/research/2026-11-28-jit-cmaf-packaging-evaluation.md"
+        )
+        content = research_doc.read_text(encoding="utf-8")
+        for required_statement in (
+                "not HTTP/CDN TTFB",
+                "not the five-run representative-corpus gate",
+                "does not establish multi-rendition behavior",
+                "The conventional pre-packaged path remains the production path",
+        ):
+            with self.subTest(statement=required_statement):
+                self.assertIn(required_statement, content)
+
+
 if __name__ == "__main__":
     unittest.main()
