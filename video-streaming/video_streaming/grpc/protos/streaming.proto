@@ -681,7 +681,7 @@ message WebhookDeliveryHistoryResponse {
 message ProvisionCapacityPoolRequest {
   string pool_id = 1;
   int32 cpu_capacity_units = 2;
-  bool enabled = 3;
+  optional bool enabled = 3;
   string pool_kind = 4;
   string reason = 5;
 }

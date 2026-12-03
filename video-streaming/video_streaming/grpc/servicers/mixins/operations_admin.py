@@ -165,6 +165,11 @@ class OperationsAdminMixin:
 
     def provision_capacity_pool(self, request, context):
         principal = self._capacity_operator_principal(context)
+        if not request.HasField("enabled"):
+            context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "Capacity pool enabled must be explicitly specified",
+            )
         repository = get_workflow_repository(required=True)
         try:
             result = repository.provision_capacity_pool(
