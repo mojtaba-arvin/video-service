@@ -18,19 +18,38 @@ jobs:
       github.event.comment.body == '/update-branch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: write
-      pull-requests: read
+    permissions: {}
     steps:
+      - name: Require the dedicated synchronization App credentials
+        env:
+          APP_CLIENT_ID: ${{ vars.PR_BRANCH_SYNC_APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.PR_BRANCH_SYNC_APP_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$APP_CLIENT_ID" || -z "$APP_PRIVATE_KEY" ]]; then
+            echo "::error::Configure PR_BRANCH_SYNC_APP_CLIENT_ID and PR_BRANCH_SYNC_APP_PRIVATE_KEY for the workflow-file synchronization App."
+            exit 1
+          fi
+      - name: Create narrowly scoped workflow-capable App token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.PR_BRANCH_SYNC_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PR_BRANCH_SYNC_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+          permission-workflows: write
       - name: Check out the trusted base branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: develop
           fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: true
       - name: Validate, merge and fast-forward the PR branch
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.issue.number }}
           COMMENT_LOGIN: ${{ github.event.comment.user.login }}
