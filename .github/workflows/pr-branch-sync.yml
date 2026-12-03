@@ -102,14 +102,24 @@ jobs:
             exit 1
           fi
           current_pr_json="$(gh api "/repos/${REPOSITORY}/pulls/${PR_NUMBER}")"
-          if [[ "$(jq -r '.head.sha' <<< "$current_pr_json")" != "$head_sha" ]]; then
-            echo "PR head changed before push; refusing stale update."
+          current_state="$(jq -r '.state // ""' <<< "$current_pr_json")"
+          current_base_ref="$(jq -r '.base.ref // ""' <<< "$current_pr_json")"
+          current_head_repo="$(jq -r '.head.repo.full_name // ""' <<< "$current_pr_json")"
+          current_head_ref="$(jq -r '.head.ref // ""' <<< "$current_pr_json")"
+          current_head_sha="$(jq -r '.head.sha // ""' <<< "$current_pr_json")"
+          if [[ "$current_state" != "open" || "$current_base_ref" != "develop" || "$current_head_repo" != "$REPOSITORY" || "$current_head_ref" != "$head_ref" || "$current_head_sha" != "$head_sha" ]]; then
+            echo "PR state, base or head changed before push; refusing stale update."
             exit 1
           fi
           git push origin "HEAD:refs/heads/${head_ref}"
           for attempt in 1 2 3 4 5; do
             updated_pr_json="$(gh api "/repos/${REPOSITORY}/pulls/${PR_NUMBER}")"
-            if [[ "$(jq -r '.head.sha' <<< "$updated_pr_json")" == "$merge_sha" ]]; then
+            updated_state="$(jq -r '.state // ""' <<< "$updated_pr_json")"
+            updated_base_ref="$(jq -r '.base.ref // ""' <<< "$updated_pr_json")"
+            updated_head_repo="$(jq -r '.head.repo.full_name // ""' <<< "$updated_pr_json")"
+            updated_head_ref="$(jq -r '.head.ref // ""' <<< "$updated_pr_json")"
+            updated_head_sha="$(jq -r '.head.sha // ""' <<< "$updated_pr_json")"
+            if [[ "$updated_state" == "open" && "$updated_base_ref" == "develop" && "$updated_head_repo" == "$REPOSITORY" && "$updated_head_ref" == "$head_ref" && "$updated_head_sha" == "$merge_sha" ]]; then
               echo "Updated PR branch to ${merge_sha} with a maintainer-attributed merge commit."
               exit 0
             fi
