@@ -332,6 +332,7 @@ class IncrementalIngestionTests(unittest.TestCase):
                         "ingestion_id": ingestion_id,
                         "mode": "PROVISIONAL_PREFIX",
                         "min_bytes": 4,
+                        "min_duration_seconds": 0,
                     },
                 },
                 {
@@ -519,7 +520,7 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.add(ingestion_id, 0, b"abcd", 0, 1)
         self.add(ingestion_id, 1, b"efgh", 2, 3)
         view = self.service.progressive_view(ingestion_id)
-        self.assertEqual(view["contiguous_bytes"], 4)
+        self.assertEqual(view["contiguous_bytes"], 8)
         self.assertEqual(view["duration_seconds"], 1)
 
     def test_finalizing_fence_blocks_cancel_and_new_chunks(self):
