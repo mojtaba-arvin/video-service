@@ -1735,6 +1735,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             workflow_name="video.vod",
             execution_plan=plan,
             execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
         )
         stage_key = first_node["stage_key"]
         attempt_id, _, _, expiry = self.repository.claim_node_attempt(
