@@ -1895,6 +1895,60 @@ class WorkflowRepository:
         )
         return True
 
+    def mark_supervisor_scope_missing(self, attempt_id, now=None):
+        """Quarantine an expired reservation whose local cgroup evidence is absent.
+
+        This terminal scan marker prevents the same oldest missing-scope rows
+        from occupying every bounded supervisor batch. A later authenticated
+        receipt remains eligible for replay regardless of this marker.
+        """
+        now = now or utcnow()
+        with self._session.begin() as session:
+            attempt = session.execute(
+                select(AttemptRecord)
+                .where(AttemptRecord.id == attempt_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                return False
+            reservation = session.execute(
+                select(CapacityReservationRecord)
+                .where(CapacityReservationRecord.attempt_id == attempt_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if reservation is None or reservation.state not in (
+                    "RESERVED", "RECONCILE_REQUIRED"):
+                return False
+            lease_expiry = reservation.lease_expires_at
+            if lease_expiry.tzinfo is None or lease_expiry.utcoffset() is None:
+                lease_expiry = lease_expiry.replace(tzinfo=timezone.utc)
+            if lease_expiry > now:
+                return False
+            if reservation.supervisor_scan_attempted_at is not None:
+                return False
+            reservation.state = "RECONCILE_REQUIRED"
+            reservation.supervisor_scan_attempted_at = now
+            reservation.updated_at = now
+            decision = dict(reservation.decision_json or {})
+            decision["supervisor_scope_missing"] = True
+            decision["supervisor_scope_missing_at"] = now.isoformat()
+            reservation.decision_json = decision
+            _record_event(
+                session,
+                reservation.job_id,
+                reservation.workflow_id,
+                "ATTEMPT_SUPERVISOR_SCOPE_MISSING",
+                stage_id=reservation.stage_id,
+                attempt_id=reservation.attempt_id,
+                payload={
+                    "reservation_id": reservation.id,
+                    "pool_id": reservation.pool_id,
+                    "cpu_units": reservation.cpu_units,
+                    "reason": "local_cgroup_scope_not_found",
+                },
+            )
+            return True
+
     def reconcile_recorded_supervisor_termination_receipt(self, attempt_id):
         """Re-apply an already authenticated receipt when an Attempt lease expires."""
         now = utcnow()
