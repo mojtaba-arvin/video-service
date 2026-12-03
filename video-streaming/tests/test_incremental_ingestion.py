@@ -303,6 +303,65 @@ class IncrementalIngestionTests(unittest.TestCase):
                 1,
             )
 
+    def test_attempt_claim_rejects_duration_that_starts_after_media_time_zero(self):
+        ingestion_id = str(uuid4())
+        job_id = str(uuid4())
+        repository = WorkflowRepository(None, engine=self.engine)
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [{
+                "node_id": "check",
+                "operation": "video.input.check",
+                "stage_key": "check",
+                "depends_on": [],
+                "parameters": {},
+                "retry_policy": {
+                    "max_attempts": 3,
+                    "backoff": "exponential",
+                    "initial_delay_seconds": 1,
+                    "max_delay_seconds": 30,
+                },
+                "resource_profile": "control",
+                "input_contract": {
+                    "version": 1,
+                    "ingestion_id": ingestion_id,
+                    "mode": "PROVISIONAL_PREFIX",
+                    "min_bytes": 4,
+                    "min_duration_seconds": 2,
+                },
+            }],
+        }
+        repository.create_job(
+            job_id=job_id,
+            idempotency_key="nonzero-media-origin-" + job_id,
+            request_hash="b" * 64,
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
+        )
+        self.service.create(
+            job_id, "offset-source.mp4", 4,
+            expected_size_bytes=4,
+            ingestion_id=ingestion_id,
+        )
+        self.add(ingestion_id, 0, b"abcd", 10, 11)
+
+        # The generic ingestion view rejects this prefix, and the repository
+        # must independently enforce the same rule at scheduler/Attempt claim.
+        self.assertIsNone(
+            self.service.progressive_view(ingestion_id)["duration_seconds"]
+        )
+        with self.sessions() as session:
+            self.assertEqual(session.query(OutboxRecord).count(), 0)
+        with self.assertRaisesRegex(
+                InvalidStateTransition,
+                "provisional input duration threshold",
+        ):
+            repository.claim_node_attempt(job_id, "check", "ingest-worker")
+
     def test_mixed_root_plan_dispatches_only_ungated_root_initially(self):
         ingestion_id = str(uuid4())
         job_id = str(uuid4())
