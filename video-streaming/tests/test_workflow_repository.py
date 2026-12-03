@@ -1666,9 +1666,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
             new_id, new_number, new_token, _ = self.repository.claim_attempt(
                 job_id, "p0", lease_owner="worker-new", lease_ttl_seconds=60
             )
-            new_id, new_number, new_token, _ = self.repository.claim_attempt(
-                job_id, "p0", lease_owner="worker-new", lease_ttl_seconds=60
-            )
 
         self.assertEqual(old_number, 1)
         self.assertEqual(new_number, 2)
