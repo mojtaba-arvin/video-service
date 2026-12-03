@@ -93,10 +93,10 @@ def upgrade():
 
 
 def downgrade():
-    existing_receipt = op.get_bind().execute(sa.text(
-        "SELECT 1 FROM workflow_attempt_termination_receipts LIMIT 1"
-    )).first()
-    if existing_receipt is not None:
+    existing_receipt_count = op.get_bind().execute(sa.text(
+        "SELECT COUNT(*) FROM workflow_attempt_termination_receipts"
+    )).scalar_one()
+    if existing_receipt_count > 0:
         raise RuntimeError(
             "cannot downgrade while termination receipt history exists"
         )
