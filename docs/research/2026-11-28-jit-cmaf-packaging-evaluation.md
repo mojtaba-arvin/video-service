@@ -187,3 +187,36 @@ runs, CDN-equivalent cache simulation, real network TTFB, complete player
 matrix, DRM/key-rotation tests, and storage/compute prices reconciled to
 provider billing. Until then, the conventional package path remains the
 production path and the only supported fallback.
+
+
+## Latest reproducible CI evidence (2026-12-02)
+
+The merged synthetic benchmark lane completed successfully on commit
+[`c1d36d4`](https://github.com/mojtaba-arvin/video-service/commit/c1d36d404931e8c30b12a5ab66dca8ea180a8dc2):
+[CI run 46963571544](https://github.com/mojtaba-arvin/video-service/actions/runs/46963571544).
+The retained `issue-81-jit-cmaf-benchmark` artifact (ID `15651275914`) contains
+the full JSON report, per-run manifest hashes, resource measurements and
+environment metadata.
+
+This run used two generated FFmpeg lavfi fixtures (landscape AVC/AAC, 6 s,
+1,390,966 bytes; portrait AVC/AAC, 5 s, 1,381,770 bytes), three repetitions,
+FFmpeg 6.1.1, and a GitHub-hosted Linux runner with 4 logical / 2 physical
+CPUs and approximately 16.46 GB RAM. No third-party or licensed media was
+used. Packaging commands copied already-encoded streams; no request-path
+re-encoding occurred.
+
+| Fixture / protocol | JIT cold p50 | JIT cold p95 | JIT warm lookup p50 | Pre-packaged cold p50 |
+|---|---:|---:|---:|---:|
+| Landscape / DASH | 82.79 ms | 83.13 ms | 1.58 ms | 81.11 ms |
+| Landscape / HLS | 81.03 ms | 83.10 ms | 1.35 ms | 80.26 ms |
+| Portrait / DASH | 82.14 ms | 102.33 ms | 1.49 ms | 80.47 ms |
+| Portrait / HLS | 81.40 ms | 81.96 ms | 1.35 ms | 79.84 ms |
+
+All four protocol/fixture combinations reported deterministic manifests
+across the three runs and passed the synthetic audio/video start-alignment
+check. These figures are local filesystem/process measurements on one
+cloud-hosted CI runner. The warm lookup is not HTTP/CDN TTFB; the cold JIT
+path was not faster than the pre-packaged cold path in this run. The report's
+storage byte-hours remain a modeled workload, not measured provider billing.
+
+This artifact is a reproducible CI regression signal, not the five-run representative-corpus gate above. It does not establish multi-rendition behavior, real player compatibility, DRM, long-duration sync, network transfer savings, object-store economics or production suitability. The conventional pre-packaged path remains the production path.
