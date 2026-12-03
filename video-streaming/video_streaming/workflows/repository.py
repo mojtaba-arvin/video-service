@@ -5361,6 +5361,17 @@ class WorkflowRepository:
                     StageState.PUBLISHING.value)):
             return False
 
+        # Lease expiry is not proof that the worker's child processes stopped.
+        # Keep the Attempt lease and capacity reservation quarantined until a
+        # trusted supervisor has signed and persisted the exact termination receipt.
+        receipt_exists = session.execute(
+            select(AttemptTerminationReceiptRecord.id).where(
+                AttemptTerminationReceiptRecord.attempt_id == attempt.id
+            )
+        ).scalar_one_or_none()
+        if receipt_exists is None:
+            return False
+
         workflow = session.get(WorkflowRecord, stage.workflow_id)
         job = session.execute(
             select(JobRecord).where(
