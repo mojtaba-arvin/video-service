@@ -451,6 +451,7 @@ class IncrementalIngestionService:
             job is None
             or job.state in ("CANCEL_REQUESTED", "CANCELLED", "FAILED", "FINISHED")
             or workflow is None
+            or not workflow.dispatch_enabled
             or workflow.state in ("CANCELLED", "FAILED", "FINISHED")
             or workflow.execution_plan_json is None
             or workflow.execution_plan_fingerprint is None
