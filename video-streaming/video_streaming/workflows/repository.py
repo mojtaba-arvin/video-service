@@ -5436,6 +5436,7 @@ class WorkflowRepository:
             if provisional_contract is not None:
                 from video_streaming.workflows.incremental_ingestion import (
                     IngestionChunkRecord, IngestionSessionRecord,
+                    IncrementalIngestionService,
                 )
                 ingestion = session.execute(
                     select(IngestionSessionRecord).where(
@@ -5461,25 +5462,18 @@ class WorkflowRepository:
                 contiguous_bytes = 0
                 expected_index = 0
                 expected_offset = 0
-                duration_seconds = None
                 for chunk in chunks:
                     if (
                         chunk.chunk_index != expected_index
                         or chunk.byte_offset != expected_offset
                     ):
                         break
-                    if chunk.start_seconds is not None:
-                        if (
-                            duration_seconds is not None
-                            and abs(chunk.start_seconds - duration_seconds) > 1e-6
-                        ):
-                            break
-                        duration_seconds = chunk.end_seconds
-                    elif duration_seconds is not None:
-                        break
                     contiguous_bytes += chunk.size_bytes
                     expected_offset += chunk.size_bytes
                     expected_index += 1
+                duration_seconds = (
+                    IncrementalIngestionService._contiguous_duration_seconds(chunks)
+                )
                 if provisional_contract["mode"] == "COMPLETE_SOURCE":
                     if (
                         ingestion.state != "COMPLETE"
@@ -6013,6 +6007,7 @@ class WorkflowRepository:
             return False
         from .incremental_ingestion import (
             IngestionChunkRecord, IngestionSessionRecord,
+            IncrementalIngestionService,
         )
         ingestion = session.execute(
             select(IngestionSessionRecord).where(
@@ -6036,25 +6031,18 @@ class WorkflowRepository:
         contiguous_bytes = 0
         expected_index = 0
         expected_offset = 0
-        duration_seconds = None
         for chunk in chunks:
             if (
                     chunk.chunk_index != expected_index
                     or chunk.byte_offset != expected_offset
             ):
                 break
-            if chunk.start_seconds is not None:
-                if (
-                        duration_seconds is not None
-                        and abs(chunk.start_seconds - duration_seconds) > 1e-6
-                ):
-                    break
-                duration_seconds = chunk.end_seconds
-            elif duration_seconds is not None:
-                break
             contiguous_bytes += chunk.size_bytes
             expected_offset += chunk.size_bytes
             expected_index += 1
+        duration_seconds = (
+            IncrementalIngestionService._contiguous_duration_seconds(chunks)
+        )
         if contiguous_bytes < min_bytes:
             return False
         if min_duration and (
