@@ -845,6 +845,16 @@ jobs:
             -p 'test_workflow_worker_identity.py' \
             -v
 
+      - name: Run capacity reservation schema and audit-trigger tests (PostgreSQL)
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_capacity_reservations_schema.py' \
+            -v
+
   container-runtime:
     name: Container runtime build (Python 3.12)
     needs: [detect-changes]
@@ -950,11 +960,8 @@ jobs:
           if git cat-file -e "origin/develop:scripts/check_commit_identity.py" 2>/dev/null; then
             git show "origin/develop:scripts/check_commit_identity.py" > "$trusted_validator"
             echo "Using the validator from protected develop."
-          elif git diff --name-only "$BASE_SHA" HEAD -- scripts/check_commit_identity.py | grep -Fxq scripts/check_commit_identity.py; then
-            cp scripts/check_commit_identity.py "$trusted_validator"
-            echo "::warning::Bootstrapping only the PR that introduces the identity validator."
           else
-            echo "Trusted commit identity validator is absent from develop and this PR does not introduce it." >&2
+            echo "Trusted commit identity validator is absent from protected develop; refusing PR-provided validator code." >&2
             exit 1
           fi
           echo "IDENTITY_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
@@ -995,11 +1002,8 @@ jobs:
           if git cat-file -e "origin/develop:scripts/validate_branch_name.py" 2>/dev/null; then
             git show "origin/develop:scripts/validate_branch_name.py" > "$trusted_validator"
             echo "Using the branch-name validator from protected develop."
-          elif git diff --name-only "$BASE_SHA" HEAD -- scripts/validate_branch_name.py | grep -Fxq scripts/validate_branch_name.py; then
-            cp scripts/validate_branch_name.py "$trusted_validator"
-            echo "::warning::Bootstrapping only the PR that introduces branch-name validation."
           else
-            echo "Trusted branch-name validator is absent from develop and this PR does not introduce it." >&2
+            echo "Trusted branch-name validator is absent from protected develop; refusing PR-provided validator code." >&2
             exit 1
           fi
           echo "BRANCH_NAME_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
