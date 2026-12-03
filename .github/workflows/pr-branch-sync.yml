@@ -37,9 +37,14 @@ jobs:
             exit 1
           fi
           pr_json="$(gh api "/repos/${REPOSITORY}/pulls/${PR_NUMBER}")"
+          pr_state="$(jq -r '.state // ""' <<< "$pr_json")"
           base_ref="$(jq -r '.base.ref // ""' <<< "$pr_json")"
           head_repo="$(jq -r '.head.repo.full_name // ""' <<< "$pr_json")"
           head_sha="$(jq -r '.head.sha // ""' <<< "$pr_json")"
+          if [[ "$pr_state" != "open" ]]; then
+            echo "Refusing to update a closed PR."
+            exit 1
+          fi
           if [[ "$base_ref" != "develop" ]]; then
             echo "Refusing to update a PR not targeting develop."
             exit 1
