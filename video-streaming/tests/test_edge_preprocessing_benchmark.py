@@ -49,6 +49,39 @@ class EdgePreprocessingBenchmarkTests(unittest.TestCase):
             self.assertNotIn("\\n", content)
             self.assertIn("resource.setrlimit(resource.RLIMIT_AS", content)
 
+    def test_cloud_runner_metadata_does_not_claim_edge_hardware(self):
+        with mock.patch.dict(
+                benchmark.os.environ,
+                {
+                    "EDGE_HARDWARE_PILOT": "0",
+                    "EDGE_PILOT_RUNNER_CLASS": "cloud-hosted-ci",
+                }):
+            metadata = benchmark.host_hardware_metadata()
+        self.assertFalse(metadata["edge_hardware_separately_provisioned"])
+        self.assertIn("logical_cpu_count", metadata)
+        self.assertIn("memory_total_bytes", metadata)
+        self.assertNotIn("hostname", metadata)
+        self.assertNotIn("serial", metadata)
+        self.assertNotIn("ip_address", metadata)
+
+    def test_only_declared_dedicated_runner_is_labelled_as_edge_hardware(self):
+        with mock.patch.dict(
+                benchmark.os.environ,
+                {
+                    "EDGE_HARDWARE_PILOT": "1",
+                    "EDGE_PILOT_RUNNER_CLASS": "dedicated-edge-hardware",
+                }):
+            metadata = benchmark.host_hardware_metadata()
+        self.assertTrue(metadata["edge_hardware_separately_provisioned"])
+        with mock.patch.dict(
+                benchmark.os.environ,
+                {
+                    "EDGE_HARDWARE_PILOT": "1",
+                    "EDGE_PILOT_RUNNER_CLASS": "cloud-hosted-ci",
+                }):
+            metadata = benchmark.host_hardware_metadata()
+        self.assertFalse(metadata["edge_hardware_separately_provisioned"])
+
     def test_disconnect_falls_back_to_cloud_and_preserves_identity(self):
         calls = []
 
