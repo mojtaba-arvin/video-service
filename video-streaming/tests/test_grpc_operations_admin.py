@@ -402,6 +402,7 @@ class OperationsAdminRpcTests(unittest.TestCase):
         with self.assertRaises(AbortCall) as caught:
             self.service.provision_capacity_pool(request, self.context)
         self.assertEqual(caught.exception.code, grpc.StatusCode.INVALID_ARGUMENT)
+        get_repository.assert_not_called()
         self.assertIsNone(self.repository.capacity_args)
 
         request.enabled = False
