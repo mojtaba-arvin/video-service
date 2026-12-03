@@ -1766,7 +1766,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             outbox = session.execute(
                 select(OutboxRecord).where(
                     OutboxRecord.job_id == job_id,
-                    OutboxRecord.event_type == "WORKFLOW_PLAN_DISPATCH",
+                    OutboxRecord.event_type == "WORKFLOW_RETRY_ENQUEUED",
                 )
             ).scalar_one()
             self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
