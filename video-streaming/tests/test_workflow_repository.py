@@ -5475,6 +5475,87 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
 
 
+    def test_expired_capacity_stays_quarantined_until_signed_supervisor_receipt(self):
+        tenant = "receipt-gate-" + str(uuid4())
+        owner = self.make_owner_principal(
+            tenant=tenant, scopes=["video.jobs:create"]
+        )
+        job_id = self.create_owned_job(["active"], owner)
+        worker_id = "receipt-gate-worker"
+        attempt_id, _, lease_token, _ = self.repository.claim_attempt(
+            job_id, "active", lease_owner=worker_id, lease_ttl_seconds=30
+        )
+        snapshot = self.repository.get_job_snapshot(job_id)
+        stage = self.repository.get_stage_snapshot(job_id, "active")
+        now = utcnow()
+        expired_at = now - timedelta(minutes=5)
+        pool_id = "receipt-gate-pool-" + str(uuid4())
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.lease_expires_at = expired_at
+            session.add(CapacityPoolRecord(
+                pool_id=pool_id, pool_kind="CPU", cpu_capacity_units=100,
+                enabled=True, policy_version=1, created_at=now, updated_at=now,
+            ))
+            session.add(CapacityReservationRecord(
+                id=str(uuid4()),
+                job_id=job_id,
+                workflow_id=snapshot["workflow"]["id"],
+                stage_id=stage["id"],
+                attempt_id=attempt_id,
+                tenant_id=tenant,
+                pool_id=pool_id,
+                cpu_units=1,
+                policy_version=1,
+                lease_owner=worker_id,
+                lease_token_hash=lease_hash,
+                lease_expires_at=expired_at,
+                state="RESERVED",
+                released_at=None,
+                decision_json={"reason_codes": ["test"]},
+                created_at=now,
+                updated_at=now,
+            ))
+
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=now):
+            self.repository.mark_expired_capacity_reservations_for_reconciliation(
+                limit=1000
+            )
+            self.assertEqual(
+                self.repository.recover_expired_attempts(now=now, limit=1000),
+                0,
+            )
+            with self.repository._session() as session:
+                attempt = session.get(AttemptRecord, attempt_id)
+                reservation = session.query(CapacityReservationRecord).filter_by(
+                    attempt_id=attempt_id
+                ).one()
+                self.assertEqual(attempt.state, AttemptState.RUNNING.value)
+                self.assertIsNotNone(attempt.lease_token_hash)
+                self.assertEqual(reservation.state, "RECONCILE_REQUIRED")
+                self.assertIsNone(reservation.released_at)
+
+            self.record_test_termination_receipt(
+                job_id, "active", attempt_id, lease_token, worker_id,
+                observed_at=now,
+            )
+            recovered = self.repository.recover_expired_attempts(
+                now=now, limit=1000
+            )
+            self.assertGreaterEqual(recovered, 1)
+
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
+            self.assertEqual(reservation.state, "EXPIRED")
+            self.assertIsNotNone(reservation.released_at)
+
     def test_supervisor_termination_receipt_is_bound_to_attempt_lease(self):
         tenant = "termination-receipt-" + str(uuid4())
         owner = self.make_owner_principal(
