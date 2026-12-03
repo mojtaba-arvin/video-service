@@ -26,6 +26,7 @@ class PullRequestBranchSyncWorkflowTests(unittest.TestCase):
         self.assertIn('"$pr_state" != "open"', workflow)
         self.assertIn('"$base_ref" != "develop"', workflow)
         self.assertIn('"$head_repo" != "$REPOSITORY"', workflow)
+        self.assertIn('"$head_ref" == "develop" || "$head_ref" == -*', workflow)
         self.assertNotIn("pulls/${PR_NUMBER}/update-branch", workflow)
         self.assertNotIn("--force", workflow)
 
