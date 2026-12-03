@@ -5369,7 +5369,24 @@ class WorkflowRepository:
                 AttemptTerminationReceiptRecord.attempt_id == attempt.id
             )
         ).scalar_one_or_none()
-        if receipt_exists is None:
+        manual_reservation = session.execute(
+            select(CapacityReservationRecord)
+            .where(CapacityReservationRecord.attempt_id == attempt.id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        decision = dict(manual_reservation.decision_json or {}) if manual_reservation else {}
+        evidence_hash = decision.get("termination_evidence_sha256")
+        manual_evidence = (
+            manual_reservation is not None
+            and manual_reservation.state == "EXPIRED"
+            and manual_reservation.released_at is not None
+            and isinstance(evidence_hash, str)
+            and len(evidence_hash) == 64
+            and all(character in "0123456789abcdef" for character in evidence_hash)
+            and bool(decision.get("reconciled_by_issuer"))
+            and bool(decision.get("reconciled_by_subject"))
+        )
+        if receipt_exists is None and not manual_evidence:
             return False
 
         workflow = session.get(WorkflowRecord, stage.workflow_id)
