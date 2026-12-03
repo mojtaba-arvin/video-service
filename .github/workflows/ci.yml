@@ -67,7 +67,7 @@ jobs:
           jit_cmaf_changed=false
           while IFS= read -r -d '' path; do
             case "$path" in
-              video-streaming/tests/test_jit_cmaf_packaging.py|video-streaming/tests/fixtures/synthetic-vod-v1/*)
+              video-streaming/tests/test_jit_cmaf_packaging.py|video-streaming/tests/test_jit_packaging.py|video-streaming/video_streaming/ffmpeg/jit_packaging.py|video-streaming/tools/benchmark_jit_packaging.py|video-streaming/tests/fixtures/synthetic-vod-v1/*|docs/research/2026-11-28-jit-cmaf-packaging-evaluation.md)
                 runtime_changed=true
                 jit_cmaf_changed=true
                 ;;
@@ -575,6 +575,18 @@ jobs:
           cp video-streaming/video_streaming/.env.example video-streaming/video_streaming/.env
           trap "rm -f video-streaming/video_streaming/.env" EXIT
           python -m unittest discover -s video-streaming/tests -p 'test_jit_cmaf_packaging.py' -v
+
+      - name: Generate synthetic VOD fixture for JIT packaging integration
+        run: |
+          python video-streaming/tests/fixtures/synthetic-vod-v1/generate.py --output-dir /tmp/synthetic-vod-v1
+
+      - name: Run copy-only JIT CMAF cache regression tests
+        env:
+          PYTHONPATH: video-streaming
+        run: |
+          cp video-streaming/video_streaming/.env.example video-streaming/video_streaming/.env
+          trap "rm -f video-streaming/video_streaming/.env" EXIT
+          python -m unittest discover -s video-streaming/tests -p 'test_jit_packaging.py' -v
 
       - name: Generate reproducible synthetic CMAF benchmark
         env:

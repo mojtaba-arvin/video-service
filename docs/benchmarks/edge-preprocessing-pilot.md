@@ -83,6 +83,31 @@ peak RSS, output parity and explicit unknown dimensions. Successful reports show
 zero failures among completed paired attempts; any path failure aborts the run
 and fails CI, while the injected disconnect/fallback is counted separately.
 
+## Dedicated hardware evidence (manual, opt-in)
+
+The cloud-hosted workflow above remains a synthetic boundary experiment. A
+separate [Dedicated edge hardware pilot workflow](../../.github/workflows/edge-hardware-pilot.yml)
+can be dispatched only on a repository self-hosted runner carrying the labels
+`self-hosted`, `linux`, and `edge-pilot`. It does not install packages on
+that runner: Python, FFmpeg, FFprobe and psutil must already be present. The
+workflow downloads the same pinned CC BY 3.0 source, verifies its SHA-256,
+runs the same bounded benchmark and retains raw manifests/results for 90 days.
+
+The hardware report records a non-identifying host profile (CPU model, logical
+and physical core counts when available, memory size, kernel, CPU governor and
+cgroup-v2 availability). It deliberately omits hostname, IP address, MAC
+address and serial numbers. `edge_hardware_separately_provisioned` is set only
+by the workflow's explicit runner declaration; it is not a signed hardware
+attestation. A successful run therefore establishes measurements on one
+declared self-hosted host, not a representative fleet.
+
+If no runner with the required labels is registered, the job remains queued;
+there is no cloud-runner fallback and no fabricated hardware result. The
+hardware workflow still measures local process paths only: network transfer
+time, provider egress, cloud queueing and end-to-end remote execution remain
+unknown. The report explicitly keeps `measured_network_savings` and
+`generalized_savings_claim_permitted` false.
+
 The source SHA is computed from the downloaded Commons file and retained in
 the report rather than guessed in source control. Comparisons are invalid if
 the source SHA, FFmpeg build, runner hardware or parameters differ.

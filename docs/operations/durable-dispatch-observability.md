@@ -103,6 +103,23 @@ Manual replay is restricted to inspected DEAD rows after root cause correction a
 | Rollback / forward recovery | Before/after inventory and compatibility evidence | NOT RUN |
 | Responsible operator / service owner | Explicit operational sign-off | NOT RUN |
 
+## Latest repository evidence (2026-12-02)
+
+The AWS-free acceptance workflow passed on
+[`c1d36d404931e8c30b12a5ab66dca8ea180a8dc2`](https://github.com/mojtaba-arvin/video-service/commit/c1d36d404931e8c30b12a5ab66dca8ea180a8dc2):
+[run 46963570941](https://github.com/mojtaba-arvin/video-service/actions/runs/46963570941),
+artifact `durable-dispatch-acceptance-46963570941-1` (ID `15651961002`).
+Its Python 3.9 and 3.12 lanes both passed the PostgreSQL repository, Redis/Celery,
+relay/cancellation, operator replay and outbox metrics exporter suites. The
+artifact includes the raw `outbox_metrics_exporter.log` and per-lane manifests.
+
+This verifies the exporter and its PostgreSQL observation path inside the
+ephemeral AWS-free integration topology. It does not establish a deployed
+Prometheus scrape target, live dashboard datasource, Alertmanager receiver,
+notification acknowledgement, baseline-derived thresholds or on-call route.
+The deployment-only evidence ledger above therefore remains NOT RUN; do not
+mark Issue #215 accepted from this artifact.
+
 ## Related
 
 - [Durable VOD release and rollback runbook](durable-vod-release-runbook.md)
