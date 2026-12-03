@@ -382,5 +382,62 @@ class OperationsAdminRpcTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, grpc.StatusCode.NOT_FOUND)
 
 
+    @patch(
+        "video_streaming.grpc.servicers.mixins.operations_admin.get_workflow_repository"
+    )
+    @patch(
+        "video_streaming.grpc.servicers.mixins.operations_admin.get_request_principal"
+    )
+    def test_capacity_pool_requires_explicit_enabled_presence(
+            self, get_principal, get_repository):
+        get_principal.return_value = self.principal
+        get_repository.return_value = self.repository
+        request = streaming_pb2.ProvisionCapacityPoolRequest(
+            pool_id="cpu-default",
+            cpu_capacity_units=64,
+            pool_kind="CPU",
+            reason="Explicit presence test",
+        )
+        self.assertFalse(request.HasField("enabled"))
+        with self.assertRaises(AbortCall) as caught:
+            self.service.provision_capacity_pool(request, self.context)
+        self.assertEqual(caught.exception.code, grpc.StatusCode.INVALID_ARGUMENT)
+        self.assertIsNone(self.repository.capacity_args)
+
+        request.enabled = False
+        self.assertTrue(request.HasField("enabled"))
+        self.service.provision_capacity_pool(request, self.context)
+        self.assertFalse(self.repository.capacity_args["enabled"])
+
+    @patch(
+        "video_streaming.grpc.servicers.mixins.operations_admin.get_workflow_repository"
+    )
+    @patch(
+        "video_streaming.grpc.servicers.mixins.operations_admin.get_request_principal"
+    )
+    def test_capacity_pool_presence_validation_does_not_mask_permission_denial(
+            self, get_principal, get_repository):
+        get_principal.return_value = RequestPrincipal(
+            issuer=self.principal.issuer,
+            subject=self.principal.subject,
+            tenant_id=self.principal.tenant_id,
+            scopes=frozenset(["video.jobs:read"]),
+            roles=frozenset(),
+            authentication_method="bearer",
+            expires_at=self.principal.expires_at,
+        )
+        get_repository.return_value = self.repository
+        request = streaming_pb2.ProvisionCapacityPoolRequest(
+            pool_id="cpu-default",
+            cpu_capacity_units=64,
+            pool_kind="CPU",
+            reason="Unauthorized presence test",
+        )
+        with self.assertRaises(AbortCall) as caught:
+            self.service.provision_capacity_pool(request, self.context)
+        self.assertEqual(caught.exception.code, grpc.StatusCode.PERMISSION_DENIED)
+        self.assertIsNone(self.repository.capacity_args)
+
+
 if __name__ == "__main__":
     unittest.main()
