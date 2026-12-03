@@ -211,6 +211,79 @@ class TerminationReceiptTests(unittest.TestCase):
         self.assertEqual(repository.record_count, 1)
 
 
+    def test_missing_cgroup_scopes_do_not_stall_bounded_supervisor_scan(self):
+        attempts = [
+            SimpleNamespace(id=str(uuid4()), state="FAILED"),
+            SimpleNamespace(id=str(uuid4()), state="RETRYABLE"),
+        ]
+        stage = SimpleNamespace(id=str(uuid4()))
+        workflow = SimpleNamespace(id=str(uuid4()), job_id=str(uuid4()))
+        reservations = {
+            attempt.id: SimpleNamespace(
+                state="RECONCILE_REQUIRED",
+                lease_expires_at=datetime.now(timezone.utc),
+                supervisor_scan_attempted_at=None,
+            )
+            for attempt in attempts
+        }
+
+        class Result:
+            def all(self):
+                return [
+                    (attempt, stage, workflow, reservations[attempt.id])
+                    for attempt in attempts
+                ]
+
+        class Session:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, statement):
+                return Result()
+
+        class Repository:
+            def __init__(self):
+                self.missing = []
+
+            def _session(self):
+                return Session()
+
+            def reconcile_recorded_supervisor_termination_receipt(self, attempt_id):
+                return None
+
+            def mark_supervisor_scope_missing(self, attempt_id, now=None):
+                self.missing.append(attempt_id)
+                attempts[:] = [
+                    attempt for attempt in attempts if attempt.id != attempt_id
+                ]
+                return True
+
+            def record_supervisor_termination_receipt(self, envelope, public_keys):
+                raise AssertionError("missing cgroup must not create a receipt")
+
+        repository = Repository()
+        with tempfile.TemporaryDirectory() as root:
+            first = reconcile_orphaned_attempt_cgroups(
+                repository,
+                root,
+                "worker-key",
+                base64.b64encode(self.private_bytes).decode("ascii"),
+                json.dumps({
+                    "worker-key": base64.b64encode(self.public_bytes).decode("ascii")
+                }),
+            )
+            second = reconcile_orphaned_attempt_cgroups(
+                repository, root, None, None, None
+            )
+        self.assertEqual(first["scanned"], 2)
+        self.assertEqual(first["receipts"], 0)
+        self.assertEqual(first["failed"], 0)
+        self.assertEqual(len(repository.missing), 2)
+        self.assertEqual(second["scanned"], 0)
+
     def test_persisted_receipt_reconciles_after_worker_removed_cgroup(self):
         attempt = SimpleNamespace(id=str(uuid4()), state="FAILED")
         stage = SimpleNamespace(id=str(uuid4()))
