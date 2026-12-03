@@ -451,6 +451,99 @@ def self_test():
 
     def page_fixture(count):
         return [{"sha": f"{i:040x}", "commit": {}} for i in range(count)]
+    graphql_nodes = []
+    for index in range(321):
+        graphql_nodes.append({
+            "commit": {
+                "oid": f"{index:040x}",
+                "message": "feat: identity pagination fixture",
+                "author": {
+                    "name": NAME,
+                    "email": EMAIL,
+                    "user": {"login": "mojtaba-arvin"},
+                },
+                "committer": {
+                    "name": "web-flow",
+                    "email": "noreply@github.com",
+                    "user": {"login": "web-flow"},
+                },
+            },
+        })
+    graphql_cursors = []
+    def graphql_page(_query, variables, _token):
+        cursor = variables.get("cursor")
+        graphql_cursors.append(cursor)
+        start = int(cursor or 0)
+        batch = graphql_nodes[start:start + 100]
+        end = start + len(batch)
+        has_next = end < len(graphql_nodes)
+        return {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "commits": {
+                            "totalCount": 321,
+                            "nodes": batch,
+                            "pageInfo": {
+                                "hasNextPage": has_next,
+                                "endCursor": str(end) if has_next else None,
+                            },
+                        },
+                    },
+                },
+            },
+        }
+    graphql_commits = collect_graphql_commits(
+        {"commits": 321}, "owner/repo", 7, "test-token", graphql_page
+    )
+    assert len(graphql_commits) == 321
+    assert len(graphql_cursors) == 4
+    assert graphql_cursors == [None, "100", "200", "300"]
+    assert not validate(ordinary_pr, graphql_commits)
+
+    def stalled_graphql_page(_query, variables, _token):
+        return {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "commits": {
+                            "totalCount": 321,
+                            "nodes": graphql_nodes[:100],
+                            "pageInfo": {"hasNextPage": True, "endCursor": variables.get("cursor")},
+                        },
+                    },
+                },
+            },
+        }
+    try:
+        collect_graphql_commits(
+            {"commits": 321}, "owner/repo", 7, "test-token", stalled_graphql_page
+        )
+        raise AssertionError("a non-advancing GraphQL cursor must fail closed")
+    except RuntimeError as exc:
+        assert "cursor did not advance" in str(exc)
+
+    def incomplete_graphql_page(_query, _variables, _token):
+        return {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "commits": {
+                            "totalCount": 321,
+                            "nodes": graphql_nodes[:100],
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        },
+                    },
+                },
+            },
+        }
+    try:
+        collect_graphql_commits(
+            {"commits": 321}, "owner/repo", 7, "test-token", incomplete_graphql_page
+        )
+        raise AssertionError("an incomplete GraphQL history must fail closed")
+    except RuntimeError as exc:
+        assert "incomplete commit coverage" in str(exc)
     complete = page_fixture(321)
     assert len(collect_commits(
         {"commits": 321},
