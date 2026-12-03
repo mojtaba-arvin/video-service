@@ -1074,6 +1074,10 @@ class CapacityReservationRecord(Base):
             "ix_workflow_capacity_reservations_tenant_state",
             "tenant_id", "state",
         ),
+        Index(
+            "ix_workflow_capacity_reservations_supervisor_scan",
+            "state", "lease_expires_at", "supervisor_scan_attempted_at",
+        ),
     )
 
     id = Column(String(36), primary_key=True)
@@ -1090,6 +1094,7 @@ class CapacityReservationRecord(Base):
     lease_expires_at = Column(DateTime(timezone=True), nullable=False)
     state = Column(String(24), nullable=False, default="RESERVED")
     decision_json = Column(JSON, nullable=False, default=dict)
+    supervisor_scan_attempted_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     released_at = Column(DateTime(timezone=True), nullable=True)
