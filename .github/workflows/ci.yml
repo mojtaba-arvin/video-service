@@ -1114,8 +1114,10 @@ jobs:
 
           echo "All required checks passed for the detected change set." >> "$GITHUB_STEP_SUMMARY"
 
-      # Publish the legacy commit-status context required by Protect develop.
-      # The aggregate writes success only after every required dependency passes.
+      # The Protect develop ruleset requires a commit status named exactly
+      # "Quality gates". A successful Actions job check-run alone does not
+      # populate the legacy commit-status context consumed by this ruleset.
+      # Publish only after the aggregate has evaluated every dependency.
       - name: Publish required Quality gates commit status
         if: always() && github.event_name == 'pull_request'
         env:
