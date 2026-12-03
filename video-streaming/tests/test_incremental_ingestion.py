@@ -200,6 +200,26 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.assertEqual(view["revision"], 2)
         self.assertIsNone(view["final_artifact_uri"])
 
+    def test_duration_contract_counts_contiguous_coverage_from_media_time_zero(self):
+        offset_ingestion = self.create(b"abcdefgh")
+        self.add(offset_ingestion, 0, b"abcd", 10, 12)
+        offset_view = self.service.progressive_view(offset_ingestion)
+        self.assertIsNone(offset_view["duration_seconds"])
+        self.assertFalse(self.service.input_contract_satisfied(
+            offset_ingestion,
+            InputContract(min_bytes=4, min_duration_seconds=2),
+        ))
+
+        gap_ingestion = self.create(b"abcdefgh")
+        self.add(gap_ingestion, 0, b"abcd", 0, 1)
+        self.add(gap_ingestion, 1, b"efgh", 2, 3)
+        gap_view = self.service.progressive_view(gap_ingestion)
+        self.assertEqual(gap_view["duration_seconds"], 1)
+        self.assertFalse(self.service.input_contract_satisfied(
+            gap_ingestion,
+            InputContract(min_bytes=8, min_duration_seconds=2),
+        ))
+
     def test_downstream_contract_requires_declared_verified_prefix_or_final_source(self):
         ingestion_id = self.create(b"abcdefgh")
         self.add(ingestion_id, 0, b"abcd", 0, 1)
