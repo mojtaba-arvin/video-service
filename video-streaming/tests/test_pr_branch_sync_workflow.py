@@ -17,6 +17,8 @@ class PullRequestBranchSyncWorkflowTests(unittest.TestCase):
         self.assertIn('"$base_ref" != "develop"', workflow)
         self.assertIn('"$head_repo" != "$REPOSITORY"', workflow)
         self.assertIn("expected_head_sha=${head_sha}", workflow)
+        self.assertIn("compare/${base_ref}...${head_sha}", workflow)
+        self.assertIn('"$behind_by" == "0"', workflow)
         self.assertIn("pulls/${PR_NUMBER}/update-branch", workflow)
         self.assertIn("contents: write", workflow)
         self.assertIn("pull-requests: write", workflow)
