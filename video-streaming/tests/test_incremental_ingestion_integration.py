@@ -199,14 +199,22 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 execution_plan_fingerprint="d" * 64,
                 execution_plan_json={
                     "schema_version": 1,
+                    "workflow_name": "video.vod",
                     "workflow_version": "1",
+                    "job_id": self.job_id,
                     "nodes": [{
                         "node_id": "preview",
-                        "operation": "video.input.preview",
+                        "operation": "video.input.check",
                         "stage_key": "preview",
                         "depends_on": [],
                         "parameters": {},
-                        "retry_policy": {},
+                        "retry_policy": {
+                            "max_attempts": 3,
+                            "backoff": "exponential",
+                            "initial_delay_seconds": 1,
+                            "max_delay_seconds": 30,
+                        },
+                        "resource_profile": "control",
                         "input_contract": {
                             "version": 1,
                             "ingestion_id": ingestion_id,
@@ -223,7 +231,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 id=str(uuid4()),
                 workflow_id=workflow_id,
                 stage_key="preview",
-                operation="video.input.preview",
+                operation="video.input.check",
                 ordinal=0,
                 status="PENDING",
                 input_contract_json={
