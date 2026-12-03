@@ -246,7 +246,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     .where(StageRecord.workflow_id == workflow_id)
                     .values(input_contract_json={})
                 )
-        repository = WorkflowRepository(engine=self.engine)
+        repository = WorkflowRepository(self.database_url, engine=self.engine)
         self.assertEqual(repository.get_ready_node_ids(self.job_id), [])
         with self.assertRaises(InvalidStateTransition):
             repository.claim_node_attempt(
