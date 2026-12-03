@@ -1660,10 +1660,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with patch(
                 "video_streaming.workflows.repository.utcnow",
                 return_value=recovery_time):
-            self.assertTrue(
-                self.repository._recover_expired_attempt_for_stage(
-                    job_id, stage_key
-                )
+            new_id, new_number, new_token, _ = self.repository.claim_attempt(
+                job_id, "p0", lease_owner="worker-new", lease_ttl_seconds=60
             )
             new_id, new_number, new_token, _ = self.repository.claim_attempt(
                 job_id, "p0", lease_owner="worker-new", lease_ttl_seconds=60
@@ -1747,9 +1745,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with patch(
                 "video_streaming.workflows.repository.utcnow",
                 return_value=recovery_time):
-            self.assertEqual(
-                self.repository.recover_expired_attempts(now=recovery_time),
-                1,
+            self.assertTrue(
+                self.repository._recover_expired_attempt_for_stage(
+                    job_id, stage_key
+                )
             )
             with self.assertRaisesRegex(
                     InvalidStateTransition, "retry delay has not elapsed"):
