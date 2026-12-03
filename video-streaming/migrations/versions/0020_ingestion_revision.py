@@ -35,7 +35,7 @@ def upgrade():
         LANGUAGE plpgsql
         AS $function$
         BEGIN
-            IF OLD.input_contract_json IS DISTINCT FROM NEW.input_contract_json THEN
+            IF OLD.input_contract_json::text IS DISTINCT FROM NEW.input_contract_json::text THEN
                 RAISE EXCEPTION 'workflow Stage input contract is immutable';
             END IF;
             RETURN NEW;
