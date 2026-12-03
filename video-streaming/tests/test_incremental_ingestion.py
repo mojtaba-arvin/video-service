@@ -392,6 +392,7 @@ class IncrementalIngestionTests(unittest.TestCase):
                     "ingestion_id": ingestion_id,
                     "mode": "PROVISIONAL_PREFIX",
                     "min_bytes": 4,
+                    "min_duration_seconds": 0,
                 },
             }],
         }
