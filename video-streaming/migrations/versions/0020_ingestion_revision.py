@@ -16,6 +16,20 @@ depends_on = None
 
 def upgrade():
     op.add_column(
+        "workflow_workflows",
+        sa.Column(
+            "dispatch_enabled",
+            sa.Boolean(),
+            nullable=False,
+            server_default=sa.true(),
+        ),
+    )
+    op.alter_column(
+        "workflow_workflows",
+        "dispatch_enabled",
+        server_default=None,
+    )
+    op.add_column(
         "workflow_ingestions",
         sa.Column("revision", sa.Integer(), nullable=False, server_default="0"),
     )
@@ -59,6 +73,17 @@ def downgrade():
         "DROP FUNCTION IF EXISTS prevent_workflow_stage_input_contract_mutation()"
     )
     bind = op.get_bind()
+    bind.execute(
+        sa.text("LOCK TABLE workflow_workflows IN ACCESS EXCLUSIVE MODE")
+    )
+    disabled_workflow_count = bind.execute(sa.text(
+        "SELECT COUNT(*) FROM workflow_workflows WHERE dispatch_enabled = false"
+    )).scalar_one()
+    if disabled_workflow_count > 0:
+        raise RuntimeError(
+            "cannot downgrade while workflows with auto-dispatch disabled exist"
+        )
+    op.drop_column("workflow_workflows", "dispatch_enabled")
     bind.execute(
         sa.text("LOCK TABLE workflow_ingestions IN ACCESS EXCLUSIVE MODE")
     )
