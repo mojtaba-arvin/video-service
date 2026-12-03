@@ -7,23 +7,27 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PullRequestBranchSyncWorkflowTests(unittest.TestCase):
-    def test_workflow_is_owner_only_and_uses_expected_head_sha(self):
+    def test_workflow_is_owner_only_and_uses_a_maintainer_authored_merge(self):
         workflow = (ROOT / ".github/workflows/pr-branch-sync.yml").read_text()
         self.assertIn("issue_comment:", workflow)
         self.assertIn("types: [created]", workflow)
         self.assertIn("github.event.comment.user.login == github.repository_owner", workflow)
         self.assertIn("github.event.comment.body == '/update-branch'", workflow)
+        self.assertIn("contents: write", workflow)
+        self.assertIn("pull-requests: read", workflow)
+        self.assertIn("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", workflow)
+        self.assertIn("ref: develop", workflow)
+        self.assertIn("GIT_AUTHOR_NAME: Mojtaba Arvin", workflow)
+        self.assertIn("GIT_AUTHOR_EMAIL: m.arvin@live.com", workflow)
+        self.assertIn("git merge --no-ff --no-edit", workflow)
+        self.assertIn("HEAD^1", workflow)
+        self.assertIn("HEAD^2", workflow)
+        self.assertIn('git push origin "HEAD:refs/heads/${head_ref}"', workflow)
         self.assertIn('"$pr_state" != "open"', workflow)
         self.assertIn('"$base_ref" != "develop"', workflow)
         self.assertIn('"$head_repo" != "$REPOSITORY"', workflow)
-        self.assertIn("expected_head_sha=${head_sha}", workflow)
-        self.assertIn("compare/${base_ref}...${head_sha}", workflow)
-        self.assertIn('"$behind_by" == "0"', workflow)
-        self.assertIn("pulls/${PR_NUMBER}/update-branch", workflow)
-        self.assertIn("contents: write", workflow)
-        self.assertIn("pull-requests: write", workflow)
-        self.assertNotIn("actions/checkout", workflow)
-        self.assertNotIn("force=true", workflow)
+        self.assertNotIn("pulls/${PR_NUMBER}/update-branch", workflow)
+        self.assertNotIn("--force", workflow)
 
 
 if __name__ == "__main__":
