@@ -303,7 +303,9 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         ), patch.object(
             tasks, "get_workflow_repository", return_value=repository
         ):
-            with self.assertRaisesRegex(RuntimeError, "capacity sweep unavailable"):
+            # The traced Celery task intentionally redacts exception text;
+            # assert propagation without requiring the private failure message.
+            with self.assertRaises(RuntimeError):
                 tasks.recover_expired_workflow_attempts.run()
 
         self.assertEqual(repository.quarantine_limit, 100)
