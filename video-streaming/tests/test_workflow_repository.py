@@ -5650,3 +5650,17 @@ if __name__ == "__main__":
             cursor = session.get(WorkflowTenantDispatchCursorRecord, tenant_id)
             self.assertEqual(outbox.tenant_id, tenant_id)
             self.assertIsNotNone(cursor)
+
+    def test_owned_outbox_rows_register_the_authoritative_tenant_cursor(self):
+        tenant_id = "outbox-owner-" + str(uuid4())
+        principal = self.make_owner_principal(tenant_id)
+        job_id = self.create_owned_job(
+            ["root"], principal, execution_backend="durable_vod_v1"
+        )
+        with self.repository._session() as session:
+            outbox = session.query(OutboxRecord).filter_by(
+                job_id=job_id
+            ).one()
+            cursor = session.get(WorkflowTenantDispatchCursorRecord, tenant_id)
+            self.assertEqual(outbox.tenant_id, tenant_id)
+            self.assertIsNotNone(cursor)

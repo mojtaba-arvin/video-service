@@ -168,7 +168,7 @@ class OperationsAdminMixin:
         if not request.HasField("enabled"):
             context.abort(
                 grpc.StatusCode.INVALID_ARGUMENT,
-                "enabled must be explicitly provided",
+                "Capacity pool enabled must be explicitly specified",
             )
         repository = get_workflow_repository(required=True)
         try:

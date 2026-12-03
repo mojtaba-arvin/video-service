@@ -201,29 +201,29 @@ Do not use Render Free Postgres or Key Value as the durability evidence source: 
 For reproducible local execution, the same integration tests can be run with Docker Engine and local PostgreSQL/Redis containers using the environment variables and commands in `.github/workflows/durable-dispatch-acceptance.yml`. Do not expose local databases/brokers publicly; use synthetic data and isolated networks.
 
 
-## 8. Current execution result
+## 8. Latest AWS-free execution result (2026-12-02)
 
-**AWS-FREE HARNESS: PASSED ON EXACT PR HEAD. DEPLOYED STAGING ACCEPTANCE: BLOCKED — NOT RUN.**
+**AWS-FREE EPHEMERAL INTEGRATION: PASSED. DEPLOYED STAGING ACCEPTANCE: BLOCKED — NOT RUN.**
 
-The no-paid-AWS solution is tracked by [Issue #239](https://github.com/mojtaba-arvin/video-service/issues/239) and implemented in [PR #251](https://github.com/mojtaba-arvin/video-service/pull/251), synchronized with the latest `develop` tree. The required PR CI job, manual workflow, and local command share the same Docker Compose runner.
+The dedicated [Durable dispatch AWS-free acceptance workflow](../../.github/workflows/durable-dispatch-acceptance.yml)
+completed on `develop` commit
+[`c1d36d404931e8c30b12a5ab66dca8ea180a8dc2`](https://github.com/mojtaba-arvin/video-service/commit/c1d36d404931e8c30b12a5ab66dca8ea180a8dc2):
 
-Exact-head verification:
-- PR head/source SHA: `b4a74e2ebb165e99bf48da8606333be09558527a`
-- CI run: [46144918774](https://github.com/mojtaba-arvin/video-service/actions/runs/46144918774)
-- Result: **142 executed, 0 skipped, 0 failures, 0 errors**, including all migration rehearsals and the complete PostgreSQL/Redis/Celery/process fault matrix.
-- Required `Quality gates`, `Commit identity`, and `Documentation links`: success.
-- Dependency Review run [46144918787](https://github.com/mojtaba-arvin/video-service/actions/runs/46144918787): success.
-- Evidence artifact: `durable-dispatch-acceptance-46144918774-1`
-- GitHub artifact SHA-256: `8c30420f67ad97c9e1b1f32a02e9ea9fbfa990f74cc0a1c9430d16b5c1941f57`
-- Evidence classification: `AWS_FREE_EPHEMERAL_INTEGRATION_NOT_STAGING`
-- Manifest explicitly records `aws_account_required=false`, `aws_credentials_used=false`, and `feature_gate_environment=false`.
+- Workflow run: [46963570941](https://github.com/mojtaba-arvin/video-service/actions/runs/46963570941)
+- Job: Docker Compose PostgreSQL + Redis/Celery fault-recovery integration — **success**
+- Evidence artifact: `durable-dispatch-acceptance-46963570941-1` (artifact ID `15651961002`)
+- Artifact manifest SHA/source commit: `c1d36d404931e8c30b12a5ab66dca8ea180a8dc2`
+- Python lanes: 3.9 and 3.12; 10 test suites per lane; 0 failed commands, 0 failed suites, 0 test errors.
+- Both lanes passed migration upgrade/current, empty-database upgrade → downgrade → forward-upgrade, and the expected refusal to downgrade away a persisted CANCELLED outbox state.
+- The real PostgreSQL repository, Redis/Celery duplicate/retry, relay/cancellation, outbox metrics exporter, operator replay, and OS-process worker-recovery suites passed.
+- Manifest classification: `AWS_FREE_EPHEMERAL_INTEGRATION_NOT_STAGING`
+- `aws_account_required=false`, `aws_credentials_used=false`, `feature_gate_environment=false`.
 
-Cancellation-before-publication hardening is present in `develop` commit `c60ef43ac03d3ec80c07597f59aae1130e9e4b7c`; the acceptance path also preserves the outbox metrics and secret-redaction changes merged into `develop`.
+This is stronger repository integration evidence than a test-double-only run, but it is not deployed staging. The manifest explicitly does not prove a deployed staging/production topology, AWS IAM/STS/KMS/S3 or workload identity, external operator approval, exactly-once delivery, or production readiness.
 
-No separately deployed staging endpoint, deployment/process control plane, external broker administration access, staging database, immutable deployment component image evidence, secret-manager access, or named staging operator evidence is available to this execution. Therefore no deployed-topology broker outage, relay/worker kill, multi-replica deployment rehearsal, poison replay on staging, or deployment rollback/forward rehearsal has been performed.
+No separately deployed staging endpoint, deployment/process control plane, external broker administration access, staging database, immutable deployment component image evidence, secret-manager access, or named staging operator evidence is available. Therefore no deployed-topology broker outage, relay/worker kill, multi-replica deployment rehearsal, poison replay on staging, or deployment rollback/forward rehearsal has been performed.
 
 No deployment/image SHA, staging timestamps, non-secret staging configuration, operator identity, or pass result has been invented. Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Do not enable production dispatch or close Issue #212 until all deployed-staging gates have immutable evidence and authorized operational approval.
-
 
 
 Umbrella readiness tracking: [Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238).

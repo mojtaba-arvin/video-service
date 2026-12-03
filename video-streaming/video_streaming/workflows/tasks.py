@@ -285,13 +285,28 @@ def recover_expired_workflow_attempts():
         }
     dispatch_enabled = settings.WORKFLOW_DURABLE_DISPATCH_ENABLED
     repository = get_workflow_repository(required=True)
-    quarantined = repository.mark_expired_capacity_reservations_for_reconciliation(
-        limit=100
-    )
-    recovered = repository.recover_expired_attempts(
-        limit=100,
-        cancel_only=not dispatch_enabled,
-    )
+    sweep_error = None
+    try:
+        quarantined = repository.mark_expired_capacity_reservations_for_reconciliation(
+            limit=100
+        )
+    except Exception as exc:
+        # Capacity quarantine and Attempt/cancellation recovery are independent
+        # safety operations. A failed capacity sweep must not suppress the
+        # recovery pass; the original failure is re-raised after that pass.
+        quarantined = 0
+        sweep_error = exc
+    try:
+        recovered = repository.recover_expired_attempts(
+            limit=100,
+            cancel_only=not dispatch_enabled,
+        )
+    except Exception as recovery_error:
+        if sweep_error is not None:
+            raise recovery_error from sweep_error
+        raise
+    if sweep_error is not None:
+        raise sweep_error
     return {
         "status": (
             "recovered" if dispatch_enabled
