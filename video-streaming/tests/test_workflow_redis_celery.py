@@ -775,46 +775,66 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                 self.assertEqual(result["published"], 1)
                 self._wait_for_finished(job_id, timeout=30)
 
-            finished_spans = exporter.get_finished_spans()
-            root = next(
-                span for span in finished_spans
-                if span.name == "workflow.operation" and span.parent is None
-            )
+            # The Job may be marked FINISHED just before the Celery task
+            # wrapper exits and exports its execute-node span. Poll the in-memory
+            # exporter for the complete ancestry chain with a bounded deadline;
+            # do not replace this with a fixed sleep or weaken parent matching.
+            deadline = time.monotonic() + 5
+            root = None
+            publish_matches = []
+            dispatch_matches = []
+            execution_matches = []
+            stage_matches = []
 
-            def child_spans(name, parent):
-                return [
-                    span for span in finished_spans
-                    if span.name == name
-                    and span.parent is not None
-                    and span.parent.span_id == parent.context.span_id
-                    and span.context.trace_id == root.context.trace_id
+            while time.monotonic() < deadline:
+                finished_spans = exporter.get_finished_spans()
+                root = next(
+                    (
+                        span for span in finished_spans
+                        if span.name == "workflow.operation" and span.parent is None
+                    ),
+                    None,
+                )
+
+                def child_spans(name, parent):
+                    if parent is None:
+                        return []
+                    return [
+                        span for span in finished_spans
+                        if span.name == name
+                        and span.parent is not None
+                        and span.parent.span_id == parent.context.span_id
+                        and root is not None
+                        and span.context.trace_id == root.context.trace_id
+                    ]
+
+                publish_matches = child_spans("workflow.outbox.publish", root)
+                publish = publish_matches[0] if publish_matches else None
+                dispatch_matches = child_spans("workflow.dispatch_plan", publish)
+                # A plan may be re-dispatched after node completion. Select the
+                # dispatch span that actually owns the execute-node span rather
+                # than assuming the first span with this name is the initial one.
+                execution_matches = [
+                    (dispatch, execute)
+                    for dispatch in dispatch_matches
+                    for execute in child_spans("workflow.execute_node", dispatch)
                 ]
+                stage_matches = [
+                    (execute, stage)
+                    for _dispatch, execute in execution_matches
+                    for stage in child_spans("workflow.stage.execute", execute)
+                ]
+                if execution_matches and stage_matches:
+                    break
+                time.sleep(0.05)
 
-            publish_matches = child_spans("workflow.outbox.publish", root)
+            self.assertIsNotNone(root, "missing workflow root span")
             self.assertTrue(publish_matches, "missing outbox publish child of root")
-            publish = publish_matches[0]
-
-            dispatch_matches = child_spans("workflow.dispatch_plan", publish)
             self.assertTrue(dispatch_matches, "missing plan dispatch child of publish")
-
-            # A plan may be re-dispatched after node completion. Select the
-            # dispatch span that actually owns the execute-node span rather
-            # than assuming the first span with this name is the initial one.
-            execution_matches = [
-                (dispatch, execute)
-                for dispatch in dispatch_matches
-                for execute in child_spans("workflow.execute_node", dispatch)
-            ]
             self.assertTrue(
                 execution_matches,
                 "missing execute-node child of every dispatch span",
             )
-
-            stage_matches = [
-                (execute, stage)
-                for _dispatch, execute in execution_matches
-                for stage in child_spans("workflow.stage.execute", execute)
-            ]
             self.assertTrue(
                 stage_matches,
                 "missing stage-execute child of every execute-node span",
