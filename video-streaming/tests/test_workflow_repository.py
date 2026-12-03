@@ -1746,6 +1746,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with patch(
                 "video_streaming.workflows.repository.utcnow",
                 return_value=recovery_time):
+            self.assertEqual(
+                self.repository.recover_expired_attempts(now=recovery_time),
+                1,
+            )
             with self.assertRaisesRegex(
                     InvalidStateTransition, "retry delay has not elapsed"):
                 self.repository.claim_node_attempt(
