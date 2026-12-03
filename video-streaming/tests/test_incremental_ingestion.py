@@ -283,6 +283,118 @@ class IncrementalIngestionTests(unittest.TestCase):
                 1,
             )
 
+    def test_mixed_root_plan_dispatches_only_ungated_root_initially(self):
+        ingestion_id = str(uuid4())
+        job_id = str(uuid4())
+        repository = WorkflowRepository(None, engine=self.engine)
+        retry = {
+            "max_attempts": 3,
+            "backoff": "exponential",
+            "initial_delay_seconds": 1,
+            "max_delay_seconds": 30,
+        }
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [
+                {
+                    "node_id": "gated",
+                    "operation": "video.input.check",
+                    "stage_key": "gated",
+                    "depends_on": [],
+                    "parameters": {},
+                    "retry_policy": retry,
+                    "resource_profile": "control",
+                    "input_contract": {
+                        "version": 1,
+                        "ingestion_id": ingestion_id,
+                        "mode": "PROVISIONAL_PREFIX",
+                        "min_bytes": 4,
+                    },
+                },
+                {
+                    "node_id": "ungated",
+                    "operation": "video.input.check",
+                    "stage_key": "ungated",
+                    "depends_on": [],
+                    "parameters": {},
+                    "retry_policy": retry,
+                    "resource_profile": "control",
+                },
+            ],
+        }
+        repository.create_job(
+            job_id=job_id,
+            idempotency_key="mixed-roots-" + job_id,
+            request_hash="e" * 64,
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
+        )
+        with self.sessions() as session:
+            workflow = session.query(WorkflowRecord).filter_by(job_id=job_id).one()
+            self.assertTrue(workflow.dispatch_enabled)
+            self.assertEqual(
+                session.query(OutboxRecord).filter_by(job_id=job_id).count(), 1
+            )
+        self.assertEqual(
+            repository.get_ready_node_ids(job_id),
+            ["ungated"],
+        )
+
+    def test_disabled_auto_dispatch_stays_disabled_after_prefix_threshold(self):
+        ingestion_id = str(uuid4())
+        job_id = str(uuid4())
+        repository = WorkflowRepository(None, engine=self.engine)
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [{
+                "node_id": "gated",
+                "operation": "video.input.check",
+                "stage_key": "gated",
+                "depends_on": [],
+                "parameters": {},
+                "retry_policy": {
+                    "max_attempts": 3,
+                    "backoff": "exponential",
+                    "initial_delay_seconds": 1,
+                    "max_delay_seconds": 30,
+                },
+                "resource_profile": "control",
+                "input_contract": {
+                    "version": 1,
+                    "ingestion_id": ingestion_id,
+                    "mode": "PROVISIONAL_PREFIX",
+                    "min_bytes": 4,
+                },
+            }],
+        }
+        repository.create_job(
+            job_id=job_id,
+            idempotency_key="manual-dispatch-" + job_id,
+            request_hash="f" * 64,
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            enqueue_dispatch=False,
+        )
+        self.service.create(
+            job_id, "manual.mp4", 4,
+            expected_size_bytes=8,
+            ingestion_id=ingestion_id,
+        )
+        self.add(ingestion_id, 0, b"abcd", 0, 1)
+        with self.sessions() as session:
+            workflow = session.query(WorkflowRecord).filter_by(job_id=job_id).one()
+            self.assertFalse(workflow.dispatch_enabled)
+            self.assertEqual(
+                session.query(OutboxRecord).filter_by(job_id=job_id).count(), 0
+            )
+
     def test_cancelled_ingestion_invalidates_already_enqueued_provisional_dispatch(self):
         ingestion_id = str(uuid4())
         job_id = str(uuid4())
