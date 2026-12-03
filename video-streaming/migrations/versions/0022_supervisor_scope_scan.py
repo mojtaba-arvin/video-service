@@ -9,7 +9,7 @@ import sqlalchemy as sa
 
 
 revision = "0022_supervisor_scope_scan"
-down_revision = "0021_attempt_termination_receipts"
+down_revision = "0021_term_receipts"
 branch_labels = None
 depends_on = None
 
@@ -31,7 +31,11 @@ def upgrade():
 
 
 def downgrade():
-    scan_history = op.get_bind().execute(sa.text(
+    bind = op.get_bind()
+    bind.execute(sa.text(
+        "LOCK TABLE workflow_capacity_reservations IN ACCESS EXCLUSIVE MODE"
+    ))
+    scan_history = bind.execute(sa.text(
         "SELECT COUNT(*) FROM workflow_capacity_reservations "
         "WHERE supervisor_scan_attempted_at IS NOT NULL"
     )).scalar_one()
