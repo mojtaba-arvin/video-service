@@ -5431,14 +5431,39 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertGreaterEqual(after["states"]["pending"], 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_owned_outbox_rows_register_the_authoritative_tenant_cursor(self):
         tenant_id = "outbox-owner-" + str(uuid4())
         principal = self.make_owner_principal(tenant_id)
-        job_id = self.create_owned_job(
-            ["root"], principal, execution_backend="durable_vod_v1"
+        job_id = str(uuid4())
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [{
+                "node_id": "root",
+                "operation": "video.input.check",
+                "stage_key": "root",
+                "depends_on": [],
+                "parameters": {},
+                "retry_policy": {
+                    "max_attempts": 3,
+                    "backoff": "fixed",
+                    "initial_delay_seconds": 1,
+                    "max_delay_seconds": 1,
+                },
+                "resource_profile": "control",
+            }],
+        }
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="outbox-owner-" + job_id,
+            request_hash="e" * 64,
+            workflow_name="video.vod",
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
+            owner_principal=principal,
         )
         with self.repository._session() as session:
             outbox = session.query(OutboxRecord).filter_by(
@@ -5447,3 +5472,7 @@ if __name__ == "__main__":
             cursor = session.get(WorkflowTenantDispatchCursorRecord, tenant_id)
             self.assertEqual(outbox.tenant_id, tenant_id)
             self.assertIsNotNone(cursor)
+
+
+if __name__ == "__main__":
+    unittest.main()
