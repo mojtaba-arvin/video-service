@@ -232,10 +232,12 @@ class WorkflowOutboxRepositoryTests(unittest.TestCase):
         self.assertFalse(self.repository.mark_outbox_published(
             outbox_id, first[0]["lease_token"], now=recovered_at
         ))
-        self.assertIn(
-            "OUTBOX_DEAD_LETTERED",
-            [event["type"] for event in self.repository.get_job_snapshot(job_id)["events"]],
-        )
+        event_types = [
+            event["type"]
+            for event in self.repository.get_job_snapshot(job_id)["events"]
+        ]
+        self.assertIn("OUTBOX_LEASE_LOST", event_types)
+        self.assertIn("OUTBOX_DEAD_LETTERED", event_types)
 
     def test_claim_rejects_invalid_attempt_budget(self):
         with self.assertRaisesRegex(ValueError, "max_attempts"):

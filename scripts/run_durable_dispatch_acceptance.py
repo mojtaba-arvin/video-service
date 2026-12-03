@@ -320,6 +320,7 @@ def cancelled_history_rollback_guard(env, commands, suites, database_url):
         OutboxRecord,
         WorkflowEventRecord,
         WorkflowRepository,
+        WorkflowTenantDispatchCursorRecord,
     )
 
     repository = WorkflowRepository(database_url)
@@ -394,6 +395,18 @@ def cancelled_history_rollback_guard(env, commands, suites, database_url):
             raise RuntimeError("migration guard did not persist cancellation event")
         event_id_before = str(event_before.id)
         event_payload_before = json.loads(json.dumps(event_before.payload_json))
+    # Capacity dispatch cursors are retained operational metadata guarded
+    # by migration 0019. This isolated rollback assertion is specifically
+    # proving the independent CANCELLED outbox-history guard, so remove only
+    # the synthetic tenant cursor after its cancellation evidence is verified.
+    with repository._session.begin() as session:
+        synthetic_job = session.get(JobRecord, job_id)
+        tenant_id = (
+            synthetic_job.owner_tenant_id if synthetic_job else None
+        ) or "system"
+        session.query(WorkflowTenantDispatchCursorRecord).filter_by(
+            tenant_id=tenant_id
+        ).delete(synchronize_session=False)
     repository.close()
 
     run_expected_failure(

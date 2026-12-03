@@ -7,6 +7,7 @@ description of work before a repository or execution adapter stores/consumes it.
 import hashlib
 import json
 import math
+import uuid
 from copy import deepcopy
 
 
@@ -39,6 +40,27 @@ RESOURCE_PROFILES = frozenset({
     "upload",
 })
 
+# Capacity units are relative admission units, not physical CPU-core claims.
+# Bump the version whenever this immutable execution-plan mapping changes.
+RESOURCE_PROFILE_CPU_UNITS_VERSION = 1
+RESOURCE_PROFILE_CPU_UNITS = {
+    "control": 1,
+    "probe": 1,
+    "thumbnail": 2,
+    "package": 2,
+    "transcode": 4,
+    "upload": 1,
+}
+
+
+def resource_profile_cpu_units(resource_profile):
+    try:
+        return RESOURCE_PROFILE_CPU_UNITS[resource_profile]
+    except KeyError as exc:
+        raise ExecutionPlanValidationError(
+            "resource profile has no CPU capacity mapping"
+        ) from exc
+
 _PLAN_FIELDS = frozenset({
     "schema_version",
     "workflow_name",
@@ -56,6 +78,8 @@ _NODE_FIELDS = frozenset({
     "retry_policy",
     "resource_profile",
 })
+
+_OPTIONAL_NODE_FIELDS = frozenset({"input_contract"})
 
 _RETRY_FIELDS = frozenset({
     "max_attempts",
@@ -226,7 +250,7 @@ def validate_execution_plan(plan):
             raise ExecutionPlanValidationError(
                 "{} must be an object".format(node_path)
             )
-        unknown = set(node) - _NODE_FIELDS
+        unknown = set(node) - (_NODE_FIELDS | _OPTIONAL_NODE_FIELDS)
         missing = _NODE_FIELDS - set(node)
         if unknown:
             raise ExecutionPlanValidationError(
@@ -292,6 +316,75 @@ def validate_execution_plan(plan):
                 "{}.parameters must be an object".format(node_path)
             )
         _validate_json_value(parameters, "{}.parameters".format(node_path))
+
+        if "input_contract" in node:
+            contract = node["input_contract"]
+            contract_path = "{}.input_contract".format(node_path)
+            if not isinstance(contract, dict):
+                raise ExecutionPlanValidationError(
+                    "{} must be an object".format(contract_path)
+                )
+            required_contract_fields = {
+                "version", "ingestion_id", "mode", "min_bytes",
+                "min_duration_seconds",
+            }
+            if set(contract) != required_contract_fields:
+                raise ExecutionPlanValidationError(
+                    "{} must contain exactly {}".format(
+                        contract_path,
+                        ", ".join(sorted(required_contract_fields)),
+                    )
+                )
+            if (
+                isinstance(contract["version"], bool)
+                or contract["version"] != 1
+            ):
+                raise ExecutionPlanValidationError(
+                    "{}.version must be 1".format(contract_path)
+                )
+            try:
+                canonical_ingestion_id = str(
+                    uuid.UUID(str(contract["ingestion_id"]))
+                )
+            except (ValueError, TypeError, AttributeError):
+                raise ExecutionPlanValidationError(
+                    "{}.ingestion_id must be a UUID".format(contract_path)
+                )
+            if canonical_ingestion_id != contract["ingestion_id"]:
+                raise ExecutionPlanValidationError(
+                    "{}.ingestion_id must be a canonical UUID".format(contract_path)
+                )
+            if contract["mode"] not in (
+                    "PROVISIONAL_PREFIX", "COMPLETE_SOURCE"):
+                raise ExecutionPlanValidationError(
+                    "{}.mode is unsupported".format(contract_path)
+                )
+            if (
+                isinstance(contract["min_bytes"], bool)
+                or not isinstance(contract["min_bytes"], int)
+                or not 1 <= contract["min_bytes"] <= 20 * 1024 * 1024 * 1024
+            ):
+                raise ExecutionPlanValidationError(
+                    "{}.min_bytes is outside the supported bound".format(contract_path)
+                )
+            duration = contract["min_duration_seconds"]
+            if (
+                isinstance(duration, bool)
+                or not isinstance(duration, (int, float))
+                or duration < 0
+                or duration > 7 * 24 * 60 * 60
+                or (isinstance(duration, float) and not math.isfinite(duration))
+            ):
+                raise ExecutionPlanValidationError(
+                    "{}.min_duration_seconds is outside the supported bound".format(contract_path)
+                )
+            node["input_contract"] = {
+                "version": 1,
+                "ingestion_id": canonical_ingestion_id,
+                "mode": contract["mode"],
+                "min_bytes": contract["min_bytes"],
+                "min_duration_seconds": float(duration),
+            }
 
         retry_policy = node["retry_policy"]
         if not isinstance(retry_policy, dict):

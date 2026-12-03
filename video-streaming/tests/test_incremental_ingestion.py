@@ -19,7 +19,10 @@ from video_streaming.workflows.incremental_ingestion import (
     InputContract,
     IngestionSessionRecord,
 )
-from video_streaming.workflows.repository import ArtifactRecord, JobRecord
+from video_streaming.workflows.repository import (
+    ArtifactRecord, AttemptRecord, JobRecord, OutboxRecord, StageRecord, WorkflowRecord, WorkflowRepository,
+)
+from video_streaming.workflows.domain import InvalidStateTransition
 
 
 class _Body(io.BytesIO):
@@ -145,6 +148,7 @@ class IncrementalIngestionTests(unittest.TestCase):
         )
         self.assertFalse(first["replayed"])
         self.assertTrue(replay["replayed"])
+        self.assertEqual(self.service.get(ingestion_id)["revision"], 1)
         with self.assertRaises(IngestionConflict):
             self.service.accept_chunk(
                 ingestion_id, chunk_id, 0, 0, b"wxyz",
@@ -193,7 +197,28 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.assertEqual(view["status"], "PROVISIONAL")
         self.assertEqual(view["contiguous_bytes"], 8)
         self.assertEqual(view["duration_seconds"], 2)
+        self.assertEqual(view["revision"], 2)
         self.assertIsNone(view["final_artifact_uri"])
+
+    def test_duration_contract_counts_contiguous_coverage_from_media_time_zero(self):
+        offset_ingestion = self.create(b"abcdefgh")
+        self.add(offset_ingestion, 0, b"abcd", 10, 12)
+        offset_view = self.service.progressive_view(offset_ingestion)
+        self.assertIsNone(offset_view["duration_seconds"])
+        self.assertFalse(self.service.input_contract_satisfied(
+            offset_ingestion,
+            InputContract(min_bytes=4, min_duration_seconds=2),
+        ))
+
+        gap_ingestion = self.create(b"abcdefgh")
+        self.add(gap_ingestion, 0, b"abcd", 0, 1)
+        self.add(gap_ingestion, 1, b"efgh", 2, 3)
+        gap_view = self.service.progressive_view(gap_ingestion)
+        self.assertEqual(gap_view["duration_seconds"], 1)
+        self.assertFalse(self.service.input_contract_satisfied(
+            gap_ingestion,
+            InputContract(min_bytes=8, min_duration_seconds=2),
+        ))
 
     def test_downstream_contract_requires_declared_verified_prefix_or_final_source(self):
         ingestion_id = self.create(b"abcdefgh")
@@ -207,6 +232,264 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.assertFalse(self.service.input_contract_satisfied(
             ingestion_id, InputContract(min_bytes=5)
         ))
+
+    def test_provisional_contract_gates_plan_dispatch_and_attempt_claim(self):
+        ingestion_id = str(uuid4())
+        job_id = str(uuid4())
+        repository = WorkflowRepository(None, engine=self.engine)
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [{
+                "node_id": "check",
+                "operation": "video.input.check",
+                "stage_key": "check",
+                "depends_on": [],
+                "parameters": {},
+                "retry_policy": {
+                    "max_attempts": 3,
+                    "backoff": "exponential",
+                    "initial_delay_seconds": 1,
+                    "max_delay_seconds": 30,
+                },
+                "resource_profile": "control",
+                "input_contract": {
+                    "version": 1,
+                    "ingestion_id": ingestion_id,
+                    "mode": "PROVISIONAL_PREFIX",
+                    "min_bytes": 4,
+                    "min_duration_seconds": 1,
+                },
+            }],
+        }
+        repository.create_job(
+            job_id=job_id,
+            idempotency_key="provisional-contract-" + job_id,
+            request_hash="c" * 64,
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
+        )
+        self.service.create(
+            job_id, "source.mp4", 4,
+            expected_size_bytes=8,
+            ingestion_id=ingestion_id,
+        )
+        with self.sessions() as session:
+            self.assertEqual(session.query(OutboxRecord).count(), 0)
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "provisional input byte threshold"):
+            repository.claim_node_attempt(job_id, "check", "ingest-worker")
+
+        self.add(ingestion_id, 0, b"abcd", 0, 1)
+        with self.sessions() as session:
+            outbox = session.query(OutboxRecord).one()
+            self.assertEqual(outbox.payload_json["source_ingestion_id"], ingestion_id)
+            self.assertEqual(outbox.payload_json["source_revision"], 1)
+            self.assertEqual(outbox.payload_json["eligible_stage_key"], "check")
+        attempt_id, _number, _token, _expiry = repository.claim_node_attempt(
+            job_id, "check", "ingest-worker"
+        )
+        self.assertIsNotNone(attempt_id)
+
+        # Once the Stage owns an Attempt, later qualifying revisions must not
+        # create another outbox delivery for a Stage that is already running.
+        self.add(ingestion_id, 1, b"efgh", 1, 2)
+        with self.sessions() as session:
+            self.assertEqual(
+                session.query(OutboxRecord).filter_by(job_id=job_id).count(),
+                1,
+            )
+
+    def test_mixed_root_plan_dispatches_only_ungated_root_initially(self):
+        ingestion_id = str(uuid4())
+        job_id = str(uuid4())
+        repository = WorkflowRepository(None, engine=self.engine)
+        retry = {
+            "max_attempts": 3,
+            "backoff": "exponential",
+            "initial_delay_seconds": 1,
+            "max_delay_seconds": 30,
+        }
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [
+                {
+                    "node_id": "gated",
+                    "operation": "video.input.check",
+                    "stage_key": "gated",
+                    "depends_on": [],
+                    "parameters": {},
+                    "retry_policy": retry,
+                    "resource_profile": "control",
+                    "input_contract": {
+                        "version": 1,
+                        "ingestion_id": ingestion_id,
+                        "mode": "PROVISIONAL_PREFIX",
+                        "min_bytes": 4,
+                        "min_duration_seconds": 0,
+                    },
+                },
+                {
+                    "node_id": "ungated",
+                    "operation": "video.input.check",
+                    "stage_key": "ungated",
+                    "depends_on": [],
+                    "parameters": {},
+                    "retry_policy": retry,
+                    "resource_profile": "control",
+                },
+            ],
+        }
+        repository.create_job(
+            job_id=job_id,
+            idempotency_key="mixed-roots-" + job_id,
+            request_hash="e" * 64,
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
+        )
+        with self.sessions() as session:
+            workflow = session.query(WorkflowRecord).filter_by(job_id=job_id).one()
+            self.assertTrue(workflow.dispatch_enabled)
+            self.assertEqual(
+                session.query(OutboxRecord).filter_by(job_id=job_id).count(), 1
+            )
+        self.assertEqual(
+            repository.get_ready_node_ids(job_id),
+            ["ungated"],
+        )
+
+    def test_disabled_auto_dispatch_stays_disabled_after_prefix_threshold(self):
+        ingestion_id = str(uuid4())
+        job_id = str(uuid4())
+        repository = WorkflowRepository(None, engine=self.engine)
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [{
+                "node_id": "gated",
+                "operation": "video.input.check",
+                "stage_key": "gated",
+                "depends_on": [],
+                "parameters": {},
+                "retry_policy": {
+                    "max_attempts": 3,
+                    "backoff": "exponential",
+                    "initial_delay_seconds": 1,
+                    "max_delay_seconds": 30,
+                },
+                "resource_profile": "control",
+                "input_contract": {
+                    "version": 1,
+                    "ingestion_id": ingestion_id,
+                    "mode": "PROVISIONAL_PREFIX",
+                    "min_bytes": 4,
+                    "min_duration_seconds": 0,
+                },
+            }],
+        }
+        repository.create_job(
+            job_id=job_id,
+            idempotency_key="manual-dispatch-" + job_id,
+            request_hash="f" * 64,
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            enqueue_dispatch=False,
+        )
+        self.service.create(
+            job_id, "manual.mp4", 4,
+            expected_size_bytes=8,
+            ingestion_id=ingestion_id,
+        )
+        self.add(ingestion_id, 0, b"abcd", 0, 1)
+        with self.sessions() as session:
+            workflow = session.query(WorkflowRecord).filter_by(job_id=job_id).one()
+            self.assertFalse(workflow.dispatch_enabled)
+            self.assertEqual(
+                session.query(OutboxRecord).filter_by(job_id=job_id).count(), 0
+            )
+
+    def test_cancelled_ingestion_invalidates_already_enqueued_provisional_dispatch(self):
+        ingestion_id = str(uuid4())
+        job_id = str(uuid4())
+        repository = WorkflowRepository(None, engine=self.engine)
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [{
+                "node_id": "check",
+                "operation": "video.input.check",
+                "stage_key": "check",
+                "depends_on": [],
+                "parameters": {},
+                "retry_policy": {
+                    "max_attempts": 3,
+                    "backoff": "exponential",
+                    "initial_delay_seconds": 1,
+                    "max_delay_seconds": 30,
+                },
+                "resource_profile": "control",
+                "input_contract": {
+                    "version": 1,
+                    "ingestion_id": ingestion_id,
+                    "mode": "PROVISIONAL_PREFIX",
+                    "min_bytes": 4,
+                    "min_duration_seconds": 1,
+                },
+            }],
+        }
+        repository.create_job(
+            job_id=job_id,
+            idempotency_key="cancelled-provisional-" + job_id,
+            request_hash="d" * 64,
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
+        )
+        self.service.create(
+            job_id, "source.mp4", 4,
+            expected_size_bytes=8,
+            ingestion_id=ingestion_id,
+        )
+        self.add(ingestion_id, 0, b"abcd", 0, 1)
+        with self.sessions() as session:
+            outbox = session.query(OutboxRecord).filter_by(job_id=job_id).one()
+            self.assertEqual(outbox.state, "PENDING")
+            self.assertEqual(outbox.payload_json["source_ingestion_id"], ingestion_id)
+            self.assertEqual(outbox.payload_json["source_revision"], 1)
+
+        # The dispatch intent is already durable. Cancellation must still win
+        # at the claim boundary and prevent a stale message from issuing a lease.
+        self.service.cancel(ingestion_id)
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "cancelled or failed"):
+            repository.claim_node_attempt(job_id, "check", "ingest-worker")
+        with self.sessions() as session:
+            self.assertEqual(
+                session.query(AttemptRecord).join(
+                    StageRecord, AttemptRecord.stage_id == StageRecord.id
+                ).join(
+                    WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id
+                ).filter(WorkflowRecord.job_id == job_id).count(), 0
+            )
+            self.assertEqual(
+                session.query(OutboxRecord).filter_by(job_id=job_id).one().state,
+                "PENDING",
+            )
+            ingestion = session.get(IngestionSessionRecord, ingestion_id)
+            self.assertEqual(ingestion.state, "CANCELLED")
+            self.assertEqual(ingestion.revision, 2)
+        repository.close()
 
     def test_missing_chunk_prevents_finalization_then_retry_succeeds(self):
         source = b"abcdefghij"
@@ -238,7 +521,7 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.add(ingestion_id, 0, b"abcd", 0, 1)
         self.add(ingestion_id, 1, b"efgh", 2, 3)
         view = self.service.progressive_view(ingestion_id)
-        self.assertEqual(view["contiguous_bytes"], 4)
+        self.assertEqual(view["contiguous_bytes"], 8)
         self.assertEqual(view["duration_seconds"], 1)
 
     def test_finalizing_fence_blocks_cancel_and_new_chunks(self):
@@ -251,6 +534,7 @@ class IncrementalIngestionTests(unittest.TestCase):
             with self.sessions() as session:
                 row = session.get(IngestionSessionRecord, ingestion_id)
                 self.assertEqual(row.state, "FINALIZING")
+                self.assertEqual(row.revision, 3)
             with self.assertRaises(IngestionConflict):
                 self.service.cancel(ingestion_id)
             payload = b"xxxx"
@@ -264,6 +548,7 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.store.put_file = inspect_publication
         result = self.service.finalize(ingestion_id)
         self.assertEqual(result["state"], "COMPLETE")
+        self.assertEqual(result["revision"], 4)
 
     def test_cancel_cleans_only_its_own_provisional_chunks(self):
         first = self.create(b"abcdefgh")
@@ -274,7 +559,11 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.service.cancel(first)
         second_identity = parse_artifact_uri(second_uri)
         self.assertIn(second_identity, self.s3.objects)
-        self.assertEqual(self.service.get(first)["state"], "CANCELLED")
+        cancelled = self.service.get(first)
+        self.assertEqual(cancelled["state"], "CANCELLED")
+        self.assertEqual(cancelled["revision"], 2)
+        self.service.cancel(first)
+        self.assertEqual(self.service.get(first)["revision"], 2)
         cancelled_view = self.service.progressive_view(first)
         self.assertEqual(cancelled_view["status"], "UNAVAILABLE")
         self.assertEqual(cancelled_view["chunks"], [])

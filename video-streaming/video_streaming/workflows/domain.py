@@ -72,6 +72,22 @@ class InvalidStateTransition(RuntimeError):
     """Raised when a workflow stage attempts a forbidden transition."""
 
 
+class CapacityUnavailable(InvalidStateTransition):
+    """Durable Attempt admission is temporarily blocked by capacity policy."""
+
+    def __init__(self, reason_codes, retry_after_seconds=15):
+        self.reason_codes = tuple(reason_codes or ("CAPACITY_UNAVAILABLE",))
+        if (
+                isinstance(retry_after_seconds, bool)
+                or not isinstance(retry_after_seconds, int)
+                or not 1 <= retry_after_seconds <= 300):
+            raise ValueError("capacity retry delay must be between 1 and 300 seconds")
+        self.retry_after_seconds = retry_after_seconds
+        super().__init__(
+            "capacity admission deferred: {}".format(",".join(self.reason_codes))
+        )
+
+
 class IdempotencyConflict(RuntimeError):
     """Raised when one idempotency key is reused for a different request."""
 

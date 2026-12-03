@@ -1,11 +1,13 @@
-"""Durable, resumable chunk ingestion for source media.
+"""Durable, resumable ingestion and contract-gated provisional Stage dispatch.
 
-Chunks are private provisional objects. Only a complete, ordered, checksum-verified
-source is promoted to an immutable final Artifact URI. This module deliberately
-does not dispatch Celery work: callers must satisfy a declared InputContract and
-the existing durable workflow dispatcher remains separately feature-gated.
+Chunks remain private provisional objects. A satisfied versioned InputContract
+creates a PostgreSQL outbox intent with the exact source revision and evidence;
+the durable consumer re-checks the current contract before claiming an Attempt.
+Only a complete, ordered, checksum-verified source is promoted to an immutable
+final Artifact URI.
 """
 import hashlib
+import json
 import math
 import os
 import re
@@ -21,7 +23,10 @@ from sqlalchemy import (
 from sqlalchemy.orm import sessionmaker
 
 from .artifact_store import parse_artifact_uri
-from .repository import ArtifactRecord, Base, JobRecord, new_id, utcnow
+from .repository import (
+    ArtifactRecord, Base, JobRecord, OutboxRecord, StageRecord,
+    WorkflowRecord, _ensure_tenant_dispatch_cursor, _record_event, new_id, utcnow,
+)
 
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -52,6 +57,7 @@ class IngestionCancelled(IngestionError):
 class IngestionSessionRecord(Base):
     __tablename__ = "workflow_ingestions"
     __table_args__ = (
+        CheckConstraint("revision >= 0", name="ck_workflow_ingestion_revision"),
         CheckConstraint("chunk_size_bytes > 0", name="ck_workflow_ingestion_chunk_size"),
         CheckConstraint("max_pending_chunks > 0", name="ck_workflow_ingestion_pending_limit"),
         CheckConstraint(
@@ -86,6 +92,7 @@ class IngestionSessionRecord(Base):
     expected_size_bytes = Column(BigInteger, nullable=True)
     expected_sha256 = Column(String(64), nullable=True)
     state = Column(String(16), nullable=False, default="OPEN")
+    revision = Column(Integer, nullable=False, default=0)
     final_artifact_id = Column(String(36), nullable=True)
     final_artifact_uri = Column(String(2048), nullable=True)
     final_size_bytes = Column(BigInteger, nullable=True)
@@ -135,7 +142,17 @@ class InputContract:
     require_complete_source: bool = False
 
     def __post_init__(self):
-        if self.min_bytes < 1 or self.min_duration_seconds < 0:
+        duration = self.min_duration_seconds
+        if (
+                isinstance(self.min_bytes, bool)
+                or not isinstance(self.min_bytes, int)
+                or self.min_bytes < 1
+                or isinstance(duration, bool)
+                or not isinstance(duration, (int, float))
+                or duration < 0
+                or duration > 7 * 24 * 60 * 60
+                or (isinstance(duration, float) and not math.isfinite(duration))
+        ):
             raise ValueError("input contract bounds are invalid")
 
 
@@ -208,7 +225,8 @@ class IncrementalIngestionService:
     def _snapshot(row, chunks):
         return {
             "id": row.id, "job_id": row.job_id, "source_name": row.source_name,
-            "state": row.state, "chunk_size_bytes": row.chunk_size_bytes,
+            "state": row.state, "revision": row.revision,
+            "chunk_size_bytes": row.chunk_size_bytes,
             "expected_size_bytes": row.expected_size_bytes,
             "expected_sha256": row.expected_sha256,
             "chunks": [{
@@ -234,6 +252,38 @@ class IncrementalIngestionService:
                 break
             total += chunk.size_bytes
         return total
+
+    @staticmethod
+    def _contiguous_duration_seconds(chunks):
+        """Return timed coverage from media time zero, stopping at the first gap."""
+        covered_start = None
+        covered_end = None
+        expected_index = 0
+        expected_offset = 0
+        for chunk in chunks:
+            if (
+                    chunk.chunk_index != expected_index
+                    or chunk.byte_offset != expected_offset
+            ):
+                break
+            start = chunk.start_seconds
+            end = chunk.end_seconds
+            if start is None or end is None:
+                break
+            if covered_start is None:
+                if abs(start) > 1e-6:
+                    return None
+                covered_start = start
+                covered_end = end
+            elif abs(start - covered_end) > 1e-6:
+                break
+            else:
+                covered_end = end
+            expected_index += 1
+            expected_offset += chunk.size_bytes
+        if covered_start is None or covered_end is None:
+            return None
+        return max(0.0, covered_end - covered_start)
 
     def accept_chunk(self, ingestion_id, chunk_id, chunk_index, byte_offset,
                      payload, checksum_sha256, start_seconds=None, end_seconds=None):
@@ -361,7 +411,9 @@ class IncrementalIngestionService:
                         object_uri=stored["uri"], start_seconds=start_seconds,
                         end_seconds=end_seconds, created_at=utcnow(),
                     ))
+                    row.revision += 1
                     row.updated_at = utcnow()
+                    self._enqueue_eligible_stage_dispatches(session, row)
             except Exception:
                 with self._sessions() as session:
                     committed = session.query(IngestionChunkRecord).filter_by(
@@ -382,6 +434,7 @@ class IncrementalIngestionService:
         if snapshot["state"] in ("CANCELLED", "FAILED"):
             return {
                 "status": "UNAVAILABLE",
+                "revision": snapshot["revision"],
                 "chunks": [],
                 "contiguous_bytes": 0,
                 "duration_seconds": None,
@@ -395,26 +448,178 @@ class IncrementalIngestionService:
         contiguous = []
         expected_index = 0
         expected_offset = 0
-        end_seconds = None
+        duration_start = None
+        duration_end = None
+        duration_contiguous = True
         for chunk in chunks:
             if chunk["index"] != expected_index or chunk["offset"] != expected_offset:
                 break
-            if chunk["start_seconds"] is not None:
-                if end_seconds is not None and abs(chunk["start_seconds"] - end_seconds) > 1e-6:
-                    break
-                end_seconds = chunk["end_seconds"]
-            elif end_seconds is not None:
-                break
+            start = chunk["start_seconds"]
+            end = chunk["end_seconds"]
+            if duration_contiguous:
+                if start is None or end is None:
+                    duration_contiguous = False
+                elif duration_start is None:
+                    if abs(start) > 1e-6:
+                        duration_contiguous = False
+                    else:
+                        duration_start = start
+                        duration_end = end
+                elif abs(start - duration_end) > 1e-6:
+                    duration_contiguous = False
+                else:
+                    duration_end = end
             contiguous.append(chunk)
             expected_index += 1
             expected_offset += chunk["size_bytes"]
+        covered_duration = (
+            max(0.0, duration_end - duration_start)
+            if duration_start is not None and duration_end is not None
+            else None
+        )
         return {
             "status": "PROVISIONAL" if contiguous else "UNAVAILABLE",
+            "revision": snapshot["revision"],
             "chunks": contiguous,
             "contiguous_bytes": expected_offset,
-            "duration_seconds": end_seconds,
+            "duration_seconds": covered_duration,
             "final_artifact_uri": None,
         }
+
+    @classmethod
+    def _enqueue_eligible_stage_dispatches(cls, session, ingestion):
+        """Persist a plan-dispatch intent atomically with a satisfied prefix."""
+        if ingestion.state in ("CANCELLED", "FAILED"):
+            return 0
+        workflow = session.query(WorkflowRecord).filter_by(
+            job_id=ingestion.job_id
+        ).one_or_none()
+        job = session.get(JobRecord, ingestion.job_id)
+        if (
+            job is None
+            or job.state in ("CANCEL_REQUESTED", "CANCELLED", "FAILED", "FINISHED")
+            or workflow is None
+            or not workflow.dispatch_enabled
+            or workflow.state in ("CANCELLED", "FAILED", "FINISHED")
+            or workflow.execution_plan_json is None
+            or workflow.execution_plan_fingerprint is None
+            or workflow.workflow_version is None
+        ):
+            return 0
+        chunks = session.query(IngestionChunkRecord).filter_by(
+            ingestion_id=ingestion.id
+        ).order_by(IngestionChunkRecord.chunk_index).all()
+        contiguous_bytes = 0
+        expected_index = 0
+        expected_offset = 0
+        for chunk in chunks:
+            if (
+                chunk.chunk_index != expected_index
+                or chunk.byte_offset != expected_offset
+            ):
+                break
+            contiguous_bytes += chunk.size_bytes
+            expected_offset += chunk.size_bytes
+            expected_index += 1
+        duration_seconds = cls._contiguous_duration_seconds(chunks)
+
+        stages = session.query(StageRecord).filter_by(
+            workflow_id=workflow.id
+        ).order_by(StageRecord.ordinal).all()
+        enqueued = 0
+        for stage in stages:
+            if stage.status not in ("PENDING", "RETRY_WAIT"):
+                continue
+            contract = (stage.input_contract_json or {}).get(
+                "provisional_input"
+            )
+            if (
+                not isinstance(contract, dict)
+                or contract.get("ingestion_id") != ingestion.id
+                or contract.get("version") != 1
+            ):
+                continue
+            if contract.get("mode") == "COMPLETE_SOURCE":
+                if ingestion.state != "COMPLETE":
+                    continue
+            elif contract.get("mode") != "PROVISIONAL_PREFIX":
+                continue
+            if contiguous_bytes < contract.get("min_bytes", 1):
+                continue
+            minimum_duration = contract.get("min_duration_seconds", 0)
+            if minimum_duration and (
+                duration_seconds is None
+                or duration_seconds < minimum_duration
+            ):
+                continue
+            dedupe_key = "workflow.input-ready:{}:{}:{}".format(
+                workflow.id, stage.id, ingestion.revision
+            )
+            existing = session.query(OutboxRecord).filter_by(
+                dedupe_key=dedupe_key
+            ).one_or_none()
+            if existing is not None:
+                continue
+            tenant_id = _ensure_tenant_dispatch_cursor(
+                session, ingestion.job_id, now=utcnow()
+            )
+            outbox_id = new_id()
+            session.add(OutboxRecord(
+                id=outbox_id,
+                job_id=ingestion.job_id,
+                workflow_id=workflow.id,
+                tenant_id=tenant_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+                schema_version=workflow.execution_plan_schema_version,
+                plan_version=workflow.workflow_version,
+                plan_fingerprint=workflow.execution_plan_fingerprint,
+                dedupe_key=dedupe_key,
+                payload_json={
+                    "schema_version": workflow.execution_plan_schema_version,
+                    "job_id": ingestion.job_id,
+                    "workflow_version": workflow.workflow_version,
+                    "plan_fingerprint": workflow.execution_plan_fingerprint,
+                    "eligible_stage_key": stage.stage_key,
+                    "eligible_stage_id": stage.id,
+                    "source_ingestion_id": ingestion.id,
+                    "source_revision": ingestion.revision,
+                    "source_state": ingestion.state,
+                    "input_contract_version": contract["version"],
+                    "input_contract_sha256": hashlib.sha256(
+                        json.dumps(
+                            contract, sort_keys=True, separators=(",", ":"),
+                            allow_nan=False,
+                        ).encode("utf-8")
+                    ).hexdigest(),
+                    "eligibility_decision": "SATISFIED",
+                    "contiguous_prefix_bytes": contiguous_bytes,
+                    "contiguous_prefix_duration_seconds": duration_seconds,
+                    "minimum_bytes": contract.get("min_bytes", 1),
+                    "minimum_duration_seconds": minimum_duration,
+                    "evaluated_at": utcnow().isoformat(),
+                },
+                state="PENDING",
+                attempts=0,
+                available_at=utcnow(),
+                created_at=utcnow(),
+                updated_at=utcnow(),
+            ))
+            _record_event(
+                session,
+                ingestion.job_id,
+                workflow.id,
+                "STAGE_INPUT_CONTRACT_SATISFIED",
+                stage_id=stage.id,
+                payload={
+                    "outbox_id": outbox_id,
+                    "ingestion_id": ingestion.id,
+                    "ingestion_revision": ingestion.revision,
+                    "contiguous_bytes": contiguous_bytes,
+                    "duration_seconds": duration_seconds,
+                },
+            )
+            enqueued += 1
+        return enqueued
 
     def input_contract_satisfied(self, ingestion_id, contract):
         if not isinstance(contract, InputContract):
@@ -497,8 +702,10 @@ class IncrementalIngestionService:
                     raise IngestionCancelled("ingestion was cancelled during assembly")
                 # This row lock is the publication fence: once FINALIZING is
                 # committed, new chunks and cancellation are both rejected.
-                row.state = "FINALIZING"
-                row.updated_at = utcnow()
+                if row.state == "OPEN":
+                    row.state = "FINALIZING"
+                    row.revision += 1
+                    row.updated_at = utcnow()
             published = self._store.put_file(
                 assembled, "ingestions/{}/source/{}".format(ingestion_id, source_name),
                 ingestion_id, media_type="application/octet-stream",
@@ -545,7 +752,9 @@ class IncrementalIngestionService:
             row.final_size_bytes = total
             row.final_sha256 = final_hash
             row.state = "COMPLETE"
+            row.revision += 1
             row.updated_at = utcnow()
+            self._enqueue_eligible_stage_dispatches(session, row)
         return self.get(ingestion_id)
 
     def cancel(self, ingestion_id):
@@ -561,6 +770,7 @@ class IncrementalIngestionService:
                 pass
             else:
                 row.state = "CANCELLED"
+                row.revision += 1
                 row.cleanup_pending = True
                 row.updated_at = utcnow()
         self.cleanup_cancelled(ingestion_id)

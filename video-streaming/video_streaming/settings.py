@@ -520,9 +520,11 @@ WORKFLOW_HANDLER_FACTORY = env_config.get(
     cast=str)
 
 
-# Cancellation finalization is safety-critical even while durable dispatch
-# remains default-off. In that mode the task only recovers CANCEL_REQUESTED
-# Jobs and cannot retry/dispatch ordinary work.
+# Expired worker leases are recoverable only after a trusted supervisor receipt
+# or explicit operator-attested termination evidence. With cgroup v2 disabled
+# or evidence unavailable, capacity remains quarantined for manual reconciliation.
+# When durable dispatch is default-off, only evidence-backed cancellations are
+# finalized; ordinary jobs are not retried.
 CELERY_BEAT_SCHEDULE["recover-expired-workflow-attempts"] = {
     "task": "video_streaming.workflows.recover_expired_attempts",
     "schedule": 15.0,

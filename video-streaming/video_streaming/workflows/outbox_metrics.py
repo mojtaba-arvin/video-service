@@ -14,6 +14,7 @@ STATES = ("pending", "processing", "published", "dead", "cancelled")
 OUTCOMES = (
     "publish", "retry", "dead_letter", "cancel", "lease_loss", "manual_replay",
 )
+TERMINATION_OUTCOMES = ("NATURAL_EXIT", "CGROUP_KILL", "SUPERVISOR_RESTART")
 
 
 def _number(value):
@@ -120,6 +121,31 @@ def render_prometheus_metrics(snapshot, thresholds=None):
                 outcome, value
             )
         )
+
+    termination_receipts = snapshot.get("termination_receipts", {})
+    if not isinstance(termination_receipts, dict):
+        raise ValueError("termination receipt counts must be an object")
+    lines.extend([
+        "# HELP video_workflow_attempt_termination_receipts_total Authenticated supervisor receipts persisted by termination outcome.",
+        "# TYPE video_workflow_attempt_termination_receipts_total counter",
+    ])
+    for outcome in TERMINATION_OUTCOMES:
+        value = termination_receipts.get(outcome, 0)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError("termination receipt counts must be nonnegative integers")
+        lines.append(
+            'video_workflow_attempt_termination_receipts_total{{outcome="{0}"}} {1}'.format(
+                outcome, value
+            )
+        )
+    reconciled = snapshot.get("supervisor_reconciliations_total", 0)
+    if isinstance(reconciled, bool) or not isinstance(reconciled, int) or reconciled < 0:
+        raise ValueError("supervisor reconciliation count must be a nonnegative integer")
+    lines.extend([
+        "# HELP video_workflow_capacity_supervisor_reconciliations_total Reservations released using authenticated supervisor receipts.",
+        "# TYPE video_workflow_capacity_supervisor_reconciliations_total counter",
+        "video_workflow_capacity_supervisor_reconciliations_total {}".format(reconciled),
+    ])
 
     last_success = snapshot.get("last_success_timestamp_seconds")
     if (

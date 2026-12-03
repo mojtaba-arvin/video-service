@@ -7,6 +7,10 @@ key and is responsible for applying it to every external side effect.
 """
 
 import re
+import base64
+import hashlib
+import json
+import os
 from contextlib import nullcontext
 from dataclasses import dataclass
 
@@ -14,10 +18,14 @@ from video_streaming.execution.attempt_scope import attempt_cgroup_scope
 
 from video_streaming.workflows.domain import (
     AttemptLeaseLost,
+    CapacityUnavailable,
     InvalidStateTransition,
     StageAlreadyRunning,
 )
-from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
+from video_streaming.workflows.execution_plan import (
+    PLAN_OPERATIONS,
+    resource_profile_cpu_units,
+)
 from video_streaming.workflows.operation_contracts import OPERATION_CONTRACTS
 from video_streaming.workflows.tracing import workflow_span
 
@@ -157,10 +165,20 @@ class WorkflowNodeExecutor:
                     lease_owner=self.worker_id,
                     lease_ttl_seconds=self.lease_ttl_seconds,
                     execution_ref=execution_ref,
+                    cpu_units=resource_profile_cpu_units(
+                        node.get("resource_profile", "control")
+                    ),
                 )
             )
         except StageAlreadyRunning:
             return {"status": "already_running", "node_id": node_id}
+        except CapacityUnavailable as exc:
+            return {
+                "status": "capacity_deferred",
+                "node_id": node_id,
+                "reason_codes": list(exc.reason_codes),
+                "retry_after_seconds": exc.retry_after_seconds,
+            }
         except InvalidStateTransition:
             stage = self.repository.get_stage_snapshot(job_id, stage_key)
             job = self.repository.get_job_snapshot(job_id)
@@ -227,8 +245,38 @@ class WorkflowNodeExecutor:
                     lease_token=token,
                 )
                 return {"status": "cancelled", "node_id": node_id}
+            def persist_termination_receipt(envelope):
+                encoded_keys = os.environ.get(
+                    "ATTEMPT_TERMINATION_RECEIPT_PUBLIC_KEYS_JSON"
+                )
+                if not encoded_keys:
+                    raise RuntimeError("termination receipt public-key ring is unavailable")
+                parsed_keys = json.loads(encoded_keys)
+                if not isinstance(parsed_keys, dict):
+                    raise RuntimeError("termination receipt public-key ring is invalid")
+                trusted_keys = {
+                    key_id: base64.b64decode(value, validate=True)
+                    for key_id, value in parsed_keys.items()
+                }
+                self.repository.record_supervisor_termination_receipt(
+                    envelope, trusted_keys
+                )
+
+            receipt_context = {
+                "job_id": job_id,
+                "workflow_id": snapshot["workflow_id"],
+                "stage_id": stage["id"],
+                "lease_identity_sha256": hashlib.sha256(
+                    token.encode("utf-8")
+                ).hexdigest(),
+                "worker_id": self.worker_id,
+            }
             scope = (
-                attempt_cgroup_scope(attempt_id)
+                attempt_cgroup_scope(
+                    attempt_id,
+                    receipt_context=receipt_context,
+                    receipt_sink=persist_termination_receipt,
+                )
                 if self._uses_cgroup(operation) else nullcontext(None)
             )
             with scope as cgroup:

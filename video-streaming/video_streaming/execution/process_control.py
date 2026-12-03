@@ -10,6 +10,16 @@ import uuid
 import psutil
 
 
+_RECEIPT_SIGNING_SEED_ENV = "ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64"
+
+
+def _child_process_environment():
+    """Copy worker environment without exposing the receipt-signing seed."""
+    environment = os.environ.copy()
+    environment.pop(_RECEIPT_SIGNING_SEED_ENV, None)
+    return environment
+
+
 class ProcessTreeTerminationError(RuntimeError):
     """Raised when one or more descendants survive forced termination."""
 
@@ -231,6 +241,7 @@ def _start_managed_process(command, stdin, stdout, stderr, attempt_cgroup=None):
         stdin=stdin,
         stdout=stdout,
         stderr=stderr,
+        env=_child_process_environment(),
         start_new_session=True,
         bufsize=0,
     )
@@ -353,16 +364,23 @@ def run_cancellable_process(
         return stdout, stderr
 
     except BaseException:
-        if not terminated:
-            terminate_process_tree(
-                process, grace_period=terminate_grace_period
-            )
-        if process.poll() is None:
-            try:
-                process.communicate(timeout=terminate_grace_period)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
+        try:
+            if not terminated:
+                terminate_process_tree(
+                    process, grace_period=terminate_grace_period
+                )
+            if process.poll() is None:
+                try:
+                    process.communicate(timeout=terminate_grace_period)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+        finally:
+            # terminate_process_tree may reap the process or itself raise
+            # before communicate() runs; close both pipes on every failure.
+            for pipe in (process.stdout, process.stderr):
+                if pipe is not None and not pipe.closed:
+                    pipe.close()
         raise
 
 

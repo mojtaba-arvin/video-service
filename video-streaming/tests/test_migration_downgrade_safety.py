@@ -85,7 +85,26 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
         ("0015_creative_asset_provenance.py", "workflow_creative_asset_provenance", "asset provenance"),
         ("0017_incremental_ingestion.py", "workflow_ingestions", "incremental ingestion"),
         ("0018_cdn_delivery_telemetry.py", "cdn_delivery_events", "retained CDN delivery evidence"),
+        ("0019_workflow_capacity_reservations.py", "workflow_capacity_reservations", "capacity reservations"),
+        ("0020_ingestion_revision.py", "workflow_workflows", "auto-dispatch disabled"),
+        ("0021_attempt_termination_receipts.py", "workflow_attempt_termination_receipts", "termination receipt history"),
+        ("0022_supervisor_scope_scan.py", "workflow_capacity_reservations", "supervisor missing-scope scan history"),
     )
+
+    def test_every_migration_parent_revision_exists(self):
+        migrations = [
+            _load_migration(filename)
+            for filename in sorted(os.listdir(MIGRATION_DIR))
+            if filename.endswith(".py") and filename != "__init__.py"
+        ]
+        revisions = {migration.revision for migration in migrations}
+        for migration in migrations:
+            parents = migration.down_revision or ()
+            if isinstance(parents, str):
+                parents = (parents,)
+            for parent in parents:
+                with self.subTest(revision=migration.revision, parent=parent):
+                    self.assertIn(parent, revisions)
 
     def test_downgrade_refuses_to_discard_existing_state(self):
         for filename, table, message in self.CASES:
@@ -97,7 +116,30 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
                         migration.downgrade()
                 self.assertTrue(operations.connection.statements)
                 self.assertIn(table, operations.connection.statements[0])
-                if filename in ("0015_creative_asset_provenance.py", "0017_incremental_ingestion.py"):
+                if filename == "0019_workflow_capacity_reservations.py":
+                    self.assertIn(
+                        "LOCK TABLE workflow_capacity_reservations",
+                        operations.connection.statements[0],
+                    )
+                if filename == "0020_ingestion_revision.py":
+                    self.assertIn(
+                        "LOCK TABLE workflow_workflows, workflow_ingestions",
+                        operations.connection.statements[0],
+                    )
+                if filename == "0021_attempt_termination_receipts.py":
+                    self.assertIn(
+                        "LOCK TABLE workflow_attempt_termination_receipts",
+                        operations.connection.statements[0],
+                    )
+                if filename == "0022_supervisor_scope_scan.py":
+                    self.assertIn(
+                        "LOCK TABLE workflow_capacity_reservations",
+                        operations.connection.statements[0],
+                    )
+                if filename in (
+                    "0015_creative_asset_provenance.py",
+                    "0017_incremental_ingestion.py",
+                ):
                     self.assertEqual(len(operations.calls), 1)
                     self.assertEqual(operations.calls[0][0], "execute")
                     self.assertIn("LOCK TABLE", operations.calls[0][1][0])
