@@ -253,6 +253,38 @@ class IncrementalIngestionService:
             total += chunk.size_bytes
         return total
 
+    @staticmethod
+    def _contiguous_duration_seconds(chunks):
+        """Return timed coverage from media time zero, stopping at the first gap."""
+        covered_start = None
+        covered_end = None
+        expected_index = 0
+        expected_offset = 0
+        for chunk in chunks:
+            if (
+                    chunk.chunk_index != expected_index
+                    or chunk.byte_offset != expected_offset
+            ):
+                break
+            start = chunk.start_seconds
+            end = chunk.end_seconds
+            if start is None or end is None:
+                break
+            if covered_start is None:
+                if abs(start) > 1e-6:
+                    return None
+                covered_start = start
+                covered_end = end
+            elif abs(start - covered_end) > 1e-6:
+                break
+            else:
+                covered_end = end
+            expected_index += 1
+            expected_offset += chunk.size_bytes
+        if covered_start is None or covered_end is None:
+            return None
+        return max(0.0, covered_end - covered_start)
+
     def accept_chunk(self, ingestion_id, chunk_id, chunk_index, byte_offset,
                      payload, checksum_sha256, start_seconds=None, end_seconds=None):
         try:
@@ -416,25 +448,41 @@ class IncrementalIngestionService:
         contiguous = []
         expected_index = 0
         expected_offset = 0
-        end_seconds = None
+        duration_start = None
+        duration_end = None
+        duration_contiguous = True
         for chunk in chunks:
             if chunk["index"] != expected_index or chunk["offset"] != expected_offset:
                 break
-            if chunk["start_seconds"] is not None:
-                if end_seconds is not None and abs(chunk["start_seconds"] - end_seconds) > 1e-6:
-                    break
-                end_seconds = chunk["end_seconds"]
-            elif end_seconds is not None:
-                break
+            start = chunk["start_seconds"]
+            end = chunk["end_seconds"]
+            if duration_contiguous:
+                if start is None or end is None:
+                    duration_contiguous = False
+                elif duration_start is None:
+                    if abs(start) > 1e-6:
+                        duration_contiguous = False
+                    else:
+                        duration_start = start
+                        duration_end = end
+                elif abs(start - duration_end) > 1e-6:
+                    duration_contiguous = False
+                else:
+                    duration_end = end
             contiguous.append(chunk)
             expected_index += 1
             expected_offset += chunk["size_bytes"]
+        covered_duration = (
+            max(0.0, duration_end - duration_start)
+            if duration_start is not None and duration_end is not None
+            else None
+        )
         return {
             "status": "PROVISIONAL" if contiguous else "UNAVAILABLE",
             "revision": snapshot["revision"],
             "chunks": contiguous,
             "contiguous_bytes": expected_offset,
-            "duration_seconds": end_seconds,
+            "duration_seconds": covered_duration,
             "final_artifact_uri": None,
         }
 
@@ -464,25 +512,16 @@ class IncrementalIngestionService:
         contiguous_bytes = 0
         expected_index = 0
         expected_offset = 0
-        duration_seconds = None
         for chunk in chunks:
             if (
                 chunk.chunk_index != expected_index
                 or chunk.byte_offset != expected_offset
             ):
                 break
-            if chunk.start_seconds is not None:
-                if (
-                    duration_seconds is not None
-                    and abs(chunk.start_seconds - duration_seconds) > 1e-6
-                ):
-                    break
-                duration_seconds = chunk.end_seconds
-            elif duration_seconds is not None:
-                break
             contiguous_bytes += chunk.size_bytes
             expected_offset += chunk.size_bytes
             expected_index += 1
+        duration_seconds = self._contiguous_duration_seconds(chunks)
 
         stages = session.query(StageRecord).filter_by(
             workflow_id=workflow.id
