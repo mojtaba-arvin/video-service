@@ -292,11 +292,13 @@ Until all gates have passing evidence and reviewer sign-off, mark Issue #214
 open, keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`, and do not claim staging
 or production acceptance.
 
-## Repository regression progress (2026-11-28)
+## Repository regression progress (2026-12-03)
 
-PR [#231](https://github.com/mojtaba-arvin/video-service/pull/231) is the first executable increment for follow-up Issue #227. It adds fail-closed worker resolver tests and synthetic callback/signing canaries proving plaintext values stay out of immutable execution-plan snapshots and transactional outbox payloads. A mocked Celery dispatch-publisher test also proves the broker handoff contains only Job/workflow/version/fingerprint arguments plus task ID and queue metadata, not the plan or opaque secret references. The outbox retains only bounded dispatch metadata; secret envelopes remain a separate encrypted persistence boundary.
+- PR [#303](https://github.com/mojtaba-arvin/video-service/pull/303) merged the opt-in redacted OpenTelemetry tracing foundation: strict span/attribute allowlists, suppressed exception details, bounded export and traceparent-only propagation.
+- PR [#322](https://github.com/mojtaba-arvin/video-service/pull/322) merged the consolidated synthetic canary suite. Follow-up Issue [#227](https://github.com/mojtaba-arvin/video-service/issues/227) is closed after adding explicit repository assertions for immutable snapshots/outbox, Celery serialization and result-backend boundaries, Redis projections, application/worker/broker logs, tracing spans/events/exceptions, metric labels, and redacted failure output.
+- PRs #231 and #314 were closed without merge; their work was superseded by the merged consolidated implementation. Do not treat their close state as evidence of deployment acceptance.
 
-Issue #227 remains open. Additional explicit assertions are still required against a real Celery serialization/broker/result-backend boundary, Redis Job projections, application/worker/broker logs, OpenTelemetry spans/events/exceptions, metric labels, and remaining mismatch/revocation/decrypt-denial cases. These repository tests do not replace review of actual deployed telemetry sinks or live AWS/Redis/Celery evidence.
+The repository regression suite now covers the named code-level boundaries with synthetic canaries. It still cannot prove that the deployed broker, Redis, application logs, OpenTelemetry collector/exporter, or external sinks are configured identically. Gate E therefore remains a mandatory staging exercise using a synthetic marker and inspection of the actual deployed sinks.
 
 
 ## Key lifecycle contract and umbrella tracking
