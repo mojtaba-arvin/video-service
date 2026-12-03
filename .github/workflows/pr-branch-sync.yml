@@ -62,7 +62,11 @@ jobs:
             echo "Refusing to update a fork branch."
             exit 1
           fi
-          if [[ ! "$head_sha" =~ ^[0-9a-f]{40}$ ]] || ! git check-ref-format "refs/heads/${head_ref}"; then
+          if [[ ! "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Refusing to update an invalid PR head SHA."
+            exit 1
+          fi
+          if [[ "$head_ref" == "develop" || "$head_ref" == -* ]] || ! git check-ref-format "refs/heads/${head_ref}"; then
             echo "Refusing to update an invalid PR head reference."
             exit 1
           fi
