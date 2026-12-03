@@ -87,6 +87,7 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
         ("0018_cdn_delivery_telemetry.py", "cdn_delivery_events", "retained CDN delivery evidence"),
         ("0019_workflow_capacity_reservations.py", "workflow_capacity_reservations", "capacity reservations"),
         ("0021_attempt_termination_receipts.py", "workflow_attempt_termination_receipts", "termination receipt history"),
+        ("0022_supervisor_scope_scan.py", "workflow_capacity_reservations", "supervisor missing-scope scan history"),
     )
 
     def test_downgrade_refuses_to_discard_existing_state(self):
