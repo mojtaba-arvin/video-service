@@ -1708,6 +1708,18 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 return_value=recovery_time):
             self.assertEqual(
                 self.repository.recover_expired_attempts(now=recovery_time),
+                0,
+            )
+            with self.repository._session() as session:
+                still_running = session.get(AttemptRecord, old_id)
+                self.assertEqual(still_running.state, AttemptState.RUNNING.value)
+                self.assertIsNotNone(still_running.lease_token_hash)
+            self.record_test_termination_receipt(
+                job_id, "p0", old_id, old_token, "worker-old",
+                observed_at=recovery_time,
+            )
+            self.assertEqual(
+                self.repository.recover_expired_attempts(now=recovery_time),
                 1,
             )
             new_id, new_number, new_token, _ = self.repository.claim_attempt(
@@ -1783,7 +1795,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             execution_backend="durable_vod_v1",
         )
         stage_key = first_node["stage_key"]
-        attempt_id, _, _, expiry = self.repository.claim_node_attempt(
+        attempt_id, _, lease_token, expiry = self.repository.claim_node_attempt(
             job_id, stage_key, lease_owner="worker-before-crash"
         )
         recovery_time = expiry + timedelta(seconds=1)
@@ -1791,6 +1803,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with patch(
                 "video_streaming.workflows.repository.utcnow",
                 return_value=recovery_time):
+            self.record_test_termination_receipt(
+                job_id, stage_key, attempt_id, lease_token,
+                "worker-before-crash", observed_at=recovery_time,
+            )
             with self.assertRaisesRegex(
                     InvalidStateTransition, "retry delay has not elapsed"):
                 self.repository.claim_node_attempt(
@@ -3601,13 +3617,20 @@ class WorkflowRepositoryTests(unittest.TestCase):
             {"valid": True, "errors": []},
             lease_token=processing_token,
         )
-        old_id, _, _, expiry = self.repository.claim_publication_attempt(
+        old_id, _, old_token, expiry = self.repository.claim_publication_attempt(
             job_id, "p0", lease_owner="publisher-crashed",
             processing_attempt_id=processing_id,
             package_output_key="vod/master.m3u8",
             package_output_bucket="vod-output",
         )
-        self.repository.recover_expired_attempts(now=expiry)
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=expiry):
+            self.record_test_termination_receipt(
+                job_id, "p0", old_id, old_token, "publisher-crashed",
+                observed_at=expiry,
+            )
+            self.repository.recover_expired_attempts(now=expiry)
         with self.repository._session.begin() as session:
             old_attempt = session.get(AttemptRecord, old_id)
             old_attempt.finished_at = utcnow() - timedelta(days=2)
@@ -4353,7 +4376,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         cancelled_job = self.create_owned_job(["cancelled-stage"], owner)
         active_job = self.create_owned_job(["active-stage"], owner)
-        _cancel_attempt, _, _cancel_token, cancel_expiry = (
+        cancel_attempt_id, _, cancel_token, cancel_expiry = (
             self.repository.claim_attempt(
                 cancelled_job,
                 "cancelled-stage",
@@ -4371,10 +4394,18 @@ class WorkflowRepositoryTests(unittest.TestCase):
             cancelled_job, owner, reason="cancel-only recovery test"
         )
 
-        recovered = self.repository.recover_expired_attempts(
-            now=max(cancel_expiry, active_expiry) + timedelta(seconds=1),
-            cancel_only=True,
-        )
+        recovery_time = max(cancel_expiry, active_expiry) + timedelta(seconds=1)
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=recovery_time):
+            self.record_test_termination_receipt(
+                cancelled_job, "cancelled-stage", cancel_attempt_id,
+                cancel_token, "cancel-only-cancelled",
+                observed_at=recovery_time,
+            )
+            recovered = self.repository.recover_expired_attempts(
+                now=recovery_time, cancel_only=True,
+            )
         self.assertEqual(recovered, 1)
         self.assertEqual(
             self.repository.get_job_snapshot(cancelled_job)["status"],
@@ -5294,7 +5325,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             scopes=["video.jobs:create", "video.jobs:cancel"],
         )
         job_id = self.create_owned_job(["active"], owner)
-        attempt_id, _, _token, _ = self.repository.claim_attempt(
+        attempt_id, _, token, _ = self.repository.claim_attempt(
             job_id, "active", lease_owner="cancel-expired-worker"
         )
         self.repository.request_job_cancellation(
@@ -5304,9 +5335,17 @@ class WorkflowRepositoryTests(unittest.TestCase):
             attempt = session.get(AttemptRecord, attempt_id)
             attempt.lease_expires_at = utcnow() - timedelta(seconds=1)
 
-        recovered = self.repository.recover_expired_attempts(
-            now=utcnow() + timedelta(seconds=1), limit=1000
-        )
+        recovery_time = utcnow() + timedelta(seconds=1)
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=recovery_time):
+            self.record_test_termination_receipt(
+                job_id, "active", attempt_id, token,
+                "cancel-expired-worker", observed_at=recovery_time,
+            )
+            recovered = self.repository.recover_expired_attempts(
+                now=recovery_time, limit=1000
+            )
         # The sweep may also recover unrelated expired leases left by other
         # integration fixtures; the Job/Stage/Attempt assertions below prove
         # that this cancellation was actually finalized.
