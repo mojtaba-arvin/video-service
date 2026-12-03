@@ -57,6 +57,16 @@ jobs:
             echo "Refusing to update a PR with an invalid head SHA."
             exit 1
           fi
+          compare_json="$(gh api "/repos/${REPOSITORY}/compare/${base_ref}...${head_sha}")"
+          behind_by="$(jq -r '.behind_by // -1' <<< "$compare_json")"
+          if [[ "$behind_by" == "0" ]]; then
+            echo "PR branch is already current with develop; nothing to update."
+            exit 0
+          fi
+          if [[ ! "$behind_by" =~ ^[0-9]+$ ]]; then
+            echo "Could not verify branch ancestry; refusing to update."
+            exit 1
+          fi
           gh api --method PUT \
             "/repos/${REPOSITORY}/pulls/${PR_NUMBER}/update-branch" \
             -f "expected_head_sha=${head_sha}"
