@@ -5553,6 +5553,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 attempt_id=attempt_id
             ).one()
             self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
+            recovered_stage = session.get(StageRecord, stage["id"])
+            self.assertEqual(recovered_stage.status, StageState.RETRY_WAIT.value)
             self.assertEqual(reservation.state, "EXPIRED")
             self.assertIsNotNone(reservation.released_at)
 
