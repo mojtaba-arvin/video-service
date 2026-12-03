@@ -1,0 +1,43 @@
+"""Guard the maintainer-only, ancestry-preserving PR sync workflow."""
+from pathlib import Path
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class PullRequestBranchSyncWorkflowTests(unittest.TestCase):
+    def test_workflow_is_owner_only_and_uses_a_maintainer_authored_merge(self):
+        workflow = (ROOT / ".github/workflows/pr-branch-sync.yml").read_text()
+        self.assertIn("issue_comment:", workflow)
+        self.assertIn("types: [created]", workflow)
+        self.assertIn("github.event.comment.user.login == github.repository_owner", workflow)
+        self.assertIn("github.event.comment.body == '/update-branch'", workflow)
+        self.assertIn("contents: write", workflow)
+        self.assertIn("pull-requests: read", workflow)
+        self.assertIn("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", workflow)
+        self.assertIn("ref: develop", workflow)
+        self.assertIn("GIT_AUTHOR_NAME: Mojtaba Arvin", workflow)
+        self.assertIn("GIT_AUTHOR_EMAIL: m.arvin@live.com", workflow)
+        self.assertIn('git config user.name "$GIT_AUTHOR_NAME"', workflow)
+        self.assertIn('git config user.email "$GIT_AUTHOR_EMAIL"', workflow)
+        self.assertIn('git merge-base --is-ancestor "$develop_sha" "$head_sha"', workflow)
+        self.assertIn("git merge --no-ff --no-edit", workflow)
+        self.assertIn("HEAD^1", workflow)
+        self.assertIn("HEAD^2", workflow)
+        self.assertIn("current_base_ref", workflow)
+        self.assertIn("current_head_sha", workflow)
+        self.assertIn("updated_base_ref", workflow)
+        self.assertIn("updated_head_sha", workflow)
+        self.assertIn('git push origin "HEAD:refs/heads/${head_ref}"', workflow)
+        self.assertIn('"$pr_state" != "open"', workflow)
+        self.assertIn('"$base_ref" != "develop"', workflow)
+        self.assertIn('"$head_repo" != "$REPOSITORY"', workflow)
+        self.assertIn('"$head_ref" == "develop" || "$head_ref" == -*', workflow)
+        self.assertNotIn("pulls/${PR_NUMBER}/update-branch", workflow)
+        self.assertNotIn("--force", workflow)
+        self.assertNotIn("secrets.", workflow)
+
+
+if __name__ == "__main__":
+    unittest.main()

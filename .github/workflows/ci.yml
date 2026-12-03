@@ -67,7 +67,7 @@ jobs:
           jit_cmaf_changed=false
           while IFS= read -r -d '' path; do
             case "$path" in
-              video-streaming/tests/test_jit_cmaf_packaging.py|video-streaming/tests/fixtures/synthetic-vod-v1/*)
+              video-streaming/tests/test_jit_cmaf_packaging.py|video-streaming/tests/test_jit_packaging.py|video-streaming/video_streaming/ffmpeg/jit_packaging.py|video-streaming/tools/benchmark_jit_packaging.py|video-streaming/tests/fixtures/synthetic-vod-v1/*|docs/research/2026-11-28-jit-cmaf-packaging-evaluation.md)
                 runtime_changed=true
                 jit_cmaf_changed=true
                 ;;
@@ -576,6 +576,18 @@ jobs:
           trap "rm -f video-streaming/video_streaming/.env" EXIT
           python -m unittest discover -s video-streaming/tests -p 'test_jit_cmaf_packaging.py' -v
 
+      - name: Generate synthetic VOD fixture for JIT packaging integration
+        run: |
+          python video-streaming/tests/fixtures/synthetic-vod-v1/generate.py --output-dir /tmp/synthetic-vod-v1
+
+      - name: Run copy-only JIT CMAF cache regression tests
+        env:
+          PYTHONPATH: video-streaming
+        run: |
+          cp video-streaming/video_streaming/.env.example video-streaming/video_streaming/.env
+          trap "rm -f video-streaming/video_streaming/.env" EXIT
+          python -m unittest discover -s video-streaming/tests -p 'test_jit_packaging.py' -v
+
       - name: Generate reproducible synthetic CMAF benchmark
         env:
           PYTHONPATH: video-streaming
@@ -1026,6 +1038,8 @@ jobs:
       - branch-name
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      statuses: write
     env:
       CHANGES_RESULT: ${{ needs.detect-changes.result }}
       RUNTIME_CHANGED: ${{ needs.detect-changes.outputs.runtime }}
@@ -1046,6 +1060,7 @@ jobs:
       BRANCH_NAME_RESULT: ${{ needs.branch-name.result }}
     steps:
       - name: Enforce the required check policy
+        id: enforce
         shell: bash
         run: |
           set -euo pipefail
@@ -1090,3 +1105,38 @@ jobs:
           fi
 
           echo "All required checks passed for the detected change set." >> "$GITHUB_STEP_SUMMARY"
+
+      # The Protect develop ruleset requires a commit status named exactly
+      # "Quality gates". A successful Actions job check-run alone does not
+      # populate the legacy commit-status context consumed by this ruleset.
+      # Publish only after the aggregate has evaluated every dependency.
+      - name: Publish required Quality gates commit status
+        if: always() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ENFORCEMENT_OUTCOME: ${{ steps.enforce.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          state=failure
+          description="One or more required gates failed"
+          if [[ "$ENFORCEMENT_OUTCOME" == "success" ]]; then
+            state=success
+            description="All required CI gates passed"
+          fi
+          payload="$(jq -n \
+            --arg state "$state" \
+            --arg context "Quality gates" \
+            --arg description "$description" \
+            --arg target_url "$RUN_URL" \
+            '{state: $state, context: $context, description: $description, target_url: $target_url}')"
+          curl --fail-with-body --silent --show-error \
+            --request POST \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "Accept: application/vnd.github+json" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${REPOSITORY}/statuses/${HEAD_SHA}" \
+            --data "$payload"
