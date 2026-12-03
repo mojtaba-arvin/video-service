@@ -31,6 +31,14 @@ def upgrade():
 
 
 def downgrade():
+    scan_history = op.get_bind().execute(sa.text(
+        "SELECT COUNT(*) FROM workflow_capacity_reservations "
+        "WHERE supervisor_scan_attempted_at IS NOT NULL"
+    )).scalar_one()
+    if scan_history > 0:
+        raise RuntimeError(
+            "cannot downgrade while supervisor missing-scope scan history exists"
+        )
     op.drop_index(
         "ix_workflow_capacity_reservations_supervisor_scan",
         table_name="workflow_capacity_reservations",
