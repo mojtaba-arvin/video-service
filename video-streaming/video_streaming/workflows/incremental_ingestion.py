@@ -486,8 +486,8 @@ class IncrementalIngestionService:
             "final_artifact_uri": None,
         }
 
-    @staticmethod
-    def _enqueue_eligible_stage_dispatches(session, ingestion):
+    @classmethod
+    def _enqueue_eligible_stage_dispatches(cls, session, ingestion):
         """Persist a plan-dispatch intent atomically with a satisfied prefix."""
         if ingestion.state in ("CANCELLED", "FAILED"):
             return 0
@@ -521,7 +521,7 @@ class IncrementalIngestionService:
             contiguous_bytes += chunk.size_bytes
             expected_offset += chunk.size_bytes
             expected_index += 1
-        duration_seconds = self._contiguous_duration_seconds(chunks)
+        duration_seconds = cls._contiguous_duration_seconds(chunks)
 
         stages = session.query(StageRecord).filter_by(
             workflow_id=workflow.id
