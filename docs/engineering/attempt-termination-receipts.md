@@ -81,7 +81,7 @@ manual reconciliation path.
 
 ## Retry and cancellation gating
 
-An expired lease is not sufficient to start a replacement Attempt. The repository's expired-attempt recovery path now requires a persisted, verified termination receipt before it clears the old lease, transitions the Stage to retry/cancel state, emits a retry outbox event, or releases capacity. Without that receipt, the Attempt remains RUNNING with its expired lease retained and any capacity reservation remains `RECONCILE_REQUIRED`. This prevents a replacement worker from overlapping an old process tree.
+An expired lease is not sufficient to start a replacement Attempt. The repository's expired-attempt recovery path requires either a persisted, verified supervisor receipt or explicit operator-attested termination evidence before it clears the old lease, transitions the Stage to retry/cancel state, or emits a retry outbox event. Without either form of evidence, the Attempt remains RUNNING with its expired lease retained and any capacity reservation remains `RECONCILE_REQUIRED`. This prevents a replacement worker from overlapping an old process tree.
 
 The periodic Celery Beat task runs every 15 seconds. cgroup-v2 recovery is explicitly opt-in (`ATTEMPT_CGROUP_V2_ENABLED` defaults to false); when it is disabled or evidence cannot be verified, automatic retry/cancellation finalization stays blocked and an operator must use the existing manual reconciliation path. With durable dispatch disabled, only receipt-backed cancellation is finalized; ordinary jobs are not retried.
 ## Operational boundary
