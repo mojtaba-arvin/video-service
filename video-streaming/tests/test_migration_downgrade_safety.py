@@ -104,7 +104,15 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
                         "LOCK TABLE workflow_capacity_reservations",
                         operations.connection.statements[0],
                     )
-                if filename in ("0015_creative_asset_provenance.py", "0017_incremental_ingestion.py"):
+                if filename == "0020_ingestion_revision.py":
+                    self.assertIn(
+                        "LOCK TABLE workflow_workflows, workflow_ingestions",
+                        operations.connection.statements[0],
+                    )
+                if filename in (
+                    "0015_creative_asset_provenance.py",
+                    "0017_incremental_ingestion.py",
+                ):
                     self.assertEqual(len(operations.calls), 1)
                     self.assertEqual(operations.calls[0][0], "execute")
                     self.assertIn("LOCK TABLE", operations.calls[0][1][0])
