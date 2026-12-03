@@ -285,6 +285,30 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         self.assertEqual(repository.quarantine_limit, 100)
         get_repository.assert_called_once_with(required=True)
 
+    def test_attempt_recovery_runs_when_capacity_sweep_fails(self):
+        class Repository:
+            def mark_expired_capacity_reservations_for_reconciliation(self, limit):
+                self.quarantine_limit = limit
+                raise RuntimeError("capacity sweep unavailable")
+
+            def recover_expired_attempts(self, limit, cancel_only):
+                self.recovery_arguments = (limit, cancel_only)
+                return 2
+
+        repository = Repository()
+        with patch.object(
+            settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", False
+        ), patch.object(
+            settings, "WORKFLOW_DATABASE_URL", "postgresql://test"
+        ), patch.object(
+            tasks, "get_workflow_repository", return_value=repository
+        ):
+            with self.assertRaisesRegex(RuntimeError, "capacity sweep unavailable"):
+                tasks.recover_expired_workflow_attempts.run()
+
+        self.assertEqual(repository.quarantine_limit, 100)
+        self.assertEqual(repository.recovery_arguments, (100, True))
+
     def test_expired_lease_recovery_sweep_runs_full_recovery_when_enabled(self):
         class Repository:
             def mark_expired_capacity_reservations_for_reconciliation(self, limit):
