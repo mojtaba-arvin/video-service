@@ -65,17 +65,13 @@ def upgrade():
 
 
 def downgrade():
-    op.execute(
-        "DROP TRIGGER IF EXISTS trg_workflow_stage_input_contract_immutable "
-        "ON workflow_stages"
-    )
-    op.execute(
-        "DROP FUNCTION IF EXISTS prevent_workflow_stage_input_contract_mutation()"
-    )
     bind = op.get_bind()
-    bind.execute(
-        sa.text("LOCK TABLE workflow_workflows IN ACCESS EXCLUSIVE MODE")
-    )
+    # Protect both tables before checking state or dropping any schema objects.
+    # This keeps the guard and destructive DDL on one stable database snapshot.
+    bind.execute(sa.text(
+        "LOCK TABLE workflow_workflows, workflow_ingestions "
+        "IN ACCESS EXCLUSIVE MODE"
+    ))
     disabled_workflow_count = bind.execute(sa.text(
         "SELECT COUNT(*) FROM workflow_workflows WHERE dispatch_enabled = false"
     )).scalar_one()
@@ -83,10 +79,21 @@ def downgrade():
         raise RuntimeError(
             "cannot downgrade while workflows with auto-dispatch disabled exist"
         )
-    op.drop_column("workflow_workflows", "dispatch_enabled")
-    bind.execute(
-        sa.text("LOCK TABLE workflow_ingestions IN ACCESS EXCLUSIVE MODE")
+    ingestion_count = bind.execute(sa.text(
+        "SELECT COUNT(*) FROM workflow_ingestions"
+    )).scalar_one()
+    if ingestion_count > 0:
+        raise RuntimeError(
+            "cannot downgrade while incremental ingestion sessions exist"
+        )
+    op.execute(
+        "DROP TRIGGER IF EXISTS trg_workflow_stage_input_contract_immutable "
+        "ON workflow_stages"
     )
+    op.execute(
+        "DROP FUNCTION IF EXISTS prevent_workflow_stage_input_contract_mutation()"
+    )
+    op.drop_column("workflow_workflows", "dispatch_enabled")
     op.drop_constraint(
         "ck_workflow_ingestion_revision",
         "workflow_ingestions",
