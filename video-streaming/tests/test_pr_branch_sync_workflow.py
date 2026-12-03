@@ -13,6 +13,7 @@ class PullRequestBranchSyncWorkflowTests(unittest.TestCase):
         self.assertIn("types: [created]", workflow)
         self.assertIn("github.event.comment.user.login == github.repository_owner", workflow)
         self.assertIn("github.event.comment.body == '/update-branch'", workflow)
+        self.assertIn('"$pr_state" != "open"', workflow)
         self.assertIn('"$base_ref" != "develop"', workflow)
         self.assertIn('"$head_repo" != "$REPOSITORY"', workflow)
         self.assertIn("expected_head_sha=${head_sha}", workflow)
