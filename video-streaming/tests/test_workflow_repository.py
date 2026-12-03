@@ -1715,6 +1715,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 still_running = session.get(AttemptRecord, old_id)
                 self.assertEqual(still_running.state, AttemptState.RUNNING.value)
                 self.assertIsNotNone(still_running.lease_token_hash)
+            with self.assertRaises(InvalidStateTransition):
+                self.repository.claim_attempt(
+                    job_id, "p0", lease_owner="worker-new", lease_ttl_seconds=60
+                )
             self.record_test_termination_receipt(
                 job_id, "p0", old_id, old_token, "worker-old",
                 observed_at=recovery_time,
