@@ -12,7 +12,7 @@ from unittest import mock
 from datetime import timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import create_engine, event, update
+from sqlalchemy import create_engine, event, text, update
 from sqlalchemy.exc import DBAPIError
 
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
@@ -279,6 +279,79 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 lease_token=token,
             )
 
+    @unittest.skipUnless(
+        os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
+        "admission/pool-activation serialization requires PostgreSQL",
+    )
+    def test_first_pool_activation_waits_for_inflight_unreserved_claim(self):
+        tenant = "capacity-activation-race-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        operator = RequestPrincipal(
+            issuer="https://issuer.example",
+            subject="capacity-activation-admin",
+            tenant_id="platform",
+            scopes=frozenset(["video.capacity.admin"]),
+            roles=frozenset(["operator"]),
+            authentication_method="test",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        pool_id = "activation-race-" + str(uuid4())
+
+        holder = self.repository._session()
+        holder_transaction = holder.begin()
+        holder.execute(text(
+            "SELECT pg_advisory_xact_lock_shared("
+            "hashtext('video-service.capacity-activation'))"
+        ))
+        activation_lock_waiting = threading.Event()
+
+        def observe_activation_lock(
+                connection, cursor, statement, parameters, context, executemany):
+            if "PG_ADVISORY_XACT_LOCK(" in statement.upper():
+                activation_lock_waiting.set()
+
+        event.listen(
+            self.engine, "before_cursor_execute", observe_activation_lock
+        )
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                activation = executor.submit(
+                    self.repository.provision_capacity_pool,
+                    pool_id, 2, operator,
+                    "activate only after unreserved claims drain",
+                    True,
+                )
+                self.assertTrue(
+                    activation_lock_waiting.wait(timeout=5),
+                    "pool activation did not enter the exclusive admission gate",
+                )
+                claim = executor.submit(
+                    self.repository.claim_node_attempt,
+                    job_id, "check", "legacy-worker",
+                )
+                attempt_id = claim.result(timeout=10)[0]
+                self.assertFalse(
+                    activation.done(),
+                    "exclusive pool activation must wait for shared claim holders",
+                )
+                holder_transaction.commit()
+                with self.assertRaisesRegex(
+                        InvalidStateTransition, "draining running Attempts"):
+                    activation.result(timeout=10)
+        finally:
+            event.remove(
+                self.engine, "before_cursor_execute", observe_activation_lock
+            )
+            if holder_transaction.is_active:
+                holder_transaction.rollback()
+            holder.close()
+
+        with self.repository._session() as session:
+            self.assertIsNone(session.get(CapacityPoolRecord, pool_id))
+            self.assertEqual(
+                session.get(AttemptRecord, attempt_id).state, "RUNNING"
+            )
+
     def _assert_capacity_audit_is_append_only(self, model, record_id):
         if not os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"):
             return
@@ -349,7 +422,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         tenant = "capacity-job-lock-expiry-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
         self._seed_capacity([tenant], pool_cpu=2, tenant_attempts=1, tenant_cpu=2)
-        attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
+        attempt_id, _number, token, lease_expiry = self.repository.claim_node_attempt(
             job_id,
             "check",
             lease_owner="worker-job-lock-expiry",
@@ -360,10 +433,12 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         lock_transaction = lock_session.begin()
         lock_session.query(JobRecord).filter_by(id=job_id).with_for_update().one()
         waiting_on_job = threading.Event()
+        lock_wait_started_at = []
 
         def observe_job_lock(connection, cursor, statement, parameters, context, executemany):
             normalized = statement.upper()
             if "WORKFLOW_JOBS" in normalized and "FOR UPDATE" in normalized:
+                lock_wait_started_at.append(utcnow())
                 waiting_on_job.set()
 
         event.listen(self.engine, "before_cursor_execute", observe_job_lock)
@@ -381,6 +456,16 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     self.assertTrue(
                         waiting_on_job.wait(timeout=5),
                         "failure transaction did not reach the blocked Job lock",
+                    )
+                    normalized_expiry = lease_expiry
+                    if normalized_expiry.tzinfo is None:
+                        normalized_expiry = normalized_expiry.replace(
+                            tzinfo=timezone.utc
+                        )
+                    self.assertLess(
+                        lock_wait_started_at[0],
+                        normalized_expiry,
+                        "the Job lock wait must begin before the Attempt lease expires",
                     )
                     time.sleep(6.2)
                     lock_transaction.commit()
