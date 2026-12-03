@@ -3808,7 +3808,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
         # Model a worker crash after remote upload/readback but before the
         # Artifact-pointer transaction commits.
-        self.repository.recover_expired_attempts(now=old_expiry)
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=old_expiry):
+            self.record_test_termination_receipt(
+                job_id, "p0", old_id, old_token, "publisher-before-db-commit",
+                observed_at=old_expiry,
+            )
+            self.repository.recover_expired_attempts(now=old_expiry)
         with self.repository._session.begin() as session:
             old_attempt = session.get(AttemptRecord, old_id)
             old_attempt.finished_at = utcnow() - timedelta(days=2)
@@ -4330,7 +4337,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         from unittest.mock import patch
 
         job_ids = [self.create_job("p0"), self.create_job("p0")]
-        expiries = []
+        attempts = []
         fixed_now = datetime(2000, 1, 1, tzinfo=timezone.utc)
         # Put these test leases before any unrelated stale rows that may remain
         # in the shared PostgreSQL CI database.
@@ -4338,33 +4345,43 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 "video_streaming.workflows.repository.utcnow",
                 return_value=fixed_now):
             for index, job_id in enumerate(job_ids):
-                _, _, _, expiry = self.repository.claim_attempt(
+                attempt_id, _, token, expiry = self.repository.claim_attempt(
                     job_id,
                     "p0",
                     lease_owner="worker-{}".format(index),
                     lease_ttl_seconds=30,
                 )
-                expiries.append(expiry)
+                attempts.append((
+                    job_id, attempt_id, token, "worker-{}".format(index), expiry
+                ))
 
-        recovery_time = max(expiries) + timedelta(seconds=1)
-        self.assertEqual(
-            self.repository.recover_expired_attempts(
-                now=recovery_time, limit=1
-            ),
-            1,
-        )
-        self.assertEqual(
-            self.repository.recover_expired_attempts(
-                now=recovery_time, limit=1
-            ),
-            1,
-        )
-        self.assertEqual(
-            self.repository.recover_expired_attempts(
-                now=recovery_time, limit=1
-            ),
-            0,
-        )
+        recovery_time = max(item[4] for item in attempts) + timedelta(seconds=1)
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=recovery_time):
+            for job_id, attempt_id, token, worker_id, _expiry in attempts:
+                self.record_test_termination_receipt(
+                    job_id, "p0", attempt_id, token, worker_id,
+                    observed_at=recovery_time,
+                )
+            self.assertEqual(
+                self.repository.recover_expired_attempts(
+                    now=recovery_time, limit=1
+                ),
+                1,
+            )
+            self.assertEqual(
+                self.repository.recover_expired_attempts(
+                    now=recovery_time, limit=1
+                ),
+                1,
+            )
+            self.assertEqual(
+                self.repository.recover_expired_attempts(
+                    now=recovery_time, limit=1
+                ),
+                0,
+            )
         for job_id in job_ids:
             stage = self.repository.get_stage_snapshot(job_id, "p0")
             self.assertEqual(stage["status"], "RETRY_WAIT")
