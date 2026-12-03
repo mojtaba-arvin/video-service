@@ -13,6 +13,14 @@ service Streaming{
   rpc list_tenant_job_quota_policies(ListTenantJobQuotaPoliciesRequest) returns (ListTenantJobQuotaPoliciesResponse) {}
   rpc list_tenant_job_quota_audit_events(ListTenantJobQuotaAuditEventsRequest) returns (ListTenantJobQuotaAuditEventsResponse) {}
   rpc get_webhook_delivery_history(GetWebhookDeliveryHistoryRequest) returns (WebhookDeliveryHistoryResponse) {}
+  rpc provision_capacity_pool(ProvisionCapacityPoolRequest) returns (CapacityPoolResponse) {}
+  rpc list_capacity_pools(ListCapacityPoolsRequest) returns (ListCapacityPoolsResponse) {}
+  rpc list_capacity_pool_audit_events(ListCapacityPoolAuditEventsRequest) returns (ListCapacityPoolAuditEventsResponse) {}
+  rpc provision_tenant_capacity_policy(ProvisionTenantCapacityPolicyRequest) returns (TenantCapacityPolicyResponse) {}
+  rpc list_tenant_capacity_policies(ListTenantCapacityPoliciesRequest) returns (ListTenantCapacityPoliciesResponse) {}
+  rpc list_tenant_capacity_policy_audit_events(ListTenantCapacityPolicyAuditEventsRequest) returns (ListTenantCapacityPolicyAuditEventsResponse) {}
+  rpc list_capacity_reservations_requiring_reconciliation(ListCapacityReservationsRequest) returns (ListCapacityReservationsResponse) {}
+  rpc reconcile_capacity_reservation(ReconcileCapacityReservationRequest) returns (ReconcileCapacityReservationResponse) {}
 
   rpc create_creative_project(CreateCreativeProjectRequest) returns (CreativeProjectResponse) {}
   rpc get_creative_project(GetCreativeProjectRequest) returns (CreativeProjectResponse) {}
@@ -667,6 +675,112 @@ message WebhookDeliveryAttemptEvent {
 message WebhookDeliveryHistoryResponse {
   string tracking_id = 1;
   repeated WebhookDeliveryAttemptEvent events = 2;
+}
+
+ // Capacity operations are restricted to principals with video.capacity.admin.
+message ProvisionCapacityPoolRequest {
+  string pool_id = 1;
+  int32 cpu_capacity_units = 2;
+  bool enabled = 3;
+  string pool_kind = 4;
+  string reason = 5;
+}
+message CapacityPoolResponse {
+  string pool_id = 1;
+  string pool_kind = 2;
+  int32 cpu_capacity_units = 3;
+  bool enabled = 4;
+  int32 policy_version = 5;
+  string updated_at = 6;
+}
+message ListCapacityPoolsRequest { int32 limit = 1; }
+message ListCapacityPoolsResponse { repeated CapacityPoolResponse pools = 1; }
+message CapacityPoolAuditEvent {
+  string pool_id = 1;
+  string pool_kind = 2;
+  string operator_issuer = 3;
+  string operator_subject = 4;
+  string reason = 5;
+  int32 previous_cpu_capacity_units = 6;
+  bool previous_capacity_available = 7;
+  bool previous_enabled = 8;
+  bool previous_enabled_available = 9;
+  int32 cpu_capacity_units = 10;
+  bool enabled = 11;
+  int32 policy_version = 12;
+  string created_at = 13;
+}
+message ListCapacityPoolAuditEventsRequest {
+  string pool_id = 1;
+  int32 limit = 2;
+}
+message ListCapacityPoolAuditEventsResponse {
+  repeated CapacityPoolAuditEvent events = 1;
+}
+message ProvisionTenantCapacityPolicyRequest {
+  string tenant_id = 1;
+  int32 max_active_attempts = 2;
+  int32 max_cpu_units = 3;
+  string reason = 4;
+}
+message TenantCapacityPolicyResponse {
+  string tenant_id = 1;
+  int32 max_active_attempts = 2;
+  int32 max_cpu_units = 3;
+  int32 policy_version = 4;
+  string updated_at = 5;
+}
+message ListTenantCapacityPoliciesRequest { int32 limit = 1; }
+message ListTenantCapacityPoliciesResponse {
+  repeated TenantCapacityPolicyResponse policies = 1;
+}
+message TenantCapacityPolicyAuditEvent {
+  string tenant_id = 1;
+  string operator_issuer = 2;
+  string operator_subject = 3;
+  string reason = 4;
+  int32 previous_max_active_attempts = 5;
+  bool previous_attempt_limit_available = 6;
+  int32 previous_max_cpu_units = 7;
+  bool previous_cpu_limit_available = 8;
+  int32 max_active_attempts = 9;
+  int32 max_cpu_units = 10;
+  int32 policy_version = 11;
+  string created_at = 12;
+}
+message ListTenantCapacityPolicyAuditEventsRequest {
+  string tenant_id = 1;
+  int32 limit = 2;
+}
+message ListTenantCapacityPolicyAuditEventsResponse {
+  repeated TenantCapacityPolicyAuditEvent events = 1;
+}
+message ListCapacityReservationsRequest { int32 limit = 1; }
+message CapacityReservationReconciliationItem {
+  string job_id = 1;
+  string workflow_id = 2;
+  string stage_id = 3;
+  string attempt_id = 4;
+  string tenant_id = 5;
+  string pool_id = 6;
+  int32 cpu_units = 7;
+  string lease_owner = 8;
+  string lease_expires_at = 9;
+  string state = 10;
+}
+message ListCapacityReservationsResponse {
+  repeated CapacityReservationReconciliationItem reservations = 1;
+}
+message ReconcileCapacityReservationRequest {
+  string attempt_id = 1;
+  string termination_evidence_reference = 2;
+  string reason = 3;
+}
+message ReconcileCapacityReservationResponse {
+  string attempt_id = 1;
+  string state = 2;
+  string released_at = 3;
+  string termination_evidence_sha256 = 4;
 }
 
 

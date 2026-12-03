@@ -30,14 +30,28 @@ PLAN_OPERATIONS = frozenset({
     "video.webhook.deliver",
 })
 
-RESOURCE_PROFILES = frozenset({
-    "control",
-    "probe",
-    "thumbnail",
-    "package",
-    "transcode",
-    "upload",
-})
+# Capacity units are relative admission units, not physical CPU-core claims.
+# Bump the version whenever this immutable execution-plan mapping changes.
+RESOURCE_PROFILE_CPU_UNITS_VERSION = 1
+RESOURCE_PROFILE_CPU_UNITS = {
+    "control": 1,
+    "probe": 1,
+    "thumbnail": 2,
+    "package": 2,
+    "transcode": 4,
+    "upload": 1,
+}
+# The accepted profiles and their CPU admission units share one source of truth.
+RESOURCE_PROFILES = frozenset(RESOURCE_PROFILE_CPU_UNITS)
+
+
+def resource_profile_cpu_units(resource_profile):
+    try:
+        return RESOURCE_PROFILE_CPU_UNITS[resource_profile]
+    except KeyError as exc:
+        raise ExecutionPlanValidationError(
+            "resource profile has no CPU capacity mapping"
+        ) from exc
 
 _PLAN_FIELDS = frozenset({
     "schema_version",

@@ -215,8 +215,50 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             args=("job", "root", "workflow", "1", "a" * 64)
         )
 
+    def test_capacity_deferred_node_is_requeued_with_bounded_delay(self):
+        class Repository:
+            def get_execution_plan(self, job_id):
+                return {
+                    "workflow_id": "workflow",
+                    "workflow_version": "1",
+                    "fingerprint": "a" * 64,
+                    "plan": {"nodes": []},
+                }
+
+        class Executor:
+            def execute(self, job_id, node_id):
+                return {
+                    "status": "capacity_deferred",
+                    "node_id": node_id,
+                    "reason_codes": ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
+                    "retry_after_seconds": 15,
+                }
+
+        with patch.object(
+            settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", True
+        ), patch.object(
+            tasks, "get_workflow_repository", return_value=Repository()
+        ), patch.object(
+            tasks, "_build_executor", return_value=Executor()
+        ), patch.object(
+            tasks.execute_node, "apply_async"
+        ) as publish:
+            result = tasks.execute_node.run(
+                "job", "root", "workflow", "1", "a" * 64
+            )
+
+        self.assertEqual(result["status"], "capacity_deferred")
+        publish.assert_called_once_with(
+            args=("job", "root", "workflow", "1", "a" * 64),
+            countdown=15,
+        )
+
     def test_expired_lease_recovery_sweep_runs_cancel_only_when_dispatch_is_off(self):
         class Repository:
+            def mark_expired_capacity_reservations_for_reconciliation(self, limit):
+                self.quarantine_limit = limit
+                return 4
+
             def recover_expired_attempts(self, limit, cancel_only):
                 self.arguments = (limit, cancel_only)
                 return 2
@@ -233,13 +275,22 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
 
         self.assertEqual(
             result,
-            {"status": "cancellation_recovery_only", "recovered": 2},
+            {
+                "status": "capacity_quarantine_and_cancellation_recovery_only",
+                "recovered": 2,
+                "capacity_reservations_quarantined": 4,
+            },
         )
         self.assertEqual(repository.arguments, (100, True))
+        self.assertEqual(repository.quarantine_limit, 100)
         get_repository.assert_called_once_with(required=True)
 
     def test_expired_lease_recovery_sweep_runs_full_recovery_when_enabled(self):
         class Repository:
+            def mark_expired_capacity_reservations_for_reconciliation(self, limit):
+                self.quarantine_limit = limit
+                return 5
+
             def recover_expired_attempts(self, limit, cancel_only):
                 self.arguments = (limit, cancel_only)
                 return 3
@@ -254,8 +305,13 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         ):
             result = tasks.recover_expired_workflow_attempts.run()
 
-        self.assertEqual(result, {"status": "recovered", "recovered": 3})
+        self.assertEqual(result, {
+            "status": "recovered",
+            "recovered": 3,
+            "capacity_reservations_quarantined": 5,
+        })
         self.assertEqual(repository.arguments, (100, False))
+        self.assertEqual(repository.quarantine_limit, 100)
 
     def test_expired_lease_recovery_sweep_is_disabled_without_database(self):
         with patch.object(
@@ -266,7 +322,11 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             with patch.object(tasks, "get_workflow_repository") as repository:
                 self.assertEqual(
                     tasks.recover_expired_workflow_attempts.run(),
-                    {"status": "disabled", "recovered": 0},
+                    {
+                        "status": "disabled",
+                        "recovered": 0,
+                        "capacity_reservations_quarantined": 0,
+                    },
                 )
                 repository.assert_not_called()
 

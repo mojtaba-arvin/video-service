@@ -85,6 +85,7 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
         ("0015_creative_asset_provenance.py", "workflow_creative_asset_provenance", "asset provenance"),
         ("0017_incremental_ingestion.py", "workflow_ingestions", "incremental ingestion"),
         ("0018_cdn_delivery_telemetry.py", "cdn_delivery_events", "retained CDN delivery evidence"),
+        ("0019_workflow_capacity_reservations.py", "workflow_capacity_reservations", "capacity reservations"),
     )
 
     def test_downgrade_refuses_to_discard_existing_state(self):
@@ -97,6 +98,11 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
                         migration.downgrade()
                 self.assertTrue(operations.connection.statements)
                 self.assertIn(table, operations.connection.statements[0])
+                if filename == "0019_workflow_capacity_reservations.py":
+                    self.assertIn(
+                        "LOCK TABLE workflow_capacity_reservations",
+                        operations.connection.statements[0],
+                    )
                 if filename in ("0015_creative_asset_provenance.py", "0017_incremental_ingestion.py"):
                     self.assertEqual(len(operations.calls), 1)
                     self.assertEqual(operations.calls[0][0], "execute")
