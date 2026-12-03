@@ -251,11 +251,13 @@ def reconcile_expired_workflow_attempts():
 )
 @traced_task("workflow.recover_expired_attempts")
 def recover_expired_workflow_attempts():
-    """Quarantine expired capacity and recover eligible Attempt leases.
+    """Quarantine expired capacity and recover only receipt-backed Attempt leases.
 
-    The capacity sweep always runs when the database is available. When
-    durable dispatch is disabled, Attempt recovery remains cancellation-only
-    and this task never enables dispatch as a side effect.
+    The capacity sweep always runs when the database is available. A lease
+    expiry alone is not proof that worker child processes stopped. Missing or
+    unverifiable termination evidence leaves the Attempt and reservation
+    quarantined for manual reconciliation. When durable dispatch is disabled,
+    only receipt-backed cancellations are finalized; ordinary jobs are not retried.
     """
     if not settings.WORKFLOW_DATABASE_URL:
         return {
