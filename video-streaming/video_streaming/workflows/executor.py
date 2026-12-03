@@ -14,10 +14,14 @@ from video_streaming.execution.attempt_scope import attempt_cgroup_scope
 
 from video_streaming.workflows.domain import (
     AttemptLeaseLost,
+    CapacityUnavailable,
     InvalidStateTransition,
     StageAlreadyRunning,
 )
-from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
+from video_streaming.workflows.execution_plan import (
+    PLAN_OPERATIONS,
+    resource_profile_cpu_units,
+)
 from video_streaming.workflows.operation_contracts import OPERATION_CONTRACTS
 from video_streaming.workflows.tracing import workflow_span
 
@@ -157,10 +161,20 @@ class WorkflowNodeExecutor:
                     lease_owner=self.worker_id,
                     lease_ttl_seconds=self.lease_ttl_seconds,
                     execution_ref=execution_ref,
+                    cpu_units=resource_profile_cpu_units(
+                        node.get("resource_profile", "control")
+                    ),
                 )
             )
         except StageAlreadyRunning:
             return {"status": "already_running", "node_id": node_id}
+        except CapacityUnavailable as exc:
+            return {
+                "status": "capacity_deferred",
+                "node_id": node_id,
+                "reason_codes": list(exc.reason_codes),
+                "retry_after_seconds": exc.retry_after_seconds,
+            }
         except InvalidStateTransition:
             stage = self.repository.get_stage_snapshot(job_id, stage_key)
             job = self.repository.get_job_snapshot(job_id)

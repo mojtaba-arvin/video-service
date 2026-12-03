@@ -10,6 +10,8 @@ import importlib
 import socket
 import uuid
 
+from celery.exceptions import Reject
+
 from video_streaming import settings
 from video_streaming.celery import celery_app
 from video_streaming.workflows.executor import WorkflowNodeExecutor
@@ -155,12 +157,17 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
             args=(job_id, workflow_id, plan_version, plan_fingerprint),
             **_trace_headers_kwargs()
         )
-    elif outcome["status"] == "retryable_failure":
-        execute_node.apply_async(
-            args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
-            countdown=outcome["retry_after_seconds"],
-            **_trace_headers_kwargs()
-        )
+    elif outcome["status"] in ("retryable_failure", "capacity_deferred"):
+        try:
+            execute_node.apply_async(
+                args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
+                countdown=outcome["retry_after_seconds"],
+                **_trace_headers_kwargs()
+            )
+        except Exception as exc:
+            # The current late-acked delivery remains the durable retry signal
+            # if publishing its replacement fails during a broker outage.
+            raise Reject(requeue=True) from exc
     elif outcome["status"] in ("already_running", "lease_lost"):
         # A duplicate delivery must not acquire a second lease. Recheck after
         # the current lease window so an abandoned Attempt can be recovered.
@@ -244,15 +251,23 @@ def reconcile_expired_workflow_attempts():
 )
 @traced_task("workflow.recover_expired_attempts")
 def recover_expired_workflow_attempts():
-    """Close expired Attempt leases independently of broker redelivery.
+    """Quarantine expired capacity and recover eligible Attempt leases.
 
-    In particular, CANCEL_REQUESTED Jobs must reach terminal cancellation
-    even when their last worker disappears and no node message remains queued.
+    The capacity sweep always runs when the database is available. When
+    durable dispatch is disabled, Attempt recovery remains cancellation-only
+    and this task never enables dispatch as a side effect.
     """
     if not settings.WORKFLOW_DATABASE_URL:
-        return {"status": "disabled", "recovered": 0}
+        return {
+            "status": "disabled",
+            "recovered": 0,
+            "capacity_reservations_quarantined": 0,
+        }
     dispatch_enabled = settings.WORKFLOW_DURABLE_DISPATCH_ENABLED
     repository = get_workflow_repository(required=True)
+    quarantined = repository.mark_expired_capacity_reservations_for_reconciliation(
+        limit=100
+    )
     recovered = repository.recover_expired_attempts(
         limit=100,
         cancel_only=not dispatch_enabled,
@@ -260,9 +275,10 @@ def recover_expired_workflow_attempts():
     return {
         "status": (
             "recovered" if dispatch_enabled
-            else "cancellation_recovery_only"
+            else "capacity_quarantine_and_cancellation_recovery_only"
         ),
         "recovered": recovered,
+        "capacity_reservations_quarantined": quarantined,
     }
 
 

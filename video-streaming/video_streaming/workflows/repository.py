@@ -8,13 +8,14 @@ import re
 import secrets
 import uuid
 from copy import deepcopy
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import (
     JSON, BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
     ForeignKeyConstraint, Index, Integer, Numeric, PrimaryKeyConstraint, String, Text,
     UniqueConstraint, create_engine, and_, or_,
-    select, func, text,
+    select, func, text, event,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -24,9 +25,11 @@ from .execution_plan import (
     validate_execution_plan,
 )
 from .artifacts import attempt_scoped_object_key
+from .scheduling import fair_queue_order
 from .domain import (
     AttemptLeaseLost,
     AttemptState,
+    CapacityUnavailable,
     IdempotencyConflict,
     InvalidStateTransition,
     JobState,
@@ -163,6 +166,143 @@ class TenantJobQuotaAuditRecord(Base):
     max_active_jobs = Column(Integer, nullable=False)
     policy_version = Column(Integer, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class CapacityPoolRecord(Base):
+    """Provisioned CPU pool; unsupported accelerator pools remain disabled."""
+
+    __tablename__ = "workflow_capacity_pools"
+    __table_args__ = (
+        CheckConstraint(
+            "pool_kind IN ('CPU', 'GPU', 'SPOT')",
+            name="ck_workflow_capacity_pool_kind",
+        ),
+        CheckConstraint(
+            "cpu_capacity_units > 0",
+            name="ck_workflow_capacity_pool_cpu_positive",
+        ),
+        CheckConstraint(
+            "pool_kind = 'CPU' OR enabled = false",
+            name="ck_workflow_capacity_pool_unsupported_disabled",
+        ),
+        CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_capacity_pool_policy_version",
+        ),
+    )
+
+    pool_id = Column(String(128), primary_key=True)
+    pool_kind = Column(String(16), nullable=False, default="CPU")
+    cpu_capacity_units = Column(Integer, nullable=False)
+    enabled = Column(Boolean, nullable=False, default=False)
+    policy_version = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class CapacityPoolAuditRecord(Base):
+    """Append-only audit trail for CPU pool capacity and activation changes."""
+
+    __tablename__ = "workflow_capacity_pool_audit"
+    __table_args__ = (
+        CheckConstraint(
+            "pool_kind IN ('CPU', 'GPU', 'SPOT')",
+            name="ck_workflow_capacity_pool_audit_kind",
+        ),
+        CheckConstraint(
+            "cpu_capacity_units > 0",
+            name="ck_workflow_capacity_pool_audit_cpu_positive",
+        ),
+        CheckConstraint(
+            "pool_kind = 'CPU' OR enabled = false",
+            name="ck_workflow_capacity_pool_audit_unsupported_disabled",
+        ),
+        CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_capacity_pool_audit_policy_version",
+        ),
+        Index(
+            "ix_workflow_capacity_pool_audit_pool_created",
+            "pool_id", "created_at",
+        ),
+    )
+
+    id = Column(String(36), primary_key=True)
+    pool_id = Column(String(128), nullable=False)
+    pool_kind = Column(String(16), nullable=False)
+    operator_issuer = Column(String(512), nullable=False)
+    operator_subject = Column(String(255), nullable=False)
+    reason = Column(String(1000), nullable=False)
+    previous_cpu_capacity_units = Column(Integer, nullable=True)
+    previous_enabled = Column(Boolean, nullable=True)
+    cpu_capacity_units = Column(Integer, nullable=False)
+    enabled = Column(Boolean, nullable=False)
+    policy_version = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class TenantCapacityPolicyRecord(Base):
+    """Explicit per-tenant active-Attempt and reserved-CPU budget."""
+
+    __tablename__ = "workflow_tenant_capacity_policies"
+    __table_args__ = (
+        CheckConstraint(
+            "max_active_attempts >= 0",
+            name="ck_workflow_tenant_capacity_attempts_nonnegative",
+        ),
+        CheckConstraint(
+            "max_cpu_units >= 0",
+            name="ck_workflow_tenant_capacity_cpu_nonnegative",
+        ),
+        CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_tenant_capacity_policy_version",
+        ),
+    )
+
+    tenant_id = Column(String(255), primary_key=True)
+    max_active_attempts = Column(Integer, nullable=False)
+    max_cpu_units = Column(Integer, nullable=False)
+    policy_version = Column(Integer, nullable=False, default=1)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class TenantCapacityPolicyAuditRecord(Base):
+    """Append-only audit trail for per-tenant capacity policy changes."""
+
+    __tablename__ = "workflow_tenant_capacity_policy_audit"
+    __table_args__ = (
+        CheckConstraint(
+            "max_active_attempts >= 0",
+            name="ck_workflow_tenant_capacity_audit_attempts_nonnegative",
+        ),
+        CheckConstraint(
+            "max_cpu_units >= 0",
+            name="ck_workflow_tenant_capacity_audit_cpu_nonnegative",
+        ),
+        CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_tenant_capacity_audit_policy_version",
+        ),
+        Index(
+            "ix_workflow_tenant_capacity_audit_tenant_created",
+            "tenant_id", "created_at",
+        ),
+    )
+
+    id = Column(String(36), primary_key=True)
+    tenant_id = Column(String(255), nullable=False)
+    operator_issuer = Column(String(512), nullable=False)
+    operator_subject = Column(String(255), nullable=False)
+    reason = Column(String(1000), nullable=False)
+    previous_max_active_attempts = Column(Integer, nullable=True)
+    previous_max_cpu_units = Column(Integer, nullable=True)
+    max_active_attempts = Column(Integer, nullable=False)
+    max_cpu_units = Column(Integer, nullable=False)
+    policy_version = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
 
 
 class CreativeProjectRecord(Base):
@@ -862,6 +1002,96 @@ class AttemptRecord(Base):
     error_message = Column(Text, nullable=True)
 
 
+class CapacityReservationRecord(Base):
+    """Lease-fenced CPU reservation owned by exactly one durable Attempt."""
+
+    __tablename__ = "workflow_capacity_reservations"
+    __table_args__ = (
+        UniqueConstraint("attempt_id", name="uq_workflow_capacity_reservation_attempt"),
+        ForeignKeyConstraint(
+            ["job_id", "tenant_id"],
+            ["workflow_jobs.id", "workflow_jobs.owner_tenant_id"],
+            ondelete="CASCADE",
+            name="fk_workflow_capacity_reservation_job_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["workflow_id", "job_id"],
+            ["workflow_workflows.id", "workflow_workflows.job_id"],
+            ondelete="CASCADE",
+            name="fk_workflow_capacity_reservation_workflow_job",
+        ),
+        ForeignKeyConstraint(
+            ["stage_id", "workflow_id"],
+            ["workflow_stages.id", "workflow_stages.workflow_id"],
+            ondelete="CASCADE",
+            name="fk_workflow_capacity_reservation_stage_workflow",
+        ),
+        ForeignKeyConstraint(
+            ["attempt_id", "stage_id"],
+            ["workflow_attempts.id", "workflow_attempts.stage_id"],
+            ondelete="CASCADE",
+            name="fk_workflow_capacity_reservation_attempt_stage",
+        ),
+        ForeignKeyConstraint(
+            ["pool_id"],
+            ["workflow_capacity_pools.pool_id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_capacity_reservation_pool",
+        ),
+        CheckConstraint(
+            "cpu_units > 0",
+            name="ck_workflow_capacity_reservation_cpu_positive",
+        ),
+        CheckConstraint(
+            "policy_version >= 1",
+            name="ck_workflow_capacity_reservation_policy_version",
+        ),
+        CheckConstraint(
+            "state IN ('RESERVED', 'RELEASED', 'EXPIRED', 'RECONCILE_REQUIRED')",
+            name="ck_workflow_capacity_reservation_state",
+        ),
+        CheckConstraint(
+            "lease_owner IS NOT NULL AND lease_token_hash IS NOT NULL "
+            "AND lease_expires_at IS NOT NULL",
+            name="ck_workflow_capacity_reservation_lease_complete",
+        ),
+        CheckConstraint(
+            "(state = 'RESERVED' AND released_at IS NULL) OR "
+            "(state IN ('RELEASED', 'EXPIRED') AND released_at IS NOT NULL) OR "
+            "state = 'RECONCILE_REQUIRED'",
+            name="ck_workflow_capacity_reservation_release_state",
+        ),
+        Index(
+            "ix_workflow_capacity_reservations_pool_state_expiry",
+            "pool_id", "state", "lease_expires_at",
+        ),
+        Index(
+            "ix_workflow_capacity_reservations_tenant_state",
+            "tenant_id", "state",
+        ),
+    )
+
+    id = Column(String(36), primary_key=True)
+    job_id = Column(String(36), nullable=False)
+    workflow_id = Column(String(36), nullable=False)
+    stage_id = Column(String(36), nullable=False)
+    attempt_id = Column(String(36), nullable=False)
+    tenant_id = Column(String(255), nullable=False)
+    pool_id = Column(String(128), nullable=False)
+    cpu_units = Column(Integer, nullable=False)
+    policy_version = Column(Integer, nullable=False)
+    lease_owner = Column(String(255), nullable=False)
+    lease_token_hash = Column(String(64), nullable=False)
+    lease_expires_at = Column(DateTime(timezone=True), nullable=False)
+    state = Column(String(24), nullable=False, default="RESERVED")
+    decision_json = Column(JSON, nullable=False, default=dict)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    released_at = Column(DateTime(timezone=True), nullable=True)
+
+
+
+
 class ArtifactRecord(Base):
     __tablename__ = "workflow_artifacts"
     __table_args__ = (
@@ -934,6 +1164,16 @@ class WorkflowEventRecord(Base):
     payload_json = Column(JSON, nullable=False, default=dict)
 
 
+class WorkflowTenantDispatchCursorRecord(Base):
+    """Durable round-robin cursor that prevents cross-batch tenant starvation."""
+
+    __tablename__ = "workflow_tenant_dispatch_cursors"
+
+    tenant_id = Column(String(255), primary_key=True)
+    last_claimed_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
 class OutboxRecord(Base):
     """Durable, leased reference to an immutable workflow execution plan."""
 
@@ -961,6 +1201,10 @@ class OutboxRecord(Base):
             "state", "available_at", "lease_expires_at",
         ),
         Index("ix_workflow_outbox_job_created", "job_id", "created_at"),
+        Index(
+            "ix_workflow_outbox_tenant_head",
+            "tenant_id", "state", "available_at", "created_at", "id",
+        ),
     )
 
     id = Column(String(36), primary_key=True)
@@ -971,6 +1215,10 @@ class OutboxRecord(Base):
     workflow_id = Column(
         String(36), ForeignKey("workflow_workflows.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    tenant_id = Column(
+        String(255), nullable=False, default="system",
+        server_default=text("'system'"),
     )
     event_type = Column(String(80), nullable=False)
     schema_version = Column(Integer, nullable=False, default=1)
@@ -988,6 +1236,17 @@ class OutboxRecord(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     published_at = Column(DateTime(timezone=True), nullable=True)
     last_error = Column(String(128), nullable=True)
+
+
+@event.listens_for(OutboxRecord, "before_insert")
+def _populate_outbox_tenant_id(mapper, connection, target):
+    """Derive default Outbox tenancy from its authoritative Job row."""
+    if target.tenant_id not in (None, "system"):
+        return
+    owner_tenant_id = connection.execute(
+        select(JobRecord.owner_tenant_id).where(JobRecord.id == target.job_id)
+    ).scalar_one_or_none()
+    target.tenant_id = owner_tenant_id or "system"
 
 
 class PlaybackSessionRecord(Base):
@@ -1111,6 +1370,35 @@ def _durable_retry_not_before(workflow, stage_key, attempt):
     return finished_at + timedelta(seconds=delay)
 
 
+def _ensure_tenant_dispatch_cursor(session, job_id, now=None):
+    """Register a tenant cursor atomically when its first outbox row is pending."""
+    tenant_id = session.execute(
+        select(JobRecord.owner_tenant_id).where(JobRecord.id == job_id)
+    ).scalar_one_or_none() or "system"
+    now = now or utcnow()
+    values = {
+        "tenant_id": tenant_id,
+        "last_claimed_at": None,
+        "updated_at": now,
+    }
+    dialect = session.bind.dialect.name
+    if dialect == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+        statement = insert(WorkflowTenantDispatchCursorRecord).values(
+            **values
+        ).on_conflict_do_nothing(index_elements=["tenant_id"])
+        session.execute(statement)
+    elif dialect == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+        statement = insert(WorkflowTenantDispatchCursorRecord).values(
+            **values
+        ).on_conflict_do_nothing(index_elements=["tenant_id"])
+        session.execute(statement)
+    elif session.get(WorkflowTenantDispatchCursorRecord, tenant_id) is None:
+        session.add(WorkflowTenantDispatchCursorRecord(**values))
+    return tenant_id
+
+
 def _enqueue_durable_dispatch(
         session, workflow, job_id, attempt_id, stage_id, available_at,
         reason, event_type):
@@ -1124,11 +1412,15 @@ def _enqueue_durable_dispatch(
         raise InvalidStateTransition(
             "Durable dispatch requires an immutable execution-plan identity"
         )
+    tenant_id = session.execute(
+        select(JobRecord.owner_tenant_id).where(JobRecord.id == job_id)
+    ).scalar_one_or_none() or "system"
     outbox_id = new_id()
     session.add(OutboxRecord(
         id=outbox_id,
         job_id=job_id,
         workflow_id=workflow.id,
+        tenant_id=tenant_id,
         event_type="WORKFLOW_PLAN_DISPATCH",
         schema_version=workflow.execution_plan_schema_version,
         plan_version=workflow.workflow_version,
@@ -1148,6 +1440,7 @@ def _enqueue_durable_dispatch(
         created_at=utcnow(),
         updated_at=utcnow(),
     ))
+    _ensure_tenant_dispatch_cursor(session, job_id)
     _record_event(
         session,
         job_id,
@@ -1258,6 +1551,553 @@ class WorkflowRepository:
             "policy_version": next_version,
             "updated_at": updated_at,
         }
+
+    def mark_expired_capacity_reservations_for_reconciliation(self, limit=100):
+        """Quarantine expired reservations without freeing their CPU capacity."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be between 1 and 1000")
+        now = utcnow()
+        marked = 0
+        with self._session.begin() as session:
+            # Serialize the quarantine sweep with expired-Attempt recovery
+            # before either batch takes Stage/Attempt/Job locks. The shared
+            # advisory lock prevents cross-batch Job-lock cycles.
+            if session.bind.dialect.name == "postgresql":
+                session.execute(
+                    text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                    {"lock_id": 0x56535245},
+                )
+            candidates = session.execute(
+                select(
+                    CapacityReservationRecord.id,
+                    CapacityReservationRecord.job_id,
+                    CapacityReservationRecord.stage_id,
+                    CapacityReservationRecord.attempt_id,
+                )
+                .where(
+                    CapacityReservationRecord.state == "RESERVED",
+                    CapacityReservationRecord.lease_expires_at <= now,
+                )
+                .order_by(
+                    CapacityReservationRecord.lease_expires_at,
+                    CapacityReservationRecord.id,
+                )
+                .limit(limit)
+            ).all()
+            for reservation_id, job_id, stage_id, attempt_id in candidates:
+                # Match expired-Attempt recovery's exact lock order:
+                # Stage -> Attempt -> Job -> reservation. Event inserts take
+                # key-share locks on these referenced rows as well.
+                stage = session.execute(
+                    select(StageRecord)
+                    .where(StageRecord.id == stage_id)
+                    .with_for_update(skip_locked=True)
+                ).scalar_one_or_none()
+                if stage is None:
+                    continue
+                attempt = session.execute(
+                    select(AttemptRecord)
+                    .where(AttemptRecord.id == attempt_id)
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if attempt is None:
+                    continue
+                job = session.execute(
+                    select(JobRecord)
+                    .where(JobRecord.id == job_id)
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if job is None:
+                    continue
+                reservation = session.execute(
+                    select(CapacityReservationRecord)
+                    .where(
+                        CapacityReservationRecord.id == reservation_id,
+                        CapacityReservationRecord.state == "RESERVED",
+                        CapacityReservationRecord.lease_expires_at <= now,
+                    )
+                    .with_for_update(skip_locked=True)
+                ).scalar_one_or_none()
+                if reservation is None:
+                    continue
+                identity_matches = (
+                    attempt is not None
+                    and attempt.lease_token_hash is not None
+                    and hmac.compare_digest(
+                        reservation.lease_token_hash, attempt.lease_token_hash
+                    )
+                )
+                reservation.state = "RECONCILE_REQUIRED"
+                reservation.released_at = None
+                reservation.updated_at = now
+                decision = dict(reservation.decision_json or {})
+                decision["release_reason"] = (
+                    "lease_expired_pending_process_reconciliation"
+                )
+                decision["reservation_lease_matches_attempt"] = identity_matches
+                reservation.decision_json = decision
+                _record_event(
+                    session,
+                    reservation.job_id,
+                    reservation.workflow_id,
+                    "ATTEMPT_CAPACITY_RECONCILIATION_REQUIRED",
+                    stage_id=reservation.stage_id,
+                    attempt_id=reservation.attempt_id,
+                    payload={
+                        "reservation_id": reservation.id,
+                        "pool_id": reservation.pool_id,
+                        "cpu_units": reservation.cpu_units,
+                        "lease_identity_matches": identity_matches,
+                    },
+                )
+                marked += 1
+        return marked
+
+    def reconcile_capacity_reservation(
+            self, attempt_id, operator_principal, termination_evidence, reason):
+        """Free quarantined capacity only after operator-attested termination evidence."""
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        if not isinstance(attempt_id, str) or not attempt_id.strip():
+            raise ValueError("attempt_id is required")
+        if (
+                not isinstance(termination_evidence, str)
+                or len(termination_evidence.strip()) < 8
+                or len(termination_evidence) > 2048
+                or attempt_id not in termination_evidence):
+            raise ValueError(
+                "termination evidence reference must be bound to the Attempt id"
+            )
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("a reconciliation reason is required")
+        reason = reason.strip()
+        if len(reason) > 1000:
+            raise ValueError("reason must contain at most 1000 characters")
+
+        now = utcnow()
+        evidence_hash = hashlib.sha256(
+            termination_evidence.encode("utf-8")
+        ).hexdigest()
+        with self._session.begin() as session:
+            reservation = session.execute(
+                select(CapacityReservationRecord)
+                .where(CapacityReservationRecord.attempt_id == attempt_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if reservation is None:
+                raise InvalidStateTransition("capacity reservation not found")
+            if reservation.state != "RECONCILE_REQUIRED":
+                raise InvalidStateTransition(
+                    "capacity reservation is not awaiting reconciliation"
+                )
+            attempt = session.get(AttemptRecord, attempt_id)
+            if attempt is None:
+                raise InvalidStateTransition("capacity reservation Attempt is missing")
+            attempt_lease_expires_at = attempt.lease_expires_at
+            if (
+                    attempt_lease_expires_at is not None
+                    and (
+                        attempt_lease_expires_at.tzinfo is None
+                        or attempt_lease_expires_at.utcoffset() is None
+                    )):
+                attempt_lease_expires_at = attempt_lease_expires_at.replace(
+                    tzinfo=timezone.utc
+                )
+            if attempt.state == AttemptState.RUNNING.value:
+                if (
+                        attempt_lease_expires_at is None
+                        or attempt_lease_expires_at > now):
+                    raise InvalidStateTransition(
+                        "running Attempt lease has not expired"
+                    )
+            elif attempt.lease_token_hash is not None:
+                raise InvalidStateTransition(
+                    "terminal Attempt still carries a live lease identity"
+                )
+            lease_expires_at = reservation.lease_expires_at
+            if (
+                    lease_expires_at.tzinfo is None
+                    or lease_expires_at.utcoffset() is None):
+                lease_expires_at = lease_expires_at.replace(tzinfo=timezone.utc)
+            if lease_expires_at > now:
+                raise InvalidStateTransition(
+                    "capacity reservation lease has not expired"
+                )
+            reservation.state = "EXPIRED"
+            reservation.released_at = now
+            reservation.updated_at = now
+            decision = dict(reservation.decision_json or {})
+            decision.update({
+                "reconciliation_reason": reason,
+                "termination_evidence_sha256": evidence_hash,
+                "reconciled_by_issuer": operator_principal.issuer,
+                "reconciled_by_subject": operator_principal.subject,
+            })
+            reservation.decision_json = decision
+            _record_event(
+                session,
+                reservation.job_id,
+                reservation.workflow_id,
+                "ATTEMPT_CAPACITY_RECONCILED",
+                stage_id=reservation.stage_id,
+                attempt_id=reservation.attempt_id,
+                payload={
+                    "reservation_id": reservation.id,
+                    "pool_id": reservation.pool_id,
+                    "cpu_units": reservation.cpu_units,
+                    "termination_evidence_sha256": evidence_hash,
+                    "operator_issuer": operator_principal.issuer,
+                    "operator_subject": operator_principal.subject,
+                    "reason": reason,
+                },
+            )
+        return {
+            "attempt_id": attempt_id,
+            "state": "EXPIRED",
+            "released_at": now,
+            "termination_evidence_sha256": evidence_hash,
+        }
+
+    def provision_capacity_pool(
+            self, pool_id, cpu_capacity_units, operator_principal, reason,
+            enabled=True, pool_kind="CPU"):
+        """Version and audit a CPU pool; GPU/Spot activation remains forbidden."""
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        if not isinstance(pool_id, str) or not pool_id.strip():
+            raise ValueError("pool_id must be a non-empty string")
+        pool_id = pool_id.strip()
+        if len(pool_id) > 128:
+            raise ValueError("pool_id must contain at most 128 characters")
+        if pool_kind not in ("CPU", "GPU", "SPOT"):
+            raise ValueError("pool_kind must be CPU, GPU or SPOT")
+        if pool_kind != "CPU" and enabled:
+            raise ValueError("GPU and Spot capacity must remain disabled")
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be a boolean")
+        if (
+                isinstance(cpu_capacity_units, bool)
+                or not isinstance(cpu_capacity_units, int)
+                or not 1 <= cpu_capacity_units <= 1000000):
+            raise ValueError("cpu_capacity_units must be between 1 and 1000000")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("an operator reason is required")
+        reason = reason.strip()
+        if len(reason) > 1000:
+            raise ValueError("reason must contain at most 1000 characters")
+
+        now = utcnow()
+        with self._session.begin() as session:
+            pool = session.execute(
+                select(CapacityPoolRecord)
+                .where(CapacityPoolRecord.pool_id == pool_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            reserved_cpu = session.execute(
+                select(func.coalesce(func.sum(CapacityReservationRecord.cpu_units), 0))
+                .where(
+                    CapacityReservationRecord.pool_id == pool_id,
+                    CapacityReservationRecord.state.in_(
+                        ("RESERVED", "RECONCILE_REQUIRED")
+                    ),
+                )
+            ).scalar_one()
+            if reserved_cpu and (
+                    not enabled
+                    or pool_kind != "CPU"
+                    or cpu_capacity_units < reserved_cpu):
+                raise InvalidStateTransition(
+                    "CPU pool cannot be disabled or shrunk below reserved capacity"
+                )
+            if enabled:
+                unreserved_running_attempts = session.query(
+                    AttemptRecord.id
+                ).outerjoin(
+                    CapacityReservationRecord,
+                    CapacityReservationRecord.attempt_id == AttemptRecord.id,
+                ).filter(
+                    AttemptRecord.state == AttemptState.RUNNING.value,
+                    or_(
+                        CapacityReservationRecord.id.is_(None),
+                        ~CapacityReservationRecord.state.in_(
+                            ("RESERVED", "RECONCILE_REQUIRED")
+                        ),
+                    ),
+                ).count()
+                if unreserved_running_attempts:
+                    raise InvalidStateTransition(
+                        "CPU pool activation requires draining running Attempts "
+                        "without an active capacity reservation"
+                    )
+            previous_cpu = None if pool is None else pool.cpu_capacity_units
+            previous_enabled = None if pool is None else pool.enabled
+            version = 1 if pool is None else pool.policy_version + 1
+            if pool is None:
+                session.add(CapacityPoolRecord(
+                    pool_id=pool_id,
+                    pool_kind=pool_kind,
+                    cpu_capacity_units=cpu_capacity_units,
+                    enabled=enabled,
+                    policy_version=version,
+                    created_at=now,
+                    updated_at=now,
+                ))
+            else:
+                pool.pool_kind = pool_kind
+                pool.cpu_capacity_units = cpu_capacity_units
+                pool.enabled = enabled
+                pool.policy_version = version
+                pool.updated_at = now
+            session.add(CapacityPoolAuditRecord(
+                id=new_id(),
+                pool_id=pool_id,
+                pool_kind=pool_kind,
+                operator_issuer=operator_principal.issuer,
+                operator_subject=operator_principal.subject,
+                reason=reason,
+                previous_cpu_capacity_units=previous_cpu,
+                previous_enabled=previous_enabled,
+                cpu_capacity_units=cpu_capacity_units,
+                enabled=enabled,
+                policy_version=version,
+                created_at=now,
+            ))
+        return {
+            "pool_id": pool_id,
+            "pool_kind": pool_kind,
+            "cpu_capacity_units": cpu_capacity_units,
+            "enabled": enabled,
+            "policy_version": version,
+            "updated_at": now,
+        }
+
+    def provision_tenant_capacity_policy(
+            self, tenant_id, max_active_attempts, max_cpu_units,
+            operator_principal, reason):
+        """Version and audit the tenant's active-Attempt/CPU reservation budget."""
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise ValueError("tenant_id must be a non-empty string")
+        tenant_id = tenant_id.strip()
+        if len(tenant_id) > 255:
+            raise ValueError("tenant_id must contain at most 255 characters")
+        for value, name in (
+                (max_active_attempts, "max_active_attempts"),
+                (max_cpu_units, "max_cpu_units")):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError("{} must be a nonnegative integer".format(name))
+            if value > 2147483647:
+                raise ValueError(
+                    "{} must not exceed PostgreSQL INTEGER maximum 2147483647"
+                    .format(name)
+                )
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("an operator reason is required")
+        reason = reason.strip()
+        if len(reason) > 1000:
+            raise ValueError("reason must contain at most 1000 characters")
+
+        now = utcnow()
+        with self._session.begin() as session:
+            policy = session.execute(
+                select(TenantCapacityPolicyRecord)
+                .where(TenantCapacityPolicyRecord.tenant_id == tenant_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            active_attempts, active_cpu = session.execute(
+                select(
+                    func.count(CapacityReservationRecord.id),
+                    func.coalesce(func.sum(CapacityReservationRecord.cpu_units), 0),
+                ).where(
+                    CapacityReservationRecord.tenant_id == tenant_id,
+                    CapacityReservationRecord.state.in_(
+                        ("RESERVED", "RECONCILE_REQUIRED")
+                    ),
+                )
+            ).one()
+            if (
+                    active_attempts > max_active_attempts
+                    or active_cpu > max_cpu_units):
+                raise InvalidStateTransition(
+                    "tenant capacity policy cannot be reduced below reserved usage"
+                )
+            previous_attempts = (
+                None if policy is None else policy.max_active_attempts
+            )
+            previous_cpu = None if policy is None else policy.max_cpu_units
+            version = 1 if policy is None else policy.policy_version + 1
+            if policy is None:
+                session.add(TenantCapacityPolicyRecord(
+                    tenant_id=tenant_id,
+                    max_active_attempts=max_active_attempts,
+                    max_cpu_units=max_cpu_units,
+                    policy_version=version,
+                    updated_at=now,
+                ))
+            else:
+                policy.max_active_attempts = max_active_attempts
+                policy.max_cpu_units = max_cpu_units
+                policy.policy_version = version
+                policy.updated_at = now
+            session.add(TenantCapacityPolicyAuditRecord(
+                id=new_id(),
+                tenant_id=tenant_id,
+                operator_issuer=operator_principal.issuer,
+                operator_subject=operator_principal.subject,
+                reason=reason,
+                previous_max_active_attempts=previous_attempts,
+                previous_max_cpu_units=previous_cpu,
+                max_active_attempts=max_active_attempts,
+                max_cpu_units=max_cpu_units,
+                policy_version=version,
+                created_at=now,
+            ))
+        return {
+            "tenant_id": tenant_id,
+            "max_active_attempts": max_active_attempts,
+            "max_cpu_units": max_cpu_units,
+            "policy_version": version,
+            "updated_at": now,
+        }
+
+    @staticmethod
+    def _validate_capacity_admin_limit(limit):
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be between 1 and 1000")
+
+    def list_capacity_pools(self, operator_principal, limit=100):
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        self._validate_capacity_admin_limit(limit)
+        with self._session() as session:
+            rows = session.execute(
+                select(CapacityPoolRecord)
+                .order_by(CapacityPoolRecord.pool_id)
+                .limit(limit)
+            ).scalars().all()
+        return [{
+            "pool_id": row.pool_id,
+            "pool_kind": row.pool_kind,
+            "cpu_capacity_units": row.cpu_capacity_units,
+            "enabled": row.enabled,
+            "policy_version": row.policy_version,
+            "updated_at": row.updated_at,
+        } for row in rows]
+
+    def list_capacity_pool_audit_events(
+            self, operator_principal, pool_id=None, limit=100):
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        self._validate_capacity_admin_limit(limit)
+        statement = select(CapacityPoolAuditRecord)
+        if pool_id:
+            statement = statement.where(CapacityPoolAuditRecord.pool_id == pool_id)
+        with self._session() as session:
+            rows = session.execute(
+                statement.order_by(
+                    CapacityPoolAuditRecord.created_at.desc(),
+                    CapacityPoolAuditRecord.id.desc(),
+                ).limit(limit)
+            ).scalars().all()
+        return [{
+            "pool_id": row.pool_id,
+            "pool_kind": row.pool_kind,
+            "operator_issuer": row.operator_issuer,
+            "operator_subject": row.operator_subject,
+            "reason": row.reason,
+            "previous_cpu_capacity_units": row.previous_cpu_capacity_units,
+            "previous_enabled": row.previous_enabled,
+            "cpu_capacity_units": row.cpu_capacity_units,
+            "enabled": row.enabled,
+            "policy_version": row.policy_version,
+            "created_at": row.created_at,
+        } for row in rows]
+
+    def list_tenant_capacity_policies(self, operator_principal, limit=100):
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        self._validate_capacity_admin_limit(limit)
+        with self._session() as session:
+            rows = session.execute(
+                select(TenantCapacityPolicyRecord)
+                .order_by(TenantCapacityPolicyRecord.tenant_id)
+                .limit(limit)
+            ).scalars().all()
+        return [{
+            "tenant_id": row.tenant_id,
+            "max_active_attempts": row.max_active_attempts,
+            "max_cpu_units": row.max_cpu_units,
+            "policy_version": row.policy_version,
+            "updated_at": row.updated_at,
+        } for row in rows]
+
+    def list_tenant_capacity_policy_audit_events(
+            self, operator_principal, tenant_id=None, limit=100):
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        self._validate_capacity_admin_limit(limit)
+        statement = select(TenantCapacityPolicyAuditRecord)
+        if tenant_id:
+            statement = statement.where(
+                TenantCapacityPolicyAuditRecord.tenant_id == tenant_id
+            )
+        with self._session() as session:
+            rows = session.execute(
+                statement.order_by(
+                    TenantCapacityPolicyAuditRecord.created_at.desc(),
+                    TenantCapacityPolicyAuditRecord.id.desc(),
+                ).limit(limit)
+            ).scalars().all()
+        return [{
+            "tenant_id": row.tenant_id,
+            "operator_issuer": row.operator_issuer,
+            "operator_subject": row.operator_subject,
+            "reason": row.reason,
+            "previous_max_active_attempts": row.previous_max_active_attempts,
+            "previous_max_cpu_units": row.previous_max_cpu_units,
+            "max_active_attempts": row.max_active_attempts,
+            "max_cpu_units": row.max_cpu_units,
+            "policy_version": row.policy_version,
+            "created_at": row.created_at,
+        } for row in rows]
+
+    def list_capacity_reservations_requiring_reconciliation(
+            self, operator_principal, limit=100):
+        from video_streaming.security import require_scope
+
+        require_scope(operator_principal, "video.capacity.admin")
+        self._validate_capacity_admin_limit(limit)
+        with self._session() as session:
+            rows = session.execute(
+                select(CapacityReservationRecord)
+                .where(CapacityReservationRecord.state == "RECONCILE_REQUIRED")
+                .order_by(
+                    CapacityReservationRecord.lease_expires_at,
+                    CapacityReservationRecord.id,
+                )
+                .limit(limit)
+            ).scalars().all()
+        # Never expose lease-token hashes or raw termination evidence.
+        return [{
+            "job_id": row.job_id,
+            "workflow_id": row.workflow_id,
+            "stage_id": row.stage_id,
+            "attempt_id": row.attempt_id,
+            "tenant_id": row.tenant_id,
+            "pool_id": row.pool_id,
+            "cpu_units": row.cpu_units,
+            "lease_owner": row.lease_owner,
+            "lease_expires_at": row.lease_expires_at,
+            "state": row.state,
+        } for row in rows]
 
     @staticmethod
     def _canonical_project_content(content):
@@ -2907,6 +3747,10 @@ class WorkflowRepository:
                         id=new_id(),
                         job_id=job_id,
                         workflow_id=workflow_id,
+                        tenant_id=(
+                            owner_principal.tenant_id
+                            if owner_principal else "system"
+                        ),
                         event_type="WORKFLOW_PLAN_DISPATCH",
                         schema_version=1,
                         plan_version=plan["workflow_version"],
@@ -2922,6 +3766,7 @@ class WorkflowRepository:
                         attempts=0,
                         available_at=utcnow(),
                     ))
+                    _ensure_tenant_dispatch_cursor(session, job_id)
             return job_id, True
         except IntegrityError:
             # Concurrent duplicate submission: resolve through the unique
@@ -3021,13 +3866,19 @@ class WorkflowRepository:
                 or not math.isfinite(float(lease_ttl_seconds))
                 or not 1 <= lease_ttl_seconds <= 3600):
             raise ValueError("lease_ttl_seconds must be between 1 and 3600")
+        explicit_now = now is not None
         now = now or utcnow()
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
         claimed = []
         with self._session.begin() as session:
-            rows = session.execute(
-                select(OutboxRecord).where(
+            # Read a bounded candidate window without locks, then lock only
+            # the rows selected for this relay. Locking the entire candidate
+            # window would make a concurrent relay skip every row.
+            candidates = session.execute(
+                select(OutboxRecord, JobRecord.owner_tenant_id)
+                .join(JobRecord, JobRecord.id == OutboxRecord.job_id)
+                .where(
                     OutboxRecord.available_at <= now,
                     or_(
                         OutboxRecord.state == "PENDING",
@@ -3036,87 +3887,299 @@ class WorkflowRepository:
                             OutboxRecord.lease_expires_at <= now,
                         ),
                     ),
-                ).order_by(
+                )
+                .order_by(
                     OutboxRecord.available_at,
                     OutboxRecord.created_at,
                     OutboxRecord.id,
-                ).limit(limit).with_for_update(skip_locked=True)
-            ).scalars().all()
-            for row in rows:
-                # An expired PROCESSING lease is a durable relay outcome,
-                # whether the row is reclaimed or reaches the retry limit.
-                if row.state == "PROCESSING":
-                    _record_event(
-                        session,
-                        row.job_id,
-                        row.workflow_id,
-                        "OUTBOX_LEASE_LOST",
-                        payload={
-                            "outbox_id": row.id,
-                            "attempt": row.attempts,
-                            "reason": "lease_expired",
-                        },
+                )
+                # A wide but bounded candidate window ensures that a
+                # single tenant backlog does not hide other tenant heads.
+                .limit(min(5000, max(limit * 20, 1000)))
+            ).all()
+
+            def _queue_timestamp(value):
+                # SQLite drops timezone metadata even when the application
+                # wrote UTC-aware timestamps. PostgreSQL returns aware values;
+                # restore UTC only for the SQLite test/runtime representation.
+                if value is None:
+                    return now
+                if value.tzinfo is None or value.utcoffset() is None:
+                    return value.replace(tzinfo=timezone.utc)
+                return value
+
+            # Exhausted expired leases are retired before tenant selection.
+            # They do not consume the delivery limit and must not hide a
+            # different tenant's pending head when the caller's limit is one.
+            exhausted_ids = []
+            if candidates:
+                exhausted_rows = session.execute(
+                    select(OutboxRecord).where(
+                        OutboxRecord.id.in_([row.id for row, _tenant in candidates]),
+                        OutboxRecord.state == "PROCESSING",
+                        OutboxRecord.lease_expires_at <= now,
+                        OutboxRecord.attempts >= max_attempts,
+                    ).with_for_update(skip_locked=True).execution_options(
+                        populate_existing=True,
                     )
-                # A relay can die after claiming but before it reports a
-                # publish failure. Expiry must therefore consume the bounded
-                # attempt budget too; otherwise crash loops never dead-letter.
-                if (
-                        row.state == "PROCESSING"
-                        and row.attempts >= max_attempts):
-                    row.state = "DEAD"
-                    row.locked_by = None
-                    row.lock_token_hash = None
-                    row.lease_expires_at = None
-                    row.last_error = "lease_expired_retry_limit"
-                    row.updated_at = now
+                ).scalars().all()
+                for exhausted in exhausted_rows:
+                    exhausted.state = "DEAD"
+                    exhausted.locked_by = None
+                    exhausted.lock_token_hash = None
+                    exhausted.lease_expires_at = None
+                    exhausted.last_error = "lease_expired_retry_limit"
+                    exhausted.updated_at = now
                     _record_event(
                         session,
-                        row.job_id,
-                        row.workflow_id,
+                        exhausted.job_id,
+                        exhausted.workflow_id,
                         "OUTBOX_DEAD_LETTERED",
                         payload={
-                            "outbox_id": row.id,
-                            "attempt": row.attempts,
-                            "error_code": row.last_error,
+                            "outbox_id": exhausted.id,
+                            "attempt": exhausted.attempts,
+                            "error_code": exhausted.last_error,
                             "reason": "lease_expired",
                         },
                     )
-                    continue
-                token = secrets.token_urlsafe(32)
-                row.state = "PROCESSING"
-                row.locked_by = owner.strip()
-                row.lock_token_hash = hashlib.sha256(
-                    token.encode("utf-8")
-                ).hexdigest()
-                row.lease_expires_at = now + timedelta(
-                    seconds=float(lease_ttl_seconds)
+                    exhausted_ids.append(exhausted.id)
+            candidates = [
+                (row, tenant_id) for row, tenant_id in candidates
+                if row.id not in set(exhausted_ids)
+            ]
+
+            queued = [
+                SimpleNamespace(
+                    tenant_id=tenant_id or "system",
+                    job_id=row.id,
+                    enqueued_at=_queue_timestamp(row.created_at),
+                    deadline_at=None,
+                    row=row,
                 )
-                row.attempts += 1
-                row.updated_at = now
-                _record_event(
-                    session,
-                    row.job_id,
-                    row.workflow_id,
-                    "OUTBOX_CLAIMED",
-                    payload={
-                        "outbox_id": row.id,
-                        "attempt": row.attempts,
+                for row, tenant_id in candidates
+            ]
+            tenant_by_job_id = {
+                row.id: tenant_id or "system" for row, tenant_id in candidates
+            }
+            tenant_ids = sorted({item.tenant_id for item in queued})
+            cursor_by_tenant = {}
+            tenant_priority = {}
+            all_cursor_rows = []
+            if tenant_ids:
+                existing_tenants = set(session.execute(
+                    select(WorkflowTenantDispatchCursorRecord.tenant_id).where(
+                        WorkflowTenantDispatchCursorRecord.tenant_id.in_(tenant_ids)
+                    )
+                ).scalars().all())
+                missing_tenants = [
+                    tenant_id for tenant_id in tenant_ids
+                    if tenant_id not in existing_tenants
+                ]
+                if missing_tenants:
+                    values = [
+                        {
+                            "tenant_id": tenant_id,
+                            "last_claimed_at": None,
+                            "updated_at": now,
+                        }
+                        for tenant_id in missing_tenants
+                    ]
+                    if session.bind.dialect.name == "postgresql":
+                        from sqlalchemy.dialects.postgresql import insert
+                    elif session.bind.dialect.name == "sqlite":
+                        from sqlalchemy.dialects.sqlite import insert
+                    else:
+                        raise RuntimeError(
+                            "tenant-fair dispatch requires PostgreSQL or SQLite"
+                        )
+                    session.execute(
+                        insert(WorkflowTenantDispatchCursorRecord)
+                        .values(values)
+                        .on_conflict_do_nothing(index_elements=["tenant_id"])
+                    )
+                all_cursor_rows = session.execute(
+                    select(WorkflowTenantDispatchCursorRecord)
+                    .where(
+                        WorkflowTenantDispatchCursorRecord.tenant_id.in_(tenant_ids)
+                    )
+                    .execution_options(populate_existing=True)
+                ).scalars().all()
+                all_cursor_rows.sort(key=lambda row: (
+                    (
+                        _queue_timestamp(row.last_claimed_at)
+                        if row.last_claimed_at is not None
+                        else datetime.min.replace(tzinfo=timezone.utc)
+                    ),
+                    row.tenant_id,
+                ))
+                # Cursor reads determine fair ordering but are not locked yet.
+                # The relay first claims a distinct Outbox row with SKIP LOCKED,
+                # then locks that tenant cursor to advance its monotonic service
+                # timestamp. This permits concurrent relays to claim different
+                # rows for the same tenant without double-claiming one row.
+                cursor_by_tenant = {
+                    row.tenant_id: row for row in all_cursor_rows
+                }
+                tenant_priority = {
+                    row.tenant_id: index
+                    for index, row in enumerate(all_cursor_rows)
+                }
+            # A live relay starts its delivery lease only after cursor locks
+            # are acquired. Explicit timestamps remain deterministic.
+            claim_now = now if explicit_now else utcnow()
+            cursor_times = [
+                _queue_timestamp(row.last_claimed_at)
+                for row in all_cursor_rows if row.last_claimed_at is not None
+            ]
+            cursor_tick = claim_now
+            if len(tenant_ids) > 1 and cursor_times:
+                cursor_tick = max(
+                    cursor_tick,
+                    max(cursor_times) + timedelta(microseconds=1),
+                )
+            ordered_ids = [
+                item.row.id
+                for item in fair_queue_order(
+                    queued, tenant_priority=tenant_priority
+                )
+            ]
+            offset = 0
+            # Process each fair-order lock window before moving on. Dead-lettered
+            # expired claims do not consume the caller's claim limit; continue to
+            # later candidates until the batch is full or the bounded window ends.
+            while offset < len(ordered_ids) and len(claimed) < limit:
+                remaining = limit - len(claimed)
+                batch_ids = ordered_ids[offset:offset + remaining]
+                offset += len(batch_ids)
+                locked = session.execute(
+                    select(OutboxRecord).where(
+                        OutboxRecord.id.in_(batch_ids),
+                        OutboxRecord.available_at <= claim_now,
+                        or_(
+                            OutboxRecord.state == "PENDING",
+                            and_(
+                                OutboxRecord.state == "PROCESSING",
+                                OutboxRecord.lease_expires_at <= claim_now,
+                            ),
+                        ),
+                    ).with_for_update(skip_locked=True).execution_options(
+                        populate_existing=True,
+                    )
+                ).scalars().all()
+                by_id = {row.id: row for row in locked}
+                for item_id in batch_ids:
+                    row = by_id.get(item_id)
+                    if row is None:
+                        continue
+                    # An expired PROCESSING lease is a durable relay outcome,
+                    # whether the row is reclaimed or reaches the retry limit.
+                    if row.state == "PROCESSING":
+                        _record_event(
+                            session,
+                            row.job_id,
+                            row.workflow_id,
+                            "OUTBOX_LEASE_LOST",
+                            payload={
+                                "outbox_id": row.id,
+                                "attempt": row.attempts,
+                                "reason": "lease_expired",
+                            },
+                        )
+                    # Expiry consumes the bounded attempt budget too; otherwise
+                    # crash loops never dead-letter.
+                    if (
+                            row.state == "PROCESSING"
+                            and row.attempts >= max_attempts):
+                        row.state = "DEAD"
+                        row.locked_by = None
+                        row.lock_token_hash = None
+                        row.lease_expires_at = None
+                        row.last_error = "lease_expired_retry_limit"
+                        row.updated_at = claim_now
+                        _record_event(
+                            session,
+                            row.job_id,
+                            row.workflow_id,
+                            "OUTBOX_DEAD_LETTERED",
+                            payload={
+                                "outbox_id": row.id,
+                                "attempt": row.attempts,
+                                "error_code": row.last_error,
+                                "reason": "lease_expired",
+                            },
+                        )
+                        continue
+                    tenant_id = tenant_by_job_id.get(row.id)
+                    tenant_cursor = session.execute(
+                        select(WorkflowTenantDispatchCursorRecord)
+                        .where(
+                            WorkflowTenantDispatchCursorRecord.tenant_id == tenant_id
+                        )
+                        .with_for_update()
+                        .execution_options(populate_existing=True)
+                    ).scalar_one_or_none()
+                    # Cursor-lock waits happen after the Outbox row is locked,
+                    # so another relay can skip that row and claim a sibling.
+                    # Start the delivery lease only after this lock is acquired.
+                    lease_now = now if explicit_now else utcnow()
+                    if tenant_cursor is not None:
+                        previous_claimed_at = (
+                            _queue_timestamp(tenant_cursor.last_claimed_at)
+                            if tenant_cursor.last_claimed_at is not None
+                            else None
+                        )
+                        increment = (
+                            timedelta(microseconds=1)
+                            if len(tenant_ids) > 1 else timedelta(0)
+                        )
+                        claimed_at = max(
+                            lease_now,
+                            cursor_tick,
+                            (
+                                previous_claimed_at + increment
+                                if previous_claimed_at is not None
+                                else cursor_tick
+                            ),
+                        )
+                        tenant_cursor.last_claimed_at = claimed_at
+                        tenant_cursor.updated_at = claimed_at
+                        if len(tenant_ids) > 1:
+                            cursor_tick = claimed_at + timedelta(microseconds=1)
+                    token = secrets.token_urlsafe(32)
+                    row.state = "PROCESSING"
+                    row.locked_by = owner.strip()
+                    row.lock_token_hash = hashlib.sha256(
+                        token.encode("utf-8")
+                    ).hexdigest()
+                    row.lease_expires_at = lease_now + timedelta(
+                        seconds=float(lease_ttl_seconds)
+                    )
+                    row.attempts += 1
+                    row.updated_at = lease_now
+                    _record_event(
+                        session,
+                        row.job_id,
+                        row.workflow_id,
+                        "OUTBOX_CLAIMED",
+                        payload={
+                            "outbox_id": row.id,
+                            "attempt": row.attempts,
+                            "lease_expires_at": row.lease_expires_at.isoformat(),
+                        },
+                    )
+                    claimed.append({
+                        "id": row.id,
+                        "job_id": row.job_id,
+                        "workflow_id": row.workflow_id,
+                        "event_type": row.event_type,
+                        "schema_version": row.schema_version,
+                        "plan_version": row.plan_version,
+                        "plan_fingerprint": row.plan_fingerprint,
+                        "payload": row.payload_json,
+                        "attempts": row.attempts,
+                        "lease_token": token,
                         "lease_expires_at": row.lease_expires_at.isoformat(),
-                    },
-                )
-                claimed.append({
-                    "id": row.id,
-                    "job_id": row.job_id,
-                    "workflow_id": row.workflow_id,
-                    "event_type": row.event_type,
-                    "schema_version": row.schema_version,
-                    "plan_version": row.plan_version,
-                    "plan_fingerprint": row.plan_fingerprint,
-                    "payload": row.payload_json,
-                    "attempts": row.attempts,
-                    "lease_token": token,
-                    "lease_expires_at": row.lease_expires_at.isoformat(),
-                })
+                    })
         return claimed
 
     def mark_outbox_published(self, outbox_id, lease_token, now=None):
@@ -3477,6 +4540,7 @@ class WorkflowRepository:
             row.locked_by = None
             row.lock_token_hash = None
             row.lease_expires_at = None
+            _ensure_tenant_dispatch_cursor(session, row.job_id, now=now)
             _record_event(
                 session,
                 row.job_id,
@@ -3895,6 +4959,9 @@ class WorkflowRepository:
                 },
                 pricing,
             )
+            self._release_capacity_reservation_in_session(
+                session, attempt, now=now, expired=True, reason="worker_lease_expired_terminal_job",
+            )
             self._clear_attempt_lease(attempt)
             attempt.error_code = "JOB_TERMINAL"
             attempt.error_message = (
@@ -3955,6 +5022,9 @@ class WorkflowRepository:
             "usage_capture": "incomplete_worker_lost",
         }
         self._apply_attempt_accounting(attempt, metrics, pricing)
+        self._release_capacity_reservation_in_session(
+            session, attempt, now=now, expired=True, reason="worker_lease_expired",
+        )
         self._clear_attempt_lease(attempt)
         attempt.error_code = "WORKER_LEASE_EXPIRED"
         attempt.error_message = "Recovered expired worker lease"
@@ -4041,6 +5111,286 @@ class WorkflowRepository:
                 session, stage, attempt, utcnow(), pricing
             )
 
+    @staticmethod
+    def _validated_capacity_cpu_units(cpu_units):
+        if (
+                isinstance(cpu_units, bool)
+                or not isinstance(cpu_units, int)
+                or cpu_units < 1
+                or cpu_units > 1000000):
+            raise ValueError("cpu_units must be an integer between 1 and 1000000")
+        return cpu_units
+
+    def _lock_capacity_admission_rows_in_session(self, session, job):
+        """Acquire admission locks before starting the Attempt lease clock."""
+        pools = session.execute(
+            select(CapacityPoolRecord)
+            .where(
+                CapacityPoolRecord.pool_kind == "CPU",
+                CapacityPoolRecord.enabled.is_(True),
+            )
+            .order_by(CapacityPoolRecord.pool_id)
+            .with_for_update()
+        ).scalars().all()
+        if not pools:
+            return
+        tenant_id = job.owner_tenant_id
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise CapacityUnavailable(("TENANT_OWNERSHIP_REQUIRED",), 30)
+        policy = session.execute(
+            select(TenantCapacityPolicyRecord)
+            .where(TenantCapacityPolicyRecord.tenant_id == tenant_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if policy is None:
+            raise CapacityUnavailable(("TENANT_CAPACITY_POLICY_MISSING",), 30)
+
+    def _reserve_capacity_for_attempt_in_session(
+            self, session, job, workflow, stage, attempt_id, lease_owner,
+            lease_token_hash, lease_expires_at, cpu_units, now):
+        """Reserve CPU and tenant budget under pool/policy row locks.
+
+        No enabled CPU pool means capacity enforcement is not activated.
+        Once a pool is enabled, tenant policy and capacity are fail-closed.
+        Expired reservations continue to consume capacity until reconciled.
+        """
+        from video_streaming.workflows.execution_plan import (
+            RESOURCE_PROFILE_CPU_UNITS_VERSION,
+        )
+        from video_streaming.workflows.scheduling import (
+            AdmissionStatus,
+            CapacityKind,
+            CapacityPool,
+            TenantConcurrencyBudget,
+            TenantConcurrencyUsage,
+            WorkloadRequirements,
+            select_capacity,
+        )
+        from video_streaming.workflows.workload import WorkloadClass, classify_operation
+
+        pools = session.execute(
+            select(CapacityPoolRecord)
+            .where(
+                CapacityPoolRecord.pool_kind == "CPU",
+                CapacityPoolRecord.enabled.is_(True),
+            )
+            .order_by(CapacityPoolRecord.pool_id)
+            .with_for_update()
+        ).scalars().all()
+        if not pools:
+            return None
+        tenant_id = job.owner_tenant_id
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise CapacityUnavailable(("TENANT_OWNERSHIP_REQUIRED",), 30)
+        policy = session.execute(
+            select(TenantCapacityPolicyRecord)
+            .where(TenantCapacityPolicyRecord.tenant_id == tenant_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if policy is None:
+            raise CapacityUnavailable(("TENANT_CAPACITY_POLICY_MISSING",), 30)
+
+        tenant_count, tenant_cpu = session.execute(
+            select(
+                func.count(CapacityReservationRecord.id),
+                func.coalesce(func.sum(CapacityReservationRecord.cpu_units), 0),
+            ).where(
+                CapacityReservationRecord.tenant_id == tenant_id,
+                CapacityReservationRecord.state.in_(("RESERVED", "RECONCILE_REQUIRED")),
+            )
+        ).one()
+        pool_usage = dict(session.execute(
+            select(
+                CapacityReservationRecord.pool_id,
+                func.coalesce(func.sum(CapacityReservationRecord.cpu_units), 0),
+            ).where(
+                CapacityReservationRecord.state.in_(("RESERVED", "RECONCILE_REQUIRED")),
+            ).group_by(CapacityReservationRecord.pool_id)
+        ).all())
+
+        requirements = WorkloadRequirements(
+            workload_class=classify_operation(stage.operation).value,
+            cpu_units=cpu_units,
+            privacy_level="standard",
+        )
+        policy_budget = TenantConcurrencyBudget(
+            policy.max_active_attempts, policy.max_cpu_units
+        )
+        tenant_usage = TenantConcurrencyUsage(
+            active_attempts=tenant_count,
+            reserved_cpu_units=tenant_cpu,
+        )
+        policy_pools = [
+            CapacityPool(
+                pool_id=pool.pool_id,
+                kind=CapacityKind.CPU,
+                workload_classes=frozenset(item.value for item in WorkloadClass),
+                capabilities=frozenset(),
+                locality="global",
+                privacy_levels=frozenset(["standard"]),
+                cpu_capacity_units=pool.cpu_capacity_units,
+                available_cpu_units=max(
+                    0, pool.cpu_capacity_units - pool_usage.get(pool.pool_id, 0)
+                ),
+                adapter_enabled=True,
+            )
+            for pool in pools
+        ]
+        global_available = sum(
+            item.available_cpu_units for item in policy_pools
+        )
+        decision = select_capacity(
+            requirements,
+            policy_pools,
+            policy_budget,
+            tenant_usage,
+            global_available,
+            now=now,
+        )
+        if (
+                decision.status != AdmissionStatus.ADMITTED
+                or decision.pool_id is None):
+            raise CapacityUnavailable(
+                decision.reason_codes,
+                15 if decision.status == AdmissionStatus.DEFERRED else 30,
+            )
+        selected_pool = next(
+            pool for pool in pools
+            if pool.pool_id == decision.pool_id
+        )
+
+        reservation_id = new_id()
+        session.add(CapacityReservationRecord(
+            id=reservation_id,
+            job_id=job.id,
+            workflow_id=workflow.id,
+            stage_id=stage.id,
+            attempt_id=attempt_id,
+            tenant_id=tenant_id,
+            pool_id=selected_pool.pool_id,
+            cpu_units=cpu_units,
+            policy_version=policy.policy_version,
+            lease_owner=lease_owner,
+            lease_token_hash=lease_token_hash,
+            lease_expires_at=lease_expires_at,
+            state="RESERVED",
+            decision_json={
+                "reason_codes": list(decision.reason_codes),
+                "pool_policy_version": selected_pool.policy_version,
+                "tenant_policy_version": policy.policy_version,
+                "resource_profile_mapping_version": RESOURCE_PROFILE_CPU_UNITS_VERSION,
+            },
+            created_at=now,
+            updated_at=now,
+        ))
+        _record_event(
+            session,
+            job.id,
+            workflow.id,
+            "ATTEMPT_CAPACITY_RESERVED",
+            stage_id=stage.id,
+            attempt_id=attempt_id,
+            payload={
+                "reservation_id": reservation_id,
+                "pool_id": selected_pool.pool_id,
+                "cpu_units": cpu_units,
+                "tenant_policy_version": policy.policy_version,
+                "resource_profile_mapping_version": RESOURCE_PROFILE_CPU_UNITS_VERSION,
+                "reason_codes": list(decision.reason_codes),
+            },
+        )
+        return reservation_id
+
+    @staticmethod
+    def _renew_capacity_reservation_in_session(
+            session, attempt, now):
+        reservation = session.execute(
+            select(CapacityReservationRecord)
+            .where(CapacityReservationRecord.attempt_id == attempt.id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if reservation is None:
+            return False
+        if reservation.state != "RESERVED":
+            raise AttemptLeaseLost(
+                "Capacity reservation is quarantined and cannot be renewed"
+            )
+        if (
+                attempt.lease_token_hash is None
+                or not hmac.compare_digest(
+                    reservation.lease_token_hash, attempt.lease_token_hash
+                )
+                or reservation.lease_owner != attempt.lease_owner):
+            raise AttemptLeaseLost("Capacity reservation lease no longer matches Attempt")
+        reservation.lease_expires_at = attempt.lease_expires_at
+        reservation.updated_at = now
+        return True
+
+    @staticmethod
+    def _release_capacity_reservation_in_session(
+            session, attempt, lease_token=None, lease_token_hash=None,
+            now=None, expired=False, reason="attempt_terminal"):
+        reservation = session.execute(
+            select(CapacityReservationRecord)
+            .where(
+                CapacityReservationRecord.attempt_id == attempt.id,
+                CapacityReservationRecord.state == "RESERVED",
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if reservation is None:
+            return False
+        now = now or utcnow()
+        if expired:
+            lease_expires_at = reservation.lease_expires_at
+            if lease_expires_at.tzinfo is None or lease_expires_at.utcoffset() is None:
+                lease_expires_at = lease_expires_at.replace(tzinfo=timezone.utc)
+            if lease_expires_at > now:
+                return False
+            lease_identity_matches = (
+                attempt.lease_token_hash is not None
+                and hmac.compare_digest(
+                    reservation.lease_token_hash, attempt.lease_token_hash
+                )
+            )
+            next_state = "RECONCILE_REQUIRED"
+        else:
+            lease_expires_at = reservation.lease_expires_at
+            if lease_expires_at.tzinfo is None or lease_expires_at.utcoffset() is None:
+                lease_expires_at = lease_expires_at.replace(tzinfo=timezone.utc)
+            if lease_expires_at <= now:
+                raise AttemptLeaseLost(
+                    "Capacity reservation lease expired before release"
+                )
+            expected_hash = lease_token_hash
+            if expected_hash is None and isinstance(lease_token, str):
+                expected_hash = hashlib.sha256(
+                    lease_token.encode("utf-8")
+                ).hexdigest()
+            if (
+                    not isinstance(expected_hash, str)
+                    or attempt.lease_token_hash is None
+                    or not hmac.compare_digest(
+                        reservation.lease_token_hash, expected_hash
+                    )
+                    or not hmac.compare_digest(
+                        reservation.lease_token_hash, attempt.lease_token_hash
+                    )):
+                raise AttemptLeaseLost("Capacity reservation lease is no longer valid")
+            next_state = "RELEASED"
+        reservation.state = next_state
+        reservation.released_at = None if expired else now
+        reservation.updated_at = now
+        decision = dict(reservation.decision_json or {})
+        decision["release_reason"] = (
+            "lease_expired_pending_process_reconciliation"
+            if expired else reason[:128]
+        )
+        if expired:
+            decision["reservation_lease_matches_attempt"] = lease_identity_matches
+        reservation.decision_json = decision
+        return True
+
     def claim_attempt(
             self,
             job_id,
@@ -4050,7 +5400,8 @@ class WorkflowRepository:
             execution_backend="celery",
             execution_ref=None,
             pricing=None,
-            require_dependencies=False):
+            require_dependencies=False,
+            cpu_units=1):
         """Atomically claim a stage and return a one-time worker lease token.
 
         The raw token is returned only to the claiming process. Only its SHA-256
@@ -4062,6 +5413,7 @@ class WorkflowRepository:
                 or len(lease_owner) > 255):
             raise ValueError("lease_owner must contain 1 to 255 characters")
         ttl = self._validated_lease_ttl(lease_ttl_seconds)
+        cpu_units = self._validated_capacity_cpu_units(cpu_units)
         self._recover_expired_attempt_for_stage(
             job_id, stage_key, pricing=pricing
         )
@@ -4220,8 +5572,13 @@ class WorkflowRepository:
                     "A terminal or missing Job cannot claim an Attempt"
                 )
 
+            # Acquire capacity admission locks before starting the lease clock;
+            # otherwise pool/policy lock contention can consume the new lease.
+            if execution_backend == "workflow_node":
+                self._lock_capacity_admission_rows_in_session(session, job)
+
             # The Job row is the final blocking lock in this claim path.
-            # Start the lease only after it is acquired and eligibility passes.
+            # Start the lease only after all admission locks are acquired.
             now = utcnow()
             lease_expires_at = now + timedelta(seconds=ttl)
             previous_status = stage.status
@@ -4243,6 +5600,19 @@ class WorkflowRepository:
                 heartbeat_at=now,
                 started_at=now,
             ))
+            if execution_backend == "workflow_node":
+                self._reserve_capacity_for_attempt_in_session(
+                    session,
+                    job,
+                    workflow,
+                    stage,
+                    attempt_id,
+                    lease_owner.strip(),
+                    lease_token_hash,
+                    lease_expires_at,
+                    cpu_units,
+                    now,
+                )
             stage.status = StageState.PROCESSING.value
             stage.updated_at = now
             stage.version += 1
@@ -4274,7 +5644,7 @@ class WorkflowRepository:
 
     def claim_node_attempt(
             self, job_id, stage_key, lease_owner, lease_ttl_seconds=60,
-            execution_ref=None):
+            execution_ref=None, cpu_units=1):
         """Claim a DAG node only after every durable dependency is FINISHED."""
         return self.claim_attempt(
             job_id,
@@ -4284,6 +5654,7 @@ class WorkflowRepository:
             execution_backend="workflow_node",
             execution_ref=execution_ref,
             require_dependencies=True,
+            cpu_units=cpu_units,
         )
 
     def complete_node_attempt(
@@ -4379,6 +5750,9 @@ class WorkflowRepository:
                 attempt.input_bytes = usage.get("input_bytes")
                 attempt.output_bytes = usage.get("output_bytes")
                 self._apply_attempt_accounting(attempt, usage, pricing)
+                self._release_capacity_reservation_in_session(
+                    session, attempt, lease_token=lease_token, now=now, reason="node_cancelled_terminal_job",
+                )
                 self._clear_attempt_lease(attempt)
                 attempt.error_code = "JOB_TERMINAL"
                 attempt.error_message = terminal_reason
@@ -4395,6 +5769,10 @@ class WorkflowRepository:
                 return False
             now = utcnow()
             previous_status = stage.status
+            self._release_capacity_reservation_in_session(
+                session, attempt, lease_token=lease_token, now=now,
+                reason="node_completed",
+            )
             self._complete_processing_attempt_in_session(
                 attempt, metrics or {}, pricing
             )
@@ -4683,6 +6061,7 @@ class WorkflowRepository:
             self._assert_attempt_lease(attempt, lease_token, now=now)
             attempt.heartbeat_at = now
             attempt.lease_expires_at = now + timedelta(seconds=ttl)
+            self._renew_capacity_reservation_in_session(session, attempt, now)
             return attempt.lease_expires_at
 
     def claim_publication_attempt(
@@ -5068,6 +6447,10 @@ class WorkflowRepository:
                 ).scalar_one_or_none()
                 if existing is not None:
                     if complete_attempt and attempt.state == AttemptState.RUNNING.value:
+                        self._release_capacity_reservation_in_session(
+                            session, attempt, lease_token=lease_token,
+                            reason="validation_replay_completed",
+                        )
                         self._complete_processing_attempt_in_session(
                             attempt, metrics, pricing
                         )
@@ -5125,6 +6508,10 @@ class WorkflowRepository:
                 },
             )
             if complete_attempt:
+                self._release_capacity_reservation_in_session(
+                    session, attempt, lease_token=lease_token,
+                    reason="validation_completed",
+                )
                 self._complete_processing_attempt_in_session(
                     attempt, metrics, pricing
                 )
@@ -5507,6 +6894,9 @@ class WorkflowRepository:
             attempt.input_bytes = metrics.get("input_bytes")
             attempt.output_bytes = metrics.get("output_bytes")
             self._apply_attempt_accounting(attempt, metrics, pricing)
+            self._release_capacity_reservation_in_session(
+                session, attempt, lease_token=lease_token, now=finished_at, reason="stage_finished",
+            )
             self._clear_attempt_lease(attempt)
             prior_artifact_count = session.execute(
                 select(func.count()).select_from(ArtifactRecord).where(
@@ -5636,6 +7026,11 @@ class WorkflowRepository:
                     JobRecord.id == job_id
                 ).with_for_update()
             ).scalar_one_or_none()
+            # The worker may have waited on the Job row long enough for its
+            # Attempt lease to expire. Revalidate only after the final blocking
+            # lock, before any Stage/Attempt mutation or reservation release.
+            now = utcnow()
+            self._assert_attempt_lease(attempt, lease_token, now=now)
             if job is None or job.state in (
                     JobState.CANCEL_REQUESTED.value,
                     JobState.CANCELLED.value,
@@ -5643,7 +7038,6 @@ class WorkflowRepository:
                     JobState.FINISHED.value):
                 # A sibling may have made the Job terminal while this worker
                 # was still running. Fence it rather than scheduling a retry.
-                now = utcnow()
                 previous_status = stage.status
                 self._transition(stage, StageState.CANCELLED)
                 attempt.state = AttemptState.CANCELLED.value
@@ -5656,6 +7050,10 @@ class WorkflowRepository:
                 )
                 metrics["duration_ms"] = attempt.duration_ms
                 self._apply_attempt_accounting(attempt, metrics, pricing)
+                self._release_capacity_reservation_in_session(
+                    session, attempt, lease_token=lease_token, now=now,
+                    reason="attempt_cancelled_terminal_job",
+                )
                 self._clear_attempt_lease(attempt)
                 attempt.error_code = "JOB_TERMINAL"
                 attempt.error_message = "JOB_TERMINAL_BEFORE_ATTEMPT_FAILURE"
@@ -5679,7 +7077,7 @@ class WorkflowRepository:
             previous_status = stage.status
             self._transition(stage, target)
             attempt.state = attempt_state.value
-            attempt.finished_at = utcnow()
+            attempt.finished_at = now
             started = attempt.started_at
             if started.tzinfo is None:
                 started = started.replace(tzinfo=timezone.utc)
@@ -5692,6 +7090,10 @@ class WorkflowRepository:
             attempt.input_bytes = metrics.get("input_bytes")
             attempt.output_bytes = metrics.get("output_bytes")
             self._apply_attempt_accounting(attempt, metrics, pricing)
+            self._release_capacity_reservation_in_session(
+                session, attempt, lease_token=lease_token, now=now,
+                reason="attempt_failed",
+            )
             self._clear_attempt_lease(attempt)
             attempt.error_code = error_code
             attempt.error_message = error_message
@@ -5817,6 +7219,9 @@ class WorkflowRepository:
         attempt.input_bytes = usage.get("input_bytes")
         attempt.output_bytes = usage.get("output_bytes")
         self._apply_attempt_accounting(attempt, usage, pricing)
+        self._release_capacity_reservation_in_session(
+            session, attempt, lease_token_hash=attempt.lease_token_hash, now=now, reason="job_cancellation_acknowledged",
+        )
         self._clear_attempt_lease(attempt)
         attempt.error_code = "CANCELLED"
         attempt.error_message = reason[:500]
@@ -6168,6 +7573,9 @@ class WorkflowRepository:
             attempt.input_bytes = metrics.get("input_bytes")
             attempt.output_bytes = metrics.get("output_bytes")
             self._apply_attempt_accounting(attempt, metrics, pricing)
+            self._release_capacity_reservation_in_session(
+                session, attempt, lease_token=lease_token, now=now, reason="attempt_cancelled",
+            )
             self._clear_attempt_lease(attempt)
             attempt.error_code = "CANCELLED"
             attempt.error_message = reason[:500]
