@@ -17,7 +17,7 @@ jobs:
       github.event.comment.user.login == github.repository_owner &&
       github.event.comment.body == '/update-branch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: read
