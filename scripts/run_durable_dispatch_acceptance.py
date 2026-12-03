@@ -315,12 +315,14 @@ def cancelled_history_rollback_guard(env, commands, suites, database_url):
     """Prove schema rollback refuses to erase a real CANCELLED outbox history."""
     from uuid import uuid4
 
-    from video_streaming.workflows.repository import (
-        JobRecord,
-        OutboxRecord,
-        WorkflowEventRecord,
-        WorkflowRepository,
-        WorkflowTenantDispatchCursorRecord,
+    from video_streaming.workflows import repository as workflow_repository
+
+    JobRecord = workflow_repository.JobRecord
+    OutboxRecord = workflow_repository.OutboxRecord
+    WorkflowEventRecord = workflow_repository.WorkflowEventRecord
+    WorkflowRepository = workflow_repository.WorkflowRepository
+    cursor_record = getattr(
+        workflow_repository, "WorkflowTenantDispatchCursorRecord", None
     )
 
     repository = WorkflowRepository(database_url)
@@ -399,14 +401,18 @@ def cancelled_history_rollback_guard(env, commands, suites, database_url):
     # by migration 0019. This isolated rollback assertion is specifically
     # proving the independent CANCELLED outbox-history guard, so remove only
     # the synthetic tenant cursor after its cancellation evidence is verified.
-    with repository._session.begin() as session:
-        synthetic_job = session.get(JobRecord, job_id)
-        tenant_id = (
-            synthetic_job.owner_tenant_id if synthetic_job else None
-        ) or "system"
-        session.query(WorkflowTenantDispatchCursorRecord).filter_by(
-            tenant_id=tenant_id
-        ).delete(synchronize_session=False)
+    if cursor_record is not None:
+        # The cursor model is introduced with the capacity-reservation stack.
+        # This acceptance runner also executes against develop before that
+        # stack is integrated, where no cursor model/table exists yet.
+        with repository._session.begin() as session:
+            synthetic_job = session.get(JobRecord, job_id)
+            tenant_id = (
+                synthetic_job.owner_tenant_id if synthetic_job else None
+            ) or "system"
+            session.query(cursor_record).filter_by(
+                tenant_id=tenant_id
+            ).delete(synchronize_session=False)
     repository.close()
 
     run_expected_failure(

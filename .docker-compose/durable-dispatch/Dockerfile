@@ -16,6 +16,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     python -m pip install --requirement /workspace/requirements.txt
 
 COPY video-streaming /workspace/video-streaming
+COPY docs /workspace/docs
 COPY scripts/run_durable_dispatch_acceptance.py /workspace/scripts/run_durable_dispatch_acceptance.py
 
 RUN cp video-streaming/video_streaming/.env.example video-streaming/video_streaming/.env \
