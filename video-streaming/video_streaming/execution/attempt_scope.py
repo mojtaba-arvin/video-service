@@ -1,12 +1,12 @@
 """Attempt-scoped cgroup v2 lifecycle and process-launch context."""
 
-from contextlib import contextmanager
-
-logger = logging.getLogger(__name__)
-from contextvars import ContextVar
 import base64
 import logging
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+logger = logging.getLogger(__name__)
 
 from video_streaming.execution.cgroup_v2 import (
     AttemptCgroupV2,
