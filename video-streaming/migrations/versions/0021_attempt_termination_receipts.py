@@ -93,7 +93,11 @@ def upgrade():
 
 
 def downgrade():
-    existing_receipt_count = op.get_bind().execute(sa.text(
+    bind = op.get_bind()
+    bind.execute(sa.text(
+        "LOCK TABLE workflow_attempt_termination_receipts IN ACCESS EXCLUSIVE MODE"
+    ))
+    existing_receipt_count = bind.execute(sa.text(
         "SELECT COUNT(*) FROM workflow_attempt_termination_receipts"
     )).scalar_one()
     if existing_receipt_count > 0:
