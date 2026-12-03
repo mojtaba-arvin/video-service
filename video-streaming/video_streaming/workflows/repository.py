@@ -1751,6 +1751,16 @@ class WorkflowRepository:
             termination_evidence.encode("utf-8")
         ).hexdigest()
         with self._session.begin() as session:
+            # Match receipt replay's lock order: Attempt first, reservation
+            # second. The audit event's Attempt foreign key must not invert
+            # this order against another reconciler holding the Attempt lock.
+            attempt = session.execute(
+                select(AttemptRecord)
+                .where(AttemptRecord.id == attempt_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                raise InvalidStateTransition("capacity reservation Attempt is missing")
             reservation = session.execute(
                 select(CapacityReservationRecord)
                 .where(CapacityReservationRecord.attempt_id == attempt_id)
@@ -1762,9 +1772,6 @@ class WorkflowRepository:
                 raise InvalidStateTransition(
                     "capacity reservation is not awaiting reconciliation"
                 )
-            attempt = session.get(AttemptRecord, attempt_id)
-            if attempt is None:
-                raise InvalidStateTransition("capacity reservation Attempt is missing")
             attempt_lease_expires_at = attempt.lease_expires_at
             if (
                     attempt_lease_expires_at is not None
