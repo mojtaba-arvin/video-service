@@ -1,0 +1,57 @@
+name: PR branch sync
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: pr-branch-sync-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  update-branch:
+    if: >-
+      github.event.issue.pull_request != null &&
+      github.event.comment.user.login == github.repository_owner &&
+      github.event.comment.body == '/update-branch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Validate and update the same-repository PR branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_LOGIN: ${{ github.event.comment.user.login }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$COMMENT_LOGIN" != "$REPOSITORY_OWNER" ]]; then
+            echo "Only the repository owner may request branch synchronization."
+            exit 1
+          fi
+          pr_json="$(gh api "/repos/${REPOSITORY}/pulls/${PR_NUMBER}")"
+          base_ref="$(jq -r '.base.ref // ""' <<< "$pr_json")"
+          head_repo="$(jq -r '.head.repo.full_name // ""' <<< "$pr_json")"
+          head_sha="$(jq -r '.head.sha // ""' <<< "$pr_json")"
+          if [[ "$base_ref" != "develop" ]]; then
+            echo "Refusing to update a PR not targeting develop."
+            exit 1
+          fi
+          if [[ "$head_repo" != "$REPOSITORY" ]]; then
+            echo "Refusing to update a fork branch."
+            exit 1
+          fi
+          if [[ ! "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Refusing to update a PR with an invalid head SHA."
+            exit 1
+          fi
+          gh api --method PUT \
+            "/repos/${REPOSITORY}/pulls/${PR_NUMBER}/update-branch" \
+            -f "expected_head_sha=${head_sha}"
