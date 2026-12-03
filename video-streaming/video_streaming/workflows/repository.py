@@ -5386,6 +5386,13 @@ class WorkflowRepository:
             and bool(decision.get("reconciled_by_issuer"))
             and bool(decision.get("reconciled_by_subject"))
         )
+        if (
+                manual_reservation is not None
+                and (
+                    manual_reservation.state != "EXPIRED"
+                    or manual_reservation.released_at is None
+                )):
+            return False
         if receipt_exists is None and not manual_evidence:
             return False
 
