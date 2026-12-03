@@ -337,8 +337,8 @@ def collect_commits(pr, fetch_page):
         raise RuntimeError("GitHub API returned an invalid PR commit count")
     if expected > MAX_PR_COMMITS:
         raise RuntimeError(
-            f"PR reports {expected} commits; GitHub's pull-request commits endpoint "
-            f"is capped at {MAX_PR_COMMITS}; refusing incomplete validation"
+            f"PR reports {expected} commits; safety limit is {MAX_PR_COMMITS}; "
+            "refusing unbounded validation"
         )
     commits, page = [], 1
     while True:
