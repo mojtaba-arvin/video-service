@@ -16,13 +16,14 @@ from datetime import timezone
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from video_streaming.execution.termination_receipts import (
     sign_termination_receipt,
 )
 from video_streaming.workflows.repository import (
     AttemptRecord,
+    AttemptTerminationReceiptRecord,
     CapacityReservationRecord,
     StageRecord,
     WorkflowRecord,
@@ -77,6 +78,11 @@ def reconcile_orphaned_attempt_cgroups(
         raise ValueError("cleanup_timeout_seconds must be between 0 and 120")
 
     now = utcnow()
+    stored_receipt_exists = select(
+        AttemptTerminationReceiptRecord.id
+    ).where(
+        AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id
+    ).exists()
     with repository._session() as session:
         candidates = session.execute(
             select(
@@ -95,6 +101,10 @@ def reconcile_orphaned_attempt_cgroups(
                 )),
                 CapacityReservationRecord.state.in_(("RESERVED", "RECONCILE_REQUIRED")),
                 CapacityReservationRecord.lease_expires_at <= now,
+                or_(
+                    CapacityReservationRecord.supervisor_scan_attempted_at.is_(None),
+                    stored_receipt_exists,
+                ),
             )
             .order_by(
                 CapacityReservationRecord.lease_expires_at,
@@ -192,7 +202,13 @@ def reconcile_orphaned_attempt_cgroups(
         scope_path = os.path.realpath(
             os.path.join(root, "attempt-" + attempt.id)
         )
-        if not scope_path.startswith(root + os.sep) or not os.path.isdir(scope_path):
+        if not scope_path.startswith(root + os.sep):
+            continue
+        if not os.path.isdir(scope_path):
+            try:
+                repository.mark_supervisor_scope_missing(attempt.id, now=now)
+            except Exception:
+                failed += 1
             continue
         try:
             kill_sent = False
