@@ -889,6 +889,7 @@ class WorkflowRecord(Base):
     )
     name = Column(String(128), nullable=False)
     state = Column(String(24), nullable=False, default=WorkflowState.QUEUED.value)
+    dispatch_enabled = Column(Boolean, nullable=False, default=True)
     execution_backend = Column(String(64), nullable=True)
     workflow_version = Column(String(64), nullable=True)
     execution_plan_schema_version = Column(Integer, nullable=True)
@@ -1403,6 +1404,8 @@ def _enqueue_durable_dispatch(
         session, workflow, job_id, attempt_id, stage_id, available_at,
         reason, event_type):
     """Persist a retry/continuation wake-up with the state transition."""
+    if not workflow.dispatch_enabled:
+        return None
     if workflow.execution_backend != "durable_vod_v1":
         return None
     if not (
@@ -3636,6 +3639,7 @@ class WorkflowRepository:
                     name=workflow_name,
                     state=WorkflowState.QUEUED.value,
                     execution_backend=execution_backend,
+                    dispatch_enabled=enqueue_dispatch,
                     workflow_version=(plan["workflow_version"] if plan else None),
                     execution_plan_schema_version=(plan["schema_version"] if plan else None),
                     execution_plan_fingerprint=plan_fingerprint,
@@ -3737,10 +3741,12 @@ class WorkflowRepository:
                             "kms_key_id": envelope.kms_key_id,
                         },
                     )
-                has_deferred_input = any(
-                    "input_contract" in node for node in (plan["nodes"] if plan else [])
+                plan_nodes = plan["nodes"] if plan else []
+                has_ungated_root = any(
+                    not node["depends_on"] and "input_contract" not in node
+                    for node in plan_nodes
                 )
-                if enqueue_dispatch and not has_deferred_input:
+                if enqueue_dispatch and has_ungated_root:
                     session.add(OutboxRecord(
                         id=new_id(),
                         job_id=job_id,
