@@ -12,7 +12,7 @@ NAME = "Mojtaba Arvin"
 EMAIL = "m.arvin@live.com"
 MARKER = "<!-- maintainer-directed-ai-work -->"
 API_HOST = "api.github.com"
-MAX_PR_COMMITS = 250
+MAX_PR_COMMITS = 10_000
 
 # These are deliberately exact identities, never substrings. A linked human
 # GitHub account takes precedence over ambiguous product names such as Claude.
@@ -189,6 +189,146 @@ def get_json(url, token, repository):
         connection.close()
 
 
+def get_graphql_json(query, variables, token):
+    connection = http.client.HTTPSConnection(API_HOST, timeout=30)
+    body = json.dumps({"query": query, "variables": variables}).encode("utf-8")
+    try:
+        connection.request("POST", "/graphql", body=body, headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": "Bearer " + token,
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "commit-identity-policy-check",
+        })
+        response = connection.getresponse()
+        if response.status < 200 or response.status >= 300:
+            raise RuntimeError(
+                f"GitHub GraphQL HTTP {response.status}: {response.reason}"
+            )
+        payload = response.read(2_097_153)
+        if len(payload) > 2_097_152:
+            raise RuntimeError("GitHub GraphQL response exceeded the 2 MiB safety limit")
+        result = json.loads(payload.decode("utf-8"))
+        if not isinstance(result, dict):
+            raise RuntimeError("GitHub GraphQL returned a non-object response")
+        if result.get("errors"):
+            raise RuntimeError(
+                "GitHub GraphQL errors: " + json.dumps(result["errors"])[:500]
+            )
+        return result
+    finally:
+        connection.close()
+
+
+def collect_graphql_commits(pr, repository, pr_number, token, graphql_fetch=None):
+    if not isinstance(pr, dict):
+        raise RuntimeError("GitHub API returned a non-object PR response")
+    expected = pr.get("commits")
+    if not isinstance(expected, int) or isinstance(expected, bool) or expected < 1:
+        raise RuntimeError("GitHub API returned an invalid PR commit count")
+    if expected > MAX_PR_COMMITS:
+        raise RuntimeError(
+            f"PR reports {expected} commits; safety limit is {MAX_PR_COMMITS}; "
+            "refusing unbounded validation"
+        )
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise RuntimeError("repository must be an owner/name pair")
+    owner, name = repository.split("/", 1)
+    fetch = graphql_fetch or get_graphql_json
+    query = """
+    query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) {
+          commits(first: 100, after: $cursor) {
+            totalCount
+            nodes {
+              commit {
+                oid
+                message
+                author { name email user { login } }
+                committer { name email user { login } }
+              }
+            }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
+      }
+    }
+    """
+    cursor = None
+    done = False
+
+    def fetch_page(_page):
+        nonlocal cursor, done
+        if done:
+            return []
+        result = fetch(query, {
+            "owner": owner,
+            "name": name,
+            "number": pr_number,
+            "cursor": cursor,
+        }, token)
+        try:
+            connection = result["data"]["repository"]["pullRequest"]["commits"]
+            total_count = connection["totalCount"]
+            nodes = connection["nodes"]
+            page_info = connection["pageInfo"]
+        except (KeyError, TypeError) as error:
+            raise RuntimeError("GitHub GraphQL commit page is incomplete") from error
+        if total_count != expected:
+            raise RuntimeError(
+                f"GraphQL commit total {total_count!r} does not match PR count {expected}"
+            )
+        if not isinstance(nodes, list) or not isinstance(page_info, dict):
+            raise RuntimeError("GitHub GraphQL returned malformed commit pagination")
+        has_next = page_info.get("hasNextPage")
+        end_cursor = page_info.get("endCursor")
+        if not isinstance(has_next, bool):
+            raise RuntimeError("GitHub GraphQL returned invalid hasNextPage")
+        if has_next and (not end_cursor or end_cursor == cursor):
+            raise RuntimeError("GitHub GraphQL commit cursor did not advance")
+        cursor = end_cursor
+        if not has_next:
+            done = True
+
+        batch = []
+        for node in nodes:
+            commit = node.get("commit") if isinstance(node, dict) else None
+            if not isinstance(commit, dict) or not commit.get("oid"):
+                raise RuntimeError("GitHub GraphQL returned an invalid commit node")
+            author = commit.get("author") or {}
+            committer = commit.get("committer") or {}
+            if not isinstance(author, dict) or not isinstance(committer, dict):
+                raise RuntimeError("GitHub GraphQL returned invalid author metadata")
+            author_user = author.get("user") or {}
+            committer_user = committer.get("user") or {}
+            if not isinstance(author_user, dict) or not isinstance(committer_user, dict):
+                raise RuntimeError("GitHub GraphQL returned invalid linked-account metadata")
+            author_login = author_user.get("login")
+            committer_login = committer_user.get("login")
+            batch.append({
+                "sha": commit["oid"],
+                "commit": {
+                    "author": {"name": author.get("name"), "email": author.get("email")},
+                    "committer": {
+                        "name": committer.get("name"),
+                        "email": committer.get("email"),
+                    },
+                    "message": commit.get("message") or "",
+                },
+                "author": ({
+                    "login": author_login,
+                    "type": "Bot" if author_login.endswith("[bot]") else "User",
+                } if author_login else None),
+                "committer": ({
+                    "login": committer_login,
+                    "type": "Bot" if committer_login.endswith("[bot]") else "User",
+                } if committer_login else None),
+            })
+        return batch
+
+    return collect_commits(pr, fetch_page)
+
 def collect_commits(pr, fetch_page):
     if not isinstance(pr, dict):
         raise RuntimeError("GitHub API returned a non-object PR response")
@@ -311,13 +451,13 @@ def self_test():
 
     def page_fixture(count):
         return [{"sha": f"{i:040x}", "commit": {}} for i in range(count)]
-    complete = page_fixture(250)
+    complete = page_fixture(321)
     assert len(collect_commits(
-        {"commits": 250},
+        {"commits": 321},
         lambda page: complete[(page - 1) * 100:page * 100],
-    )) == 250
+    )) == 321
     for pr, fetch, expected_error in (
-        ({"commits": 251}, lambda page: [], "capped"),
+        ({"commits": 10001}, lambda page: [], "safety limit"),
         ({"commits": 101}, lambda page: page_fixture(100) if page == 1 else [],
          "incomplete commit coverage"),
         ({"commits": 1}, lambda page: {"not": "a list"}, "non-list commit response"),
@@ -366,13 +506,8 @@ def main():
     )
     if not isinstance(pr, dict):
         raise RuntimeError("GitHub API returned a non-object PR response")
-    commits = collect_commits(
-        pr,
-        lambda page: get_json(
-            base + f"/pulls/{args.pr_number}/commits?per_page=100&page={page}",
-            args.token,
-            args.repository,
-        ),
+    commits = collect_graphql_commits(
+        pr, args.repository, args.pr_number, args.token
     )
     errors = validate(pr, commits)
     print(f"Checked {len(commits)} commits in {args.repository}#{args.pr_number}")
