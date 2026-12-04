@@ -1660,9 +1660,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with patch(
                 "video_streaming.workflows.repository.utcnow",
                 return_value=recovery_time):
-            self.assertEqual(
-                self.repository.recover_expired_attempts(now=recovery_time),
-                1,
+            self.assertTrue(
+                self.repository._recover_expired_attempt_for_stage(job_id, "p0")
             )
             new_id, new_number, new_token, _ = self.repository.claim_attempt(
                 job_id, "p0", lease_owner="worker-new", lease_ttl_seconds=60
@@ -1735,6 +1734,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             workflow_name="video.vod",
             execution_plan=plan,
             execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
         )
         stage_key = first_node["stage_key"]
         attempt_id, _, _, expiry = self.repository.claim_node_attempt(
@@ -1745,6 +1745,11 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with patch(
                 "video_streaming.workflows.repository.utcnow",
                 return_value=recovery_time):
+            self.assertTrue(
+                self.repository._recover_expired_attempt_for_stage(
+                    job_id, stage_key
+                )
+            )
             with self.assertRaisesRegex(
                     InvalidStateTransition, "retry delay has not elapsed"):
                 self.repository.claim_node_attempt(
@@ -1767,6 +1772,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 select(OutboxRecord).where(
                     OutboxRecord.job_id == job_id,
                     OutboxRecord.event_type == "WORKFLOW_PLAN_DISPATCH",
+                    OutboxRecord.dedupe_key.like("workflow.retry:%"),
                 )
             ).scalar_one()
             self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
@@ -4877,6 +4883,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         lease_expires_at = datetime.fromisoformat(
             claimed[0]["lease_expires_at"]
         )
+        self.assertGreater(lease_expires_at, released_at)
         self.assertGreater(lease_expires_at, utcnow())
         with self.repository._session() as session:
             cursor = session.get(WorkflowTenantDispatchCursorRecord, tenant)
@@ -5431,14 +5438,39 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertGreaterEqual(after["states"]["pending"], 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_owned_outbox_rows_register_the_authoritative_tenant_cursor(self):
         tenant_id = "outbox-owner-" + str(uuid4())
         principal = self.make_owner_principal(tenant_id)
-        job_id = self.create_owned_job(
-            ["root"], principal, execution_backend="durable_vod_v1"
+        job_id = str(uuid4())
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [{
+                "node_id": "root",
+                "operation": "video.input.check",
+                "stage_key": "root",
+                "depends_on": [],
+                "parameters": {},
+                "retry_policy": {
+                    "max_attempts": 3,
+                    "backoff": "fixed",
+                    "initial_delay_seconds": 1,
+                    "max_delay_seconds": 1,
+                },
+                "resource_profile": "control",
+            }],
+        }
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="outbox-owner-" + job_id,
+            request_hash="e" * 64,
+            workflow_name="video.vod",
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
+            owner_principal=principal,
         )
         with self.repository._session() as session:
             outbox = session.query(OutboxRecord).filter_by(
@@ -5447,3 +5479,7 @@ if __name__ == "__main__":
             cursor = session.get(WorkflowTenantDispatchCursorRecord, tenant_id)
             self.assertEqual(outbox.tenant_id, tenant_id)
             self.assertIsNotNone(cursor)
+
+
+if __name__ == "__main__":
+    unittest.main()

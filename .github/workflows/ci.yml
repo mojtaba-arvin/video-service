@@ -2,7 +2,6 @@ name: CI
 
 on:
   pull_request:
-    branches: [develop, "feat/**", "ops/**", "perf/**", "test/**"]
   push:
     branches: [develop]
   workflow_dispatch:
@@ -855,6 +854,16 @@ jobs:
           python -m unittest discover \
             -s video-streaming/tests \
             -p 'test_workflow_worker_identity.py' \
+            -v
+
+      - name: Run capacity reservation schema metadata tests (PostgreSQL)
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_capacity_reservations_schema.py' \
             -v
 
   container-runtime:

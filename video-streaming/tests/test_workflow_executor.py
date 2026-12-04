@@ -12,7 +12,7 @@ from unittest import mock
 from datetime import timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import create_engine, event, update
+from sqlalchemy import create_engine, delete, event, update
 from sqlalchemy.exc import DBAPIError
 
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
@@ -252,6 +252,11 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     update(model)
                     .where(model.id == record_id)
                     .values(reason="tampered audit reason")
+                )
+        with self.assertRaises(DBAPIError):
+            with self.repository._session.begin() as session:
+                session.execute(
+                    delete(model).where(model.id == record_id)
                 )
 
     def test_capacity_reservation_is_created_renewed_and_released_on_success(self):
@@ -798,7 +803,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 )
                 return ("claimed", result[0])
             except InvalidStateTransition as exc:
-                return ("deferred", str(exc))
+                return ("deferred", getattr(exc, "reason_codes", ()))
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             outcomes = list(executor.map(
@@ -806,6 +811,12 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             ))
         self.assertEqual(sum(item[0] == "claimed" for item in outcomes), 1)
         self.assertEqual(sum(item[0] == "deferred" for item in outcomes), 1)
+        deferred_outcomes = [
+            item[1] for item in outcomes if item[0] == "deferred"
+        ]
+        self.assertIn(
+            "GLOBAL_CPU_CAPACITY_EXHAUSTED", deferred_outcomes[0]
+        )
         with self.repository._session() as session:
             active = session.query(CapacityReservationRecord).filter_by(
                 pool_id=pool_id, state="RESERVED"

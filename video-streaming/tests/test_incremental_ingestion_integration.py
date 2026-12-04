@@ -6,12 +6,15 @@ and a S3-compatible endpoint. The SQLite/unit fake remains a fast logic test onl
 import hashlib
 import os
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import boto3
 from botocore.config import Config
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
 from video_streaming.workflows.artifact_store import ArtifactNotFound, S3ArtifactStore
@@ -19,7 +22,12 @@ from video_streaming.workflows.incremental_ingestion import (
     IncrementalIngestionService,
     InputContract,
 )
-from video_streaming.workflows.repository import ArtifactRecord, JobRecord
+from video_streaming.workflows.domain import InvalidStateTransition
+from video_streaming.workflows.execution_plan import execution_plan_sha256
+from video_streaming.workflows.repository import (
+    ArtifactRecord, JobRecord, OutboxRecord, StageRecord,
+    WorkflowRecord, WorkflowRepository, WorkflowTenantDispatchCursorRecord,
+)
 
 
 @unittest.skipUnless(
@@ -93,6 +101,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             expected_sha256=hashlib.sha256(source).hexdigest(),
         )
         ingestion_id = ingestion["id"]
+        self.assertEqual(ingestion["revision"], 0)
         first = source[:chunk_size]
         first_id = str(uuid4())
         first_hash = hashlib.sha256(first).hexdigest()
@@ -100,9 +109,11 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             ingestion_id, first_id, 0, 0, first, first_hash
         )
         self.assertFalse(accepted["replayed"])
+        self.assertEqual(self.service.get(ingestion_id)["revision"], 1)
         self.assertTrue(self.service.accept_chunk(
             ingestion_id, first_id, 0, 0, first, first_hash
         )["replayed"])
+        self.assertEqual(self.service.get(ingestion_id)["revision"], 1)
 
         provisional = self.service.progressive_view(ingestion_id)
         self.assertEqual(provisional["status"], "PROVISIONAL")
@@ -142,8 +153,10 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             third,
             hashlib.sha256(third).hexdigest(),
         )
+        self.assertEqual(restarted.get(ingestion_id)["revision"], 3)
         final = restarted.finalize(ingestion_id)
         self.assertEqual(final["state"], "COMPLETE")
+        self.assertEqual(final["revision"], 5)
         self.assertEqual(final["final_size_bytes"], len(source))
         self.assertEqual(final["final_sha256"], hashlib.sha256(source).hexdigest())
         with tempfile.TemporaryDirectory() as directory:
@@ -167,6 +180,222 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 1,
             )
         restarted.close()
+
+    def test_get_snapshot_holds_ingestion_revision_lock_across_chunk_read(self):
+        chunk_size = 4
+        ingestion_id = str(uuid4())
+        self.service.create(
+            self.job_id,
+            "snapshot.mp4",
+            chunk_size,
+            expected_size_bytes=chunk_size * 2,
+            ingestion_id=ingestion_id,
+        )
+        first = b"aaaa"
+        self.service.accept_chunk(
+            ingestion_id, str(uuid4()), 0, 0, first,
+            hashlib.sha256(first).hexdigest(),
+        )
+
+        row_read = threading.Event()
+        writer_lock_attempted = threading.Event()
+        release_reader = threading.Event()
+
+        def pause_after_revision_read(
+                connection, cursor, statement, parameters, context, executemany):
+            normalized = statement.upper()
+            if "FROM WORKFLOW_INGESTIONS" in normalized and "FOR SHARE" in normalized:
+                row_read.set()
+                if not release_reader.wait(timeout=10):
+                    raise RuntimeError("reader lock test timed out")
+
+        def observe_writer_lock(
+                connection, cursor, statement, parameters, context, executemany):
+            normalized = statement.upper()
+            if "FROM WORKFLOW_INGESTIONS" in normalized and "FOR UPDATE" in normalized:
+                writer_lock_attempted.set()
+
+        event.listen(self.engine, "after_cursor_execute", pause_after_revision_read)
+        event.listen(self.engine, "before_cursor_execute", observe_writer_lock)
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                reader = executor.submit(self.service.get, ingestion_id)
+                self.assertTrue(row_read.wait(timeout=5))
+                second = b"bbbb"
+                writer = executor.submit(
+                    self.service.accept_chunk,
+                    ingestion_id,
+                    str(uuid4()),
+                    1,
+                    chunk_size,
+                    second,
+                    hashlib.sha256(second).hexdigest(),
+                )
+                self.assertTrue(writer_lock_attempted.wait(timeout=5))
+                self.assertFalse(
+                    writer.done(),
+                    "chunk writer must wait for the snapshot's shared ingestion lock",
+                )
+                release_reader.set()
+                snapshot = reader.result(timeout=5)
+                writer.result(timeout=10)
+        finally:
+            release_reader.set()
+            event.remove(self.engine, "after_cursor_execute", pause_after_revision_read)
+            event.remove(self.engine, "before_cursor_execute", observe_writer_lock)
+
+        self.assertEqual(snapshot["revision"], 1)
+        self.assertEqual(len(snapshot["chunks"]), 1)
+        current = self.service.get(ingestion_id)
+        self.assertEqual(current["revision"], 2)
+        self.assertEqual(len(current["chunks"]), 2)
+
+    def test_postgres_provisional_gate_coalesces_and_cancels_only_its_own_intent(self):
+        payload = b"ready-prefix"
+        workflow_job_id = str(uuid4())
+        preview_ingestion_id = str(uuid4())
+        thumbnail_ingestion_id = str(uuid4())
+
+        def input_node(node_id, stage_key, ingestion_id):
+            return {
+                "node_id": node_id,
+                "operation": "video.input.check",
+                "stage_key": stage_key,
+                "depends_on": [],
+                "parameters": {},
+                "retry_policy": {
+                    "max_attempts": 3,
+                    "backoff": "exponential",
+                    "initial_delay_seconds": 1,
+                    "max_delay_seconds": 30,
+                },
+                "resource_profile": "control",
+                "input_contract": {
+                    "version": 1,
+                    "ingestion_id": ingestion_id,
+                    "mode": "PROVISIONAL_PREFIX",
+                    "min_bytes": len(payload),
+                    "min_duration_seconds": 0,
+                },
+            }
+
+        execution_plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": workflow_job_id,
+            "nodes": [
+                input_node("preview", "preview", preview_ingestion_id),
+                input_node("thumbnail", "thumbnail", thumbnail_ingestion_id),
+            ],
+        }
+        repository = WorkflowRepository(self.database_url, engine=self.engine)
+        repository.create_job(
+            job_id=workflow_job_id,
+            idempotency_key="incremental-ingestion-plan-" + workflow_job_id,
+            request_hash="c" * 64,
+            reference_id="incremental-ingestion-plan",
+            workflow_name="video.vod",
+            execution_plan=execution_plan,
+            enqueue_dispatch=True,
+            execution_backend="durable_vod_v1",
+        )
+        created_job = repository.get_job_snapshot(workflow_job_id)
+        self.service.create(
+            workflow_job_id, "preview.mp4", len(payload),
+            expected_size_bytes=len(payload), ingestion_id=preview_ingestion_id,
+        )
+        self.service.create(
+            workflow_job_id, "thumbnail.mp4", len(payload),
+            expected_size_bytes=len(payload), ingestion_id=thumbnail_ingestion_id,
+        )
+        self.assertEqual(repository.get_ready_node_ids(workflow_job_id), [])
+        with self.assertRaises(InvalidStateTransition):
+            repository.claim_node_attempt(
+                workflow_job_id, "preview", lease_owner="premature-worker"
+            )
+
+        with self.assertRaisesRegex(
+                DBAPIError, "workflow Stage input contract is immutable"):
+            with self.sessions.begin() as session:
+                session.execute(
+                    update(StageRecord)
+                    .where(
+                        StageRecord.workflow_id
+                        == created_job["workflow"]["id"]
+                    )
+                    .values(input_contract_json={})
+                )
+
+        self.service.accept_chunk(
+            preview_ingestion_id, str(uuid4()), 0, 0, payload,
+            hashlib.sha256(payload).hexdigest(),
+        )
+        self.service.accept_chunk(
+            thumbnail_ingestion_id, str(uuid4()), 0, 0, payload,
+            hashlib.sha256(payload).hexdigest(),
+        )
+        with self.sessions() as session:
+            intents = session.query(OutboxRecord).filter_by(
+                job_id=workflow_job_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+            ).all()
+            self.assertEqual(len(intents), 1)
+            outbox = intents[0]
+            cursor = session.get(WorkflowTenantDispatchCursorRecord, "system")
+            self.assertIsNotNone(cursor)
+            self.assertEqual(outbox.payload_json["eligible_stage_key"], "preview")
+            self.assertEqual(
+                len(outbox.payload_json["eligible_stages"]), 2
+            )
+            self.assertEqual(outbox.payload_json["source_ingestion_id"], preview_ingestion_id)
+            self.assertEqual(outbox.payload_json["source_revision"], 1)
+            self.assertEqual(outbox.payload_json["source_state"], "OPEN")
+            self.assertEqual(outbox.payload_json["input_contract_version"], 1)
+            self.assertEqual(outbox.payload_json["eligibility_decision"], "SATISFIED")
+            self.assertEqual(
+                outbox.payload_json["contiguous_prefix_bytes"], len(payload)
+            )
+            self.assertEqual(outbox.payload_json["minimum_bytes"], len(payload))
+            self.assertEqual(
+                len(outbox.payload_json["input_contract_sha256"]), 64
+            )
+            self.assertIn("evaluated_at", outbox.payload_json)
+            self.assertEqual(outbox.state, "PENDING")
+        self.assertEqual(
+            repository.get_ready_node_ids(workflow_job_id),
+            ["preview", "thumbnail"],
+        )
+
+        # Cancelling one source removes only its eligibility evidence from the
+        # shared pending wake-up; the other Stage remains dispatchable.
+        self.service.cancel(preview_ingestion_id)
+        with self.sessions() as session:
+            outbox = session.query(OutboxRecord).filter_by(
+                job_id=workflow_job_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+            ).one()
+            self.assertEqual(outbox.state, "PENDING")
+            self.assertEqual(len(outbox.payload_json["eligible_stages"]), 1)
+            self.assertEqual(
+                outbox.payload_json["source_ingestion_id"],
+                thumbnail_ingestion_id,
+            )
+        self.assertEqual(repository.get_ready_node_ids(workflow_job_id), ["thumbnail"])
+
+        self.service.cancel(thumbnail_ingestion_id)
+        with self.sessions() as session:
+            outbox = session.query(OutboxRecord).filter_by(
+                job_id=workflow_job_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+            ).one()
+            self.assertEqual(outbox.state, "CANCELLED")
+            self.assertEqual(outbox.payload_json["eligible_stages"], [])
+        self.assertEqual(repository.get_ready_node_ids(workflow_job_id), [])
+        with self.assertRaises(InvalidStateTransition):
+            repository.claim_node_attempt(
+                workflow_job_id, "preview", lease_owner="stale-dispatch-worker"
+            )
 
     def test_postgres_cancellation_removes_only_its_own_s3_chunks(self):
         other_job_id = str(uuid4())

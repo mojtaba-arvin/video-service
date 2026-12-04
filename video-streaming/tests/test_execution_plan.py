@@ -6,8 +6,6 @@ import unittest
 from video_streaming.workflows.execution_plan import (
     EXECUTION_PLAN_SCHEMA_VERSION,
     ExecutionPlanValidationError,
-    RESOURCE_PROFILES,
-    RESOURCE_PROFILE_CPU_UNITS,
     execution_plan_sha256,
     serialize_execution_plan,
     validate_execution_plan,
@@ -196,6 +194,33 @@ class ExecutionPlanContractTests(unittest.TestCase):
                 ExecutionPlanValidationError, "unknown fields"):
             validate_execution_plan(plan)
 
+    def test_rejects_noninteger_input_contract_versions(self):
+        for version in (1.0, True):
+            with self.subTest(version=version):
+                plan = valid_plan()
+                plan["nodes"][0]["input_contract"] = {
+                    "version": version,
+                    "ingestion_id": "00000000-0000-4000-8000-000000000001",
+                    "mode": "PROVISIONAL_PREFIX",
+                    "min_bytes": 1,
+                    "min_duration_seconds": 0,
+                }
+                with self.assertRaisesRegex(
+                        ExecutionPlanValidationError, "version must be 1"):
+                    validate_execution_plan(plan)
+
+    def test_rejects_unrepresentably_large_provisional_duration(self):
+        plan = valid_plan()
+        plan["nodes"][0]["input_contract"] = {
+            "version": 1,
+            "ingestion_id": "00000000-0000-4000-8000-000000000001",
+            "mode": "PROVISIONAL_PREFIX",
+            "min_bytes": 1,
+            "min_duration_seconds": 10 ** 400,
+        }
+        with self.assertRaises(ExecutionPlanValidationError):
+            validate_execution_plan(plan)
+
     def test_rejects_duplicate_node_ids(self):
         plan = valid_plan()
         plan["nodes"][1]["node_id"] = "check-input"
@@ -280,13 +305,6 @@ class ExecutionPlanContractTests(unittest.TestCase):
         with self.assertRaisesRegex(
                 ExecutionPlanValidationError, "unsupported value type"):
             validate_execution_plan(plan)
-
-    def test_accepted_resource_profiles_have_exactly_one_cpu_mapping(self):
-        self.assertEqual(RESOURCE_PROFILES, frozenset(RESOURCE_PROFILE_CPU_UNITS))
-        self.assertTrue(all(
-            isinstance(units, int) and not isinstance(units, bool) and units > 0
-            for units in RESOURCE_PROFILE_CPU_UNITS.values()
-        ))
 
     def test_rejects_invalid_retry_policy_and_resource_profile(self):
         plan = valid_plan()

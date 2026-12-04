@@ -86,7 +86,31 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
         ("0017_incremental_ingestion.py", "workflow_ingestions", "incremental ingestion"),
         ("0018_cdn_delivery_telemetry.py", "cdn_delivery_events", "retained CDN delivery evidence"),
         ("0019_workflow_capacity_reservations.py", "workflow_capacity_reservations", "capacity reservations"),
+        ("0020_ingestion_revision.py", "workflow_workflows", "auto-dispatch disabled"),
     )
+
+    def test_ingestion_revision_upgrade_retains_rolling_deploy_defaults(self):
+        migration = _load_migration("0020_ingestion_revision.py")
+        operations = _Operations(count=0)
+        with patch.object(migration, "op", operations):
+            migration.upgrade()
+
+        added_columns = {
+            args[0]: args[1]
+            for name, args, _kwargs in operations.calls
+            if name == "add_column"
+        }
+        self.assertEqual(
+            str(added_columns["workflow_workflows"].server_default.arg).lower(),
+            "true",
+        )
+        self.assertEqual(
+            str(added_columns["workflow_ingestions"].server_default.arg),
+            "0",
+        )
+        self.assertFalse(
+            any(name == "alter_column" for name, _args, _kwargs in operations.calls)
+        )
 
     def test_downgrade_refuses_to_discard_existing_state(self):
         for filename, table, message in self.CASES:
@@ -103,7 +127,15 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
                         "LOCK TABLE workflow_capacity_reservations",
                         operations.connection.statements[0],
                     )
-                if filename in ("0015_creative_asset_provenance.py", "0017_incremental_ingestion.py"):
+                if filename == "0020_ingestion_revision.py":
+                    self.assertIn(
+                        "LOCK TABLE workflow_workflows, workflow_ingestions",
+                        operations.connection.statements[0],
+                    )
+                if filename in (
+                    "0015_creative_asset_provenance.py",
+                    "0017_incremental_ingestion.py",
+                ):
                     self.assertEqual(len(operations.calls), 1)
                     self.assertEqual(operations.calls[0][0], "execute")
                     self.assertIn("LOCK TABLE", operations.calls[0][1][0])
