@@ -14,6 +14,7 @@ MARKER = "<!-- maintainer-directed-ai-work -->"
 API_HOST = "api.github.com"
 MAX_PR_COMMITS = 250
 MAX_GRAPHQL_COMMITS = 10000
+MAX_AUTHOR_LOOKUPS = 250
 
 # These are deliberately exact identities, never substrings. A linked human
 # GitHub account takes precedence over ambiguous product names such as Claude.
@@ -319,6 +320,74 @@ def _graphql_commit_item(node):
     }
 
 
+def get_user_json(login, token):
+    """Resolve the REST account type; GraphQL GitActor.user is only a User."""
+    if not isinstance(login, str) or not re.fullmatch(
+            r"[A-Za-z0-9-]+(?:\[bot\])?", login):
+        raise RuntimeError("GitHub GraphQL returned an invalid author login")
+    connection = http.client.HTTPSConnection(API_HOST, timeout=30)
+    try:
+        path = "/users/" + urllib.parse.quote(login, safe="")
+        connection.request("GET", path, headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": "Bearer " + token,
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "commit-identity-policy-check",
+        })
+        response = connection.getresponse()
+        if response.status < 200 or response.status >= 300:
+            raise RuntimeError(
+                "GitHub REST user lookup HTTP {}: {}".format(
+                    response.status, response.reason
+                )
+            )
+        payload = response.read(2_097_153)
+        if len(payload) > 2_097_152:
+            raise RuntimeError("GitHub REST user response exceeded the 2 MiB safety limit")
+        user = json.loads(payload.decode("utf-8"))
+        if (
+                not isinstance(user, dict)
+                or user.get("login") != login
+                or user.get("type") not in ("User", "Bot")):
+            raise RuntimeError("GitHub REST user lookup returned incomplete account metadata")
+        return user
+    finally:
+        connection.close()
+
+
+def hydrate_graphql_author_types(commits, fetch_user):
+    """Restore authoritative REST account types for GraphQL commit authors."""
+    logins = sorted({
+        item.get("author", {}).get("login")
+        for item in commits
+        if isinstance(item, dict)
+        and isinstance(item.get("author"), dict)
+        and item["author"].get("login")
+    })
+    if len(logins) > MAX_AUTHOR_LOOKUPS:
+        raise RuntimeError(
+            "PR has {} unique commit authors; refusing more than {} REST account lookups".format(
+                len(logins), MAX_AUTHOR_LOOKUPS
+            )
+        )
+    account_types = {}
+    for login in logins:
+        user = fetch_user(login)
+        if (
+                not isinstance(user, dict)
+                or user.get("login") != login
+                or user.get("type") not in ("User", "Bot")):
+            raise RuntimeError(
+                "GitHub REST user lookup returned invalid account type for {}".format(login)
+            )
+        account_types[login] = user["type"]
+    for item in commits:
+        author = item.get("author") if isinstance(item, dict) else None
+        if isinstance(author, dict) and author.get("login") in account_types:
+            author["type"] = account_types[author["login"]]
+    return commits
+
+
 def collect_graphql_pages(fetch_page):
     """Collect all PR commits through GraphQL's cursor-paginated connection."""
     commits = []
@@ -535,6 +604,43 @@ def self_test():
     graph_pr, graph_result = collect_graphql_pages(graphql_fixture)
     assert len(graph_result) == 251
     assert not validate(graph_pr, graph_result)
+
+    # GitActor.user exposes User even for automation accounts. REST user
+    # metadata must restore Bot identity before the Dependabot exception runs.
+    bot_pr, bot_commits = collect_graphql_pages(lambda cursor: {
+        "pull_request": {
+            "body": "",
+            "author": {"login": DEPENDABOT_LOGIN},
+            "headRefName": "dependabot/pip/example-1.2.3",
+        },
+        "connection": {
+            "totalCount": 1,
+            "nodes": [{
+                "commit": {
+                    "oid": "b" * 40,
+                    "message": "chore: update dependency",
+                    "author": {
+                        "name": DEPENDABOT_LOGIN,
+                        "email": DEPENDABOT_EMAIL,
+                        "user": {"login": DEPENDABOT_LOGIN, "__typename": "User"},
+                    },
+                    "committer": {
+                        "name": "web-flow",
+                        "email": "noreply@github.com",
+                        "user": {"login": "web-flow", "__typename": "User"},
+                    },
+                }
+            }],
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+        },
+    })
+    assert bot_commits[0]["author"]["type"] == "User"
+    hydrate_graphql_author_types(
+        bot_commits,
+        lambda login: {"login": login, "type": "Bot"},
+    )
+    assert bot_commits[0]["author"]["type"] == "Bot"
+    assert not validate(bot_pr, bot_commits)
     try:
         collect_graphql_pages(lambda cursor: {
             "pull_request": {
@@ -606,6 +712,9 @@ def main():
         }
 
     pr, commits = collect_graphql_pages(fetch_graphql_page)
+    hydrate_graphql_author_types(
+        commits, lambda login: get_user_json(login, args.token)
+    )
     errors = validate(pr, commits)
     print(f"Checked {len(commits)} commits in {args.repository}#{args.pr_number}")
     if errors:
