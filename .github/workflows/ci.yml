@@ -2,7 +2,6 @@ name: CI
 
 on:
   pull_request:
-    branches: [develop, "feat/**", "ops/**", "perf/**", "test/**"]
   push:
     branches: [develop]
   workflow_dispatch:
