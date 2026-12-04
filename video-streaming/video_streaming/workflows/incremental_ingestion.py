@@ -687,7 +687,8 @@ class IncrementalIngestionService:
                     "duration_seconds": duration_seconds,
                 },
             )
-            enqueued += 1
+            if not coalesced:
+                enqueued += 1
         return enqueued
 
     def input_contract_satisfied(self, ingestion_id, contract):
