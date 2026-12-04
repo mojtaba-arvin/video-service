@@ -5069,7 +5069,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
     def test_first_pool_activation_waits_for_inflight_attempt_claim(self):
         tenant_id = "capacity-activation-" + str(uuid4())
         owner = self.make_owner_principal(tenant=tenant_id)
-        job_id = self.create_owned_job(["activation-race"], owner)
+        job_id = self.create_owned_job(["activation-race"], owner, execution_backend="celery")
         operator = self.make_owner_principal(
             tenant="capacity-admin",
             scopes=["video.capacity.admin"],
