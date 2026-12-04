@@ -560,7 +560,7 @@ class IncrementalIngestionTests(unittest.TestCase):
             )
             self.assertEqual(
                 session.query(OutboxRecord).filter_by(job_id=job_id).one().state,
-                "PENDING",
+                "CANCELLED",
             )
             ingestion = session.get(IngestionSessionRecord, ingestion_id)
             self.assertEqual(ingestion.state, "CANCELLED")
