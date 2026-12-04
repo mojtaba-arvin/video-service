@@ -338,9 +338,13 @@ class WorkflowRepositoryTests(unittest.TestCase):
         envelope = sign_termination_receipt(
             payload, "test-supervisor-key", private_bytes
         )
-        return self.repository.record_supervisor_termination_receipt(
+        result = self.repository.record_supervisor_termination_receipt(
             envelope, {"test-supervisor-key": public_bytes}
         )
+        self.repository.reconcile_recorded_supervisor_termination_receipt(
+            attempt_id
+        )
+        return result
 
 
     def make_owner_principal(
@@ -1546,17 +1550,25 @@ class WorkflowRepositoryTests(unittest.TestCase):
             execution_plan=plan,
             execution_backend="durable_vod_v1",
         )
-        attempt_id, _, _, _ = self.repository.claim_node_attempt(
+        attempt_id, _, lease_token, expiry = self.repository.claim_node_attempt(
             job_id, "check-input", lease_owner="worker-that-will-die"
         )
         with self.repository._session.begin() as session:
             attempt = session.get(AttemptRecord, attempt_id)
             attempt.lease_expires_at = utcnow() - timedelta(seconds=1)
 
-        with self.assertRaises(InvalidStateTransition):
-            self.repository.claim_node_attempt(
-                job_id, "check-input", lease_owner="replacement-worker"
+        recovery_time = expiry + timedelta(seconds=1)
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=recovery_time):
+            self.record_test_termination_receipt(
+                job_id, "check-input", attempt_id, lease_token,
+                "worker-that-will-die", observed_at=recovery_time,
             )
+            with self.assertRaises(InvalidStateTransition):
+                self.repository.claim_node_attempt(
+                    job_id, "check-input", lease_owner="replacement-worker"
+                )
 
         snapshot = self.repository.get_job_snapshot(job_id)
         self.assertEqual(snapshot["status"], JobState.FAILED.value)
@@ -1946,6 +1958,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with patch(
                 "video_streaming.workflows.repository.utcnow",
                 return_value=recovery_time):
+            self.record_test_termination_receipt(
+                job_id, "p0", processing_id, processing_token,
+                "worker-validation-interrupted", observed_at=recovery_time,
+            )
             replacement = self.repository.claim_attempt(
                 job_id, "p0", lease_owner="worker-reprocessing"
             )
@@ -1999,6 +2015,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with patch(
                 "video_streaming.workflows.repository.utcnow",
                 return_value=recovery_time):
+            self.record_test_termination_receipt(
+                job_id, "p0", publication_id, publication_token,
+                "worker-publication-interrupted", observed_at=recovery_time,
+            )
             replacement = self.repository.claim_publication_attempt(
                 job_id,
                 "p0",
@@ -2997,7 +3017,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
             lease_token=token,
             metrics={"cpu_seconds": 0.25, "input_bytes": 4096},
         ))
-
         stage = self.repository.get_stage_snapshot(job_id, "p0")
         self.assertEqual(stage["status"], "VALIDATED")
         self.assertEqual(stage["attempts"][0]["number"], number)
@@ -3294,9 +3313,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
 
         second_id = None
+        recovery_time = first_expiry + timedelta(seconds=1)
         with patch(
                 "video_streaming.workflows.repository.utcnow",
-                return_value=first_expiry):
+                return_value=recovery_time):
+            self.record_test_termination_receipt(
+                job_id, "p0", first_id, first_token,
+                "publisher-stale", observed_at=recovery_time,
+            )
             second_id, second_number, second_token, _ = (
                 self.repository.claim_publication_attempt(
                     job_id, "p0", lease_owner="publisher-recovery"
@@ -4293,9 +4317,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
         )
 
+        recovery_time = first_expiry + timedelta(seconds=1)
         with patch(
                 "video_streaming.workflows.repository.utcnow",
-                return_value=first_expiry):
+                return_value=recovery_time):
+            self.record_test_termination_receipt(
+                job_id, "p0", first_id, first_token,
+                "publisher-crashed-before-start", observed_at=recovery_time,
+            )
             second_id, number, second_token, _ = (
                 self.repository.claim_publication_attempt(
                     job_id, "p0", lease_owner="publisher-after-expiry"
@@ -4496,7 +4525,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(
             event.payload_json["lease_owner"], "worker-event-audit"
         )
-
 
 
     def test_fail_attempt_requires_the_current_lease_token(self):
