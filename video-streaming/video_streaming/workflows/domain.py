@@ -62,7 +62,8 @@ ALLOWED_STAGE_TRANSITIONS = {
         StageState.FAILED, StageState.CANCELLED,
     },
     StageState.RETRY_WAIT: {
-        StageState.PROCESSING, StageState.VALIDATED, StageState.CANCELLED,
+        StageState.PROCESSING, StageState.VALIDATED,
+        StageState.FAILED, StageState.CANCELLED,
     },
     StageState.FINISHED: set(),
     StageState.FAILED: set(),
