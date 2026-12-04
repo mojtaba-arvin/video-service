@@ -1130,6 +1130,12 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         self.assertEqual(observed["check"][0]["checksum_sha256"], checksum)
         self.assertTrue(observed["check"][0]["uri"].startswith("s3://"))
 
+    def test_retry_wait_can_transition_to_terminal_failure(self):
+        self.assertIn(
+            StageState.FAILED,
+            ALLOWED_STAGE_TRANSITIONS[StageState.RETRY_WAIT],
+        )
+
     def test_node_cannot_publish_local_paths_as_artifacts(self):
         def handler(_node, _context):
             return {
