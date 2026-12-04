@@ -100,11 +100,13 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
             for name, args, _kwargs in operations.calls
             if name == "add_column"
         }
-        self.assertIsNotNone(
-            added_columns["workflow_workflows"].server_default
+        self.assertEqual(
+            str(added_columns["workflow_workflows"].server_default.arg).lower(),
+            "true",
         )
-        self.assertIsNotNone(
-            added_columns["workflow_ingestions"].server_default
+        self.assertEqual(
+            str(added_columns["workflow_ingestions"].server_default.arg),
+            "0",
         )
         self.assertFalse(
             any(name == "alter_column" for name, _args, _kwargs in operations.calls)
