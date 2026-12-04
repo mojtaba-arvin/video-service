@@ -27,7 +27,7 @@ from video_streaming.workflows.domain import (
     TenantQuotaPolicyMissing,
 )
 from video_streaming.workflows.repository import (
-    WorkflowRepository, WorkflowRecord, JobRecord, AttemptRecord, CapacityPoolRecord,
+    WorkflowRepository, WorkflowRecord, JobRecord, AttemptRecord, CapacityPoolRecord, CapacityReservationRecord,
     ArtifactRecord, WorkflowEventRecord, StageRecord, OutboxRecord,
     StageDependencyRecord, TenantJobQuotaPolicyRecord, TenantJobQuotaAuditRecord,
     CreativeSceneRecord, CreativeAssetRecord,
@@ -46,6 +46,28 @@ from video_streaming.workflows.artifacts import attempt_scoped_object_key
     "PostgreSQL workflow integration job supplies WORKFLOW_DATABASE_URL",
 )
 class WorkflowRepositoryTests(unittest.TestCase):
+    def setUp(self):
+        # Keep capacity admission tests independent when the PostgreSQL suite
+        # reuses one migrated database across test methods.
+        now = utcnow()
+        with self.repository._session.begin() as session:
+            session.query(CapacityReservationRecord).filter(
+                CapacityReservationRecord.state.in_(
+                    ("RESERVED", "RECONCILE_REQUIRED")
+                )
+            ).update(
+                {
+                    CapacityReservationRecord.state: "EXPIRED",
+                    CapacityReservationRecord.released_at: now,
+                    CapacityReservationRecord.updated_at: now,
+                },
+                synchronize_session=False,
+            )
+            session.query(CapacityPoolRecord).update(
+                {CapacityPoolRecord.enabled: False},
+                synchronize_session=False,
+            )
+
     def test_start_publishing_checks_lease_after_job_lock(self):
         events = []
         stage = SimpleNamespace(
