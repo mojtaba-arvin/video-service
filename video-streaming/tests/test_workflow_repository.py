@@ -5616,3 +5616,66 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 "key": "telemetry-master.m3u8",
                 "protocol": "hls",
             }],
+        })
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="outbox-telemetry-" + job_id,
+            request_hash="c" * 64,
+            workflow_name="video.vod",
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
+        )
+        with self.repository._session() as session:
+            outbox_id = session.execute(
+                select(OutboxRecord.id).where(OutboxRecord.job_id == job_id)
+            ).scalar_one()
+
+        now = utcnow() + timedelta(seconds=1)
+        before = self.repository.get_outbox_telemetry(
+            now=now, statement_timeout_ms=2000
+        )
+        self.assertGreaterEqual(before["states"]["pending"], 1)
+        self.assertIsNotNone(before["oldest_pending_age_seconds"])
+
+        self.assertTrue(self.repository.record_outbox_lease_lost(
+            outbox_id, "publish_ack_claim_lost"
+        ))
+        after = self.repository.get_outbox_telemetry(
+            now=now + timedelta(seconds=1),
+            statement_timeout_ms=5000,
+        )
+        self.assertGreaterEqual(after["outcomes"]["lease_loss"], 1)
+        self.assertGreaterEqual(after["states"]["pending"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+    def test_owned_outbox_rows_register_the_authoritative_tenant_cursor(self):
+        tenant_id = "outbox-owner-" + str(uuid4())
+        principal = self.make_owner_principal(tenant_id)
+        job_id = self.create_owned_job(
+            ["root"], principal, execution_backend="durable_vod_v1"
+        )
+        with self.repository._session() as session:
+            outbox = session.query(OutboxRecord).filter_by(
+                job_id=job_id
+            ).one()
+            cursor = session.get(WorkflowTenantDispatchCursorRecord, tenant_id)
+            self.assertEqual(outbox.tenant_id, tenant_id)
+            self.assertIsNotNone(cursor)
+
+    def test_owned_outbox_rows_register_the_authoritative_tenant_cursor(self):
+        tenant_id = "outbox-owner-" + str(uuid4())
+        principal = self.make_owner_principal(tenant_id)
+        job_id = self.create_owned_job(
+            ["root"], principal, execution_backend="durable_vod_v1"
+        )
+        with self.repository._session() as session:
+            outbox = session.query(OutboxRecord).filter_by(
+                job_id=job_id
+            ).one()
+            cursor = session.get(WorkflowTenantDispatchCursorRecord, tenant_id)
+            self.assertEqual(outbox.tenant_id, tenant_id)
+            self.assertIsNotNone(cursor)
