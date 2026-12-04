@@ -6127,7 +6127,6 @@ class WorkflowRepository:
             job.version += 1
             workflow.state = WorkflowState.FAILED.value
             workflow.updated_at = now
-            workflow.version += 1
             _record_event(
                 session, job_id, stage.workflow_id,
                 "ATTEMPT_CAPACITY_BLOCKED",
