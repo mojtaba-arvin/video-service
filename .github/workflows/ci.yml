@@ -856,7 +856,7 @@ jobs:
             -p 'test_workflow_worker_identity.py' \
             -v
 
-      - name: Run capacity reservation schema and audit-trigger tests (PostgreSQL)
+      - name: Run capacity reservation schema metadata tests (PostgreSQL)
         env:
           PYTHONPATH: video-streaming
           WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
