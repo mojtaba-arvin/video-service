@@ -803,7 +803,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 )
                 return ("claimed", result[0])
             except InvalidStateTransition as exc:
-                return ("deferred", str(exc))
+                return ("deferred", getattr(exc, "reason_codes", ()))
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             outcomes = list(executor.map(
@@ -811,6 +811,12 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             ))
         self.assertEqual(sum(item[0] == "claimed" for item in outcomes), 1)
         self.assertEqual(sum(item[0] == "deferred" for item in outcomes), 1)
+        deferred_outcomes = [
+            item[1] for item in outcomes if item[0] == "deferred"
+        ]
+        self.assertIn(
+            "GLOBAL_CPU_CAPACITY_EXHAUSTED", deferred_outcomes[0]
+        )
         with self.repository._session() as session:
             active = session.query(CapacityReservationRecord).filter_by(
                 pool_id=pool_id, state="RESERVED"
