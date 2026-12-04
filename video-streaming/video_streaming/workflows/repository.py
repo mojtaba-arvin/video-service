@@ -5361,20 +5361,29 @@ class WorkflowRepository:
                     StageState.PUBLISHING.value)):
             return False
 
-        # Lease expiry is not proof that the worker's child processes stopped.
-        # Keep the Attempt lease and capacity reservation quarantined until a
-        # trusted supervisor has signed and persisted the exact termination receipt.
-        receipt_exists = session.execute(
-            select(AttemptTerminationReceiptRecord.id).where(
-                AttemptTerminationReceiptRecord.attempt_id == attempt.id
-            )
+        workflow = session.get(WorkflowRecord, stage.workflow_id)
+        job = session.execute(
+            select(JobRecord).where(
+                JobRecord.id == workflow.job_id
+            ).with_for_update()
         ).scalar_one_or_none()
+
+        # Keep the global lock order Attempt -> Job -> Reservation -> Receipt.
+        # Lease expiry is not proof that the worker's child processes stopped.
         manual_reservation = session.execute(
             select(CapacityReservationRecord)
             .where(CapacityReservationRecord.attempt_id == attempt.id)
             .with_for_update()
         ).scalar_one_or_none()
-        decision = dict(manual_reservation.decision_json or {}) if manual_reservation else {}
+        receipt_exists = session.execute(
+            select(AttemptTerminationReceiptRecord.id).where(
+                AttemptTerminationReceiptRecord.attempt_id == attempt.id
+            ).with_for_update()
+        ).scalar_one_or_none()
+        decision = (
+            dict(manual_reservation.decision_json or {})
+            if manual_reservation is not None else {}
+        )
         evidence_hash = decision.get("termination_evidence_sha256")
         manual_evidence = (
             manual_reservation is not None
@@ -5386,6 +5395,100 @@ class WorkflowRepository:
             and bool(decision.get("reconciled_by_issuer"))
             and bool(decision.get("reconciled_by_subject"))
         )
+
+        terminal_job = job is None or job.state in (
+            JobState.CANCEL_REQUESTED.value,
+            JobState.CANCELLED.value,
+            JobState.FAILED.value,
+            JobState.FINISHED.value,
+        )
+        if terminal_job:
+            evidence_pending = (
+                manual_reservation is not None
+                and receipt_exists is None
+                and not manual_evidence
+            )
+            if evidence_pending and manual_reservation.state == "RESERVED":
+                lease_matches = (
+                    manual_reservation.lease_token_hash == attempt.lease_token_hash
+                    and manual_reservation.lease_expires_at == attempt.lease_expires_at
+                )
+                decision["reservation_lease_matches_attempt"] = lease_matches
+                decision["reconciliation_reason"] = (
+                    "TERMINAL_JOB_AWAITING_TERMINATION_EVIDENCE"
+                )
+                manual_reservation.decision_json = decision
+                manual_reservation.state = "RECONCILE_REQUIRED"
+                manual_reservation.updated_at = now
+
+            if stage.status in (
+                    StageState.PROCESSING.value,
+                    StageState.VALIDATED.value):
+                reports = session.execute(
+                    select(ArtifactRecord).where(
+                        ArtifactRecord.stage_id == stage.id,
+                        ArtifactRecord.attempt_id == attempt.id,
+                        ArtifactRecord.artifact_type == "validation_report",
+                        ArtifactRecord.logical_name == "validation-report",
+                        ArtifactRecord.status == "AVAILABLE",
+                    )
+                ).scalars().all()
+                for report in reports:
+                    report.status = "INVALIDATED"
+
+            previous_status = stage.status
+            self._transition(stage, StageState.CANCELLED)
+            attempt.state = AttemptState.CANCELLED.value
+            attempt.finished_at = now
+            started = attempt.started_at or now
+            if started.tzinfo is None or started.utcoffset() is None:
+                started = started.replace(tzinfo=timezone.utc)
+            attempt.duration_ms = max(
+                0, int((now - started).total_seconds() * 1000)
+            )
+            self._apply_attempt_accounting(
+                attempt,
+                {
+                    "duration_ms": attempt.duration_ms,
+                    "usage_capture": "incomplete_worker_lost",
+                },
+                pricing,
+            )
+            if not evidence_pending:
+                self._release_capacity_reservation_in_session(
+                    session, attempt, now=now, expired=True,
+                    reason="worker_lease_expired_terminal_job",
+                )
+            self._clear_attempt_lease(attempt)
+            attempt.error_code = "JOB_TERMINAL"
+            attempt.error_message = (
+                "Expired worker lease recovered after terminal Job state"
+            )
+            _record_event(
+                session,
+                workflow.job_id,
+                workflow.id,
+                "ATTEMPT_LEASE_EXPIRED_TERMINAL_JOB",
+                from_state=previous_status,
+                to_state=StageState.CANCELLED.value,
+                stage_id=stage.id,
+                attempt_id=attempt.id,
+                payload={
+                    "job_state": job.state if job is not None else "MISSING",
+                    "termination_evidence_pending": evidence_pending,
+                    "capacity_reservation_state": (
+                        manual_reservation.state
+                        if manual_reservation is not None else None
+                    ),
+                },
+            )
+            if job is not None:
+                self._finalize_job_cancellation_if_idle(
+                    session, job, workflow, now,
+                    "expired worker lease acknowledged cancellation",
+                )
+            return True
+
         if receipt_exists is None and not manual_evidence:
             if (
                     manual_reservation is not None
@@ -5410,18 +5513,12 @@ class WorkflowRepository:
                 )):
             return False
 
-        workflow = session.get(WorkflowRecord, stage.workflow_id)
-        job = session.execute(
-            select(JobRecord).where(
-                JobRecord.id == workflow.job_id
-            ).with_for_update()
-        ).scalar_one_or_none()
         if stage.status in (
                 StageState.PROCESSING.value,
                 StageState.VALIDATED.value):
             # A validation report from an unfinished processing Attempt is
-            # not a valid hand-off. Publication Attempt recovery is different:
-            # it must retain the report from the already-succeeded processor.
+            # not a valid hand-off. Publication recovery retains the prior
+            # successful processing report.
             reports = session.execute(
                 select(ArtifactRecord).where(
                     ArtifactRecord.stage_id == stage.id,
@@ -5433,55 +5530,6 @@ class WorkflowRepository:
             ).scalars().all()
             for report in reports:
                 report.status = "INVALIDATED"
-
-        if job is None or job.state in (
-                JobState.CANCEL_REQUESTED.value,
-                JobState.CANCELLED.value,
-                JobState.FAILED.value,
-                JobState.FINISHED.value):
-            previous_status = stage.status
-            self._transition(stage, StageState.CANCELLED)
-            attempt.state = AttemptState.CANCELLED.value
-            attempt.finished_at = now
-            started = attempt.started_at
-            if started.tzinfo is None or started.utcoffset() is None:
-                started = started.replace(tzinfo=timezone.utc)
-            attempt.duration_ms = max(
-                0, int((now - started).total_seconds() * 1000)
-            )
-            self._apply_attempt_accounting(
-                attempt,
-                {
-                    "duration_ms": attempt.duration_ms,
-                    "usage_capture": "incomplete_worker_lost",
-                },
-                pricing,
-            )
-            self._release_capacity_reservation_in_session(
-                session, attempt, now=now, expired=True, reason="worker_lease_expired_terminal_job",
-            )
-            self._clear_attempt_lease(attempt)
-            attempt.error_code = "JOB_TERMINAL"
-            attempt.error_message = (
-                "Expired worker lease recovered after terminal Job state"
-            )
-            if job is not None:
-                _record_event(
-                    session,
-                    workflow.job_id,
-                    workflow.id,
-                    "ATTEMPT_LEASE_EXPIRED_TERMINAL_JOB",
-                    from_state=previous_status,
-                    to_state=StageState.CANCELLED.value,
-                    stage_id=stage.id,
-                    attempt_id=attempt.id,
-                    payload={"job_state": job.state},
-                )
-                self._finalize_job_cancellation_if_idle(
-                    session, job, workflow, now,
-                    "expired worker lease acknowledged cancellation",
-                )
-            return True
 
         retry_limit = None
         if (
@@ -5509,8 +5557,8 @@ class WorkflowRepository:
             if exhausted else AttemptState.RETRYABLE.value
         )
         attempt.finished_at = now
-        started = attempt.started_at
-        if started.tzinfo is None:
+        started = attempt.started_at or now
+        if started.tzinfo is None or started.utcoffset() is None:
             started = started.replace(tzinfo=timezone.utc)
         attempt.duration_ms = max(
             0, int((now - started).total_seconds() * 1000)
