@@ -1750,7 +1750,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 still_running = session.get(AttemptRecord, old_id)
                 self.assertEqual(still_running.state, AttemptState.RUNNING.value)
                 self.assertIsNotNone(still_running.lease_token_hash)
-            with self.assertRaises(InvalidStateTransition):
+            with self.assertRaises(StageAlreadyRunning):
                 self.repository.claim_attempt(
                     job_id, "p0", lease_owner="worker-new", lease_ttl_seconds=60
                 )
@@ -1832,6 +1832,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             request_hash="c" * 64,
             workflow_name="video.vod",
             execution_plan=plan,
+            enqueue_dispatch=True,
             execution_backend="durable_vod_v1",
         )
         stage_key = first_node["stage_key"]
