@@ -5386,14 +5386,28 @@ class WorkflowRepository:
             and bool(decision.get("reconciled_by_issuer"))
             and bool(decision.get("reconciled_by_subject"))
         )
+        if receipt_exists is None and not manual_evidence:
+            if (
+                    manual_reservation is not None
+                    and manual_reservation.state == "RESERVED"):
+                lease_matches = (
+                    manual_reservation.lease_token_hash == attempt.lease_token_hash
+                    and manual_reservation.lease_expires_at == attempt.lease_expires_at
+                )
+                decision["reservation_lease_matches_attempt"] = lease_matches
+                decision["reconciliation_reason"] = (
+                    "WORKER_TERMINATION_UNVERIFIED"
+                )
+                manual_reservation.decision_json = decision
+                manual_reservation.state = "RECONCILE_REQUIRED"
+                manual_reservation.updated_at = now
+            return False
         if (
                 manual_reservation is not None
                 and (
                     manual_reservation.state != "EXPIRED"
                     or manual_reservation.released_at is None
                 )):
-            return False
-        if receipt_exists is None and not manual_evidence:
             return False
 
         workflow = session.get(WorkflowRecord, stage.workflow_id)
