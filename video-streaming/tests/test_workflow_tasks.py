@@ -174,7 +174,10 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                     "workflow_id": "workflow-actual",
                     "workflow_version": "1",
                     "fingerprint": "b" * 64,
-                    "plan": {"nodes": []},
+                    "plan": {"nodes": [{
+                        "node_id": "root",
+                        "stage_key": "root-stage",
+                    }]},
                 }
 
         with self.assertRaisesRegex(ValueError, "identity mismatch"):
@@ -260,7 +263,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         self.assertEqual(result["status"], "capacity_deferred")
         self.assertEqual(
             repository.capacity_outcome,
-            ("job", "root", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",), True, 20),
+            ("job", "root-stage", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",), True, 20),
         )
         publish.assert_called_once_with(
             args=("job", "root", "workflow", "1", "a" * 64),
