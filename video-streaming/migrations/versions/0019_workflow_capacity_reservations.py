@@ -324,10 +324,6 @@ def downgrade():
     # Only remove the denormalized dispatch index after all destructive
     # capacity-history guards have passed; a refused downgrade is read-only.
     op.drop_index(
-        "ix_workflow_outbox_tenant_expired_lease",
-        table_name="workflow_outbox",
-    )
-    op.drop_index(
         "ix_workflow_outbox_tenant_head",
         table_name="workflow_outbox",
     )
