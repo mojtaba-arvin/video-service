@@ -6018,7 +6018,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     capture_head_query,
                 )
             self.assertEqual(len(claimed), 1)
-            self.assertEqual(claimed[0]["tenant_id"], expected_tenant)
+            with self.repository._session() as session:
+                claimed_row = session.get(OutboxRecord, claimed[0]["id"])
+                self.assertEqual(claimed_row.tenant_id, expected_tenant)
             self.assertIn("statement", captured)
 
             with self.repository.engine.connect() as connection:
@@ -6213,7 +6215,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     capture_head_query,
                 )
             self.assertEqual(len(claimed), 1)
-            self.assertEqual(claimed[0]["tenant_id"], expected_tenant)
+            with self.repository._session() as session:
+                claimed_row = session.get(OutboxRecord, claimed[0]["id"])
+                self.assertEqual(claimed_row.tenant_id, expected_tenant)
             self.assertIn("statement", captured)
             with self.repository.engine.connect() as connection:
                 raw = connection.exec_driver_sql(
