@@ -28,8 +28,8 @@ from video_streaming.workflows.domain import (
 )
 from video_streaming.workflows.repository import (
     WorkflowRepository, WorkflowRecord, JobRecord, AttemptRecord,
-    ArtifactRecord, WorkflowEventRecord, StageRecord, OutboxRecord,
-    StageDependencyRecord, TenantJobQuotaPolicyRecord, TenantJobQuotaAuditRecord,
+    ArtifactRecord, WorkflowEventRecord, StageRecord, OutboxRecord, CapacityPoolRecord,
+    StageDependencyRecord, TenantJobQuotaPolicyRecord, TenantJobQuotaAuditRecord, CapacityReservationRecord,
     CreativeSceneRecord, CreativeAssetRecord,
     CreativeProjectRevisionReferenceRecord,
     CreativeAssetProvenanceRecord, CreativeAssetProvenanceParentRecord,
@@ -46,6 +46,29 @@ from video_streaming.workflows.artifacts import attempt_scoped_object_key
     "PostgreSQL workflow integration job supplies WORKFLOW_DATABASE_URL",
 )
 class WorkflowRepositoryTests(unittest.TestCase):
+    def setUp(self):
+        # Capacity-pool tests share the disposable PostgreSQL integration DB.
+        # Expire reservations and disable pools so one test cannot leak an
+        # enabled global pool into the first-activation ownership test.
+        now = utcnow()
+        with self.repository._session.begin() as session:
+            session.query(CapacityReservationRecord).filter(
+                CapacityReservationRecord.state.in_(
+                    ("RESERVED", "RECONCILE_REQUIRED")
+                )
+            ).update(
+                {
+                    CapacityReservationRecord.state: "EXPIRED",
+                    CapacityReservationRecord.released_at: now,
+                    CapacityReservationRecord.updated_at: now,
+                },
+                synchronize_session=False,
+            )
+            session.query(CapacityPoolRecord).update(
+                {CapacityPoolRecord.enabled: False},
+                synchronize_session=False,
+            )
+
     def test_start_publishing_checks_lease_after_job_lock(self):
         events = []
         stage = SimpleNamespace(
@@ -5003,7 +5026,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
                         created_at=now,
                         updated_at=now,
                     ))
-
         barrier = threading.Barrier(2)
         def claim(relay_name):
             barrier.wait(timeout=5)
