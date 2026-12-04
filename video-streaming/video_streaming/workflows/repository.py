@@ -5818,18 +5818,25 @@ class WorkflowRepository:
                 started_at=now,
             ))
             if execution_backend == "workflow_node":
-                self._reserve_capacity_for_attempt_in_session(
-                    session,
-                    job,
-                    workflow,
-                    stage,
-                    attempt_id,
-                    lease_owner.strip(),
-                    lease_token_hash,
-                    lease_expires_at,
-                    cpu_units,
-                    now,
-                )
+                try:
+                    self._reserve_capacity_for_attempt_in_session(
+                        session,
+                        job,
+                        workflow,
+                        stage,
+                        attempt_id,
+                        lease_owner.strip(),
+                        lease_token_hash,
+                        lease_expires_at,
+                        cpu_units,
+                        now,
+                    )
+                except CapacityUnavailable as exc:
+                    # The transaction rolls back the provisional Attempt. Carry
+                    # the observed Stage generation to the task so a delayed
+                    # refusal cannot fail a Stage claimed by a newer delivery.
+                    exc.stage_version = stage.version
+                    raise
             stage.status = StageState.PROCESSING.value
             stage.updated_at = now
             stage.version += 1
