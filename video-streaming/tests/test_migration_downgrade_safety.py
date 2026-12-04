@@ -89,6 +89,27 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
         ("0020_ingestion_revision.py", "workflow_workflows", "auto-dispatch disabled"),
     )
 
+    def test_ingestion_revision_upgrade_retains_rolling_deploy_defaults(self):
+        migration = _load_migration("0020_ingestion_revision.py")
+        operations = _Operations(count=0)
+        with patch.object(migration, "op", operations):
+            migration.upgrade()
+
+        added_columns = {
+            args[0]: args[1]
+            for name, args, _kwargs in operations.calls
+            if name == "add_column"
+        }
+        self.assertIsNotNone(
+            added_columns["workflow_workflows"].server_default
+        )
+        self.assertIsNotNone(
+            added_columns["workflow_ingestions"].server_default
+        )
+        self.assertFalse(
+            any(name == "alter_column" for name, _args, _kwargs in operations.calls)
+        )
+
     def test_downgrade_refuses_to_discard_existing_state(self):
         for filename, table, message in self.CASES:
             with self.subTest(migration=filename):
