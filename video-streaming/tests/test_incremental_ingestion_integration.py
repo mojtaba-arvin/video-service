@@ -181,18 +181,13 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
 
     def test_postgres_provisional_gate_commits_dispatch_and_tenant_cursor(self):
         payload = b"ready-prefix"
-        ingestion_id = self.service.create(
-            self.job_id,
-            "progressive.mp4",
-            len(payload),
-            expected_size_bytes=len(payload),
-        )["id"]
-        workflow_id = str(uuid4())
+        workflow_job_id = str(uuid4())
+        ingestion_id = str(uuid4())
         execution_plan = {
             "schema_version": 1,
             "workflow_name": "video.vod",
             "workflow_version": "1",
-            "job_id": self.job_id,
+            "job_id": workflow_job_id,
             "nodes": [{
                 "node_id": "preview",
                 "operation": "video.input.check",
@@ -215,53 +210,41 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 },
             }],
         }
-        with self.sessions.begin() as session:
-            workflow = WorkflowRecord(
-                id=workflow_id,
-                job_id=self.job_id,
-                name="video.vod",
-                state="QUEUED",
-                execution_backend="durable_vod_v1",
-                workflow_version="1",
-                execution_plan_schema_version=1,
-                execution_plan_fingerprint=execution_plan_sha256(execution_plan),
-                execution_plan_json=execution_plan,
+        repository = WorkflowRepository(self.database_url, engine=self.engine)
+        repository.create_job(
+            job_id=workflow_job_id,
+            idempotency_key="incremental-ingestion-plan-" + workflow_job_id,
+            request_hash="c" * 64,
+            reference_id="incremental-ingestion-plan",
+            workflow_name="video.vod",
+            execution_plan=execution_plan,
+            enqueue_dispatch=False,
+            execution_backend="durable_vod_v1",
+        )
+        self.service.create(
+            workflow_job_id,
+            "progressive.mp4",
+            len(payload),
+            expected_size_bytes=len(payload),
+            ingestion_id=ingestion_id,
+        )
+        self.assertEqual(repository.get_ready_node_ids(workflow_job_id), [])
+        with self.assertRaises(InvalidStateTransition):
+            repository.claim_node_attempt(
+                workflow_job_id, "preview", lease_owner="premature-worker"
             )
-            session.add(workflow)
-            session.flush()
-            session.add(StageRecord(
-                id=str(uuid4()),
-                workflow_id=workflow_id,
-                stage_key="preview",
-                operation="video.input.check",
-                ordinal=0,
-                status="PENDING",
-                input_contract_json={
-                    "provisional_input": {
-                        "version": 1,
-                        "ingestion_id": ingestion_id,
-                        "mode": "PROVISIONAL_PREFIX",
-                        "min_bytes": len(payload),
-                        "min_duration_seconds": 0,
-                    }
-                },
-                output_contract_json={},
-            ))
-            session.flush()
+
         with self.assertRaisesRegex(
                 DBAPIError, "workflow Stage input contract is immutable"):
             with self.sessions.begin() as session:
                 session.execute(
                     update(StageRecord)
-                    .where(StageRecord.workflow_id == workflow_id)
+                    .where(StageRecord.workflow_id == repository.get_job_snapshot(
+                        workflow_job_id
+                    )["workflow"]["id"])
                     .values(input_contract_json={})
                 )
-        repository = WorkflowRepository(self.database_url, engine=self.engine)
-        self.assertEqual(repository.get_ready_node_ids(self.job_id), [])
-        with self.assertRaises(InvalidStateTransition):
-            repository.claim_node_attempt(
-                self.job_id, "preview", lease_owner="premature-worker"
-            )
+
         self.service.accept_chunk(
             ingestion_id,
             str(uuid4()),
@@ -272,7 +255,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         )
         with self.sessions() as session:
             outbox = session.query(OutboxRecord).filter_by(
-                job_id=self.job_id,
+                job_id=workflow_job_id,
                 event_type="WORKFLOW_PLAN_DISPATCH",
             ).one()
             cursor = session.get(WorkflowTenantDispatchCursorRecord, "system")
@@ -296,15 +279,19 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             self.assertEqual(
                 len(outbox.payload_json["input_contract_sha256"]), 64
             )
+            self.assertEqual(
+                len(outbox.payload_json["eligible_stages"]), 1
+            )
             self.assertIn("evaluated_at", outbox.payload_json)
             self.assertEqual(outbox.state, "PENDING")
-        self.assertEqual(repository.get_ready_node_ids(self.job_id), ["preview"])
+        self.assertEqual(repository.get_ready_node_ids(workflow_job_id), ["preview"])
+
         # A stale outbox intent cannot start work after ingestion cancellation.
         self.service.cancel(ingestion_id)
-        self.assertEqual(repository.get_ready_node_ids(self.job_id), [])
+        self.assertEqual(repository.get_ready_node_ids(workflow_job_id), [])
         with self.assertRaises(InvalidStateTransition):
             repository.claim_node_attempt(
-                self.job_id, "preview", lease_owner="stale-dispatch-worker"
+                workflow_job_id, "preview", lease_owner="stale-dispatch-worker"
             )
 
     def test_postgres_cancellation_removes_only_its_own_s3_chunks(self):
