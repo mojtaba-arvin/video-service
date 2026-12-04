@@ -603,6 +603,10 @@ def self_test():
 
     graph_pr, graph_result = collect_graphql_pages(graphql_fixture)
     assert len(graph_result) == 251
+    hydrate_graphql_author_types(
+        graph_result,
+        lambda login: {"login": login, "type": "User"},
+    )
     assert not validate(graph_pr, graph_result)
 
     # GitActor.user exposes User even for automation accounts. REST user
