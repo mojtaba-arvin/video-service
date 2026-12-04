@@ -6,12 +6,14 @@ and a S3-compatible endpoint. The SQLite/unit fake remains a fast logic test onl
 import hashlib
 import os
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import boto3
 from botocore.config import Config
-from sqlalchemy import create_engine, update
+from sqlalchemy import create_engine, event, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
@@ -178,6 +180,75 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 1,
             )
         restarted.close()
+
+    def test_get_snapshot_holds_ingestion_revision_lock_across_chunk_read(self):
+        chunk_size = 4
+        ingestion_id = str(uuid4())
+        self.service.create(
+            self.job_id,
+            "snapshot.mp4",
+            chunk_size,
+            expected_size_bytes=chunk_size * 2,
+            ingestion_id=ingestion_id,
+        )
+        first = b"aaaa"
+        self.service.accept_chunk(
+            ingestion_id, str(uuid4()), 0, 0, first,
+            hashlib.sha256(first).hexdigest(),
+        )
+
+        row_read = threading.Event()
+        writer_lock_attempted = threading.Event()
+        release_reader = threading.Event()
+
+        def pause_after_revision_read(
+                connection, cursor, statement, parameters, context, executemany):
+            normalized = statement.upper()
+            if "FROM WORKFLOW_INGESTIONS" in normalized and "FOR SHARE" in normalized:
+                row_read.set()
+                if not release_reader.wait(timeout=10):
+                    raise RuntimeError("reader lock test timed out")
+
+        def observe_writer_lock(
+                connection, cursor, statement, parameters, context, executemany):
+            normalized = statement.upper()
+            if "FROM WORKFLOW_INGESTIONS" in normalized and "FOR UPDATE" in normalized:
+                writer_lock_attempted.set()
+
+        event.listen(self.engine, "after_cursor_execute", pause_after_revision_read)
+        event.listen(self.engine, "before_cursor_execute", observe_writer_lock)
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                reader = executor.submit(self.service.get, ingestion_id)
+                self.assertTrue(row_read.wait(timeout=5))
+                second = b"bbbb"
+                writer = executor.submit(
+                    self.service.accept_chunk,
+                    ingestion_id,
+                    str(uuid4()),
+                    1,
+                    chunk_size,
+                    second,
+                    hashlib.sha256(second).hexdigest(),
+                )
+                self.assertTrue(writer_lock_attempted.wait(timeout=5))
+                self.assertFalse(
+                    writer.done(),
+                    "chunk writer must wait for the snapshot's shared ingestion lock",
+                )
+                release_reader.set()
+                snapshot = reader.result(timeout=5)
+                writer.result(timeout=10)
+        finally:
+            release_reader.set()
+            event.remove(self.engine, "after_cursor_execute", pause_after_revision_read)
+            event.remove(self.engine, "before_cursor_execute", observe_writer_lock)
+
+        self.assertEqual(snapshot["revision"], 1)
+        self.assertEqual(len(snapshot["chunks"]), 1)
+        current = self.service.get(ingestion_id)
+        self.assertEqual(current["revision"], 2)
+        self.assertEqual(len(current["chunks"]), 2)
 
     def test_postgres_provisional_gate_coalesces_and_cancels_only_its_own_intent(self):
         payload = b"ready-prefix"
