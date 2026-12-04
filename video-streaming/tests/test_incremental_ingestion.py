@@ -220,6 +220,23 @@ class IncrementalIngestionTests(unittest.TestCase):
             InputContract(min_bytes=8, min_duration_seconds=2),
         ))
 
+    def test_byte_prefix_is_independent_of_discontinuous_media_time(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd", 0, 1)
+        self.add(ingestion_id, 1, b"efgh", 2, 3)
+
+        view = self.service.progressive_view(ingestion_id)
+        self.assertEqual(view["contiguous_bytes"], 8)
+        self.assertEqual(view["duration_seconds"], 1)
+        self.assertTrue(self.service.input_contract_satisfied(
+            ingestion_id,
+            InputContract(min_bytes=8, min_duration_seconds=0),
+        ))
+        self.assertFalse(self.service.input_contract_satisfied(
+            ingestion_id,
+            InputContract(min_bytes=8, min_duration_seconds=2),
+        ))
+
     def test_downstream_contract_requires_declared_verified_prefix_or_final_source(self):
         ingestion_id = self.create(b"abcdefgh")
         self.add(ingestion_id, 0, b"abcd", 0, 1)
