@@ -187,7 +187,13 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
             outcome["reason_codes"],
             retryable=outcome["status"] == "capacity_deferred",
             max_deferrals=20,
+            expected_stage_version=outcome.get("stage_version"),
         )
+        if should_retry is None:
+            return {
+                "status": "stale_capacity_outcome",
+                "node_id": node_id,
+            }
         if should_retry:
             try:
                 execute_node.apply_async(
