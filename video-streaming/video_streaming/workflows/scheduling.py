@@ -295,6 +295,23 @@ def select_capacity(
             AdmissionStatus.REJECTED_CPU_CAPACITY, None,
             ("TENANT_CPU_BUDGET_EXHAUSTED",), age,
         )
+    compatible_pool_capacities = [
+        pool.cpu_capacity_units
+        for pool in pools
+        if not [
+            reason for reason in _pool_compatibility_reasons(requirements, pool)
+            if reason != "POOL_CPU_CAPACITY_EXHAUSTED"
+        ]
+    ]
+    if (
+            compatible_pool_capacities
+            and requirements.cpu_units > max(compatible_pool_capacities)):
+        return SchedulingDecision(
+            AdmissionStatus.NO_COMPATIBLE_CAPACITY,
+            None,
+            ("CPU_DEMAND_EXCEEDS_POOL_CAPACITY",),
+            age,
+        )
     if requirements.cpu_units > global_available_cpu_units:
         return SchedulingDecision(
             AdmissionStatus.DEFERRED, None, ("GLOBAL_CPU_CAPACITY_EXHAUSTED",), age,
