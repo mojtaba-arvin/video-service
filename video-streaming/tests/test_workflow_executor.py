@@ -189,17 +189,21 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
     def test_capacity_deferrals_are_bounded_and_terminally_audited(self):
         tenant = "capacity-deferral-bound-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
+        stage_version = self.repository.get_stage_snapshot(job_id, "check")["version"]
         self.assertTrue(self.repository.record_capacity_admission_outcome(
             job_id, "check", ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
             retryable=True, max_deferrals=2,
+            expected_stage_version=stage_version,
         ))
         self.assertTrue(self.repository.record_capacity_admission_outcome(
             job_id, "check", ["POOL_CPU_CAPACITY_EXHAUSTED"],
             retryable=True, max_deferrals=2,
+            expected_stage_version=stage_version,
         ))
         self.assertFalse(self.repository.record_capacity_admission_outcome(
             job_id, "check", ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
             retryable=True, max_deferrals=2,
+            expected_stage_version=stage_version,
         ))
         with self.repository._session() as session:
             job = session.get(JobRecord, job_id)
@@ -228,9 +232,11 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
     def test_capacity_policy_refusal_is_terminal_not_retried(self):
         tenant = "capacity-policy-block-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
+        stage_version = self.repository.get_stage_snapshot(job_id, "check")["version"]
         self.assertFalse(self.repository.record_capacity_admission_outcome(
             job_id, "check", ["TENANT_CPU_BUDGET_EXHAUSTED"],
             retryable=False, max_deferrals=20,
+            expected_stage_version=stage_version,
         ))
         with self.repository._session() as session:
             self.assertEqual(session.get(JobRecord, job_id).state, "FAILED")
@@ -611,8 +617,8 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         result = self.executor(
             lambda _node, _context: {"validation_report": dict(VALID)}
         ).execute(job_id, "check")
-        self.assertEqual(result["status"], "capacity_deferred")
-        self.assertIn("GLOBAL_CPU_CAPACITY_EXHAUSTED", result["reason_codes"])
+        self.assertEqual(result["status"], "capacity_blocked")
+        self.assertIn("CPU_DEMAND_EXCEEDS_POOL_CAPACITY", result["reason_codes"])
 
     def test_tenant_capacity_blocks_second_job_and_failure_releases_reservation(self):
         tenant = "capacity-tenant-" + str(uuid4())
