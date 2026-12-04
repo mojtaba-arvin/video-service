@@ -5126,7 +5126,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 release_claim.set()
                 claim.result(timeout=10)
                 with self.assertRaisesRegex(
-                        InvalidStateTransition, "unreserved running Attempt"):
+                        InvalidStateTransition, "draining running Attempts"):
                     activation.result(timeout=10)
         finally:
             release_claim.set()
