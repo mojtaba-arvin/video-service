@@ -5652,9 +5652,27 @@ class WorkflowRepositoryTests(unittest.TestCase):
     def test_owned_outbox_rows_register_the_authoritative_tenant_cursor(self):
         tenant_id = "outbox-owner-" + str(uuid4())
         principal = self.make_owner_principal(tenant_id)
-        job_id = self.create_owned_job(
-            ["root"], principal, execution_backend="durable_vod_v1",
+        job_id = str(uuid4())
+        plan = build_vod_execution_plan(
+            job_id,
+            {
+                "video": {"bucket": "source", "key": "input.mp4"},
+                "playlists": [{
+                    "bucket": "output",
+                    "key": "master.m3u8",
+                    "protocol": "hls",
+                }],
+            },
+        )
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="owned-outbox-cursor-" + job_id,
+            request_hash="d" * 64,
+            workflow_name="video.vod",
+            execution_plan=plan,
+            owner_principal=principal,
             enqueue_dispatch=True,
+            execution_backend="durable_vod_v1",
         )
         with self.repository._session() as session:
             outbox_rows = session.query(OutboxRecord).filter_by(
