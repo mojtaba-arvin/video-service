@@ -5665,6 +5665,7 @@ class WorkflowRepository:
         ).hexdigest()
 
         with self._session.begin() as session:
+            _lock_capacity_activation_gate(session, shared=True)
             stage = self._find_stage(session, job_id, stage_key, lock=True)
             workflow = session.get(WorkflowRecord, stage.workflow_id)
             ingestion_revision = None
@@ -6606,6 +6607,7 @@ class WorkflowRepository:
         ).hexdigest()
 
         with self._session.begin() as session:
+            _lock_capacity_activation_gate(session, shared=True)
             stage = self._find_stage(session, job_id, stage_key, lock=True)
             workflow = session.get(WorkflowRecord, stage.workflow_id)
             if workflow.execution_backend == "durable_vod_v1":
