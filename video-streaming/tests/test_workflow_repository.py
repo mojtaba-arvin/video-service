@@ -5886,9 +5886,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                         "schema_version": 1,
                         "plan_version": "1",
                         "plan_fingerprint": "a" * 64,
-                        "dedupe_key": "bounded-head-{}-{}-{}".format(
-                            tenant_id, state.lower(), index
-                        ),
+                        "dedupe_key": "bounded-head-" + row_id,
                         "payload_json": {"schema_version": 1},
                         "state": state,
                         "attempts": 0 if state == "PENDING" else 1,
