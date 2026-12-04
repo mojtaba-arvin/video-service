@@ -335,10 +335,7 @@ def validate_execution_plan(plan):
                         ", ".join(sorted(required_contract_fields)),
                     )
                 )
-            if (
-                isinstance(contract["version"], bool)
-                or contract["version"] != 1
-            ):
+            if type(contract["version"]) is not int or contract["version"] != 1:
                 raise ExecutionPlanValidationError(
                     "{}.version must be 1".format(contract_path)
                 )
