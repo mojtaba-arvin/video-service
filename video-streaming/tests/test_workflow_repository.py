@@ -1870,10 +1870,16 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     StageRecord.stage_key == stage_key,
                 )
             ).scalar_one()
+            workflow_id = session.execute(
+                select(WorkflowRecord.id).where(WorkflowRecord.job_id == job_id)
+            ).scalar_one()
             outbox = session.execute(
                 select(OutboxRecord).where(
                     OutboxRecord.job_id == job_id,
-                    OutboxRecord.event_type == "WORKFLOW_RETRY_ENQUEUED",
+                    OutboxRecord.event_type == "WORKFLOW_PLAN_DISPATCH",
+                    OutboxRecord.dedupe_key == "workflow.retry:{}:{}".format(
+                        workflow_id, attempt_id
+                    ),
                 )
             ).scalar_one()
             self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
