@@ -15,6 +15,7 @@ depends_on = None
 
 
 def upgrade():
+    # Keep defaults for pre-0020 application writers during rolling upgrades.
     op.add_column(
         "workflow_workflows",
         sa.Column(
