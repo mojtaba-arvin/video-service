@@ -5792,7 +5792,11 @@ class WorkflowRepository:
             # Acquire capacity admission locks before starting the lease clock;
             # otherwise pool/policy lock contention can consume the new lease.
             if execution_backend == "workflow_node":
-                self._lock_capacity_admission_rows_in_session(session, job)
+                try:
+                    self._lock_capacity_admission_rows_in_session(session, job)
+                except CapacityUnavailable as exc:
+                    exc.stage_version = stage.version
+                    raise
 
             # The Job row is the final blocking lock in this claim path.
             # Start the lease only after all admission locks are acquired.
