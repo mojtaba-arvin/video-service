@@ -179,19 +179,17 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             )
         restarted.close()
 
-    def test_postgres_provisional_gate_commits_dispatch_and_tenant_cursor(self):
+    def test_postgres_provisional_gate_coalesces_and_cancels_only_its_own_intent(self):
         payload = b"ready-prefix"
         workflow_job_id = str(uuid4())
-        ingestion_id = str(uuid4())
-        execution_plan = {
-            "schema_version": 1,
-            "workflow_name": "video.vod",
-            "workflow_version": "1",
-            "job_id": workflow_job_id,
-            "nodes": [{
-                "node_id": "preview",
+        preview_ingestion_id = str(uuid4())
+        thumbnail_ingestion_id = str(uuid4())
+
+        def input_node(node_id, stage_key, ingestion_id):
+            return {
+                "node_id": node_id,
                 "operation": "video.input.check",
-                "stage_key": "preview",
+                "stage_key": stage_key,
                 "depends_on": [],
                 "parameters": {},
                 "retry_policy": {
@@ -208,7 +206,17 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     "min_bytes": len(payload),
                     "min_duration_seconds": 0,
                 },
-            }],
+            }
+
+        execution_plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": workflow_job_id,
+            "nodes": [
+                input_node("preview", "preview", preview_ingestion_id),
+                input_node("thumbnail", "thumbnail", thumbnail_ingestion_id),
+            ],
         }
         repository = WorkflowRepository(self.database_url, engine=self.engine)
         created_job = repository.create_job(
@@ -222,11 +230,12 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             execution_backend="durable_vod_v1",
         )
         self.service.create(
-            workflow_job_id,
-            "progressive.mp4",
-            len(payload),
-            expected_size_bytes=len(payload),
-            ingestion_id=ingestion_id,
+            workflow_job_id, "preview.mp4", len(payload),
+            expected_size_bytes=len(payload), ingestion_id=preview_ingestion_id,
+        )
+        self.service.create(
+            workflow_job_id, "thumbnail.mp4", len(payload),
+            expected_size_bytes=len(payload), ingestion_id=thumbnail_ingestion_id,
         )
         self.assertEqual(repository.get_ready_node_ids(workflow_job_id), [])
         with self.assertRaises(InvalidStateTransition):
@@ -239,53 +248,77 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             with self.sessions.begin() as session:
                 session.execute(
                     update(StageRecord)
-                    .where(StageRecord.workflow_id == created_job["workflow"]["id"])
+                    .where(
+                        StageRecord.workflow_id
+                        == created_job["workflow"]["id"]
+                    )
                     .values(input_contract_json={})
                 )
 
         self.service.accept_chunk(
-            ingestion_id,
-            str(uuid4()),
-            0,
-            0,
-            payload,
+            preview_ingestion_id, str(uuid4()), 0, 0, payload,
             hashlib.sha256(payload).hexdigest(),
         )
+        self.service.accept_chunk(
+            thumbnail_ingestion_id, str(uuid4()), 0, 0, payload,
+            hashlib.sha256(payload).hexdigest(),
+        )
+        with self.sessions() as session:
+            intents = session.query(OutboxRecord).filter_by(
+                job_id=workflow_job_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+            ).all()
+            self.assertEqual(len(intents), 1)
+            outbox = intents[0]
+            cursor = session.get(WorkflowTenantDispatchCursorRecord, "system")
+            self.assertIsNotNone(cursor)
+            self.assertEqual(outbox.payload_json["eligible_stage_key"], "preview")
+            self.assertEqual(
+                len(outbox.payload_json["eligible_stages"]), 2
+            )
+            self.assertEqual(outbox.payload_json["source_ingestion_id"], preview_ingestion_id)
+            self.assertEqual(outbox.payload_json["source_revision"], 1)
+            self.assertEqual(outbox.payload_json["source_state"], "OPEN")
+            self.assertEqual(outbox.payload_json["input_contract_version"], 1)
+            self.assertEqual(outbox.payload_json["eligibility_decision"], "SATISFIED")
+            self.assertEqual(
+                outbox.payload_json["contiguous_prefix_bytes"], len(payload)
+            )
+            self.assertEqual(outbox.payload_json["minimum_bytes"], len(payload))
+            self.assertEqual(
+                len(outbox.payload_json["input_contract_sha256"]), 64
+            )
+            self.assertIn("evaluated_at", outbox.payload_json)
+            self.assertEqual(outbox.state, "PENDING")
+        self.assertEqual(
+            repository.get_ready_node_ids(workflow_job_id),
+            ["preview", "thumbnail"],
+        )
+
+        # Cancelling one source removes only its eligibility evidence from the
+        # shared pending wake-up; the other Stage remains dispatchable.
+        self.service.cancel(preview_ingestion_id)
         with self.sessions() as session:
             outbox = session.query(OutboxRecord).filter_by(
                 job_id=workflow_job_id,
                 event_type="WORKFLOW_PLAN_DISPATCH",
             ).one()
-            cursor = session.get(WorkflowTenantDispatchCursorRecord, "system")
-            self.assertIsNotNone(cursor)
-            self.assertEqual(
-                outbox.payload_json["eligible_stage_key"], "preview"
-            )
-            self.assertEqual(outbox.payload_json["source_ingestion_id"], ingestion_id)
-            self.assertEqual(outbox.payload_json["source_revision"], 1)
-            self.assertEqual(outbox.payload_json["source_state"], "OPEN")
-            self.assertEqual(outbox.payload_json["input_contract_version"], 1)
-            self.assertEqual(
-                outbox.payload_json["eligibility_decision"], "SATISFIED"
-            )
-            self.assertEqual(
-                outbox.payload_json["contiguous_prefix_bytes"], len(payload)
-            )
-            self.assertEqual(
-                outbox.payload_json["minimum_bytes"], len(payload)
-            )
-            self.assertEqual(
-                len(outbox.payload_json["input_contract_sha256"]), 64
-            )
-            self.assertEqual(
-                len(outbox.payload_json["eligible_stages"]), 1
-            )
-            self.assertIn("evaluated_at", outbox.payload_json)
             self.assertEqual(outbox.state, "PENDING")
-        self.assertEqual(repository.get_ready_node_ids(workflow_job_id), ["preview"])
+            self.assertEqual(len(outbox.payload_json["eligible_stages"]), 1)
+            self.assertEqual(
+                outbox.payload_json["source_ingestion_id"],
+                thumbnail_ingestion_id,
+            )
+        self.assertEqual(repository.get_ready_node_ids(workflow_job_id), ["thumbnail"])
 
-        # A stale outbox intent cannot start work after ingestion cancellation.
-        self.service.cancel(ingestion_id)
+        self.service.cancel(thumbnail_ingestion_id)
+        with self.sessions() as session:
+            outbox = session.query(OutboxRecord).filter_by(
+                job_id=workflow_job_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+            ).one()
+            self.assertEqual(outbox.state, "CANCELLED")
+            self.assertEqual(outbox.payload_json["eligible_stages"], [])
         self.assertEqual(repository.get_ready_node_ids(workflow_job_id), [])
         with self.assertRaises(InvalidStateTransition):
             repository.claim_node_attempt(
