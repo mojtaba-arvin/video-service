@@ -5886,8 +5886,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
                         "schema_version": 1,
                         "plan_version": "1",
                         "plan_fingerprint": "a" * 64,
-                        "dedupe_key": "bounded-head-{}-{}".format(
-                            tenant_id, index
+                        "dedupe_key": "bounded-head-{}-{}-{}".format(
+                            tenant_id, state.lower(), index
                         ),
                         "payload_json": {"schema_version": 1},
                         "state": state,
