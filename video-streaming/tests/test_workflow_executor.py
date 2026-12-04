@@ -315,6 +315,16 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         )
         try:
             with ThreadPoolExecutor(max_workers=2) as executor:
+                # Create the legacy unreserved Attempt while the shared
+                # admission lock is still held. Queueing an exclusive waiter
+                # first would block this later shared claim behind PostgreSQL's
+                # advisory-lock queue and deadlock the test before it releases
+                # the holder transaction.
+                claim = executor.submit(
+                    self.repository.claim_node_attempt,
+                    job_id, "check", "legacy-worker",
+                )
+                attempt_id = claim.result(timeout=10)[0]
                 activation = executor.submit(
                     self.repository.provision_capacity_pool,
                     pool_id, 2, operator,
@@ -325,11 +335,6 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     activation_lock_waiting.wait(timeout=5),
                     "pool activation did not enter the exclusive admission gate",
                 )
-                claim = executor.submit(
-                    self.repository.claim_node_attempt,
-                    job_id, "check", "legacy-worker",
-                )
-                attempt_id = claim.result(timeout=10)[0]
                 self.assertFalse(
                     activation.done(),
                     "exclusive pool activation must wait for shared claim holders",
