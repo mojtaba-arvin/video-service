@@ -40,6 +40,17 @@ def upgrade():
         "workflow_outbox",
         ["tenant_id", "state", "available_at", "created_at", "id"],
     )
+    op.create_index(
+        "ix_workflow_outbox_tenant_expired_lease",
+        "workflow_outbox",
+        [
+            "tenant_id", "lease_expires_at", "available_at",
+            "created_at", "id",
+        ],
+        postgresql_where=sa.text(
+            "state = 'PROCESSING' AND lease_expires_at IS NOT NULL"
+        ),
+    )
     op.create_table(
         "workflow_capacity_pools",
         sa.Column("pool_id", sa.String(length=128), primary_key=True),
@@ -312,6 +323,10 @@ def downgrade():
 
     # Only remove the denormalized dispatch index after all destructive
     # capacity-history guards have passed; a refused downgrade is read-only.
+    op.drop_index(
+        "ix_workflow_outbox_tenant_expired_lease",
+        table_name="workflow_outbox",
+    )
     op.drop_index(
         "ix_workflow_outbox_tenant_head",
         table_name="workflow_outbox",
