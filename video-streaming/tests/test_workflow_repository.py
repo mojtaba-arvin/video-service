@@ -4718,7 +4718,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
     def create_owned_job(
             self, stage_keys, principal, execution_backend=None,
-            operation="video.package_and_publish"):
+            operation="video.package_and_publish", enqueue_dispatch=False):
         job_id = str(uuid4())
         self.repository.create_job(
             job_id=job_id,
@@ -4735,6 +4735,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 for key in stage_keys
             ],
             owner_principal=principal,
+            enqueue_dispatch=enqueue_dispatch,
         )
         return job_id
 
@@ -5652,7 +5653,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
         tenant_id = "outbox-owner-" + str(uuid4())
         principal = self.make_owner_principal(tenant_id)
         job_id = self.create_owned_job(
-            ["root"], principal, execution_backend="durable_vod_v1"
+            ["root"], principal, execution_backend="durable_vod_v1",
+            enqueue_dispatch=True,
         )
         with self.repository._session() as session:
             outbox_rows = session.query(OutboxRecord).filter_by(
