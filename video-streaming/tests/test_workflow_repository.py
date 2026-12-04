@@ -324,6 +324,44 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(snapshot["workflow"]["status"], "FAILED")
         self.assertEqual(snapshot["stages"][0]["status"], StageState.FAILED.value)
 
+    def test_capacity_deferral_dry_run_does_not_spend_budget(self):
+        job_id = self.create_job("capacity-stage")
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        arguments = {
+            "job_id": job_id,
+            "stage_key": "capacity-stage",
+            "reason_codes": ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
+            "retryable": True,
+            "expected_stage_version": stage["version"],
+        }
+        self.assertTrue(
+            self.repository.record_capacity_admission_outcome(
+                **arguments, dry_run=True
+            )
+        )
+        with self.repository._session() as session:
+            self.assertEqual(
+                session.query(WorkflowEventRecord).filter_by(
+                    job_id=job_id,
+                    event_type="ATTEMPT_CAPACITY_DEFERRED",
+                ).count(),
+                0,
+            )
+
+        self.assertTrue(
+            self.repository.record_capacity_admission_outcome(
+                **arguments, dry_run=False
+            )
+        )
+        with self.repository._session() as session:
+            self.assertEqual(
+                session.query(WorkflowEventRecord).filter_by(
+                    job_id=job_id,
+                    event_type="ATTEMPT_CAPACITY_DEFERRED",
+                ).count(),
+                1,
+            )
+
     def test_capacity_refusal_can_terminalize_retry_wait_stage(self):
         job_id = self.create_job("capacity-stage")
         stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
