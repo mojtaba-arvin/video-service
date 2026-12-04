@@ -253,6 +253,11 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     .where(model.id == record_id)
                     .values(reason="tampered audit reason")
                 )
+        with self.assertRaises(DBAPIError):
+            with self.repository._session.begin() as session:
+                session.execute(
+                    delete(model).where(model.id == record_id)
+                )
 
     def test_capacity_reservation_is_created_renewed_and_released_on_success(self):
         tenant = "capacity-success-" + str(uuid4())
