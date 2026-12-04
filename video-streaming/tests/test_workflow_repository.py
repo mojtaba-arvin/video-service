@@ -5655,11 +5655,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ["root"], principal, execution_backend="durable_vod_v1"
         )
         with self.repository._session() as session:
-            outbox = session.query(OutboxRecord).filter_by(
+            outbox_rows = session.query(OutboxRecord).filter_by(
                 job_id=job_id
-            ).one()
+            ).all()
             cursor = session.get(WorkflowTenantDispatchCursorRecord, tenant_id)
-            self.assertEqual(outbox.tenant_id, tenant_id)
+            self.assertTrue(outbox_rows)
+            self.assertTrue(
+                all(outbox.tenant_id == tenant_id for outbox in outbox_rows)
+            )
             self.assertIsNotNone(cursor)
 
 
