@@ -618,7 +618,10 @@ jobs:
     needs: [detect-changes]
     if: needs.detect-changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The complete migration, repository, executor, artifact and worker-identity
+    # PostgreSQL suite exceeds 15 minutes on current hosted runners. Keep every
+    # test enabled and bound the job with a 30-minute ceiling.
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:17-alpine
