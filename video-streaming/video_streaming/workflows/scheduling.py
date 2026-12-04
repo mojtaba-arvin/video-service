@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from enum import Enum
-from math import ceil, isfinite
+from math import isfinite
 from typing import Optional, Tuple
 
 from .workload import WorkloadClass
@@ -447,7 +447,15 @@ def _nearest_rank(values, percentile):
     if not values:
         return None
     ordered = sorted(values)
-    return ordered[max(0, ceil(percentile * len(ordered)) - 1)]
+    fraction = Fraction(str(percentile))
+    target_rank = max(
+        1,
+        (
+            fraction.numerator * len(ordered)
+            + fraction.denominator - 1
+        ) // fraction.denominator,
+    )
+    return ordered[target_rank - 1]
 
 
 def _weighted_nearest_rank(value_counts, percentile):
