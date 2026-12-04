@@ -5629,14 +5629,37 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.repository.mark_expired_capacity_reservations_for_reconciliation(
                 limit=1000
             )
-            result = self.repository.reconcile_capacity_reservation(
-                attempt_id,
-                operator,
-                termination_evidence=(
-                    "operator verified cgroup empty for attempt " + attempt_id
-                ),
-                reason="manual host-level process verification",
+            lock_order = []
+
+            def capture_reconciliation_locks(
+                    connection, cursor, statement, parameters, context,
+                    executemany):
+                normalized = statement.upper()
+                if "FOR UPDATE" in normalized:
+                    if "FROM WORKFLOW_ATTEMPTS" in normalized:
+                        lock_order.append("attempt")
+                    elif "FROM WORKFLOW_CAPACITY_RESERVATIONS" in normalized:
+                        lock_order.append("reservation")
+
+            event.listen(
+                self.engine, "before_cursor_execute",
+                capture_reconciliation_locks,
             )
+            try:
+                result = self.repository.reconcile_capacity_reservation(
+                    attempt_id,
+                    operator,
+                    termination_evidence=(
+                        "operator verified cgroup empty for attempt " + attempt_id
+                    ),
+                    reason="manual host-level process verification",
+                )
+            finally:
+                event.remove(
+                    self.engine, "before_cursor_execute",
+                    capture_reconciliation_locks,
+                )
+            self.assertEqual(lock_order[:2], ["attempt", "reservation"])
             self.assertEqual(result["state"], "EXPIRED")
             recovered = self.repository.recover_expired_attempts(
                 now=now, limit=1000
