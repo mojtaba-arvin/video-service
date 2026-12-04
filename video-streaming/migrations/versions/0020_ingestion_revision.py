@@ -24,11 +24,6 @@ def upgrade():
             server_default=sa.true(),
         ),
     )
-    op.alter_column(
-        "workflow_workflows",
-        "dispatch_enabled",
-        server_default=None,
-    )
     op.add_column(
         "workflow_ingestions",
         sa.Column("revision", sa.Integer(), nullable=False, server_default="0"),
@@ -37,11 +32,6 @@ def upgrade():
         "ck_workflow_ingestion_revision",
         "workflow_ingestions",
         "revision >= 0",
-    )
-    op.alter_column(
-        "workflow_ingestions",
-        "revision",
-        server_default=None,
     )
     op.execute("""
         CREATE OR REPLACE FUNCTION prevent_workflow_stage_input_contract_mutation()
