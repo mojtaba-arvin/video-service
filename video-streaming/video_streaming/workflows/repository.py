@@ -4215,10 +4215,9 @@ class WorkflowRepository:
                     for row in locked
                     if tenant_by_job_id.get(row.id) is not None
                 })
-                for row in locked:
-                    _ensure_tenant_dispatch_cursor(
-                        session, row.job_id, now=claim_now
-                    )
+                # Cursor registration happens when Jobs are created, enqueued,
+                # or replayed. A claimed row must already have an authoritative
+                # cursor; do not perform per-row Job lookups/inserts in this loop.
                 locked_cursors = []
                 if locked_tenant_ids:
                     locked_cursors = session.execute(
