@@ -15,7 +15,7 @@ from sqlalchemy import (
     JSON, BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
     ForeignKeyConstraint, Index, Integer, Numeric, PrimaryKeyConstraint, String, Text,
     UniqueConstraint, create_engine, and_, or_,
-    select, func, text, lateral, true, event, update,
+    select, func, text, lateral, true, event, update, union_all,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased, declarative_base, sessionmaker
@@ -4072,22 +4072,21 @@ class WorkflowRepository:
                 # LATERAL LIMIT 4 uses the tenant/state/availability index. It
                 # never ranks or scans an unbounded global Outbox candidate set.
                 cursor_alias = aliased(WorkflowTenantDispatchCursorRecord)
-                tenant_heads = (
+                # Keep each state-specific top-four probe aligned with
+                # ix_workflow_outbox_tenant_head. Combining PENDING and expired
+                # PROCESSING in one OR prevents the index from providing one
+                # ordered stream and can force a backlog-sized sort per tenant.
+                pending_heads = (
                     select(
                         OutboxRecord.id.label("outbox_id"),
                         OutboxRecord.tenant_id.label("tenant_id"),
                         OutboxRecord.created_at.label("created_at"),
+                        OutboxRecord.available_at.label("available_at"),
                     )
                     .where(
                         OutboxRecord.tenant_id == cursor_alias.tenant_id,
+                        OutboxRecord.state == "PENDING",
                         OutboxRecord.available_at <= now,
-                        or_(
-                            OutboxRecord.state == "PENDING",
-                            and_(
-                                OutboxRecord.state == "PROCESSING",
-                                OutboxRecord.lease_expires_at <= now,
-                            ),
-                        ),
                     )
                     .order_by(
                         OutboxRecord.available_at,
@@ -4097,19 +4096,79 @@ class WorkflowRepository:
                     .limit(4)
                     .lateral()
                 )
-                head_rows = session.execute(
+                expired_heads = (
                     select(
-                        tenant_heads.c.outbox_id,
-                        tenant_heads.c.tenant_id,
-                        tenant_heads.c.created_at,
+                        OutboxRecord.id.label("outbox_id"),
+                        OutboxRecord.tenant_id.label("tenant_id"),
+                        OutboxRecord.created_at.label("created_at"),
+                        OutboxRecord.available_at.label("available_at"),
+                    )
+                    .where(
+                        OutboxRecord.tenant_id == cursor_alias.tenant_id,
+                        OutboxRecord.state == "PROCESSING",
+                        OutboxRecord.available_at <= now,
+                        OutboxRecord.lease_expires_at <= now,
+                    )
+                    .order_by(
+                        OutboxRecord.available_at,
+                        OutboxRecord.created_at,
+                        OutboxRecord.id,
+                    )
+                    .limit(4)
+                    .lateral()
+                )
+                pending_rows = (
+                    select(
+                        pending_heads.c.outbox_id,
+                        pending_heads.c.tenant_id,
+                        pending_heads.c.created_at,
+                        pending_heads.c.available_at,
                     )
                     .select_from(cursor_alias)
-                    .join(tenant_heads, true())
+                    .join(pending_heads, true())
                     .where(cursor_alias.tenant_id.in_(tenant_ids))
+                )
+                expired_rows = (
+                    select(
+                        expired_heads.c.outbox_id,
+                        expired_heads.c.tenant_id,
+                        expired_heads.c.created_at,
+                        expired_heads.c.available_at,
+                    )
+                    .select_from(cursor_alias)
+                    .join(expired_heads, true())
+                    .where(cursor_alias.tenant_id.in_(tenant_ids))
+                )
+                bounded_heads = union_all(
+                    pending_rows, expired_rows
+                ).subquery()
+                ranked_heads = (
+                    select(
+                        bounded_heads.c.outbox_id,
+                        bounded_heads.c.tenant_id,
+                        bounded_heads.c.created_at,
+                        func.row_number().over(
+                            partition_by=bounded_heads.c.tenant_id,
+                            order_by=(
+                                bounded_heads.c.available_at,
+                                bounded_heads.c.created_at,
+                                bounded_heads.c.outbox_id,
+                            ),
+                        ).label("head_rank"),
+                    )
+                    .subquery()
+                )
+                head_rows = session.execute(
+                    select(
+                        ranked_heads.c.outbox_id,
+                        ranked_heads.c.tenant_id,
+                        ranked_heads.c.created_at,
+                    )
+                    .where(ranked_heads.c.head_rank <= 4)
                     .order_by(
-                        cursor_alias.tenant_id,
-                        tenant_heads.c.created_at,
-                        tenant_heads.c.outbox_id,
+                        ranked_heads.c.tenant_id,
+                        ranked_heads.c.created_at,
+                        ranked_heads.c.outbox_id,
                     )
                 ).all()
                 queued = [
