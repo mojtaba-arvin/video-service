@@ -12,11 +12,13 @@ from unittest import mock
 from datetime import timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import create_engine, delete, event, update
+from sqlalchemy import create_engine, delete, event, text, update
 from sqlalchemy.exc import DBAPIError
 
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
-from video_streaming.workflows.domain import AttemptLeaseLost, InvalidStateTransition
+from video_streaming.workflows.domain import (
+    AttemptLeaseLost, CapacityUnavailable, InvalidStateTransition,
+)
 from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.errors import PermanentOperationError
 from video_streaming.workflows.repository import (
@@ -921,8 +923,8 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     job_id, "check", lease_owner="global-worker-" + str(index)
                 )
                 return ("claimed", result[0])
-            except InvalidStateTransition as exc:
-                return ("deferred", getattr(exc, "reason_codes", ()))
+            except CapacityUnavailable as exc:
+                return ("deferred", tuple(exc.reason_codes))
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             outcomes = list(executor.map(
