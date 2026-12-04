@@ -297,7 +297,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             reference_id="incremental-ingestion-plan",
             workflow_name="video.vod",
             execution_plan=execution_plan,
-            enqueue_dispatch=False,
+            enqueue_dispatch=True,
             execution_backend="durable_vod_v1",
         )
         created_job = repository.get_job_snapshot(workflow_job_id)
