@@ -288,6 +288,72 @@ class WorkflowRepositoryTests(unittest.TestCase):
             expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
         )
 
+    def test_stale_capacity_refusal_cannot_fail_a_newer_stage_generation(self):
+        job_id = self.create_job("capacity-stage")
+        original = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        with self.repository._session.begin() as session:
+            stage = session.get(StageRecord, original["id"])
+            stage.status = StageState.PROCESSING.value
+            stage.version += 1
+
+        result = self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["TENANT_CAPACITY_POLICY_MISSING"],
+            retryable=False,
+            expected_stage_version=original["version"],
+        )
+        self.assertIsNone(result)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.QUEUED.value)
+        self.assertEqual(snapshot["stages"][0]["status"], StageState.PROCESSING.value)
+
+    def test_capacity_refusal_fails_stage_job_and_workflow_atomically(self):
+        job_id = self.create_job("capacity-stage")
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        result = self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["TENANT_CAPACITY_POLICY_MISSING"],
+            retryable=False,
+            expected_stage_version=stage["version"],
+        )
+        self.assertFalse(result)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.FAILED.value)
+        self.assertEqual(snapshot["workflow"]["status"], "FAILED")
+        self.assertEqual(snapshot["stages"][0]["status"], StageState.FAILED.value)
+
+    def test_capacity_refusal_can_terminalize_retry_wait_stage(self):
+        job_id = self.create_job("capacity-stage")
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        with self.repository._session.begin() as session:
+            stage_record = session.get(StageRecord, stage["id"])
+            job = session.get(JobRecord, job_id)
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == job_id
+                )
+            ).scalar_one()
+            stage_record.status = StageState.RETRY_WAIT.value
+            stage_record.version += 1
+            job.state = JobState.RUNNING.value
+            workflow.state = "RUNNING"
+            expected_version = stage_record.version
+
+        result = self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["TENANT_CAPACITY_POLICY_MISSING"],
+            retryable=False,
+            expected_stage_version=expected_version,
+        )
+        self.assertFalse(result)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.FAILED.value)
+        self.assertEqual(snapshot["workflow"]["status"], "FAILED")
+        self.assertEqual(snapshot["stages"][0]["status"], StageState.FAILED.value)
+
     def test_webhook_delivery_history_is_redacted_tenant_scoped_and_bounded(self):
         owner = self.make_owner_principal(
             tenant="webhook-history-" + str(uuid4()),
