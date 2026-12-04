@@ -211,7 +211,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             }],
         }
         repository = WorkflowRepository(self.database_url, engine=self.engine)
-        repository.create_job(
+        created_job = repository.create_job(
             job_id=workflow_job_id,
             idempotency_key="incremental-ingestion-plan-" + workflow_job_id,
             request_hash="c" * 64,
@@ -239,9 +239,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             with self.sessions.begin() as session:
                 session.execute(
                     update(StageRecord)
-                    .where(StageRecord.workflow_id == repository.get_job_snapshot(
-                        workflow_job_id
-                    )["workflow"]["id"])
+                    .where(StageRecord.workflow_id == created_job["workflow"]["id"])
                     .values(input_contract_json={})
                 )
 
