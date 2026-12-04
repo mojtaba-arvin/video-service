@@ -1826,12 +1826,16 @@ class WorkflowRepositoryTests(unittest.TestCase):
             "initial_delay_seconds": 60,
             "max_delay_seconds": 60,
         }
+        owner = self.make_owner_principal(
+            tenant="retry-recovery-" + str(uuid4())
+        )
         self.repository.create_job(
             job_id=job_id,
             idempotency_key="idem-recovery-{}".format(uuid4()),
             request_hash="c" * 64,
             workflow_name="video.vod",
             execution_plan=plan,
+            owner_principal=owner,
             enqueue_dispatch=True,
             execution_backend="durable_vod_v1",
         )
