@@ -4156,8 +4156,8 @@ class WorkflowRepository:
                         OutboxRecord.available_at <= claim_now,
                         OutboxRecord.lease_expires_at <= claim_now,
                     )
+                    .where(OutboxRecord.attempts < max_attempts)
                     .order_by(
-                        OutboxRecord.lease_expires_at,
                         OutboxRecord.available_at,
                         OutboxRecord.created_at,
                         OutboxRecord.id,
@@ -4243,6 +4243,7 @@ class WorkflowRepository:
                                 and_(
                                     OutboxRecord.state == "PROCESSING",
                                     OutboxRecord.lease_expires_at <= claim_now,
+                                    OutboxRecord.attempts < max_attempts,
                                 ),
                             ),
                         )
@@ -4310,6 +4311,7 @@ class WorkflowRepository:
                         and_(
                             OutboxRecord.state == "PROCESSING",
                             OutboxRecord.lease_expires_at <= claim_now,
+                            OutboxRecord.attempts < max_attempts,
                         ),
                     ),
                 )
