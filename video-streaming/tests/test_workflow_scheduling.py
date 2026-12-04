@@ -490,6 +490,10 @@ class SchedulingTests(unittest.TestCase):
         self.assertIn("POOL_CPU_CAPACITY_EXHAUSTED", decision.reason_codes)
         self.assertIn("COST_BUDGET_EXCEEDED", decision.reason_codes)
 
+    def test_nearest_rank_uses_exact_integer_arithmetic(self):
+        values = list(range(1, 101))
+        self.assertEqual(_nearest_rank(values, 0.07), 7)
+
     def test_workload_percentiles_use_weighted_counts_without_expansion(self):
         summary = summarize_workload_economics([
             {
