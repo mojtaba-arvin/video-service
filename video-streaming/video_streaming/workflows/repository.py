@@ -5868,12 +5868,12 @@ class WorkflowRepository:
 
     def record_capacity_admission_outcome(
             self, job_id, stage_key, reason_codes, retryable,
-            max_deferrals=20):
-        """Persist capacity deferrals and terminalize policy-blocked work.
+            max_deferrals=20, expected_stage_version=None):
+        """Persist capacity outcomes only for the Stage generation that refused.
 
-        Only temporary global/pool exhaustion is retryable. Every deferral is
-        recorded against the Stage; after a bounded number the Job is failed
-        with an auditable reason and must be resubmitted after policy changes.
+        Pending Outbox rows are locked before Stage/Job/Workflow rows, matching
+        cancellation's lock order. A newer claim makes this refusal stale and
+        must never terminalize the newer Attempt.
         """
         if not isinstance(reason_codes, (list, tuple)) or not reason_codes:
             raise ValueError("reason_codes must be a non-empty sequence")
@@ -5891,6 +5891,11 @@ class WorkflowRepository:
                 or not isinstance(max_deferrals, int)
                 or not 1 <= max_deferrals <= 100):
             raise ValueError("max_deferrals must be between 1 and 100")
+        if (
+                isinstance(expected_stage_version, bool)
+                or not isinstance(expected_stage_version, int)
+                or expected_stage_version < 0):
+            raise ValueError("expected_stage_version must be a non-negative integer")
         retryable_codes = {
             "GLOBAL_CPU_CAPACITY_EXHAUSTED",
             "POOL_CPU_CAPACITY_EXHAUSTED",
@@ -5900,25 +5905,66 @@ class WorkflowRepository:
 
         now = utcnow()
         with self._session.begin() as session:
+            # Cancellation also locks pending Outbox rows before Stage/Job
+            # state. Keep one global order to avoid a cancellation/refusal cycle.
+            pending_outbox_rows = session.execute(
+                select(OutboxRecord)
+                .where(
+                    OutboxRecord.job_id == job_id,
+                    OutboxRecord.state == "PENDING",
+                )
+                .order_by(OutboxRecord.id)
+                .with_for_update()
+            ).scalars().all()
             stage = self._find_stage(session, job_id, stage_key, lock=True)
             job = session.execute(
-                select(JobRecord).where(JobRecord.id == job_id).with_for_update()
+                select(JobRecord).where(
+                    JobRecord.id == job_id
+                ).with_for_update()
             ).scalar_one_or_none()
             if job is None:
                 raise InvalidStateTransition("Workflow Job no longer exists")
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.id == stage.workflow_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if workflow is None:
+                raise InvalidStateTransition("Workflow no longer exists")
+
+            # The refusal belongs to the exact Stage generation observed by
+            # claim_attempt. A later successful claim increments the version;
+            # terminal or non-claimable states also make this outcome stale.
             if (
-                    stage.status in (
-                        StageState.FINISHED.value,
-                        StageState.FAILED.value,
-                        StageState.CANCELLED.value,
+                    stage.version != expected_stage_version
+                    or stage.status not in (
+                        StageState.PENDING.value,
+                        StageState.RETRY_WAIT.value,
                     )
                     or job.state in (
                         JobState.CANCEL_REQUESTED.value,
                         JobState.CANCELLED.value,
                         JobState.FAILED.value,
                         JobState.FINISHED.value,
+                    )
+                    or workflow.state in (
+                        WorkflowState.CANCEL_REQUESTED.value,
+                        WorkflowState.CANCELLED.value,
+                        WorkflowState.FAILED.value,
+                        WorkflowState.FINISHED.value,
                     )):
-                return False
+                return None
+            running_attempt = session.execute(
+                select(AttemptRecord.id)
+                .where(
+                    AttemptRecord.stage_id == stage.id,
+                    AttemptRecord.state == AttemptState.RUNNING.value,
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            if running_attempt is not None:
+                return None
+
             prior_deferrals = session.query(WorkflowEventRecord).filter_by(
                 job_id=job_id,
                 stage_id=stage.id,
@@ -5934,24 +5980,24 @@ class WorkflowRepository:
                         "reason_codes": normalized,
                         "deferral_number": prior_deferrals + 1,
                         "max_deferrals": max_deferrals,
+                        "stage_version": expected_stage_version,
                     },
                 )
                 return True
 
             previous_stage = stage.status
             previous_job = job.state
+            previous_workflow = workflow.state
             self._transition(stage, StageState.FAILED)
-            session.execute(
-                update(OutboxRecord)
-                .where(
-                    OutboxRecord.job_id == job_id,
-                    OutboxRecord.state == "PENDING",
-                )
-                .values(state="CANCELLED", updated_at=now)
-            )
+            for outbox_row in pending_outbox_rows:
+                outbox_row.state = "CANCELLED"
+                outbox_row.updated_at = now
             job.state = JobState.FAILED.value
             job.updated_at = now
             job.version += 1
+            workflow.state = WorkflowState.FAILED.value
+            workflow.updated_at = now
+            workflow.version += 1
             _record_event(
                 session, job_id, stage.workflow_id,
                 "ATTEMPT_CAPACITY_BLOCKED",
@@ -5961,8 +6007,10 @@ class WorkflowRepository:
                 payload={
                     "reason_codes": normalized,
                     "previous_stage_state": previous_stage,
+                    "previous_workflow_state": previous_workflow,
                     "deferral_count": prior_deferrals,
                     "max_deferrals": max_deferrals,
+                    "stage_version": expected_stage_version,
                     "redrive": "resubmit_after_capacity_policy_or_pool_change",
                 },
             )
