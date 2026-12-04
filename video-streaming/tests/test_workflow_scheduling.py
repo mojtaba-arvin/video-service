@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from video_streaming.workflows.scheduling import (
     AdmissionStatus,
+    _nearest_rank,
     CapacityKind,
     CapacityPool,
     PoolEconomics,
@@ -357,6 +358,17 @@ class SchedulingTests(unittest.TestCase):
             ],
         )
 
+    def test_configured_tenants_precede_unlisted_tenants(self):
+        requests = [
+            Request("unlisted", "unlisted-job", NOW - timedelta(seconds=60)),
+            Request("configured", "configured-job", NOW - timedelta(seconds=30)),
+        ]
+        ordered = fair_queue_order(requests, tenant_priority={"configured": 10})
+        self.assertEqual(
+            [item.job_id for item in ordered],
+            ["configured-job", "unlisted-job"],
+        )
+
     def test_fair_queue_round_robins_tenants_and_respects_tenant_deadlines(self):
         requests = [
             Request("tenant-a", "a1", NOW - timedelta(seconds=60)),
@@ -478,6 +490,10 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(decision.status, AdmissionStatus.DEFERRED)
         self.assertIn("POOL_CPU_CAPACITY_EXHAUSTED", decision.reason_codes)
         self.assertIn("COST_BUDGET_EXCEEDED", decision.reason_codes)
+
+    def test_nearest_rank_uses_exact_integer_arithmetic(self):
+        values = list(range(1, 101))
+        self.assertEqual(_nearest_rank(values, 0.07), 7)
 
     def test_workload_percentiles_use_weighted_counts_without_expansion(self):
         summary = summarize_workload_economics([

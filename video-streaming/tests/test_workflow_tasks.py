@@ -222,8 +222,19 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                     "workflow_id": "workflow",
                     "workflow_version": "1",
                     "fingerprint": "a" * 64,
-                    "plan": {"nodes": []},
+                    "plan": {"nodes": [
+                        {"node_id": "root", "stage_key": "capacity-stage"},
+                    ]},
                 }
+
+            def record_capacity_admission_outcome(
+                    self, job_id, stage_key, reason_codes,
+                    retryable, max_deferrals):
+                self.capacity_outcome = (
+                    job_id, stage_key, tuple(reason_codes), retryable,
+                    max_deferrals,
+                )
+                return True
 
         class Executor:
             def execute(self, job_id, node_id):
@@ -234,10 +245,11 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                     "retry_after_seconds": 15,
                 }
 
+        repository = Repository()
         with patch.object(
             settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", True
         ), patch.object(
-            tasks, "get_workflow_repository", return_value=Repository()
+            tasks, "get_workflow_repository", return_value=repository
         ), patch.object(
             tasks, "_build_executor", return_value=Executor()
         ), patch.object(
@@ -248,6 +260,10 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             )
 
         self.assertEqual(result["status"], "capacity_deferred")
+        self.assertEqual(
+            repository.capacity_outcome,
+            ("job", "capacity-stage", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",), True, 20),
+        )
         publish.assert_called_once_with(
             args=("job", "root", "workflow", "1", "a" * 64),
             countdown=15,
