@@ -290,7 +290,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             ],
         }
         repository = WorkflowRepository(self.database_url, engine=self.engine)
-        created_job = repository.create_job(
+        repository.create_job(
             job_id=workflow_job_id,
             idempotency_key="incremental-ingestion-plan-" + workflow_job_id,
             request_hash="c" * 64,
@@ -300,6 +300,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             enqueue_dispatch=False,
             execution_backend="durable_vod_v1",
         )
+        created_job = repository.get_job_snapshot(workflow_job_id)
         self.service.create(
             workflow_job_id, "preview.mp4", len(payload),
             expected_size_bytes=len(payload), ingestion_id=preview_ingestion_id,
