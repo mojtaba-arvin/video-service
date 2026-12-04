@@ -21,6 +21,10 @@ import uuid
 from unittest.mock import patch
 
 from secret_canary_assertions import assert_canary_absent
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import (
+    Encoding, PrivateFormat, NoEncryption, PublicFormat,
+)
 
 
 if importlib.util.find_spec("celery") and importlib.util.find_spec("redis"):
@@ -31,6 +35,8 @@ if importlib.util.find_spec("celery") and importlib.util.find_spec("redis"):
     from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
     from video_streaming.workflows.repository import (
         AttemptRecord,
+        StageRecord,
+        WorkflowRecord,
         JobRecord,
         OutboxRecord,
         WorkflowEventRecord,
@@ -38,6 +44,7 @@ if importlib.util.find_spec("celery") and importlib.util.find_spec("redis"):
         utcnow,
     )
     from video_streaming.workflows.relay import WorkflowOutboxRelay
+    from video_streaming.execution.termination_receipts import sign_termination_receipt
     from video_streaming.workflows.tracing import traced_task
 
     WORKER_LOG_SECRET_CANARY = "CALLBACK_SECRET_CANARY_worker_exception"
@@ -191,6 +198,45 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                 return snapshot
             time.sleep(0.05)
         self.fail("durable Job did not finish before timeout")
+
+    def _record_test_termination_receipt(self, attempt_id):
+        """Authenticate worker death before exercising lease recovery/redelivery."""
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            stage = session.get(StageRecord, attempt.stage_id)
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            lease_hash = attempt.lease_token_hash
+            worker_id = attempt.lease_owner
+        private_key = Ed25519PrivateKey.generate()
+        private_seed = private_key.private_bytes(
+            Encoding.Raw, PrivateFormat.Raw, NoEncryption()
+        )
+        public_key = private_key.public_key().public_bytes(
+            Encoding.Raw, PublicFormat.Raw
+        )
+        payload = {
+            "schema_version": 1,
+            "attempt_id": attempt_id,
+            "job_id": workflow.job_id,
+            "workflow_id": workflow.id,
+            "stage_id": stage.id,
+            "lease_identity_sha256": lease_hash,
+            "worker_id": worker_id,
+            "scope_id": "attempt-" + attempt_id,
+            "scope_device": 1,
+            "scope_inode": 2,
+            "boot_id": str(uuid.uuid4()),
+            "monotonic_ns": 123456789,
+            "observed_at": utcnow().isoformat(),
+            "outcome": "CGROUP_KILL",
+            "process_exit_codes": [-9],
+        }
+        envelope = sign_termination_receipt(
+            payload, "redis-test-supervisor-key", private_seed
+        )
+        self.repository.record_supervisor_termination_receipt(
+            envelope, {"redis-test-supervisor-key": public_key}
+        )
 
     def _create_dispatch_job(self):
         job_id = str(uuid.uuid4())
@@ -1059,6 +1105,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         with self.repository._session.begin() as session:
             attempt = session.get(AttemptRecord, attempt_id)
             attempt.lease_expires_at = utcnow() - timedelta(seconds=1)
+        self._record_test_termination_receipt(attempt_id)
 
         result = tasks.execute_node.apply_async(
             args=(
@@ -1108,6 +1155,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         with self.repository._session.begin() as session:
             attempt = session.get(AttemptRecord, attempt_id)
             attempt.lease_expires_at = utcnow() - timedelta(seconds=1)
+        self._record_test_termination_receipt(attempt_id)
 
         args = (
             job_id,
@@ -1164,6 +1212,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         with self.repository._session.begin() as session:
             attempt = session.get(AttemptRecord, attempt_id)
             attempt.lease_expires_at = utcnow() - timedelta(seconds=1)
+        self._record_test_termination_receipt(attempt_id)
 
         start = threading.Barrier(2)
 

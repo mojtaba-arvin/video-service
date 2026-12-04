@@ -11,12 +11,21 @@ import signal
 import time
 import unittest
 import uuid
+from datetime import datetime, timezone
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import (
+    Encoding, PrivateFormat, NoEncryption, PublicFormat,
+)
 
 import redis
 
 from video_streaming import settings
 from video_streaming.celery import celery_app
-from video_streaming.workflows.repository import WorkflowRepository
+from video_streaming.workflows.repository import (
+    AttemptRecord, StageRecord, WorkflowRecord, WorkflowRepository,
+)
+from video_streaming.execution.termination_receipts import sign_termination_receipt
 
 
 def _worker_process(database_url, broker_url, result_backend, queue, marker_prefix):
@@ -189,6 +198,57 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         first_worker.join(timeout=10)
         self.assertFalse(first_worker.is_alive())
         self.assertEqual(first_worker.exitcode, -signal.SIGKILL)
+
+        # The test harness acts as the local supervisor: it observed the
+        # worker process exit after SIGKILL. Authenticate that observation for
+        # the exact Attempt lease before allowing redelivery recovery. This is
+        # not kernel cgroup-v2 acceptance; deployed cgroup evidence remains #369.
+        with self.repository._session() as session:
+            attempt = session.query(AttemptRecord).join(
+                StageRecord, StageRecord.id == AttemptRecord.stage_id
+            ).join(
+                WorkflowRecord, WorkflowRecord.id == StageRecord.workflow_id
+            ).filter(
+                WorkflowRecord.job_id == job_id,
+                StageRecord.stage_key == "root",
+            ).one()
+            stage = session.get(StageRecord, attempt.stage_id)
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            lease_hash = attempt.lease_token_hash
+            lease_owner = attempt.lease_owner
+            attempt_id = attempt.id
+        private_key = Ed25519PrivateKey.generate()
+        private_seed = private_key.private_bytes(
+            Encoding.Raw, PrivateFormat.Raw, NoEncryption()
+        )
+        public_key = private_key.public_key().public_bytes(
+            Encoding.Raw, PublicFormat.Raw
+        )
+        proc_stat = os.stat("/proc")
+        key_id = "process-recovery-test-supervisor"
+        receipt_payload = {
+            "schema_version": 1,
+            "attempt_id": attempt_id,
+            "job_id": job_id,
+            "workflow_id": workflow.id,
+            "stage_id": stage.id,
+            "lease_identity_sha256": lease_hash,
+            "worker_id": lease_owner,
+            "scope_id": "attempt-" + attempt_id,
+            "scope_device": max(1, int(proc_stat.st_dev)),
+            "scope_inode": max(1, int(proc_stat.st_ino)),
+            "boot_id": str(uuid.uuid4()),
+            "monotonic_ns": max(1, time.monotonic_ns()),
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "outcome": "SUPERVISOR_RESTART",
+            "process_exit_codes": [-int(signal.SIGKILL)],
+        }
+        receipt = sign_termination_receipt(
+            receipt_payload, key_id, private_seed
+        )
+        self.repository.record_supervisor_termination_receipt(
+            receipt, {key_id: public_key}
+        )
 
         # Do not publish a replacement task from the test. The original
         # unacknowledged Redis delivery must become visible after the configured

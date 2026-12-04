@@ -73,7 +73,7 @@ class ProcessTreeTerminationTests(unittest.TestCase):
                 [sys.executable, "-c", code],
                 timeout_seconds=2,
             )
-        self.assertEqual(result, 0)
+        self.assertEqual(result, (b"", b""))
 
     def test_is_idempotent_when_process_already_exited(self):
         process = subprocess.Popen(
