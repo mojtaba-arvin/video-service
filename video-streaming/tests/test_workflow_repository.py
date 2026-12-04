@@ -6026,7 +6026,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
             session.execute(text("ANALYZE workflow_outbox"))
 
         small_buffers = explain_claim(
-            "bounded-pending-small", "ix_workflow_outbox_tenant_head"
+            "bounded-pending-small", "ix_workflow_outbox_tenant_head",
+            small_tenant,
         )
         with self.repository._session.begin() as session:
             session.query(OutboxRecord).filter(
@@ -6043,7 +6044,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
             session.execute(text("ANALYZE workflow_outbox"))
         large_buffers = explain_claim(
-            "bounded-pending-large", "ix_workflow_outbox_tenant_head"
+            "bounded-pending-large", "ix_workflow_outbox_tenant_head",
+            large_tenant,
         )
         self.assertLessEqual(small_buffers, 100)
         self.assertLessEqual(large_buffers, 100)
