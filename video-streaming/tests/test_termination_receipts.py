@@ -201,7 +201,7 @@ class TerminationReceiptTests(unittest.TestCase):
                 )
             self.assertEqual(replay["receipts"], 1)
             self.assertEqual(repository.record_count, 1)
-            self.assertEqual(repository.operations, ["empty", "reconcile"])
+            self.assertEqual(repository.operations, ["reconcile"])
         self.assertEqual(result["receipts"], 1)
         envelope, trusted_keys = repository.receipt
         self.assertEqual(envelope["payload"]["outcome"], "CGROUP_KILL")
