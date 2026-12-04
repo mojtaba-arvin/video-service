@@ -1813,6 +1813,29 @@ class WorkflowRepository:
         now = utcnow()
         with self._session.begin() as session:
             _lock_capacity_activation_gate(session, shared=False)
+            enabled_cpu_pool_exists = session.query(
+                CapacityPoolRecord.pool_id
+            ).filter(
+                CapacityPoolRecord.pool_kind == "CPU",
+                CapacityPoolRecord.enabled.is_(True),
+            ).first() is not None
+            first_cpu_pool_activation = (
+                enabled and pool_kind == "CPU" and not enabled_cpu_pool_exists
+            )
+            if first_cpu_pool_activation:
+                unowned_nonterminal_job = session.query(JobRecord.id).filter(
+                    JobRecord.owner_tenant_id.is_(None),
+                    JobRecord.state.notin_((
+                        JobState.CANCELLED.value,
+                        JobState.FAILED.value,
+                        JobState.FINISHED.value,
+                    )),
+                ).first()
+                if unowned_nonterminal_job is not None:
+                    raise InvalidStateTransition(
+                        "first CPU pool activation requires ownership "
+                        "reconciliation for every non-terminal unowned Job"
+                    )
             pool = session.execute(
                 select(CapacityPoolRecord)
                 .where(CapacityPoolRecord.pool_id == pool_id)
@@ -6793,6 +6816,7 @@ class WorkflowRepository:
             execution_ref=None):
         """Start or idempotently recover the currently-running stage attempt."""
         with self._session.begin() as session:
+            _lock_capacity_activation_gate(session, shared=True)
             stage = self._find_stage(session, job_id, stage_key, lock=True)
             # Match cancellation's Stage -> Job lock order. A retry or
             # idempotent execution_ref replay must never reopen a cancelled

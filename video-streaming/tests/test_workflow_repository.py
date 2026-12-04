@@ -28,8 +28,8 @@ from video_streaming.workflows.domain import (
 )
 from video_streaming.workflows.repository import (
     WorkflowRepository, WorkflowRecord, JobRecord, AttemptRecord,
-    ArtifactRecord, WorkflowEventRecord, StageRecord, OutboxRecord,
-    StageDependencyRecord, TenantJobQuotaPolicyRecord, TenantJobQuotaAuditRecord,
+    ArtifactRecord, WorkflowEventRecord, StageRecord, OutboxRecord, CapacityPoolRecord,
+    StageDependencyRecord, TenantJobQuotaPolicyRecord, TenantJobQuotaAuditRecord, CapacityReservationRecord,
     CreativeSceneRecord, CreativeAssetRecord,
     CreativeProjectRevisionReferenceRecord,
     CreativeAssetProvenanceRecord, CreativeAssetProvenanceParentRecord,
@@ -46,6 +46,29 @@ from video_streaming.workflows.artifacts import attempt_scoped_object_key
     "PostgreSQL workflow integration job supplies WORKFLOW_DATABASE_URL",
 )
 class WorkflowRepositoryTests(unittest.TestCase):
+    def setUp(self):
+        # Capacity-pool tests share the disposable PostgreSQL integration DB.
+        # Expire reservations and disable pools so one test cannot leak an
+        # enabled global pool into the first-activation ownership test.
+        now = utcnow()
+        with self.repository._session.begin() as session:
+            session.query(CapacityReservationRecord).filter(
+                CapacityReservationRecord.state.in_(
+                    ("RESERVED", "RECONCILE_REQUIRED")
+                )
+            ).update(
+                {
+                    CapacityReservationRecord.state: "EXPIRED",
+                    CapacityReservationRecord.released_at: now,
+                    CapacityReservationRecord.updated_at: now,
+                },
+                synchronize_session=False,
+            )
+            session.query(CapacityPoolRecord).update(
+                {CapacityPoolRecord.enabled: False},
+                synchronize_session=False,
+            )
+
     def test_start_publishing_checks_lease_after_job_lock(self):
         events = []
         stage = SimpleNamespace(
@@ -5003,7 +5026,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
                         created_at=now,
                         updated_at=now,
                     ))
-
         barrier = threading.Barrier(2)
         def claim(relay_name):
             barrier.wait(timeout=5)
@@ -5876,6 +5898,46 @@ class WorkflowRepositoryTests(unittest.TestCase):
         os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
         "bounded Outbox query plans require PostgreSQL",
     )
+
+    def test_first_cpu_pool_activation_rejects_nonterminal_unowned_jobs(self):
+        self.create_job("unowned-before-pool")
+        operator = self.make_owner_principal(
+            tenant="capacity-admin",
+            scopes=["video.capacity.admin"],
+        )
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "non-terminal unowned Job"):
+            self.repository.provision_capacity_pool(
+                "first-cpu-pool",
+                8,
+                operator,
+                reason="first CPU pool activation test",
+            )
+        with self.repository._session() as session:
+            self.assertIsNone(session.get(CapacityPoolRecord, "first-cpu-pool"))
+
+    def test_start_attempt_takes_shared_capacity_activation_gate(self):
+        job_id = self.create_job("legacy-start")
+        shared_locks = []
+
+        def capture_shared_lock(
+                connection, cursor, statement, parameters, context,
+                executemany):
+            if "PG_ADVISORY_XACT_LOCK_SHARED" in statement.upper():
+                shared_locks.append(statement)
+
+        event.listen(
+            self.repository.engine, "before_cursor_execute", capture_shared_lock
+        )
+        try:
+            self.repository.start_attempt(
+                job_id, "legacy-start", execution_backend="celery"
+            )
+        finally:
+            event.remove(
+                self.repository.engine, "before_cursor_execute", capture_shared_lock
+            )
+        self.assertEqual(len(shared_locks), 1)
 
     def test_z_tenant_head_query_plans_remain_bounded_for_pending_and_expired_backlogs(self):
         import json
