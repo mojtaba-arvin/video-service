@@ -137,6 +137,21 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             lease_ttl_seconds=30,
         )
 
+    def _retire_default_unowned_job_for_pool_activation(self):
+        # The integration database is reused across cases. Each setUp creates
+        # one legacy unowned Job; mark that fixture terminal so a pool test
+        # exercises only the ownership state it deliberately creates.
+        with self.repository._session.begin() as session:
+            job = session.get(JobRecord, self.job_id)
+            if (
+                    job is not None
+                    and job.owner_tenant_id is None
+                    and job.state not in ("CANCELLED", "FAILED", "FINISHED")
+            ):
+                job.state = "FAILED"
+                job.version += 1
+                job.updated_at = utcnow()
+
     def _create_tenant_job(self, tenant_id, resource_profile="control"):
         job_id = str(uuid4())
         principal = RequestPrincipal(
@@ -242,6 +257,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.assertEqual(session.get(JobRecord, job_id).state, "FAILED")
 
     def test_capacity_pool_activation_rejects_unreserved_running_attempts(self):
+        self._retire_default_unowned_job_for_pool_activation()
         tenant = "capacity-unreserved-activation-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
         attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
@@ -564,6 +580,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     )
 
     def test_enabled_pool_fails_closed_until_tenant_policy_is_provisioned(self):
+        self._retire_default_unowned_job_for_pool_activation()
         tenant = "capacity-missing-policy-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
         operator = RequestPrincipal(
@@ -952,6 +969,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.assertEqual(sum(item.cpu_units for item in active), 1)
 
     def test_capacity_pool_provisioning_is_versioned_and_audited(self):
+        self._retire_default_unowned_job_for_pool_activation()
         operator = RequestPrincipal(
             issuer="https://issuer.example",
             subject="capacity-pool-operator",
@@ -1009,6 +1027,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         )
 
     def test_tenant_capacity_policy_changes_are_audited(self):
+        self._retire_default_unowned_job_for_pool_activation()
         tenant = "capacity-policy-" + str(uuid4())
         operator = RequestPrincipal(
             issuer="https://issuer.example",
