@@ -357,6 +357,17 @@ class SchedulingTests(unittest.TestCase):
             ],
         )
 
+    def test_configured_tenants_precede_unlisted_tenants(self):
+        requests = [
+            Request("unlisted", "unlisted-job", NOW - timedelta(seconds=60)),
+            Request("configured", "configured-job", NOW - timedelta(seconds=30)),
+        ]
+        ordered = fair_queue_order(requests, tenant_priority={"configured": 10})
+        self.assertEqual(
+            [item.job_id for item in ordered],
+            ["configured-job", "unlisted-job"],
+        )
+
     def test_fair_queue_round_robins_tenants_and_respects_tenant_deadlines(self):
         requests = [
             Request("tenant-a", "a1", NOW - timedelta(seconds=60)),
