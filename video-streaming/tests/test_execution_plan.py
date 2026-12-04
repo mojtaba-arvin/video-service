@@ -194,6 +194,21 @@ class ExecutionPlanContractTests(unittest.TestCase):
                 ExecutionPlanValidationError, "unknown fields"):
             validate_execution_plan(plan)
 
+    def test_rejects_noninteger_input_contract_versions(self):
+        for version in (1.0, True):
+            with self.subTest(version=version):
+                plan = valid_plan()
+                plan["nodes"][0]["input_contract"] = {
+                    "version": version,
+                    "ingestion_id": "00000000-0000-4000-8000-000000000001",
+                    "mode": "PROVISIONAL_PREFIX",
+                    "min_bytes": 1,
+                    "min_duration_seconds": 0,
+                }
+                with self.assertRaisesRegex(
+                        ExecutionPlanValidationError, "version must be 1"):
+                    validate_execution_plan(plan)
+
     def test_rejects_unrepresentably_large_provisional_duration(self):
         plan = valid_plan()
         plan["nodes"][0]["input_contract"] = {
