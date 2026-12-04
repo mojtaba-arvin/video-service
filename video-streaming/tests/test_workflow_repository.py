@@ -4883,6 +4883,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         lease_expires_at = datetime.fromisoformat(
             claimed[0]["lease_expires_at"]
         )
+        self.assertGreater(lease_expires_at, released_at)
         self.assertGreater(lease_expires_at, utcnow())
         with self.repository._session() as session:
             cursor = session.get(WorkflowTenantDispatchCursorRecord, tenant)
