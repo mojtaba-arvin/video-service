@@ -169,9 +169,21 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
             # if publishing its replacement fails during a broker outage.
             raise Reject(requeue=True) from exc
     elif outcome["status"] in ("capacity_deferred", "capacity_blocked"):
+        plan_nodes = snapshot.get("plan", {}).get("nodes", [])
+        plan_node = next(
+            (
+                item for item in plan_nodes
+                if item.get("node_id") == node_id
+            ),
+            None,
+        )
+        if plan_node is None or not isinstance(plan_node.get("stage_key"), str):
+            raise SafeTaskError(
+                "capacity outcome does not match a verified workflow Stage"
+            )
         should_retry = repository.record_capacity_admission_outcome(
             job_id,
-            node_id,
+            plan_node["stage_key"],
             outcome["reason_codes"],
             retryable=outcome["status"] == "capacity_deferred",
             max_deferrals=20,
