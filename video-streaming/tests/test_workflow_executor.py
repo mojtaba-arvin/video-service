@@ -12,7 +12,7 @@ from unittest import mock
 from datetime import timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import create_engine, event, update
+from sqlalchemy import create_engine, delete, event, update
 from sqlalchemy.exc import DBAPIError
 
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
