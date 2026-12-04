@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
-    ForeignKeyConstraint, Index, Integer, String, UniqueConstraint,
+    ForeignKeyConstraint, Index, Integer, String, UniqueConstraint, text,
 )
 from sqlalchemy.orm import sessionmaker
 
@@ -212,8 +212,13 @@ class IncrementalIngestionService:
         return self.get(identifier)
 
     def get(self, ingestion_id):
-        with self._sessions() as session:
-            row = session.get(IngestionSessionRecord, ingestion_id)
+        # The parent row is the ingestion revision fence. Writers update it in
+        # the same transaction as chunk inserts; FOR SHARE prevents a writer
+        # from committing between this revision read and the chunk-prefix read.
+        with self._sessions.begin() as session:
+            row = session.query(IngestionSessionRecord).filter_by(
+                id=ingestion_id
+            ).with_for_update(read=True).one_or_none()
             if row is None:
                 raise KeyError("ingestion not found")
             chunks = session.query(IngestionChunkRecord).filter_by(
@@ -488,7 +493,7 @@ class IncrementalIngestionService:
 
     @classmethod
     def _enqueue_eligible_stage_dispatches(cls, session, ingestion):
-        """Persist a plan-dispatch intent atomically with a satisfied prefix."""
+        """Persist/coalesce one pending plan wake-up with per-Stage evidence."""
         if ingestion.state in ("CANCELLED", "FAILED"):
             return 0
         workflow = session.query(WorkflowRecord).filter_by(
@@ -506,6 +511,16 @@ class IncrementalIngestionService:
             or workflow.workflow_version is None
         ):
             return 0
+
+        # Serialize wake-up coalescing for this workflow without acquiring the
+        # Workflow row lock (which would invert the Outbox -> Workflow order
+        # used by capacity refusal and cancellation paths).
+        if session.bind.dialect.name == "postgresql":
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:workflow_id))"),
+                {"workflow_id": workflow.id},
+            )
+
         chunks = session.query(IngestionChunkRecord).filter_by(
             ingestion_id=ingestion.id
         ).order_by(IngestionChunkRecord.chunk_index).all()
@@ -527,6 +542,9 @@ class IncrementalIngestionService:
             workflow_id=workflow.id
         ).order_by(StageRecord.ordinal).all()
         enqueued = 0
+        tenant_id = _ensure_tenant_dispatch_cursor(
+            session, ingestion.job_id, now=utcnow()
+        )
         for stage in stages:
             if stage.status not in ("PENDING", "RETRY_WAIT"):
                 continue
@@ -552,58 +570,108 @@ class IncrementalIngestionService:
                 or duration_seconds < minimum_duration
             ):
                 continue
-            dedupe_key = "workflow.input-ready:{}:{}:{}".format(
-                workflow.id, stage.id, ingestion.revision
-            )
+
+            evaluated_at = utcnow()
+            contract_hash = hashlib.sha256(
+                json.dumps(
+                    contract, sort_keys=True, separators=(",", ":"),
+                    allow_nan=False,
+                ).encode("utf-8")
+            ).hexdigest()
+            evidence = {
+                "eligible_stage_key": stage.stage_key,
+                "eligible_stage_id": stage.id,
+                "source_ingestion_id": ingestion.id,
+                "source_revision": ingestion.revision,
+                "source_state": ingestion.state,
+                "input_contract_version": contract["version"],
+                "input_contract_sha256": contract_hash,
+                "eligibility_decision": "SATISFIED",
+                "contiguous_prefix_bytes": contiguous_bytes,
+                "contiguous_prefix_duration_seconds": duration_seconds,
+                "minimum_bytes": contract.get("min_bytes", 1),
+                "minimum_duration_seconds": minimum_duration,
+                "evaluated_at": evaluated_at.isoformat(),
+            }
+
+            # Only a still-PENDING wake-up can safely observe a later Stage
+            # transition. PROCESSING/PUBLISHED deliveries may already have
+            # copied their payload, so a new wake-up is required for them.
             existing = session.query(OutboxRecord).filter_by(
-                dedupe_key=dedupe_key
-            ).one_or_none()
-            if existing is not None:
-                continue
-            tenant_id = _ensure_tenant_dispatch_cursor(
-                session, ingestion.job_id, now=utcnow()
-            )
-            outbox_id = new_id()
-            session.add(OutboxRecord(
-                id=outbox_id,
-                job_id=ingestion.job_id,
                 workflow_id=workflow.id,
-                tenant_id=tenant_id,
                 event_type="WORKFLOW_PLAN_DISPATCH",
-                schema_version=workflow.execution_plan_schema_version,
-                plan_version=workflow.workflow_version,
-                plan_fingerprint=workflow.execution_plan_fingerprint,
-                dedupe_key=dedupe_key,
-                payload_json={
+                state="PENDING",
+            ).order_by(
+                OutboxRecord.created_at, OutboxRecord.id
+            ).with_for_update().first()
+            if existing is not None:
+                payload = dict(existing.payload_json or {})
+                entries = payload.get("eligible_stages")
+                if not isinstance(entries, list):
+                    legacy = {
+                        key: payload.get(key)
+                        for key in (
+                            "eligible_stage_key", "eligible_stage_id",
+                            "source_ingestion_id", "source_revision",
+                            "source_state", "input_contract_version",
+                            "input_contract_sha256", "eligibility_decision",
+                            "contiguous_prefix_bytes",
+                            "contiguous_prefix_duration_seconds",
+                            "minimum_bytes", "minimum_duration_seconds",
+                            "evaluated_at",
+                        )
+                    }
+                    entries = [legacy] if legacy.get("eligible_stage_id") else []
+                entries = [
+                    entry for entry in entries
+                    if entry.get("eligible_stage_id") != stage.id
+                ]
+                entries.append(evidence)
+                payload["eligible_stages"] = entries
+                payload.update({
                     "schema_version": workflow.execution_plan_schema_version,
                     "job_id": ingestion.job_id,
                     "workflow_version": workflow.workflow_version,
                     "plan_fingerprint": workflow.execution_plan_fingerprint,
-                    "eligible_stage_key": stage.stage_key,
-                    "eligible_stage_id": stage.id,
-                    "source_ingestion_id": ingestion.id,
-                    "source_revision": ingestion.revision,
-                    "source_state": ingestion.state,
-                    "input_contract_version": contract["version"],
-                    "input_contract_sha256": hashlib.sha256(
-                        json.dumps(
-                            contract, sort_keys=True, separators=(",", ":"),
-                            allow_nan=False,
-                        ).encode("utf-8")
-                    ).hexdigest(),
-                    "eligibility_decision": "SATISFIED",
-                    "contiguous_prefix_bytes": contiguous_bytes,
-                    "contiguous_prefix_duration_seconds": duration_seconds,
-                    "minimum_bytes": contract.get("min_bytes", 1),
-                    "minimum_duration_seconds": minimum_duration,
-                    "evaluated_at": utcnow().isoformat(),
-                },
-                state="PENDING",
-                attempts=0,
-                available_at=utcnow(),
-                created_at=utcnow(),
-                updated_at=utcnow(),
-            ))
+                })
+                # Preserve the version-1 top-level fields for older consumers.
+                payload.update(entries[0])
+                existing.payload_json = payload
+                existing.tenant_id = existing.tenant_id or tenant_id
+                existing.updated_at = evaluated_at
+                outbox_id = existing.id
+                coalesced = True
+            else:
+                outbox_id = new_id()
+                payload = {
+                    "schema_version": workflow.execution_plan_schema_version,
+                    "job_id": ingestion.job_id,
+                    "workflow_version": workflow.workflow_version,
+                    "plan_fingerprint": workflow.execution_plan_fingerprint,
+                    "eligible_stages": [evidence],
+                    **evidence,
+                }
+                session.add(OutboxRecord(
+                    id=outbox_id,
+                    job_id=ingestion.job_id,
+                    workflow_id=workflow.id,
+                    tenant_id=tenant_id,
+                    event_type="WORKFLOW_PLAN_DISPATCH",
+                    schema_version=workflow.execution_plan_schema_version,
+                    plan_version=workflow.workflow_version,
+                    plan_fingerprint=workflow.execution_plan_fingerprint,
+                    dedupe_key="workflow.input-ready:{}:{}".format(
+                        workflow.id, outbox_id
+                    ),
+                    payload_json=payload,
+                    state="PENDING",
+                    attempts=0,
+                    available_at=evaluated_at,
+                    created_at=evaluated_at,
+                    updated_at=evaluated_at,
+                ))
+                coalesced = False
+
             _record_event(
                 session,
                 ingestion.job_id,
@@ -612,6 +680,7 @@ class IncrementalIngestionService:
                 stage_id=stage.id,
                 payload={
                     "outbox_id": outbox_id,
+                    "coalesced": coalesced,
                     "ingestion_id": ingestion.id,
                     "ingestion_revision": ingestion.revision,
                     "contiguous_bytes": contiguous_bytes,
@@ -766,19 +835,42 @@ class IncrementalIngestionService:
                 raise IngestionConflict("a completed source cannot be cancelled")
             if row.state == "FINALIZING":
                 raise IngestionConflict("finalization is in progress; retry cancellation after it settles")
-            if row.state == "CANCELLED":
-                pass
-            else:
+            if row.state != "CANCELLED":
                 row.state = "CANCELLED"
                 row.revision += 1
                 row.cleanup_pending = True
                 row.updated_at = utcnow()
+
+            # Remove only this ingestion's eligibility evidence. A coalesced
+            # pending wake-up may still be needed by another Stage/ingestion.
+            pending_intents = session.query(OutboxRecord).filter_by(
+                job_id=row.job_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+                state="PENDING",
+            ).order_by(OutboxRecord.id).with_for_update().all()
+            for intent in pending_intents:
+                payload = dict(intent.payload_json or {})
+                entries = payload.get("eligible_stages")
+                if isinstance(entries, list):
+                    remaining = [
+                        entry for entry in entries
+                        if entry.get("source_ingestion_id") != ingestion_id
+                    ]
+                    if len(remaining) == len(entries):
+                        continue
+                    if not remaining:
+                        intent.state = "CANCELLED"
+                        intent.updated_at = utcnow()
+                        continue
+                    payload["eligible_stages"] = remaining
+                    payload.update(remaining[0])
+                    intent.payload_json = payload
+                    intent.updated_at = utcnow()
+                elif payload.get("source_ingestion_id") == ingestion_id:
+                    intent.state = "CANCELLED"
+                    intent.updated_at = utcnow()
         self.cleanup_cancelled(ingestion_id)
         return self.get(ingestion_id)
-
-    def _delete_uri(self, uri):
-        bucket, key = parse_artifact_uri(uri)
-        self._store.client.delete_object(Bucket=bucket, Key=key)
 
     def cleanup_cancelled(self, ingestion_id):
         with self._sessions() as session:
