@@ -22,9 +22,10 @@ uses the tenant dispatch cursor registry as the discovery index:
    lock order lets concurrent relays claim distinct rows for the same tenant;
    cursor updates serialize after Outbox selection rather than making a relay
    return empty merely because another relay owns the cursor.
-5. Retire a bounded batch of already-expired, exhausted leases before tenant
+5. Retire up to 1,024 already-expired, exhausted leases before tenant
    selection so a dead-lettered head does not consume the one-head-per-tenant
-   window or hide another tenant's pending work.
+   window or hide another tenant's pending work. Exhausted leases beyond this
+   per-poll cap remain eligible and can delay another tenant until later polls.
 
 ## Bounds and starvation reasoning
 
@@ -32,7 +33,9 @@ uses the tenant dispatch cursor registry as the discovery index:
 - Per-tenant head materialization: 4 rows.
 - Maximum head rows per claim: 1,024.
 - Expired exhausted leases retired per poll: at most 1,024.
-- Outbox rows locked: at most the caller's `limit`.
+- Outbox rows locked for delivery claims: at most the caller's `limit`.
+- Outbox rows locked for exhausted-lease retirement: at most 1,024 per poll,
+  in addition to the delivery-claim bound.
 - Cursor rows locked/updated: at most one per successfully claimed Outbox row.
 
 A tenant just outside the 256-cursor discovery window becomes eligible after
