@@ -5735,6 +5735,19 @@ class WorkflowRepositoryTests(unittest.TestCase):
             session.query(OutboxRecord).filter(
                 OutboxRecord.job_id.in_((small_job, large_job))
             ).delete(synchronize_session=False)
+            unrelated = ~OutboxRecord.job_id.in_((small_job, large_job))
+            session.query(OutboxRecord).filter(
+                unrelated, OutboxRecord.state == "PENDING"
+            ).update(
+                {"available_at": now + timedelta(hours=1)},
+                synchronize_session=False,
+            )
+            session.query(OutboxRecord).filter(
+                unrelated, OutboxRecord.state == "PROCESSING"
+            ).update(
+                {"lease_expires_at": now + timedelta(hours=1)},
+                synchronize_session=False,
+            )
             for tenant in (small_tenant, large_tenant):
                 if session.get(WorkflowTenantDispatchCursorRecord, tenant) is None:
                     session.add(WorkflowTenantDispatchCursorRecord(
@@ -5750,7 +5763,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
             session.execute(text("ANALYZE workflow_outbox"))
 
-        def explain_claim(relay_name):
+        def explain_claim(relay_name, expected_tenant):
             captured = {}
 
             def capture_head_query(
@@ -5775,6 +5788,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     capture_head_query,
                 )
             self.assertEqual(len(claimed), 1)
+            self.assertEqual(claimed[0]["tenant_id"], expected_tenant)
             self.assertIn("statement", captured)
 
             with self.repository.engine.connect() as connection:
@@ -5814,7 +5828,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
             return buffers
 
-        small_buffers = explain_claim("head-small-plan")
+        small_buffers = explain_claim("head-small-plan", small_tenant)
         with self.repository._session.begin() as session:
             session.query(OutboxRecord).filter(
                 OutboxRecord.tenant_id == small_tenant
@@ -5830,7 +5844,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
             session.execute(text("ANALYZE workflow_outbox"))
 
-        large_buffers = explain_claim("head-large-plan")
+        large_buffers = explain_claim("head-large-plan", large_tenant)
         self.assertLessEqual(small_buffers, 100)
         self.assertLessEqual(large_buffers, 100)
         self.assertLessEqual(
@@ -5903,7 +5917,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     batch.append(row)
                 session.execute(OutboxRecord.__table__.insert(), batch)
 
-        def explain_claim(relay_name, expected_index):
+        def explain_claim(relay_name, expected_index, expected_tenant):
             captured = {}
 
             def capture_head_query(
@@ -5928,6 +5942,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     capture_head_query,
                 )
             self.assertEqual(len(claimed), 1)
+            self.assertEqual(claimed[0]["tenant_id"], expected_tenant)
             self.assertIn("statement", captured)
             with self.repository.engine.connect() as connection:
                 raw = connection.exec_driver_sql(
@@ -6051,13 +6066,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
             insert_rows(
                 session, baseline_tenant, jobs[baseline_tenant],
-                workflows[baseline_tenant], 1, "PROCESSING",
+                workflows[baseline_tenant], 2, "PROCESSING",
                 now - timedelta(seconds=10), now - timedelta(seconds=1),
             )
             session.execute(text("ANALYZE workflow_outbox"))
         baseline_expired_buffers = explain_claim(
             "bounded-expired-baseline",
             "ix_workflow_outbox_tenant_expired_lease",
+            baseline_tenant,
         )
 
         with self.repository._session.begin() as session:
@@ -6068,13 +6084,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
             insert_rows(
                 session, large_prefix_tenant, jobs[large_prefix_tenant],
-                workflows[large_prefix_tenant], 1, "PROCESSING",
+                workflows[large_prefix_tenant], 2, "PROCESSING",
                 now - timedelta(seconds=10), now - timedelta(seconds=1),
             )
             session.execute(text("ANALYZE workflow_outbox"))
         large_expired_buffers = explain_claim(
             "bounded-expired-live-prefix",
             "ix_workflow_outbox_tenant_expired_lease",
+            large_prefix_tenant,
         )
         self.assertLessEqual(baseline_expired_buffers, 100)
         self.assertLessEqual(large_expired_buffers, 100)
