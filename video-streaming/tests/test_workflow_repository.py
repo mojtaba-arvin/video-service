@@ -5665,7 +5665,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                         lock_order.append("reservation")
 
             event.listen(
-                self.repository._engine, "before_cursor_execute",
+                self.repository.engine, "before_cursor_execute",
                 capture_reconciliation_locks,
             )
             try:
@@ -5679,7 +5679,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 )
             finally:
                 event.remove(
-                    self.repository._engine, "before_cursor_execute",
+                    self.repository.engine, "before_cursor_execute",
                     capture_reconciliation_locks,
                 )
             self.assertEqual(lock_order[:2], ["attempt", "reservation"])
