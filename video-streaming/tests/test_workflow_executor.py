@@ -628,8 +628,8 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 reservation.decision_json["reservation_lease_matches_attempt"]
             )
             attempt = session.get(AttemptRecord, attempt_id)
-            self.assertEqual(attempt.state, "RETRYABLE")
-            self.assertIsNone(attempt.lease_token_hash)
+            self.assertEqual(attempt.state, "RUNNING")
+            self.assertIsNotNone(attempt.lease_token_hash)
 
         blocked = self.executor(
             lambda _node, _context: {"validation_report": dict(VALID)}
@@ -653,6 +653,13 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "supervisor confirmed worker process termination",
         )
         self.assertEqual(reconciled["state"], "EXPIRED")
+        self.assertTrue(
+            self.repository._recover_expired_attempt_for_stage(job_id, "check")
+        )
+        with self.repository._session() as session:
+            recovered_attempt = session.get(AttemptRecord, attempt_id)
+            self.assertEqual(recovered_attempt.state, "RETRYABLE")
+            self.assertIsNone(recovered_attempt.lease_token_hash)
         resumed = self.executor(
             lambda _node, _context: {"validation_report": dict(VALID)}
         ).execute(other_job, "check")
