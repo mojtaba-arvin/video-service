@@ -206,8 +206,10 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         with self.repository._session() as session:
             attempt = session.query(AttemptRecord).join(
                 StageRecord, StageRecord.id == AttemptRecord.stage_id
+            ).join(
+                WorkflowRecord, WorkflowRecord.id == StageRecord.workflow_id
             ).filter(
-                StageRecord.job_id == job_id,
+                WorkflowRecord.job_id == job_id,
                 StageRecord.stage_key == "root",
             ).one()
             stage = session.get(StageRecord, attempt.stage_id)
