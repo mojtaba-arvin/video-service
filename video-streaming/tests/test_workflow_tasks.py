@@ -222,7 +222,9 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                     "workflow_id": "workflow",
                     "workflow_version": "1",
                     "fingerprint": "a" * 64,
-                    "plan": {"nodes": []},
+                    "plan": {"nodes": [
+                        {"node_id": "root", "stage_key": "capacity-stage"},
+                    ]},
                 }
 
             def record_capacity_admission_outcome(
@@ -260,7 +262,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         self.assertEqual(result["status"], "capacity_deferred")
         self.assertEqual(
             repository.capacity_outcome,
-            ("job", "root", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",), True, 20),
+            ("job", "capacity-stage", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",), True, 20),
         )
         publish.assert_called_once_with(
             args=("job", "root", "workflow", "1", "a" * 64),
