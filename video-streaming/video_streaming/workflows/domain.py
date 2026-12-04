@@ -46,7 +46,9 @@ class AttemptState(str, Enum):
 
 
 ALLOWED_STAGE_TRANSITIONS = {
-    StageState.PENDING: {StageState.PROCESSING, StageState.CANCELLED},
+    StageState.PENDING: {
+        StageState.PROCESSING, StageState.FAILED, StageState.CANCELLED,
+    },
     StageState.PROCESSING: {
         StageState.VALIDATED, StageState.RETRY_WAIT,
         StageState.FAILED, StageState.CANCELLED,
