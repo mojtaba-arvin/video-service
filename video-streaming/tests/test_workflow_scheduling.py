@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from video_streaming.workflows.scheduling import (
     AdmissionStatus,
+    _nearest_rank,
     CapacityKind,
     CapacityPool,
     PoolEconomics,
