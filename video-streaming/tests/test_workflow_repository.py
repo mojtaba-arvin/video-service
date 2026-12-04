@@ -4913,6 +4913,21 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 attempts=0, available_at=now - timedelta(seconds=1),
                 created_at=now, updated_at=now,
             ))
+            if index < 256:
+                # Keep every initially selected tenant eligible after its first
+                # claim; otherwise the 257th tenant would win by exclusion,
+                # even if cursor advancement were broken.
+                second_outbox_id = str(uuid4())
+                outbox_rows.append(OutboxRecord(
+                    id=second_outbox_id, job_id=job_id,
+                    workflow_id=workflow_id,
+                    event_type="WORKFLOW_PLAN_DISPATCH", schema_version=1,
+                    plan_version="1", plan_fingerprint="e" * 64,
+                    dedupe_key="window-second-" + second_outbox_id,
+                    payload_json={"schema_version": 1}, state="PENDING",
+                    attempts=0, available_at=now - timedelta(seconds=1),
+                    created_at=now, updated_at=now,
+                ))
             cursors.append(WorkflowTenantDispatchCursorRecord(
                 tenant_id=tenant,
                 last_claimed_at=(
