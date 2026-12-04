@@ -36,7 +36,8 @@ uses the tenant dispatch cursor registry as the discovery index:
 - Outbox rows locked for delivery claims: at most the caller's `limit`.
 - Outbox rows locked for exhausted-lease retirement: at most 1,024 per poll,
   in addition to the delivery-claim bound.
-- Cursor rows locked/updated: at most one per successfully claimed Outbox row.
+- Cursor rows locked: at most 256 active tenant cursors per poll, always in ascending tenant-ID order and before any Outbox row lock.
+- Cursor rows updated: at most one distinct cursor per successfully claimed tenant; repeated claims for the same tenant update that cursor monotonically.
 
 A tenant just outside the 256-cursor discovery window becomes eligible after
 older cursors are advanced by successful claims. With a full batch of 256
