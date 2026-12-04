@@ -5868,7 +5868,7 @@ class WorkflowRepository:
 
     def record_capacity_admission_outcome(
             self, job_id, stage_key, reason_codes, retryable,
-            max_deferrals=20, expected_stage_version=None):
+            max_deferrals=20, expected_stage_version=None, dry_run=False):
         """Persist capacity outcomes only for the Stage generation that refused.
 
         Pending Outbox rows are locked before Stage/Job/Workflow rows, matching
@@ -5896,6 +5896,8 @@ class WorkflowRepository:
                 or not isinstance(expected_stage_version, int)
                 or expected_stage_version < 0):
             raise ValueError("expected_stage_version must be a non-negative integer")
+        if not isinstance(dry_run, bool):
+            raise ValueError("dry_run must be a boolean")
         retryable_codes = {
             "GLOBAL_CPU_CAPACITY_EXHAUSTED",
             "POOL_CPU_CAPACITY_EXHAUSTED",
@@ -5972,6 +5974,8 @@ class WorkflowRepository:
             ).count()
             exhausted = retryable and prior_deferrals >= max_deferrals
             if retryable and not exhausted:
+                if dry_run:
+                    return True
                 _record_event(
                     session, job_id, stage.workflow_id,
                     "ATTEMPT_CAPACITY_DEFERRED",
@@ -5984,6 +5988,8 @@ class WorkflowRepository:
                     },
                 )
                 return True
+            if dry_run:
+                return False
 
             previous_stage = stage.status
             previous_job = job.state
