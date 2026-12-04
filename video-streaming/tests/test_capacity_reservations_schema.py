@@ -77,24 +77,38 @@ class CapacityReservationSchemaTests(unittest.TestCase):
             and tuple(column.name for column in constraint.columns) == ("attempt_id",)
             for constraint in table.constraints
         )
-        foreign_key_targets = {
-            element.target_fullname
+        foreign_key_mappings = {
+            constraint.name: (
+                tuple(constraint.column_keys),
+                tuple(element.target_fullname for element in constraint.elements),
+            )
             for constraint in table.foreign_key_constraints
-            for element in constraint.elements
         }
         self.assertTrue(unique_attempt)
-        self.assertTrue(
+        self.assertEqual(
+            foreign_key_mappings,
             {
-                "workflow_jobs.id",
-                "workflow_jobs.owner_tenant_id",
-                "workflow_workflows.id",
-                "workflow_workflows.job_id",
-                "workflow_stages.id",
-                "workflow_stages.workflow_id",
-                "workflow_attempts.id",
-                "workflow_attempts.stage_id",
-                "workflow_capacity_pools.pool_id",
-            }.issubset(foreign_key_targets)
+                "fk_workflow_capacity_reservation_job_tenant": (
+                    ("job_id", "tenant_id"),
+                    ("workflow_jobs.id", "workflow_jobs.owner_tenant_id"),
+                ),
+                "fk_workflow_capacity_reservation_workflow_job": (
+                    ("workflow_id", "job_id"),
+                    ("workflow_workflows.id", "workflow_workflows.job_id"),
+                ),
+                "fk_workflow_capacity_reservation_stage_workflow": (
+                    ("stage_id", "workflow_id"),
+                    ("workflow_stages.id", "workflow_stages.workflow_id"),
+                ),
+                "fk_workflow_capacity_reservation_attempt_stage": (
+                    ("attempt_id", "stage_id"),
+                    ("workflow_attempts.id", "workflow_attempts.stage_id"),
+                ),
+                "fk_workflow_capacity_reservation_pool": (
+                    ("pool_id",),
+                    ("workflow_capacity_pools.pool_id",),
+                ),
+            },
         )
         self.assertFalse(table.c.lease_owner.nullable)
         self.assertFalse(table.c.lease_token_hash.nullable)
