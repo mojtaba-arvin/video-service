@@ -215,6 +215,7 @@ class TerminationReceiptTests(unittest.TestCase):
         attempts = [
             SimpleNamespace(id=str(uuid4()), state="FAILED"),
             SimpleNamespace(id=str(uuid4()), state="RETRYABLE"),
+            SimpleNamespace(id=str(uuid4()), state="FAILED"),
         ]
         stage = SimpleNamespace(id=str(uuid4()))
         workflow = SimpleNamespace(id=str(uuid4()), job_id=str(uuid4()))
@@ -223,6 +224,10 @@ class TerminationReceiptTests(unittest.TestCase):
                 state="RECONCILE_REQUIRED",
                 lease_expires_at=datetime.now(timezone.utc),
                 supervisor_scan_attempted_at=None,
+                lease_token_hash="b" * 64,
+                lease_owner="worker",
+                pool_id="cpu-pool",
+                cpu_units=1,
             )
             for attempt in attempts
         }
@@ -231,7 +236,7 @@ class TerminationReceiptTests(unittest.TestCase):
             def all(self):
                 return [
                     (attempt, stage, workflow, reservations[attempt.id])
-                    for attempt in attempts
+                    for attempt in attempts[:2]
                 ]
 
         class Session:
@@ -247,6 +252,7 @@ class TerminationReceiptTests(unittest.TestCase):
         class Repository:
             def __init__(self):
                 self.missing = []
+                self.receipts = []
 
             def _session(self):
                 return Session()
@@ -262,27 +268,48 @@ class TerminationReceiptTests(unittest.TestCase):
                 return True
 
             def record_supervisor_termination_receipt(self, envelope, public_keys):
-                raise AssertionError("missing cgroup must not create a receipt")
+                self.receipts.append(envelope)
+                return {"reservation_state": "EXPIRED"}
 
         repository = Repository()
         with tempfile.TemporaryDirectory() as root:
-            first = reconcile_orphaned_attempt_cgroups(
-                repository,
-                root,
-                "worker-key",
-                base64.b64encode(self.private_bytes).decode("ascii"),
-                json.dumps({
-                    "worker-key": base64.b64encode(self.public_bytes).decode("ascii")
-                }),
-            )
-            second = reconcile_orphaned_attempt_cgroups(
-                repository, root, None, None, None
-            )
+            valid_scope = os.path.join(root, "attempt-" + attempts[2].id)
+            os.mkdir(valid_scope)
+            with open(os.path.join(valid_scope, "cgroup.events"), "w") as stream:
+                stream.write("populated 0\nfrozen 0\n")
+            public_ring = json.dumps({
+                "worker-key": base64.b64encode(self.public_bytes).decode("ascii")
+            })
+            with patch("video_streaming.execution.supervisor.os.rmdir"):
+                first = reconcile_orphaned_attempt_cgroups(
+                    repository,
+                    root,
+                    "worker-key",
+                    base64.b64encode(self.private_bytes).decode("ascii"),
+                    public_ring,
+                    limit=2,
+                )
+                second = reconcile_orphaned_attempt_cgroups(
+                    repository,
+                    root,
+                    "worker-key",
+                    base64.b64encode(self.private_bytes).decode("ascii"),
+                    public_ring,
+                    limit=2,
+                )
+
         self.assertEqual(first["scanned"], 2)
         self.assertEqual(first["receipts"], 0)
         self.assertEqual(first["failed"], 0)
         self.assertEqual(len(repository.missing), 2)
-        self.assertEqual(second["scanned"], 0)
+        self.assertEqual(second["scanned"], 1)
+        self.assertEqual(second["receipts"], 1)
+        self.assertEqual(second["failed"], 0)
+        self.assertEqual(len(repository.receipts), 1)
+        self.assertEqual(
+            repository.receipts[0]["payload"]["attempt_id"],
+            attempts[0].id,
+        )
 
     def test_persisted_receipt_reconciles_after_worker_removed_cgroup(self):
         attempt = SimpleNamespace(id=str(uuid4()), state="FAILED")
