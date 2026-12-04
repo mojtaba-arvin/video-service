@@ -858,11 +858,12 @@ class IncrementalIngestionService:
                     ]
                     if len(remaining) == len(entries):
                         continue
+                    payload["eligible_stages"] = remaining
                     if not remaining:
+                        intent.payload_json = payload
                         intent.state = "CANCELLED"
                         intent.updated_at = utcnow()
                         continue
-                    payload["eligible_stages"] = remaining
                     payload.update(remaining[0])
                     intent.payload_json = payload
                     intent.updated_at = utcnow()
