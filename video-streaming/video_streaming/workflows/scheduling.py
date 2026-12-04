@@ -426,7 +426,8 @@ def fair_queue_order(requests, tenant_priority=None):
     tenant_order = sorted(
         grouped,
         key=lambda tenant: (
-            priority.get(tenant, len(priority)),
+            tenant not in priority,
+            priority.get(tenant, 0),
             _utc(grouped[tenant][0].enqueued_at),
             tenant,
         ),
