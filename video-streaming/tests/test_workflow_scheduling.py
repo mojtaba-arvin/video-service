@@ -137,6 +137,22 @@ class SchedulingTests(unittest.TestCase):
         )
         self.assertEqual(cpu.status, AdmissionStatus.REJECTED_CPU_CAPACITY)
 
+    def test_permanently_oversized_cpu_demand_is_not_deferred(self):
+        decision = select_capacity(
+            self.requirements(cpu_units=9),
+            [cpu_pool(cpu_capacity_units=8, available_cpu_units=8)],
+            budget(cpu_units=16),
+            TenantConcurrencyUsage(),
+            global_available_cpu_units=16,
+            now=NOW,
+        )
+        self.assertEqual(
+            decision.status, AdmissionStatus.NO_COMPATIBLE_CAPACITY
+        )
+        self.assertIn(
+            "CPU_DEMAND_EXCEEDS_POOL_CAPACITY", decision.reason_codes
+        )
+
     def test_global_cpu_capacity_defers_without_claiming_or_overbooking(self):
         decision = select_capacity(
             self.requirements(cpu_units=3), [cpu_pool()], budget(),
