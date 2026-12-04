@@ -1205,6 +1205,13 @@ class OutboxRecord(Base):
             "ix_workflow_outbox_tenant_head",
             "tenant_id", "state", "available_at", "created_at", "id",
         ),
+        Index(
+            "ix_workflow_outbox_tenant_expired_lease",
+            "tenant_id", "lease_expires_at", "available_at", "created_at", "id",
+            postgresql_where=text(
+                "state = 'PROCESSING' AND lease_expires_at IS NOT NULL"
+            ),
+        ),
     )
 
     id = Column(String(36), primary_key=True)
@@ -4150,6 +4157,7 @@ class WorkflowRepository:
                         OutboxRecord.lease_expires_at <= claim_now,
                     )
                     .order_by(
+                        OutboxRecord.lease_expires_at,
                         OutboxRecord.available_at,
                         OutboxRecord.created_at,
                         OutboxRecord.id,
