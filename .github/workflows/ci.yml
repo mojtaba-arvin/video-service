@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [develop]
   workflow_dispatch:
@@ -972,7 +973,9 @@ jobs:
       - name: Select trusted policy and complete-history validator
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         shell: bash
         run: |
           set -euo pipefail
@@ -984,10 +987,14 @@ jobs:
             cp scripts/check_commit_message.py "$trusted_validator"
             echo "::warning::Bootstrapping commit-message policy from this introduction PR."
           fi
-          if git cat-file -e "$HEAD_SHA:scripts/check_commit_message_history.py" 2>/dev/null; then
+          if git cat-file -e "$BASE_SHA:scripts/check_commit_message_history.py" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/check_commit_message_history.py" > "$history_validator"
+            echo "Using complete-history validator from trusted PR base $BASE_SHA."
+          elif [[ "$PR_NUMBER" == "386" && "$BASE_REF" == "develop" ]]; then
             git show "$HEAD_SHA:scripts/check_commit_message_history.py" > "$history_validator"
+            echo "::warning::Bootstrapping the history validator only for its introduction PR #386."
           else
-            echo "::error::Complete-history commit-message validator is missing from PR head."
+            echo "::error::Trusted base complete-history validator is missing outside introduction PR #386."
             exit 1
           fi
           echo "MESSAGE_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
@@ -1026,7 +1033,9 @@ jobs:
       - name: Select trusted policy and complete-history validator
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1038,10 +1047,14 @@ jobs:
             cp scripts/check_commit_identity.py "$trusted_validator"
             echo "::warning::Bootstrapping the identity policy from this introduction PR."
           fi
-          if git cat-file -e "$HEAD_SHA:scripts/check_commit_identity_history.py" 2>/dev/null; then
+          if git cat-file -e "$BASE_SHA:scripts/check_commit_identity_history.py" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/check_commit_identity_history.py" > "$history_validator"
+            echo "Using complete-history validator from trusted PR base $BASE_SHA."
+          elif [[ "$PR_NUMBER" == "386" && "$BASE_REF" == "develop" ]]; then
             git show "$HEAD_SHA:scripts/check_commit_identity_history.py" > "$history_validator"
+            echo "::warning::Bootstrapping the history validator only for its introduction PR #386."
           else
-            echo "::error::Complete-history validator is missing from the PR head."
+            echo "::error::Trusted base complete-history validator is missing outside introduction PR #386."
             exit 1
           fi
           echo "IDENTITY_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
