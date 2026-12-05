@@ -91,7 +91,7 @@ def self_test():
             return Result()
         if args[1:4] == ["rev-parse", "--is-shallow-repository"]:
             return Result("false\n")
-        if args[1:4] == ["merge-base", "--is-ancestor"]:
+        if args[1:3] == ["merge-base", "--is-ancestor"]:
             return Result(returncode=0)
         if args[1:4] == ["rev-list", "--reverse", "--topo-order"]:
             assert args[4] == base_sha + ".." + head_sha
@@ -133,7 +133,7 @@ def self_test():
             return Result()
         if args[1:4] == ["rev-parse", "--is-shallow-repository"]:
             return Result("false\n")
-        if args[1:4] == ["merge-base", "--is-ancestor"]:
+        if args[1:3] == ["merge-base", "--is-ancestor"]:
             return Result(returncode=0)
         if args[1:4] == ["rev-list", "--reverse", "--topo-order"]:
             return Result(f"{shas[0]}\n{shas[0]}\n")
@@ -174,7 +174,7 @@ def self_test():
             return Result()
         if args[1:4] == ["rev-parse", "--is-shallow-repository"]:
             return Result("false\n")
-        if args[1:4] == ["merge-base", "--is-ancestor"]:
+        if args[1:3] == ["merge-base", "--is-ancestor"]:
             return Result(returncode=1)
         return Result()
 

@@ -93,7 +93,7 @@ def self_test():
         if args[:3] == ["git", "merge-base", "--is-ancestor"]:
             return Result(returncode=0)
         if args[:2] == ["git", "rev-list"]:
-            return Result(("1" * 40) + "\\n" + ("1" * 40) + "\\n")
+            return Result(("1" * 40) + "\n" + ("1" * 40) + "\n")
         return Result()
 
     try:
