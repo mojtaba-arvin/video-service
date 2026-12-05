@@ -84,6 +84,56 @@ def self_test():
         raise AssertionError("shallow history must fail closed")
     except RuntimeError as exc:
         assert "shallow" in str(exc)
+
+    def duplicate_run(args, check, capture_output, text):
+        if args[:2] == ["git", "cat-file"]:
+            return Result()
+        if args[:3] == ["git", "rev-parse", "--is-shallow-repository"]:
+            return Result("false\\n")
+        if args[:3] == ["git", "merge-base", "--is-ancestor"]:
+            return Result(returncode=0)
+        if args[:2] == ["git", "rev-list"]:
+            return Result(("1" * 40) + "\\n" + ("1" * 40) + "\\n")
+        return Result()
+
+    try:
+        local_commit_shas("a" * 40, "b" * 40, run=duplicate_run)
+        raise AssertionError("duplicate SHAs must fail closed")
+    except RuntimeError as exc:
+        assert "duplicate" in str(exc)
+
+    def missing_object_run(args, check, capture_output, text):
+        if args[:2] == ["git", "cat-file"]:
+            raise subprocess.CalledProcessError(128, args, stderr="missing object")
+        return Result()
+
+    try:
+        local_commit_shas("a" * 40, "b" * 40, run=missing_object_run)
+        raise AssertionError("missing base object must fail closed")
+    except subprocess.SubprocessError:
+        pass
+
+    def wrong_ancestry_run(args, check, capture_output, text):
+        if args[:2] == ["git", "cat-file"]:
+            return Result()
+        if args[:3] == ["git", "rev-parse", "--is-shallow-repository"]:
+            return Result("false\\n")
+        if args[:3] == ["git", "merge-base", "--is-ancestor"]:
+            return Result(returncode=1)
+        return Result()
+
+    try:
+        local_commit_shas("a" * 40, "b" * 40, run=wrong_ancestry_run)
+        raise AssertionError("non-ancestor base must fail closed")
+    except RuntimeError as exc:
+        assert "ancestor" in str(exc)
+
+    try:
+        local_commit_shas("not-a-sha", "b" * 40, run=fake_run)
+        raise AssertionError("invalid SHA must fail closed")
+    except RuntimeError as exc:
+        assert "invalid base" in str(exc)
+
     print("PASS: complete commit identity history self-tests (>250 commits)")
 
 
