@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Validate every PR commit using complete local Git history, not the capped PR commits endpoint."""
+"""Validate every PR commit from complete local history with bounded GraphQL metadata batches."""
 import argparse
+import json
 import os
+import re
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 
-from check_commit_identity import get_json, validate, validate_api_url
-
-API_HOST = "api.github.com"
+from check_commit_identity import get_json, validate
 
 
 def local_commit_shas(base_sha, head_sha, run=subprocess.run):
@@ -34,52 +36,116 @@ def local_commit_shas(base_sha, head_sha, run=subprocess.run):
     return shas
 
 
-def collect_commit_metadata(base_sha, shas, fetch_page):
-    if not isinstance(base_sha, str) or len(base_sha) != 40:
-        raise RuntimeError("invalid base SHA for commit metadata lookup")
+def build_graphql_commit_query(repository, shas):
+    parts = repository.split("/", 1)
+    if len(parts) != 2 or any(
+        not re.fullmatch(r"[A-Za-z0-9_.-]+", part) for part in parts
+    ):
+        raise RuntimeError("invalid repository name for GraphQL metadata lookup")
+    if not shas or len(shas) > 50:
+        raise RuntimeError("GraphQL metadata batches must contain 1 to 50 commits")
+
+    owner, name = parts
+    fields = []
+    for index, sha in enumerate(shas):
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise RuntimeError("invalid commit SHA for GraphQL metadata lookup")
+        fields.append(
+            f"c{index}: object(oid: {json.dumps(sha)}) {{ "
+            "... on Commit { oid message "
+            "author { name email user { login } } "
+            "committer { name email user { login } } } }"
+        )
+    return (
+        "query { repository(owner: " + json.dumps(owner)
+        + ", name: " + json.dumps(name) + ") { "
+        + " ".join(fields) + " } }"
+    )
+
+
+def post_graphql(query, token):
+    request = urllib.request.Request(
+        "https://api.github.com/graphql",
+        data=json.dumps({"query": query}).encode("utf-8"),
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": "Bearer " + token,
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = json.load(response)
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", "replace")
+        raise RuntimeError(
+            "GitHub GraphQL API returned HTTP " + str(error.code) + ": " + detail[:500]
+        ) from error
+    if not isinstance(payload, dict) or payload.get("errors"):
+        errors = payload.get("errors") if isinstance(payload, dict) else None
+        raise RuntimeError(
+            "GitHub GraphQL API returned errors: " + json.dumps(errors)[:500]
+        )
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise RuntimeError("GitHub GraphQL API returned no data")
+    return data
+
+
+def fetch_commit_batch(repository, token, shas):
+    data = post_graphql(build_graphql_commit_query(repository, shas), token)
+    repository_data = data.get("repository")
+    if not isinstance(repository_data, dict):
+        raise RuntimeError("GitHub GraphQL API returned no repository object")
+
+    commits = []
+    for index, expected_sha in enumerate(shas):
+        item = repository_data.get("c" + str(index))
+        if not isinstance(item, dict) or item.get("oid") != expected_sha:
+            raise RuntimeError(
+                "GitHub GraphQL API returned missing or mismatched commit metadata for "
+                + expected_sha
+            )
+        author = item.get("author") if isinstance(item.get("author"), dict) else {}
+        committer = item.get("committer") if isinstance(item.get("committer"), dict) else {}
+        author_user = author.get("user") if isinstance(author.get("user"), dict) else None
+        committer_user = committer.get("user") if isinstance(committer.get("user"), dict) else None
+        commits.append({
+            "sha": expected_sha,
+            "commit": {
+                "message": item.get("message"),
+                "author": {"name": author.get("name"), "email": author.get("email")},
+                "committer": {"name": committer.get("name"), "email": committer.get("email")},
+            },
+            "author": {"login": author_user.get("login")} if author_user else None,
+            "committer": {"login": committer_user.get("login")} if committer_user else None,
+        })
+    return commits
+
+
+def collect_commit_metadata(shas, fetch_batch):
     if not shas or len(shas) != len(set(shas)):
         raise RuntimeError("invalid or duplicate local commit SHA list")
 
-    expected = set(shas)
-    commits_by_sha = {}
-    found_base = False
-    max_pages = (len(shas) + 1 + 99) // 100
-
-    for page in range(1, max_pages + 1):
-        batch = fetch_page(page)
-        if not isinstance(batch, list) or len(batch) > 100:
-            raise RuntimeError("GitHub API returned a malformed commit page")
-        if not batch:
-            break
-
-        for item in batch:
-            if not isinstance(item, dict) or not isinstance(item.get("sha"), str):
-                raise RuntimeError("GitHub API returned an invalid commit entry")
-            sha = item["sha"]
-            if sha == base_sha:
-                found_base = True
-                break
-            if sha not in expected:
-                raise RuntimeError("GitHub API returned a commit outside the exact PR range: " + sha)
-            if sha in commits_by_sha:
-                raise RuntimeError("GitHub API returned duplicate commit metadata for " + sha)
+    commits = []
+    for offset in range(0, len(shas), 50):
+        expected_batch = shas[offset:offset + 50]
+        batch = fetch_batch(expected_batch)
+        if not isinstance(batch, list) or len(batch) != len(expected_batch):
+            raise RuntimeError("GitHub metadata batch did not cover the exact requested commit SHAs")
+        for expected_sha, item in zip(expected_batch, batch):
+            if not isinstance(item, dict) or item.get("sha") != expected_sha:
+                raise RuntimeError(
+                    "GitHub API returned mismatched commit metadata for " + expected_sha
+                )
             if not isinstance(item.get("commit"), dict):
-                raise RuntimeError("GitHub API returned incomplete commit metadata for " + sha)
-            commits_by_sha[sha] = item
-
-        if found_base or len(batch) < 100:
-            break
-
-    if not found_base:
-        raise RuntimeError("GitHub API commit pages did not reach the exact PR base SHA")
-    missing = expected.difference(commits_by_sha)
-    if missing:
-        raise RuntimeError(
-            "incomplete GitHub commit metadata coverage: missing "
-            + str(len(missing)) + " commits from the exact PR range"
-        )
-    return [commits_by_sha[sha] for sha in shas]
-
+                raise RuntimeError(
+                    "GitHub API returned incomplete commit metadata for " + expected_sha
+                )
+            commits.append(item)
+    return commits
 
 def self_test():
     class Result:
@@ -99,39 +165,43 @@ def self_test():
     assert len(shas) == 301
     assert len(set(shas)) == 301
 
-    api_commits = [
-        {"sha": sha, "commit": {"message": "feat: valid"}}
-        for sha in reversed(shas)
-    ] + [{"sha": "a" * 40, "commit": {"message": "base"}}]
-    pages = [api_commits[index:index + 100] for index in range(0, len(api_commits), 100)]
-    page_calls = []
+    batch_calls = []
 
-    def fetch_page(page):
-        page_calls.append(page)
-        return pages[page - 1]
+    def fetch_batch(batch_shas):
+        batch_calls.append(list(batch_shas))
+        return [
+            {
+                "sha": sha,
+                "commit": {"message": "feat: valid"},
+                "author": {"login": "mojtaba-arvin"},
+                "committer": {"login": "mojtaba-arvin"},
+            }
+            for sha in batch_shas
+        ]
 
-    metadata = collect_commit_metadata("a" * 40, shas, fetch_page)
+    metadata = collect_commit_metadata(shas, fetch_batch)
     assert len(metadata) == 301
     assert [item["sha"] for item in metadata] == shas
-    assert page_calls == [1, 2, 3, 4]
+    assert [len(batch) for batch in batch_calls] == [50, 50, 50, 50, 50, 50, 1]
 
     try:
         collect_commit_metadata(
-            "a" * 40, shas,
-            lambda page: [{"sha": "0" * 40, "commit": {}}],
+            shas,
+            lambda batch: [{"sha": "0" * 40, "commit": {}} for _ in batch],
         )
-        raise AssertionError("unexpected commit response must fail closed")
+        raise AssertionError("mismatched commit response must fail closed")
     except RuntimeError as exc:
-        assert "outside the exact PR range" in str(exc)
+        assert "mismatched" in str(exc)
 
     try:
-        collect_commit_metadata(
-            "a" * 40, shas,
-            lambda page: pages[page - 1][:-1] if page == len(pages) else pages[page - 1],
-        )
-        raise AssertionError("missing base commit must fail closed")
+        collect_commit_metadata(shas, lambda batch: [])
+        raise AssertionError("incomplete metadata batch must fail closed")
     except RuntimeError as exc:
-        assert "base SHA" in str(exc)
+        assert "exact requested commit SHAs" in str(exc)
+
+    query = build_graphql_commit_query("mojtaba-arvin/video-service", shas[:2])
+    assert 'repository(owner: "mojtaba-arvin", name: "video-service")' in query
+    assert 'object(oid: "' + shas[0] + '")' in query
 
     def shallow_run(args, check, capture_output, text):
         if args[:3] == ["git", "rev-parse", "--is-shallow-repository"]:
@@ -228,13 +298,8 @@ def main():
             f"incomplete local commit coverage: PR reports {expected}, Git graph contains {len(shas)}"
         )
     commits = collect_commit_metadata(
-        args.base_sha,
         shas,
-        lambda page: get_json(
-            base + "/commits?sha=" + args.head_sha + "&per_page=100&page=" + str(page),
-            args.token,
-            args.repository,
-        ),
+        lambda batch: fetch_commit_batch(args.repository, args.token, batch),
     )
     errors = validate(pr, commits)
     print(f"Checked {len(commits)} commits in {args.repository}#{args.pr_number}")
