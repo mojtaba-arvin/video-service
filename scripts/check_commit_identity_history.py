@@ -89,7 +89,7 @@ def self_test():
         if args[:2] == ["git", "cat-file"]:
             return Result()
         if args[:3] == ["git", "rev-parse", "--is-shallow-repository"]:
-            return Result("false\\n")
+            return Result("false\n")
         if args[:3] == ["git", "merge-base", "--is-ancestor"]:
             return Result(returncode=0)
         if args[:2] == ["git", "rev-list"]:
@@ -117,7 +117,7 @@ def self_test():
         if args[:2] == ["git", "cat-file"]:
             return Result()
         if args[:3] == ["git", "rev-parse", "--is-shallow-repository"]:
-            return Result("false\\n")
+            return Result("false\n")
         if args[:3] == ["git", "merge-base", "--is-ancestor"]:
             return Result(returncode=1)
         return Result()
