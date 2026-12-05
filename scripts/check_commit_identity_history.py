@@ -34,16 +34,51 @@ def local_commit_shas(base_sha, head_sha, run=subprocess.run):
     return shas
 
 
-def collect_commit_metadata(repository, token, shas, fetch_commit):
-    commits = []
-    for sha in shas:
-        item = fetch_commit(sha)
-        if not isinstance(item, dict) or item.get("sha") != sha:
-            raise RuntimeError("GitHub API returned mismatched commit metadata for " + sha)
-        if not isinstance(item.get("commit"), dict):
-            raise RuntimeError("GitHub API returned incomplete commit metadata for " + sha)
-        commits.append(item)
-    return commits
+def collect_commit_metadata(base_sha, shas, fetch_page):
+    if not isinstance(base_sha, str) or len(base_sha) != 40:
+        raise RuntimeError("invalid base SHA for commit metadata lookup")
+    if not shas or len(shas) != len(set(shas)):
+        raise RuntimeError("invalid or duplicate local commit SHA list")
+
+    expected = set(shas)
+    commits_by_sha = {}
+    found_base = False
+    max_pages = (len(shas) + 1 + 99) // 100
+
+    for page in range(1, max_pages + 1):
+        batch = fetch_page(page)
+        if not isinstance(batch, list) or len(batch) > 100:
+            raise RuntimeError("GitHub API returned a malformed commit page")
+        if not batch:
+            break
+
+        for item in batch:
+            if not isinstance(item, dict) or not isinstance(item.get("sha"), str):
+                raise RuntimeError("GitHub API returned an invalid commit entry")
+            sha = item["sha"]
+            if sha == base_sha:
+                found_base = True
+                break
+            if sha not in expected:
+                raise RuntimeError("GitHub API returned a commit outside the exact PR range: " + sha)
+            if sha in commits_by_sha:
+                raise RuntimeError("GitHub API returned duplicate commit metadata for " + sha)
+            if not isinstance(item.get("commit"), dict):
+                raise RuntimeError("GitHub API returned incomplete commit metadata for " + sha)
+            commits_by_sha[sha] = item
+
+        if found_base or len(batch) < 100:
+            break
+
+    if not found_base:
+        raise RuntimeError("GitHub API commit pages did not reach the exact PR base SHA")
+    missing = expected.difference(commits_by_sha)
+    if missing:
+        raise RuntimeError(
+            "incomplete GitHub commit metadata coverage: missing "
+            + str(len(missing)) + " commits from the exact PR range"
+        )
+    return [commits_by_sha[sha] for sha in shas]
 
 
 def self_test():
@@ -64,16 +99,39 @@ def self_test():
     assert len(shas) == 301
     assert len(set(shas)) == 301
 
-    def fetch(sha):
-        return {"sha": sha, "commit": {"message": "feat: valid"}}
-    metadata = collect_commit_metadata("owner/repo", "token", shas, fetch)
+    api_commits = [
+        {"sha": sha, "commit": {"message": "feat: valid"}}
+        for sha in reversed(shas)
+    ] + [{"sha": "a" * 40, "commit": {"message": "base"}}]
+    pages = [api_commits[index:index + 100] for index in range(0, len(api_commits), 100)]
+    page_calls = []
+
+    def fetch_page(page):
+        page_calls.append(page)
+        return pages[page - 1]
+
+    metadata = collect_commit_metadata("a" * 40, shas, fetch_page)
     assert len(metadata) == 301
+    assert [item["sha"] for item in metadata] == shas
+    assert page_calls == [1, 2, 3, 4]
+
     try:
-        collect_commit_metadata("owner/repo", "token", shas,
-                                lambda sha: {"sha": "0" * 40, "commit": {}})
-        raise AssertionError("mismatched commit response must fail closed")
+        collect_commit_metadata(
+            "a" * 40, shas,
+            lambda page: [{"sha": "0" * 40, "commit": {}}],
+        )
+        raise AssertionError("unexpected commit response must fail closed")
     except RuntimeError as exc:
-        assert "mismatched" in str(exc)
+        assert "outside the exact PR range" in str(exc)
+
+    try:
+        collect_commit_metadata(
+            "a" * 40, shas,
+            lambda page: pages[page - 1][:-1] if page == len(pages) else pages[page - 1],
+        )
+        raise AssertionError("missing base commit must fail closed")
+    except RuntimeError as exc:
+        assert "base SHA" in str(exc)
 
     def shallow_run(args, check, capture_output, text):
         if args[:3] == ["git", "rev-parse", "--is-shallow-repository"]:
@@ -170,8 +228,13 @@ def main():
             f"incomplete local commit coverage: PR reports {expected}, Git graph contains {len(shas)}"
         )
     commits = collect_commit_metadata(
-        args.repository, args.token, shas,
-        lambda sha: get_json(base + "/commits/" + sha, args.token, args.repository),
+        args.base_sha,
+        shas,
+        lambda page: get_json(
+            base + "/commits?sha=" + args.head_sha + "&per_page=100&page=" + str(page),
+            args.token,
+            args.repository,
+        ),
     )
     errors = validate(pr, commits)
     print(f"Checked {len(commits)} commits in {args.repository}#{args.pr_number}")
