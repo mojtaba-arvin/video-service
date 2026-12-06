@@ -17,7 +17,11 @@ from sqlalchemy.exc import DBAPIError
 
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
 from video_streaming.workflows.domain import (
-    AttemptLeaseLost, CapacityUnavailable, InvalidStateTransition,
+    ALLOWED_STAGE_TRANSITIONS,
+    AttemptLeaseLost,
+    CapacityUnavailable,
+    InvalidStateTransition,
+    StageState,
 )
 from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.errors import PermanentOperationError
