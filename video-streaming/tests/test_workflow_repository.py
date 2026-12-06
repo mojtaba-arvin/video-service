@@ -6204,6 +6204,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     executemany):
                 normalized = statement.lower()
                 if "row_number()" in normalized and "workflow_outbox" in normalized:
+                    # Fail fast if a supposedly bounded tenant-head probe regresses
+                    # into a backlog-proportional scan or waits on a stale row lock.
+                    cursor.execute("SET LOCAL statement_timeout = '10000ms'")
                     captured["statement"] = statement
                     captured["parameters"] = parameters
 
