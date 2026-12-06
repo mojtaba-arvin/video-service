@@ -719,8 +719,8 @@ message ListCapacityPoolAuditEventsResponse {
 }
 message ProvisionTenantCapacityPolicyRequest {
   string tenant_id = 1;
-  int32 max_active_attempts = 2;
-  int32 max_cpu_units = 3;
+  optional int32 max_active_attempts = 2;
+  optional int32 max_cpu_units = 3;
   string reason = 4;
 }
 message TenantCapacityPolicyResponse {

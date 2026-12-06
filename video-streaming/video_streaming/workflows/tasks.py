@@ -157,7 +157,7 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
             args=(job_id, workflow_id, plan_version, plan_fingerprint),
             **_trace_headers_kwargs()
         )
-    elif outcome["status"] in ("retryable_failure", "capacity_deferred"):
+    elif outcome["status"] == "retryable_failure":
         try:
             execute_node.apply_async(
                 args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
@@ -168,6 +168,40 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
             # The current late-acked delivery remains the durable retry signal
             # if publishing its replacement fails during a broker outage.
             raise Reject(requeue=True) from exc
+    elif outcome["status"] in ("capacity_deferred", "capacity_blocked"):
+        plan = snapshot.get("plan") or {}
+        nodes = plan.get("nodes") or []
+        plan_node = next(
+            (
+                item for item in nodes
+                if isinstance(item, dict) and item.get("node_id") == node_id
+            ),
+            None,
+        )
+        if plan_node is None:
+            raise ValueError("capacity outcome references a node outside the durable plan")
+        stage_key = plan_node.get("stage_key")
+        if not isinstance(stage_key, str) or not stage_key.strip():
+            raise ValueError("capacity outcome node has no durable stage_key")
+        should_retry = repository.record_capacity_admission_outcome(
+            job_id,
+            stage_key,
+            outcome["reason_codes"],
+            retryable=outcome["status"] == "capacity_deferred",
+            max_deferrals=20,
+        )
+        if should_retry:
+            try:
+                execute_node.apply_async(
+                    args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
+                    countdown=outcome["retry_after_seconds"],
+                    **_trace_headers_kwargs()
+                )
+            except Exception as exc:
+                raise Reject(requeue=True) from exc
+        else:
+            outcome["status"] = "capacity_blocked"
+            outcome["reason_codes"] = list(outcome["reason_codes"])
     elif outcome["status"] in ("already_running", "lease_lost"):
         # A duplicate delivery must not acquire a second lease. Recheck after
         # the current lease window so an abandoned Attempt can be recovered.
