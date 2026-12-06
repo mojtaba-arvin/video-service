@@ -17,7 +17,11 @@ from sqlalchemy.exc import DBAPIError
 
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
 from video_streaming.workflows.domain import (
-    AttemptLeaseLost, CapacityUnavailable, InvalidStateTransition,
+    ALLOWED_STAGE_TRANSITIONS,
+    AttemptLeaseLost,
+    CapacityUnavailable,
+    InvalidStateTransition,
+    StageState,
 )
 from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.errors import PermanentOperationError
@@ -315,6 +319,16 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         )
         try:
             with ThreadPoolExecutor(max_workers=2) as executor:
+                # Create the legacy unreserved Attempt while the shared
+                # admission lock is still held. Queueing an exclusive waiter
+                # first would block this later shared claim behind PostgreSQL's
+                # advisory-lock queue and deadlock the test before it releases
+                # the holder transaction.
+                claim = executor.submit(
+                    self.repository.claim_node_attempt,
+                    job_id, "check", "legacy-worker",
+                )
+                attempt_id = claim.result(timeout=10)[0]
                 activation = executor.submit(
                     self.repository.provision_capacity_pool,
                     pool_id, 2, operator,
@@ -325,11 +339,6 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     activation_lock_waiting.wait(timeout=5),
                     "pool activation did not enter the exclusive admission gate",
                 )
-                claim = executor.submit(
-                    self.repository.claim_node_attempt,
-                    job_id, "check", "legacy-worker",
-                )
-                attempt_id = claim.result(timeout=10)[0]
                 self.assertFalse(
                     activation.done(),
                     "exclusive pool activation must wait for shared claim holders",
@@ -1124,6 +1133,12 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         self.assertEqual(observed["check"][0]["logical_name"], "source-video")
         self.assertEqual(observed["check"][0]["checksum_sha256"], checksum)
         self.assertTrue(observed["check"][0]["uri"].startswith("s3://"))
+
+    def test_retry_wait_can_transition_to_terminal_failure(self):
+        self.assertIn(
+            StageState.FAILED,
+            ALLOWED_STAGE_TRANSITIONS[StageState.RETRY_WAIT],
+        )
 
     def test_node_cannot_publish_local_paths_as_artifacts(self):
         def handler(_node, _context):

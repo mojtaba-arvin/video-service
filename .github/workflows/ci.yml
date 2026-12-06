@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [develop]
   workflow_dispatch:
@@ -74,7 +75,13 @@ jobs:
                 runtime_changed=true
                 durable_dispatch_changed=true
                 ;;
-              .github/workflows/ci.yml|.github/workflows/durable-dispatch-acceptance.yml|docker-compose.durable-dispatch.yml|.docker-compose/durable-dispatch/*|.dockerignore|.gitignore|scripts/run_durable_dispatch_acceptance.*|video-streaming/video_streaming/workflows/*|video-streaming/tests/test_workflow_*.py|video-streaming/alembic/*|video-streaming/alembic.ini|video-streaming/migrations/**|video-streaming/tests/test_migration_downgrade_postgres.py|requirements-integration-py39.txt)
+              .github/workflows/ci.yml)
+                # Changes to this workflow must exercise the PostgreSQL gate
+                # whose timeout and execution policy are being modified.
+                runtime_changed=true
+                durable_dispatch_changed=true
+                ;;
+              .github/workflows/durable-dispatch-acceptance.yml|docker-compose.durable-dispatch.yml|.docker-compose/durable-dispatch/*|.dockerignore|.gitignore|scripts/run_durable_dispatch_acceptance.*|video-streaming/video_streaming/workflows/*|video-streaming/tests/test_workflow_*.py|video-streaming/alembic/*|video-streaming/alembic.ini|video-streaming/migrations/**|video-streaming/tests/test_migration_downgrade_postgres.py|requirements-integration-py39.txt)
                 durable_dispatch_changed=true
                 ;;
               docs/operations/durable-dispatch-staging-acceptance.md)
@@ -618,7 +625,10 @@ jobs:
     needs: [detect-changes]
     if: needs.detect-changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The complete migration, repository, executor, artifact and worker-identity
+    # PostgreSQL suite exceeds 15 minutes on current hosted runners. Keep every
+    # test enabled and bound the job with a 30-minute ceiling.
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:17-alpine
@@ -944,6 +954,66 @@ jobs:
             -p 'test_cgroup_v2_linux_acceptance.py' \
             -v
 
+  commit-message:
+    name: Commit message
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 10
+    steps:
+      - name: Check out pull request history (read-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select trusted policy and complete-history validator
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          trusted_validator="$RUNNER_TEMP/check_commit_message.py"
+          history_validator="$RUNNER_TEMP/check_commit_message_history.py"
+          if git cat-file -e "$BASE_SHA:scripts/check_commit_message.py" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/check_commit_message.py" > "$trusted_validator"
+          else
+            cp scripts/check_commit_message.py "$trusted_validator"
+            echo "::warning::Bootstrapping commit-message policy from this introduction PR."
+          fi
+          if git cat-file -e "$BASE_SHA:scripts/check_commit_message_history.py" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/check_commit_message_history.py" > "$history_validator"
+            echo "Using complete-history validator from trusted PR base $BASE_SHA."
+          elif [[ "$PR_NUMBER" == "386" && "$BASE_REF" == "develop" ]]; then
+            git show "$HEAD_SHA:scripts/check_commit_message_history.py" > "$history_validator"
+            echo "::warning::Bootstrapping the history validator only for its introduction PR #386."
+          else
+            echo "::error::Trusted base complete-history validator is missing outside introduction PR #386."
+            exit 1
+          fi
+          echo "MESSAGE_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
+          echo "MESSAGE_HISTORY_VALIDATOR=$history_validator" >> "$GITHUB_ENV"
+
+      - name: Validate policy fixtures
+        run: |
+          python3 "$MESSAGE_VALIDATOR" --self-test
+          python3 "$MESSAGE_HISTORY_VALIDATOR" --self-test
+
+      - name: Validate squash title and every pull request commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 "$MESSAGE_HISTORY_VALIDATOR"
+
   commit-identity:
     name: Commit identity
     if: github.event_name == 'pull_request'
@@ -960,32 +1030,49 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select trusted validator
+      - name: Select trusted policy and complete-history validator
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         shell: bash
         run: |
           set -euo pipefail
           trusted_validator="$RUNNER_TEMP/check_commit_identity.py"
+          history_validator="$RUNNER_TEMP/check_commit_identity_history.py"
           if git cat-file -e "$BASE_SHA:scripts/check_commit_identity.py" 2>/dev/null; then
             git show "$BASE_SHA:scripts/check_commit_identity.py" > "$trusted_validator"
-            echo "Using validator from trusted PR base $BASE_SHA."
           else
-            # Initial installation only: the policy has not reached develop yet.
             cp scripts/check_commit_identity.py "$trusted_validator"
-            echo "::warning::Bootstrapping the validator from this PR; future PRs use the trusted base-branch copy."
+            echo "::warning::Bootstrapping the identity policy from this introduction PR."
+          fi
+          if git cat-file -e "$BASE_SHA:scripts/check_commit_identity_history.py" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/check_commit_identity_history.py" > "$history_validator"
+            echo "Using complete-history validator from trusted PR base $BASE_SHA."
+          elif [[ "$PR_NUMBER" == "386" && "$BASE_REF" == "develop" ]]; then
+            git show "$HEAD_SHA:scripts/check_commit_identity_history.py" > "$history_validator"
+            echo "::warning::Bootstrapping the history validator only for its introduction PR #386."
+          else
+            echo "::error::Trusted base complete-history validator is missing outside introduction PR #386."
+            exit 1
           fi
           echo "IDENTITY_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
+          echo "IDENTITY_HISTORY_VALIDATOR=$history_validator" >> "$GITHUB_ENV"
 
       - name: Validate policy fixtures
-        run: python3 "$IDENTITY_VALIDATOR" --self-test
+        run: |
+          python3 "$IDENTITY_VALIDATOR" --self-test
+          python3 "$IDENTITY_HISTORY_VALIDATOR" --self-test
 
-      - name: Validate pull request commit authors
+      - name: Validate every pull request commit author
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: python3 "$IDENTITY_VALIDATOR"
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 "$IDENTITY_HISTORY_VALIDATOR"
 
   branch-name:
     name: Branch name policy
@@ -1053,6 +1140,7 @@ jobs:
       - container-runtime
       - cgroup-v2-linux-acceptance
       - commit-identity
+      - commit-message
       - branch-name
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1075,6 +1163,7 @@ jobs:
       CONTAINER_RESULT: ${{ needs.container-runtime.result }}
       CGROUP_RESULT: ${{ needs.cgroup-v2-linux-acceptance.result }}
       IDENTITY_RESULT: ${{ needs.commit-identity.result }}
+      MESSAGE_RESULT: ${{ needs.commit-message.result }}
       BRANCH_NAME_RESULT: ${{ needs.branch-name.result }}
     steps:
       - name: Enforce the required check policy
@@ -1093,6 +1182,7 @@ jobs:
           # On push/dispatch events the PR-only identity job is intentionally skipped.
           if [[ "$IS_PULL_REQUEST" == "true" ]]; then
             [[ "$IDENTITY_RESULT" == "success" ]] || fail "Commit identity validation did not pass."
+            [[ "$MESSAGE_RESULT" == "success" ]] || fail "Commit message validation did not pass."
             [[ "$BRANCH_NAME_RESULT" == "success" ]] || fail "Branch-name policy validation did not pass."
           fi
 

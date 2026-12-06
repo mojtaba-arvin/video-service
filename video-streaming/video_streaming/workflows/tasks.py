@@ -169,9 +169,23 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
             # if publishing its replacement fails during a broker outage.
             raise Reject(requeue=True) from exc
     elif outcome["status"] in ("capacity_deferred", "capacity_blocked"):
+        plan = snapshot.get("plan") or {}
+        nodes = plan.get("nodes") or []
+        plan_node = next(
+            (
+                item for item in nodes
+                if isinstance(item, dict) and item.get("node_id") == node_id
+            ),
+            None,
+        )
+        if plan_node is None:
+            raise ValueError("capacity outcome references a node outside the durable plan")
+        stage_key = plan_node.get("stage_key")
+        if not isinstance(stage_key, str) or not stage_key.strip():
+            raise ValueError("capacity outcome node has no durable stage_key")
         should_retry = repository.record_capacity_admission_outcome(
             job_id,
-            node_id,
+            stage_key,
             outcome["reason_codes"],
             retryable=outcome["status"] == "capacity_deferred",
             max_deferrals=20,
