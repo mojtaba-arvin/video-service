@@ -311,6 +311,203 @@ class WorkflowRepositoryTests(unittest.TestCase):
             expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
         )
 
+    def test_stale_capacity_refusal_cannot_fail_a_newer_stage_generation(self):
+        job_id = self.create_job("capacity-stage")
+        original = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        with self.repository._session.begin() as session:
+            stage = session.get(StageRecord, original["id"])
+            stage.status = StageState.PROCESSING.value
+            stage.version += 1
+
+        result = self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["TENANT_CAPACITY_POLICY_MISSING"],
+            retryable=False,
+            expected_stage_version=original["version"],
+        )
+        self.assertIsNone(result)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.QUEUED.value)
+        self.assertEqual(snapshot["stages"][0]["status"], StageState.PROCESSING.value)
+
+    def test_capacity_refusal_fails_stage_job_and_workflow_atomically(self):
+        job_id = self.create_job("capacity-stage")
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        result = self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["TENANT_CAPACITY_POLICY_MISSING"],
+            retryable=False,
+            expected_stage_version=stage["version"],
+        )
+        self.assertFalse(result)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.FAILED.value)
+        self.assertEqual(snapshot["workflow"]["status"], "FAILED")
+        self.assertEqual(snapshot["stages"][0]["status"], StageState.FAILED.value)
+
+    def test_capacity_deferral_dry_run_does_not_spend_budget(self):
+        job_id = self.create_job("capacity-stage")
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        arguments = {
+            "job_id": job_id,
+            "stage_key": "capacity-stage",
+            "reason_codes": ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
+            "retryable": True,
+            "expected_stage_version": stage["version"],
+        }
+        self.assertTrue(
+            self.repository.record_capacity_admission_outcome(
+                **arguments, dry_run=True
+            )
+        )
+        with self.repository._session() as session:
+            self.assertEqual(
+                session.query(WorkflowEventRecord).filter_by(
+                    job_id=job_id,
+                    event_type="ATTEMPT_CAPACITY_DEFERRED",
+                ).count(),
+                0,
+            )
+
+        self.assertTrue(
+            self.repository.record_capacity_admission_outcome(
+                **arguments, dry_run=False
+            )
+        )
+        with self.repository._session() as session:
+            self.assertEqual(
+                session.query(WorkflowEventRecord).filter_by(
+                    job_id=job_id,
+                    event_type="ATTEMPT_CAPACITY_DEFERRED",
+                ).count(),
+                1,
+            )
+
+    def test_cancellation_racing_capacity_refusal_uses_outbox_first_lock_order(self):
+        owner = self.make_owner_principal(
+            tenant="capacity-cancel-race-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:cancel"],
+        )
+        job_id = self.create_owned_job(["capacity-stage"], owner)
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        with self.repository._session.begin() as session:
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == job_id
+                )
+            ).scalar_one()
+            session.add(OutboxRecord(
+                id=str(uuid4()),
+                job_id=job_id,
+                workflow_id=workflow.id,
+                tenant_id=owner.tenant_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+                schema_version=1,
+                plan_version="1",
+                plan_fingerprint="a" * 64,
+                dedupe_key="capacity-cancel-race-" + str(uuid4()),
+                payload_json={"schema_version": 1},
+                state="PENDING",
+                attempts=0,
+                available_at=utcnow(),
+                created_at=utcnow(),
+                updated_at=utcnow(),
+            ))
+
+        barrier = threading.Barrier(2)
+        lock_order = {}
+
+        def capture_locks(
+                connection, cursor, statement, parameters, context,
+                executemany):
+            normalized = statement.lower()
+            if "for update" not in normalized:
+                return
+            thread_id = threading.get_ident()
+            order = lock_order.setdefault(thread_id, [])
+            if "workflow_outbox" in normalized:
+                order.append("outbox")
+            elif "workflow_stages" in normalized:
+                order.append("stage")
+
+        def cancel():
+            barrier.wait(timeout=5)
+            return self.repository.request_job_cancellation(
+                job_id, owner, reason="race acceptance"
+            )
+
+        def refuse():
+            barrier.wait(timeout=5)
+            return self.repository.record_capacity_admission_outcome(
+                job_id,
+                "capacity-stage",
+                ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
+                retryable=True,
+                expected_stage_version=stage["version"],
+            )
+
+        event.listen(
+            self.repository.engine, "before_cursor_execute", capture_locks
+        )
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                cancelled = pool.submit(cancel)
+                refused = pool.submit(refuse)
+                cancel_result = cancelled.result(timeout=15)
+                refusal_result = refused.result(timeout=15)
+        finally:
+            event.remove(
+                self.repository.engine, "before_cursor_execute", capture_locks
+            )
+
+        self.assertTrue(cancel_result["requested"])
+        self.assertIn(refusal_result, (True, None))
+        self.assertTrue(lock_order)
+        for order in lock_order.values():
+            if "stage" in order:
+                self.assertIn("outbox", order)
+                self.assertLess(order.index("outbox"), order.index("stage"))
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertIn(
+            snapshot["status"],
+            (JobState.CANCEL_REQUESTED.value, JobState.CANCELLED.value),
+        )
+        self.assertEqual(
+            snapshot["stages"][0]["status"], StageState.CANCELLED.value
+        )
+
+    def test_capacity_refusal_can_terminalize_retry_wait_stage(self):
+        job_id = self.create_job("capacity-stage")
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        with self.repository._session.begin() as session:
+            stage_record = session.get(StageRecord, stage["id"])
+            job = session.get(JobRecord, job_id)
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == job_id
+                )
+            ).scalar_one()
+            stage_record.status = StageState.RETRY_WAIT.value
+            stage_record.version += 1
+            job.state = JobState.RUNNING.value
+            workflow.state = "RUNNING"
+            expected_version = stage_record.version
+
+        result = self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["TENANT_CAPACITY_POLICY_MISSING"],
+            retryable=False,
+            expected_stage_version=expected_version,
+        )
+        self.assertFalse(result)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.FAILED.value)
+        self.assertEqual(snapshot["workflow"]["status"], "FAILED")
+        self.assertEqual(snapshot["stages"][0]["status"], StageState.FAILED.value)
+
     def test_webhook_delivery_history_is_redacted_tenant_scoped_and_bounded(self):
         owner = self.make_owner_principal(
             tenant="webhook-history-" + str(uuid4()),
@@ -6007,6 +6204,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     executemany):
                 normalized = statement.lower()
                 if "row_number()" in normalized and "workflow_outbox" in normalized:
+                    # Fail fast if a supposedly bounded tenant-head probe regresses
+                    # into a backlog-proportional scan or waits on a stale row lock.
+                    cursor.execute("SET LOCAL statement_timeout = '10000ms'")
                     captured["statement"] = statement
                     captured["parameters"] = parameters
 
