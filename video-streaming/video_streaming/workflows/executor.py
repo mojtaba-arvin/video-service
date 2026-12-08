@@ -169,11 +169,24 @@ class WorkflowNodeExecutor:
         except StageAlreadyRunning:
             return {"status": "already_running", "node_id": node_id}
         except CapacityUnavailable as exc:
+            reason_codes = list(exc.reason_codes)
+            retryable_codes = {
+                "GLOBAL_CPU_CAPACITY_EXHAUSTED",
+                "POOL_CPU_CAPACITY_EXHAUSTED",
+            }
+            retryable = bool(reason_codes) and set(reason_codes).issubset(
+                retryable_codes
+            )
             return {
-                "status": "capacity_deferred",
+                "status": (
+                    "capacity_deferred" if retryable else "capacity_blocked"
+                ),
                 "node_id": node_id,
-                "reason_codes": list(exc.reason_codes),
-                "retry_after_seconds": exc.retry_after_seconds,
+                "stage_version": getattr(exc, "stage_version", None),
+                "reason_codes": reason_codes,
+                "retry_after_seconds": (
+                    exc.retry_after_seconds if retryable else None
+                ),
             }
         except InvalidStateTransition:
             stage = self.repository.get_stage_snapshot(job_id, stage_key)

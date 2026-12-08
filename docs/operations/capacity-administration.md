@@ -12,9 +12,28 @@
 
 All capacity administration RPCs require the authenticated principal scope `video.capacity.admin`. Each mutation requires a non-empty operator reason and writes an append-only audit event with operator issuer/subject and policy version.
 
+## Drain all nonterminal legacy Jobs before first activation
+
+The ownership migration deliberately does not infer a tenant from request payloads, caller metadata, or reference IDs. Before pausing legacy workers, inventory **every nonterminal legacy Job, including owned Jobs**. A VALIDATED owned Job can still be waiting for its publication claim; ownership alone does not make that legacy claim compatible with an enabled CPU pool.
+
+```sql
+SELECT j.id, j.owner_tenant_id, j.state, w.execution_backend, j.updated_at
+FROM workflow_jobs AS j
+LEFT JOIN workflow_workflows AS w ON w.job_id = j.id
+WHERE COALESCE(w.execution_backend, 'legacy_celery') <> 'durable_vod_v1'
+  AND j.state NOT IN ('CANCELLED', 'FAILED', 'FINISHED')
+ORDER BY j.updated_at, j.id;
+```
+
+Stop new legacy-backed submissions first, but keep existing legacy workers and dispatch running while every listed Job completes through its normal lifecycle. Re-run the inventory until it returns zero rows. Do not activate the CPU pool while any nonterminal legacy Job remains, whether owned or unowned. The repository's ownership drain guard remains an additional protection; it is not a substitute for this full legacy drain.
+
+After the legacy inventory is empty, pause legacy workers/dispatch and verify no unreserved running Attempts remain. Keep the CPU pool disabled until the durable-dispatch cutover is approved and new submissions are confirmed to use the durable backend. Configure tenant policies and provision the pool only as part of that controlled cutover. If a legacy Job cannot complete, leave the pool disabled and escalate for a separately reviewed, audited reconciliation capability; do not infer ownership or edit Job state with direct SQL.
+
+There is no automatic ownership backfill or supported operator reassignment for an unowned Job. If a legacy Job cannot complete and there is no existing authenticated application-level cancellation path that can safely terminate it, leave the CPU pool disabled and escalate for a separately reviewed, audited ownership-reconciliation capability. Do not assign owners or change Job state with direct SQL, and do not weaken the activation guard.
+
 ## Provision a CPU pool
 
-Before enabling a CPU pool, stop new workflow submissions and pause durable dispatch/worker claims. Drain all running Attempts that do not already hold an active `RESERVED` or `RECONCILE_REQUIRED` reservation. The repository independently rejects pool activation while any such unreserved Attempt is still running; do not bypass that guard or resume dispatch until the pool and tenant policies are configured.
+After the unowned-Job inventory is empty, stop new workflow submissions and pause durable dispatch/worker claims. Drain all running Attempts that do not already hold an active `RESERVED` or `RECONCILE_REQUIRED` reservation. The repository independently rejects pool activation while any such unreserved Attempt is still running; do not bypass that guard or resume dispatch until the pool and tenant policies are configured.
 
 Use `provision_capacity_pool` with a stable pool ID, positive CPU capacity units, `pool_kind=CPU`, an explicit enabled value, and an operator reason. Read back the persisted pool using `list_capacity_pools`. Review changes through `list_capacity_pool_audit_events`.
 

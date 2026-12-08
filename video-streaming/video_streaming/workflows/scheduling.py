@@ -11,8 +11,9 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from enum import Enum
-from math import ceil, isfinite
+from math import isfinite
 from typing import Optional, Tuple
 
 from .workload import WorkloadClass
@@ -294,6 +295,23 @@ def select_capacity(
             AdmissionStatus.REJECTED_CPU_CAPACITY, None,
             ("TENANT_CPU_BUDGET_EXHAUSTED",), age,
         )
+    compatible_pool_capacities = [
+        pool.cpu_capacity_units
+        for pool in pools
+        if not [
+            reason for reason in _pool_compatibility_reasons(requirements, pool)
+            if reason != "POOL_CPU_CAPACITY_EXHAUSTED"
+        ]
+    ]
+    if (
+            compatible_pool_capacities
+            and requirements.cpu_units > max(compatible_pool_capacities)):
+        return SchedulingDecision(
+            AdmissionStatus.NO_COMPATIBLE_CAPACITY,
+            None,
+            ("CPU_DEMAND_EXCEEDS_POOL_CAPACITY",),
+            age,
+        )
     if requirements.cpu_units > global_available_cpu_units:
         return SchedulingDecision(
             AdmissionStatus.DEFERRED, None, ("GLOBAL_CPU_CAPACITY_EXHAUSTED",), age,
@@ -385,11 +403,13 @@ def select_capacity(
 
 
 def fair_queue_order(requests, tenant_priority=None):
-    """Return tenant-round-robin order; preserve deadline/age order per tenant.
+    """Return priority-aware tenant-round-robin order.
 
     Each item must expose tenant_id, enqueued_at and optional deadline_at.
-    The oldest tenant head starts the rotation; one item per tenant is emitted
-    per round so a burst from one tenant cannot occupy the entire dispatch list.
+    Configured tenant priorities determine the rotation order; unlisted tenants
+    use the fallback priority after configured tenants. Among tenants with equal
+    priority, the oldest tenant head starts the rotation. One item per tenant is
+    emitted per round so a burst from one tenant cannot occupy the dispatch list.
     """
     grouped = {}
     seen_job_ids = set()
@@ -423,7 +443,8 @@ def fair_queue_order(requests, tenant_priority=None):
     tenant_order = sorted(
         grouped,
         key=lambda tenant: (
-            priority.get(tenant, len(priority)),
+            tenant not in priority,
+            priority.get(tenant, 0),
             _utc(grouped[tenant][0].enqueued_at),
             tenant,
         ),
@@ -443,7 +464,15 @@ def _nearest_rank(values, percentile):
     if not values:
         return None
     ordered = sorted(values)
-    return ordered[max(0, ceil(percentile * len(ordered)) - 1)]
+    fraction = Fraction(str(percentile))
+    target_rank = max(
+        1,
+        (
+            fraction.numerator * len(ordered)
+            + fraction.denominator - 1
+        ) // fraction.denominator,
+    )
+    return ordered[target_rank - 1]
 
 
 def _weighted_nearest_rank(value_counts, percentile):
@@ -454,7 +483,13 @@ def _weighted_nearest_rank(value_counts, percentile):
     total = sum(count for _value, count in ordered)
     if total <= 0:
         return None
-    target_rank = max(1, ceil(percentile * total))
+    fraction = Fraction(str(percentile))
+    target_rank = max(
+        1,
+        (
+            fraction.numerator * total + fraction.denominator - 1
+        ) // fraction.denominator,
+    )
     cumulative = 0
     for value, count in ordered:
         cumulative += count

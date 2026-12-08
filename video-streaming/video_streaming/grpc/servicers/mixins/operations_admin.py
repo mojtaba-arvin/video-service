@@ -247,6 +247,13 @@ class OperationsAdminMixin:
 
     def provision_tenant_capacity_policy(self, request, context):
         principal = self._capacity_operator_principal(context)
+        if not (
+                request.HasField("max_active_attempts")
+                and request.HasField("max_cpu_units")):
+            context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "max_active_attempts and max_cpu_units must be explicitly provided",
+            )
         repository = get_workflow_repository(required=True)
         try:
             result = repository.provision_tenant_capacity_policy(

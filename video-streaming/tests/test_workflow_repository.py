@@ -28,8 +28,8 @@ from video_streaming.workflows.domain import (
 )
 from video_streaming.workflows.repository import (
     WorkflowRepository, WorkflowRecord, JobRecord, AttemptRecord,
-    ArtifactRecord, WorkflowEventRecord, StageRecord, OutboxRecord,
-    StageDependencyRecord, TenantJobQuotaPolicyRecord, TenantJobQuotaAuditRecord,
+    ArtifactRecord, WorkflowEventRecord, StageRecord, OutboxRecord, CapacityPoolRecord,
+    StageDependencyRecord, TenantJobQuotaPolicyRecord, TenantJobQuotaAuditRecord, CapacityReservationRecord,
     CreativeSceneRecord, CreativeAssetRecord,
     CreativeProjectRevisionReferenceRecord,
     CreativeAssetProvenanceRecord, CreativeAssetProvenanceParentRecord,
@@ -46,6 +46,29 @@ from video_streaming.workflows.artifacts import attempt_scoped_object_key
     "PostgreSQL workflow integration job supplies WORKFLOW_DATABASE_URL",
 )
 class WorkflowRepositoryTests(unittest.TestCase):
+    def setUp(self):
+        # Capacity-pool tests share the disposable PostgreSQL integration DB.
+        # Expire reservations and disable pools so one test cannot leak an
+        # enabled global pool into the first-activation ownership test.
+        now = utcnow()
+        with self.repository._session.begin() as session:
+            session.query(CapacityReservationRecord).filter(
+                CapacityReservationRecord.state.in_(
+                    ("RESERVED", "RECONCILE_REQUIRED")
+                )
+            ).update(
+                {
+                    CapacityReservationRecord.state: "EXPIRED",
+                    CapacityReservationRecord.released_at: now,
+                    CapacityReservationRecord.updated_at: now,
+                },
+                synchronize_session=False,
+            )
+            session.query(CapacityPoolRecord).update(
+                {CapacityPoolRecord.enabled: False},
+                synchronize_session=False,
+            )
+
     def test_start_publishing_checks_lease_after_job_lock(self):
         events = []
         stage = SimpleNamespace(
@@ -287,6 +310,206 @@ class WorkflowRepositoryTests(unittest.TestCase):
             authentication_method="bearer",
             expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
         )
+
+    def test_stale_capacity_refusal_cannot_fail_a_newer_stage_generation(self):
+        job_id = self.create_job("capacity-stage")
+        original = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        with self.repository._session.begin() as session:
+            stage = session.get(StageRecord, original["id"])
+            stage.status = StageState.PROCESSING.value
+            stage.version += 1
+
+        result = self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["TENANT_CAPACITY_POLICY_MISSING"],
+            retryable=False,
+            expected_stage_version=original["version"],
+        )
+        self.assertIsNone(result)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.QUEUED.value)
+        self.assertEqual(snapshot["stages"][0]["status"], StageState.PROCESSING.value)
+
+    def test_capacity_refusal_fails_stage_job_and_workflow_atomically(self):
+        job_id = self.create_job("capacity-stage")
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        result = self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["TENANT_CAPACITY_POLICY_MISSING"],
+            retryable=False,
+            expected_stage_version=stage["version"],
+        )
+        self.assertFalse(result)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.FAILED.value)
+        self.assertEqual(snapshot["workflow"]["status"], "FAILED")
+        self.assertEqual(snapshot["stages"][0]["status"], StageState.FAILED.value)
+
+    def test_capacity_deferral_dry_run_does_not_spend_budget(self):
+        job_id = self.create_job("capacity-stage")
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        arguments = {
+            "job_id": job_id,
+            "stage_key": "capacity-stage",
+            "reason_codes": ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
+            "retryable": True,
+            "expected_stage_version": stage["version"],
+        }
+        self.assertTrue(
+            self.repository.record_capacity_admission_outcome(
+                **arguments, dry_run=True
+            )
+        )
+        with self.repository._session() as session:
+            self.assertEqual(
+                session.query(WorkflowEventRecord).filter_by(
+                    job_id=job_id,
+                    event_type="ATTEMPT_CAPACITY_DEFERRED",
+                ).count(),
+                0,
+            )
+
+        self.assertTrue(
+            self.repository.record_capacity_admission_outcome(
+                **arguments, dry_run=False
+            )
+        )
+        with self.repository._session() as session:
+            self.assertEqual(
+                session.query(WorkflowEventRecord).filter_by(
+                    job_id=job_id,
+                    event_type="ATTEMPT_CAPACITY_DEFERRED",
+                ).count(),
+                1,
+            )
+
+    def test_cancellation_racing_capacity_refusal_uses_outbox_first_lock_order(self):
+        owner = self.make_owner_principal(
+            tenant="capacity-cancel-race-" + str(uuid4()),
+            scopes=["video.jobs:create", "video.jobs:cancel"],
+        )
+        job_id = self.create_owned_job(["capacity-stage"], owner)
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        with self.repository._session.begin() as session:
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == job_id
+                )
+            ).scalar_one()
+            session.add(OutboxRecord(
+                id=str(uuid4()),
+                job_id=job_id,
+                workflow_id=workflow.id,
+                tenant_id=owner.tenant_id,
+                event_type="WORKFLOW_PLAN_DISPATCH",
+                schema_version=1,
+                plan_version="1",
+                plan_fingerprint="a" * 64,
+                dedupe_key="capacity-cancel-race-" + str(uuid4()),
+                payload_json={"schema_version": 1},
+                state="PENDING",
+                attempts=0,
+                available_at=utcnow(),
+                created_at=utcnow(),
+                updated_at=utcnow(),
+            ))
+
+        barrier = threading.Barrier(2)
+        lock_order = {}
+
+        def capture_locks(
+                connection, cursor, statement, parameters, context,
+                executemany):
+            normalized = statement.lower()
+            if "for update" not in normalized:
+                return
+            thread_id = threading.get_ident()
+            order = lock_order.setdefault(thread_id, [])
+            if "workflow_outbox" in normalized:
+                order.append("outbox")
+            elif "workflow_stages" in normalized:
+                order.append("stage")
+
+        def cancel():
+            barrier.wait(timeout=5)
+            return self.repository.request_job_cancellation(
+                job_id, owner, reason="race acceptance"
+            )
+
+        def refuse():
+            barrier.wait(timeout=5)
+            return self.repository.record_capacity_admission_outcome(
+                job_id,
+                "capacity-stage",
+                ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
+                retryable=True,
+                expected_stage_version=stage["version"],
+            )
+
+        event.listen(
+            self.repository.engine, "before_cursor_execute", capture_locks
+        )
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                cancelled = pool.submit(cancel)
+                refused = pool.submit(refuse)
+                cancel_result = cancelled.result(timeout=15)
+                refusal_result = refused.result(timeout=15)
+        finally:
+            event.remove(
+                self.repository.engine, "before_cursor_execute", capture_locks
+            )
+
+        self.assertTrue(cancel_result["requested"])
+        self.assertIn(refusal_result, (True, None))
+        self.assertTrue(lock_order)
+        for order in lock_order.values():
+            if "stage" in order:
+                self.assertIn("outbox", order)
+                self.assertLess(order.index("outbox"), order.index("stage"))
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertIn(
+            snapshot["status"],
+            (JobState.CANCEL_REQUESTED.value, JobState.CANCELLED.value),
+        )
+        self.assertEqual(
+            snapshot["stages"][0]["status"], StageState.CANCELLED.value
+        )
+
+    def test_capacity_refusal_can_terminalize_retry_wait_stage(self):
+        job_id = self.create_job("capacity-stage")
+        attempt_id, _number, lease_token, _expiry = (
+            self.repository.claim_attempt(
+                job_id, "capacity-stage", lease_owner="capacity-retry-worker"
+            )
+        )
+        self.assertTrue(self.repository.fail_attempt(
+            job_id,
+            "capacity-stage",
+            attempt_id,
+            retryable=True,
+            error_code="TRANSIENT_TEST_FAILURE",
+            error_message="exercise a real retryable Attempt before capacity refusal",
+            lease_token=lease_token,
+        ))
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        self.assertEqual(stage["status"], StageState.RETRY_WAIT.value)
+        expected_version = stage["version"]
+
+        result = self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["TENANT_CAPACITY_POLICY_MISSING"],
+            retryable=False,
+            expected_stage_version=expected_version,
+        )
+        self.assertFalse(result)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.FAILED.value)
+        self.assertEqual(snapshot["workflow"]["status"], "FAILED")
+        self.assertEqual(snapshot["stages"][0]["status"], StageState.FAILED.value)
 
     def test_webhook_delivery_history_is_redacted_tenant_scoped_and_bounded(self):
         owner = self.make_owner_principal(
@@ -1497,7 +1720,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         self.assertEqual(stage["status"], StageState.FAILED.value)
         self.assertEqual(stage["attempts"][-1]["status"], AttemptState.FAILED.value)
-
     def test_node_claim_rejects_terminal_jobs_without_creating_attempts(self):
         for terminal_state in (
                 JobState.FAILED.value,
@@ -4003,7 +4225,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
             namespace["object_key"],
         )
         self.assertIsNone(candidate["inventory_key"])
-
     def test_missing_local_package_invalidates_validation_and_allows_reprocessing(self):
         job_id = self.create_job("p0")
         processing_id, _, token, _ = self.repository.claim_attempt(
@@ -4726,7 +4947,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
     def create_owned_job(
             self, stage_keys, principal, execution_backend=None,
-            operation="video.package_and_publish"):
+            operation="video.package_and_publish", enqueue_dispatch=False):
         job_id = str(uuid4())
         self.repository.create_job(
             job_id=job_id,
@@ -4743,6 +4964,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 for key in stage_keys
             ],
             owner_principal=principal,
+            enqueue_dispatch=enqueue_dispatch,
         )
         return job_id
 
@@ -4750,6 +4972,238 @@ class WorkflowRepositoryTests(unittest.TestCase):
         os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
         "cursor lock wait requires PostgreSQL",
     )
+    @unittest.skipUnless(
+        os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
+        "large tenant-head discovery requires PostgreSQL",
+    )
+    def test_large_tenant_backlog_cannot_hide_multiple_quiet_tenant_heads(self):
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
+            session.query(WorkflowTenantDispatchCursorRecord).delete(
+                synchronize_session=False
+            )
+        now = utcnow()
+        run_id = str(uuid4())
+        backlog_tenant = "a-backlog-" + run_id
+        quiet_tenants = [
+            "b-quiet-" + run_id,
+            "c-quiet-" + run_id,
+        ]
+        job_tenants = {}
+        records = []
+        tenant_counts = [(backlog_tenant, 5001)] + [
+            (tenant_id, 1) for tenant_id in quiet_tenants
+        ]
+        created_sequence = 0
+        for tenant_id, count in tenant_counts:
+            for index in range(count):
+                job_id = str(uuid4())
+                workflow_id = str(uuid4())
+                outbox_id = str(uuid4())
+                job_tenants[job_id] = tenant_id
+                records.extend([
+                    JobRecord(
+                        id=job_id,
+                        idempotency_key="fair-head-" + job_id,
+                        request_hash="a" * 64,
+                        reference_id="fair-head-test",
+                        owner_tenant_id=tenant_id,
+                        owner_issuer="https://issuer.example",
+                        owner_subject="fair-head-test",
+                        state=JobState.QUEUED.value,
+                    ),
+                    WorkflowRecord(
+                        id=workflow_id,
+                        job_id=job_id,
+                        name="video.vod",
+                        state="QUEUED",
+                        execution_backend="durable_vod_v1",
+                    ),
+                    OutboxRecord(
+                        id=outbox_id,
+                        job_id=job_id,
+                        workflow_id=workflow_id,
+                        tenant_id=tenant_id,
+                        event_type="WORKFLOW_PLAN_DISPATCH",
+                        schema_version=1,
+                        plan_version="1",
+                        plan_fingerprint="f" * 64,
+                        dedupe_key="fair-head-" + outbox_id,
+                        payload_json={"schema_version": 1},
+                        state="PENDING",
+                        attempts=0,
+                        available_at=now - timedelta(seconds=1),
+                        created_at=now + timedelta(microseconds=created_sequence),
+                        updated_at=now,
+                    ),
+                ])
+                created_sequence += 1
+        with self.repository._session.begin() as session:
+            session.add_all(
+                record for record in records if isinstance(record, JobRecord)
+            )
+            session.flush()
+            session.add_all(
+                record for record in records if isinstance(record, WorkflowRecord)
+            )
+            session.flush()
+            session.add_all(
+                record for record in records if isinstance(record, OutboxRecord)
+            )
+            session.flush()
+
+        # Backfill all three tenant heads independently of the 5,001-row
+        # backlog. The relay should service the two quiet heads in the next
+        # two limit=1 polls rather than scanning the heavy tenant's backlog.
+        self.repository.backfill_tenant_dispatch_cursors()
+        outbox_selects = []
+        cursor_locks = []
+
+        def observe_queries(
+                connection, cursor, statement, parameters, context, executemany):
+            normalized = statement.upper()
+            if "SELECT" in normalized and "WORKFLOW_OUTBOX" in normalized:
+                outbox_selects.append(normalized)
+            if (
+                "WORKFLOW_TENANT_DISPATCH_CURSORS" in normalized
+                and "FOR UPDATE" in normalized
+            ):
+                cursor_locks.append(normalized)
+
+        event.listen(self.repository.engine, "before_cursor_execute", observe_queries)
+        try:
+            first = self.repository.claim_outbox_batch(
+                "fair-head-relay-a", limit=1, now=now
+            )
+        finally:
+            event.remove(
+                self.repository.engine, "before_cursor_execute", observe_queries
+            )
+        second = self.repository.claim_outbox_batch(
+            "fair-head-relay-b", limit=1, now=now
+        )
+        third = self.repository.claim_outbox_batch(
+            "fair-head-relay-c", limit=1, now=now
+        )
+        self.assertEqual([len(first), len(second), len(third)], [1, 1, 1])
+        self.assertEqual(
+            [
+                job_tenants[first[0]["job_id"]],
+                job_tenants[second[0]["job_id"]],
+                job_tenants[third[0]["job_id"]],
+            ],
+            [backlog_tenant] + quiet_tenants,
+        )
+        # Bounded active-cursor discovery, global exhausted-tenant discovery,
+        # one bounded retirement query, at most one head query per active
+        # tenant, and one Outbox claim query.
+        self.assertLessEqual(len(outbox_selects), len(tenant_counts) + 4)
+        self.assertEqual(len(cursor_locks), 1)
+
+    @unittest.skipUnless(
+        os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
+        "bounded tenant cursor rotation requires PostgreSQL",
+    )
+    def test_tenant_outside_256_cursor_window_enters_after_one_full_batch(self):
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).delete(synchronize_session=False)
+            session.query(WorkflowTenantDispatchCursorRecord).delete(
+                synchronize_session=False
+            )
+        now = utcnow()
+        run_id = str(uuid4())
+        tenants = ["window-{0:03d}-{1}".format(i, run_id) for i in range(258)]
+        job_tenants = {}
+        jobs = []
+        workflows = []
+        outbox_rows = []
+        cursors = []
+        for index, tenant in enumerate(tenants):
+            job_id = str(uuid4())
+            workflow_id = str(uuid4())
+            outbox_id = str(uuid4())
+            job_tenants[job_id] = tenant
+            jobs.append(JobRecord(
+                id=job_id, idempotency_key="window-" + job_id,
+                request_hash="b" * 64, reference_id="cursor-window-test",
+                owner_tenant_id=tenant, owner_issuer="https://issuer.example",
+                owner_subject="cursor-window-test", state=JobState.QUEUED.value,
+            ))
+            workflows.append(WorkflowRecord(
+                id=workflow_id, job_id=job_id, name="video.vod",
+                state="QUEUED", execution_backend="durable_vod_v1",
+            ))
+            exhausted_outside_window = index == 256
+            outbox_rows.append(OutboxRecord(
+                id=outbox_id, job_id=job_id, workflow_id=workflow_id,
+                event_type="WORKFLOW_PLAN_DISPATCH", schema_version=1,
+                plan_version="1", plan_fingerprint="e" * 64,
+                dedupe_key="window-" + outbox_id,
+                payload_json={"schema_version": 1},
+                state="PROCESSING" if exhausted_outside_window else "PENDING",
+                attempts=20 if exhausted_outside_window else 0,
+                locked_by="stale-relay" if exhausted_outside_window else None,
+                lock_token_hash=("a" * 64) if exhausted_outside_window else None,
+                lease_expires_at=(
+                    now - timedelta(seconds=1) if exhausted_outside_window else None
+                ),
+                available_at=now - timedelta(seconds=1),
+                created_at=now, updated_at=now,
+            ))
+            if index < 256:
+                # Keep every initially selected tenant eligible after its first
+                # claim; otherwise the 257th tenant would win by exclusion,
+                # even if cursor advancement were broken.
+                second_outbox_id = str(uuid4())
+                outbox_rows.append(OutboxRecord(
+                    id=second_outbox_id, job_id=job_id,
+                    workflow_id=workflow_id,
+                    event_type="WORKFLOW_PLAN_DISPATCH", schema_version=1,
+                    plan_version="1", plan_fingerprint="e" * 64,
+                    dedupe_key="window-second-" + second_outbox_id,
+                    payload_json={"schema_version": 1}, state="PENDING",
+                    attempts=0, available_at=now - timedelta(seconds=1),
+                    created_at=now, updated_at=now,
+                ))
+            cursors.append(WorkflowTenantDispatchCursorRecord(
+                tenant_id=tenant,
+                last_claimed_at=(
+                    now - timedelta(minutes=2)
+                    if index < 256 else now - timedelta(minutes=1)
+                ),
+                updated_at=now,
+            ))
+        with self.repository._session.begin() as session:
+            session.add_all(jobs)
+            session.flush()
+            session.add_all(workflows)
+            session.flush()
+            session.add_all(outbox_rows)
+            session.add_all(cursors)
+            session.flush()
+
+        # The 257th cursor is outside the first 256 by recency and owns an
+        # expired exhausted lease. The global retirement prepass must dead-letter
+        # it without making it a delivery candidate. The 258th pending tenant
+        # then rotates into the delivery window after the full first batch.
+        first_batch = self.repository.claim_outbox_batch(
+            "cursor-window-relay", limit=256, now=now
+        )
+        self.assertEqual(len(first_batch), 256)
+        exhausted_tenant = tenants[256]
+        with self.repository._session() as session:
+            exhausted = session.query(OutboxRecord).filter_by(
+                tenant_id=exhausted_tenant
+            ).one()
+            self.assertEqual(exhausted.state, "DEAD")
+            self.assertEqual(exhausted.last_error, "lease_expired_retry_limit")
+        next_batch = self.repository.claim_outbox_batch(
+            "cursor-window-relay-next", limit=1, now=now
+        )
+        self.assertEqual(len(next_batch), 1)
+        self.assertEqual(job_tenants[next_batch[0]["job_id"]], tenants[257])
+
+
     @unittest.skipUnless(
         os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
         "concurrent tenant cursor claims require PostgreSQL",
@@ -4769,26 +5223,30 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 job_id = self.create_owned_job(["concurrent"], owner)
                 job_tenants[job_id] = tenant
                 snapshot = self.repository.get_job_snapshot(job_id)
-                outbox_id = str(uuid4())
-                session.add(OutboxRecord(
-                    id=outbox_id,
-                    job_id=job_id,
-                    workflow_id=snapshot["workflow"]["id"],
-                    event_type="WORKFLOW_PLAN_DISPATCH",
-                    schema_version=1,
-                    plan_version="1",
-                    plan_fingerprint="a" * 64,
-                    dedupe_key="concurrent-tenant-" + outbox_id,
-                    payload_json={"schema_version": 1},
-                    state="PENDING",
-                    attempts=0,
-                    available_at=now - timedelta(seconds=1),
-                    created_at=now,
-                    updated_at=now,
-                ))
-
+                for row_index in range(2):
+                    outbox_id = str(uuid4())
+                    session.add(OutboxRecord(
+                        id=outbox_id,
+                        job_id=job_id,
+                        workflow_id=snapshot["workflow"]["id"],
+                        event_type="WORKFLOW_PLAN_DISPATCH",
+                        schema_version=1,
+                        plan_version="1",
+                        plan_fingerprint="a" * 64,
+                        dedupe_key="concurrent-tenant-{}-{}".format(
+                            tenant, row_index
+                        ),
+                        payload_json={"schema_version": 1},
+                        state="PENDING",
+                        attempts=0,
+                        available_at=now - timedelta(seconds=1),
+                        created_at=now,
+                        updated_at=now,
+                    ))
+        # These fixtures insert Outbox rows directly rather than using the
+        # production enqueue transaction, so backfill their cursor membership.
+        self.repository.backfill_tenant_dispatch_cursors()
         barrier = threading.Barrier(2)
-
         def claim(relay_name):
             barrier.wait(timeout=5)
             return self.repository.claim_outbox_batch(
@@ -4822,9 +5280,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
         now = utcnow()
         outbox_id = str(uuid4())
         with self.repository._session.begin() as session:
-            session.add(WorkflowTenantDispatchCursorRecord(
-                tenant_id=tenant, last_claimed_at=None, updated_at=now,
-            ))
+            cursor = session.get(WorkflowTenantDispatchCursorRecord, tenant)
+            if cursor is None:
+                session.add(WorkflowTenantDispatchCursorRecord(
+                    tenant_id=tenant, last_claimed_at=None, updated_at=now,
+                ))
+            else:
+                cursor.last_claimed_at = None
+                cursor.updated_at = now
             session.add(OutboxRecord(
                 id=outbox_id, job_id=job_id,
                 workflow_id=snapshot["workflow"]["id"],
@@ -4856,9 +5319,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=1) as executor:
                 future = executor.submit(
                     self.repository.claim_outbox_batch,
-                    "cursor-lock-wait-relay",
-                    lease_ttl_seconds=5,
-                    limit=1,
+                    "cursor-lock-wait-relay", lease_ttl_seconds=5, limit=1,
                 )
                 try:
                     self.assertTrue(
@@ -4922,6 +5383,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     created_at=base + timedelta(microseconds=index),
                     updated_at=base,
                 ))
+        self.repository.backfill_tenant_dispatch_cursors()
         first = self.repository.claim_outbox_batch(
             "cursor-monotonic-relay", limit=1, now=base
         )
@@ -4988,6 +5450,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                         updated_at=now,
                     ))
 
+        self.repository.backfill_tenant_dispatch_cursors()
         claimed = []
         for index in range(60):
             batch = self.repository.claim_outbox_batch(
@@ -5060,6 +5523,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 updated_at=now - timedelta(seconds=1),
             ))
 
+        self.repository.backfill_tenant_dispatch_cursors()
         claimed = self.repository.claim_outbox_batch(
             "replacement-relay", limit=1, max_attempts=1, now=now
         )
@@ -5480,6 +5944,657 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertEqual(outbox.tenant_id, tenant_id)
             self.assertIsNotNone(cursor)
 
+
+
+    def test_tenant_head_discovery_has_bounded_index_work_at_5k_and_50k_backlogs(self):
+        import json
+
+        now = utcnow()
+        small_tenant = "head-small-" + str(uuid4())
+        large_tenant = "head-large-" + str(uuid4())
+        small_owner = self.make_owner_principal(
+            tenant=small_tenant, scopes=["video.jobs:create"]
+        )
+        large_owner = self.make_owner_principal(
+            tenant=large_tenant, scopes=["video.jobs:create"]
+        )
+        small_job = self.create_owned_job(["small-head"], small_owner)
+        large_job = self.create_owned_job(["large-head"], large_owner)
+        small_snapshot = self.repository.get_job_snapshot(small_job)
+        large_snapshot = self.repository.get_job_snapshot(large_job)
+
+        def rows_for(tenant, job_id, workflow_id, count, available_at):
+            for start in range(0, count, 1000):
+                batch = []
+                for index in range(start, min(start + 1000, count)):
+                    outbox_id = str(uuid4())
+                    batch.append({
+                        "id": outbox_id,
+                        "job_id": job_id,
+                        "workflow_id": workflow_id,
+                        "tenant_id": tenant,
+                        "event_type": "WORKFLOW_PLAN_DISPATCH",
+                        "schema_version": 1,
+                        "plan_version": "1",
+                        "plan_fingerprint": "a" * 64,
+                        "dedupe_key": "head-bench-{}-{}".format(tenant, index),
+                        "payload_json": {"schema_version": 1},
+                        "state": "PENDING",
+                        "attempts": 0,
+                        "available_at": available_at,
+                        "created_at": now,
+                        "updated_at": now,
+                    })
+                session.execute(OutboxRecord.__table__.insert(), batch)
+
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).filter(
+                OutboxRecord.job_id.in_((small_job, large_job))
+            ).delete(synchronize_session=False)
+            unrelated = ~OutboxRecord.job_id.in_((small_job, large_job))
+            session.query(OutboxRecord).filter(
+                unrelated, OutboxRecord.state == "PENDING"
+            ).update(
+                {"available_at": now + timedelta(hours=1)},
+                synchronize_session=False,
+            )
+            session.query(OutboxRecord).filter(
+                unrelated, OutboxRecord.state == "PROCESSING"
+            ).update(
+                {"lease_expires_at": now + timedelta(hours=1)},
+                synchronize_session=False,
+            )
+            for tenant in (small_tenant, large_tenant):
+                if session.get(WorkflowTenantDispatchCursorRecord, tenant) is None:
+                    session.add(WorkflowTenantDispatchCursorRecord(
+                        tenant_id=tenant, last_claimed_at=None, updated_at=now,
+                    ))
+            rows_for(
+                small_tenant, small_job, small_snapshot["workflow"]["id"],
+                5001, now - timedelta(seconds=1),
+            )
+            rows_for(
+                large_tenant, large_job, large_snapshot["workflow"]["id"],
+                50001, now + timedelta(seconds=1),
+            )
+            session.execute(text("ANALYZE workflow_outbox"))
+
+        def explain_claim(relay_name, expected_tenant):
+            captured = {}
+
+            def capture_head_query(
+                    connection, cursor, statement, parameters, context,
+                    executemany):
+                normalized = statement.lower()
+                if "row_number()" in normalized and "workflow_outbox" in normalized:
+                    # Fail fast if a supposedly bounded tenant-head probe regresses
+                    # into a backlog-proportional scan or waits on a stale row lock.
+                    cursor.execute("SET LOCAL statement_timeout = '10000ms'")
+                    captured["statement"] = statement
+                    captured["parameters"] = parameters
+
+            event.listen(
+                self.repository.engine, "before_cursor_execute",
+                capture_head_query,
+            )
+            try:
+                claimed = self.repository.claim_outbox_batch(
+                    relay_name, limit=1, now=now
+                )
+            finally:
+                event.remove(
+                    self.repository.engine, "before_cursor_execute",
+                    capture_head_query,
+                )
+            self.assertEqual(len(claimed), 1)
+            with self.repository._session() as session:
+                claimed_row = session.get(OutboxRecord, claimed[0]["id"])
+                self.assertEqual(claimed_row.tenant_id, expected_tenant)
+            self.assertIn("statement", captured)
+
+            with self.repository.engine.begin() as connection:
+                connection.exec_driver_sql(
+                    "SET LOCAL statement_timeout = '10000ms'"
+                )
+                raw = connection.exec_driver_sql(
+                    "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
+                    + captured["statement"],
+                    captured["parameters"],
+                ).scalar_one()
+            document = raw if isinstance(raw, list) else json.loads(raw)
+            root = document[0]["Plan"]
+
+            def walk(node):
+                yield node
+                for child in node.get("Plans", []):
+                    yield from walk(child)
+
+            nodes = list(walk(root))
+            outbox_nodes = [
+                node for node in nodes
+                if node.get("Relation Name") == "workflow_outbox"
+            ]
+            self.assertTrue(outbox_nodes)
+            self.assertFalse(any(
+                node.get("Node Type") == "Seq Scan" for node in outbox_nodes
+            ))
+            index_nodes = [
+                node for node in outbox_nodes
+                if node.get("Index Name") == "ix_workflow_outbox_tenant_head"
+            ]
+            self.assertTrue(index_nodes)
+            self.assertTrue(all(
+                node.get("Actual Rows", 0) <= 4 for node in index_nodes
+            ))
+            buffers = (
+                root.get("Shared Hit Blocks", 0)
+                + root.get("Shared Read Blocks", 0)
+            )
+            return buffers
+
+        small_buffers = explain_claim("head-small-plan", small_tenant)
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).filter(
+                OutboxRecord.tenant_id == small_tenant
+            ).update(
+                {"available_at": now + timedelta(seconds=1)},
+                synchronize_session=False,
+            )
+            session.query(OutboxRecord).filter(
+                OutboxRecord.tenant_id == large_tenant
+            ).update(
+                {"available_at": now - timedelta(seconds=1)},
+                synchronize_session=False,
+            )
+            session.execute(text("ANALYZE workflow_outbox"))
+
+        large_buffers = explain_claim("head-large-plan", large_tenant)
+        self.assertLessEqual(small_buffers, 100)
+        self.assertLessEqual(large_buffers, 100)
+        self.assertLessEqual(
+            large_buffers, small_buffers * 3 + 20,
+            "50,001-row tenant backlog must not cause backlog-proportional reads",
+        )
+
+
+    @unittest.skipUnless(
+        os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
+        "bounded Outbox query plans require PostgreSQL",
+    )
+
+    def test_first_cpu_pool_activation_rejects_nonterminal_unowned_jobs(self):
+        self.create_job("unowned-before-pool")
+        operator = self.make_owner_principal(
+            tenant="capacity-admin",
+            scopes=["video.capacity.admin"],
+        )
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "non-terminal unowned Job"):
+            self.repository.provision_capacity_pool(
+                "first-cpu-pool",
+                8,
+                operator,
+                reason="first CPU pool activation test",
+            )
+        with self.repository._session() as session:
+            self.assertIsNone(session.get(CapacityPoolRecord, "first-cpu-pool"))
+
+
+    def _finish_shared_test_jobs_for_capacity_activation(self):
+        # This PostgreSQL class intentionally reuses one disposable database.
+        # Clear earlier test fixtures so activation assertions are independent
+        # of the order in which other repository tests created Jobs/Attempts.
+        with self.repository._session.begin() as session:
+            session.query(AttemptRecord).filter(
+                AttemptRecord.state == AttemptState.RUNNING.value
+            ).update(
+                {AttemptRecord.state: AttemptState.FAILED.value},
+                synchronize_session=False,
+            )
+            session.query(StageRecord).update(
+                {StageRecord.status: StageState.FINISHED.value},
+                synchronize_session=False,
+            )
+            session.query(WorkflowRecord).update(
+                {WorkflowRecord.state: "FINISHED"},
+                synchronize_session=False,
+            )
+            session.query(JobRecord).update(
+                {JobRecord.state: JobState.FINISHED.value},
+                synchronize_session=False,
+            )
+
+    def test_first_cpu_pool_activation_rejects_owned_nonterminal_legacy_jobs(self):
+        self._finish_shared_test_jobs_for_capacity_activation()
+        owner = self.make_owner_principal(
+            tenant="owned-legacy-before-pool",
+            scopes=["video.jobs:create"],
+        )
+        self.create_owned_job(
+            ["owned-legacy-stage"],
+            owner,
+            execution_backend="celery",
+            enqueue_dispatch=False,
+        )
+        operator = self.make_owner_principal(
+            tenant="capacity-admin",
+            scopes=["video.capacity.admin"],
+        )
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "non-terminal legacy Job"):
+            self.repository.provision_capacity_pool(
+                "first-cpu-pool",
+                8,
+                operator,
+                reason="reject owned legacy work before activation",
+            )
+        with self.repository._session() as session:
+            self.assertIsNone(session.get(CapacityPoolRecord, "first-cpu-pool"))
+        self._finish_shared_test_jobs_for_capacity_activation()
+
+    def test_enabled_cpu_pool_rejects_new_owned_legacy_backed_jobs(self):
+        with self.repository._session.begin() as session:
+            session.add(CapacityPoolRecord(
+                pool_id="active-cpu-pool-" + str(uuid4()),
+                pool_kind="CPU",
+                cpu_capacity_units=8,
+                enabled=True,
+                policy_version=1,
+            ))
+        owner = self.make_owner_principal(
+            tenant="new-legacy-owner",
+            scopes=["video.jobs:create"],
+        )
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "durable workflow dispatch"):
+            self.create_owned_job(
+                ["new-legacy-stage"],
+                owner,
+                execution_backend="celery",
+                enqueue_dispatch=False,
+            )
+
+    def test_start_attempt_takes_shared_capacity_activation_gate(self):
+        job_id = self.create_job("legacy-start")
+        shared_locks = []
+
+        def capture_shared_lock(
+                connection, cursor, statement, parameters, context,
+                executemany):
+            if "PG_ADVISORY_XACT_LOCK_SHARED" in statement.upper():
+                shared_locks.append(statement)
+
+        event.listen(
+            self.repository.engine, "before_cursor_execute", capture_shared_lock
+        )
+        try:
+            self.repository.start_attempt(
+                job_id, "legacy-start", execution_backend="celery"
+            )
+        finally:
+            event.remove(
+                self.repository.engine, "before_cursor_execute", capture_shared_lock
+            )
+        self.assertEqual(len(shared_locks), 1)
+
+    def test_z_tenant_head_query_plans_remain_bounded_for_pending_and_expired_backlogs(self):
+        import json
+
+        now = utcnow()
+        small_tenant = "a-pending-small-" + str(uuid4())
+        large_tenant = "b-pending-large-" + str(uuid4())
+        baseline_tenant = "c-expired-baseline-" + str(uuid4())
+        large_prefix_tenant = "d-expired-prefix-" + str(uuid4())
+        tenants = (
+            small_tenant, large_tenant, baseline_tenant, large_prefix_tenant
+        )
+        jobs = {}
+        workflows = {}
+        for tenant_id, stage_key in (
+                (small_tenant, "pending-small"),
+                (large_tenant, "pending-large"),
+                (baseline_tenant, "expired-baseline"),
+                (large_prefix_tenant, "expired-prefix")):
+            principal = self.make_owner_principal(
+                tenant=tenant_id, scopes=["video.jobs:create"]
+            )
+            job_id = self.create_owned_job([stage_key], principal)
+            jobs[tenant_id] = job_id
+            workflows[tenant_id] = self.repository.get_job_snapshot(
+                job_id
+            )["workflow"]["id"]
+
+        def insert_rows(
+                session, tenant_id, job_id, workflow_id, count, state,
+                available_at, lease_expires_at=None):
+            for start in range(0, count, 1000):
+                batch = []
+                for index in range(start, min(start + 1000, count)):
+                    row_id = str(uuid4())
+                    row = {
+                        "id": row_id,
+                        "job_id": job_id,
+                        "workflow_id": workflow_id,
+                        "tenant_id": tenant_id,
+                        "event_type": "WORKFLOW_PLAN_DISPATCH",
+                        "schema_version": 1,
+                        "plan_version": "1",
+                        "plan_fingerprint": "a" * 64,
+                        "dedupe_key": "bounded-head-" + row_id,
+                        "payload_json": {"schema_version": 1},
+                        "state": state,
+                        "attempts": 0 if state == "PENDING" else 1,
+                        "available_at": available_at,
+                        "created_at": now,
+                        "updated_at": now,
+                    }
+                    if state == "PROCESSING":
+                        row.update({
+                            "locked_by": "bounded-head-worker",
+                            "lock_token_hash": "b" * 64,
+                            "lease_expires_at": lease_expires_at,
+                        })
+                    batch.append(row)
+                session.execute(OutboxRecord.__table__.insert(), batch)
+
+        def explain_claim(relay_name, expected_index, expected_tenant):
+            captured = {}
+
+            def capture_head_query(
+                    connection, cursor, statement, parameters, context,
+                    executemany):
+                normalized = statement.lower()
+                if "row_number()" in normalized and "workflow_outbox" in normalized:
+                    # Fail fast if a supposedly bounded tenant-head probe regresses
+                    # into a backlog-proportional scan or waits on a stale row lock.
+                    cursor.execute("SET LOCAL statement_timeout = '10000ms'")
+                    captured["statement"] = statement
+                    captured["parameters"] = parameters
+
+            event.listen(
+                self.repository.engine, "before_cursor_execute",
+                capture_head_query,
+            )
+            try:
+                claimed = self.repository.claim_outbox_batch(
+                    relay_name, limit=1, now=now
+                )
+            finally:
+                event.remove(
+                    self.repository.engine, "before_cursor_execute",
+                    capture_head_query,
+                )
+            self.assertEqual(len(claimed), 1)
+            with self.repository._session() as session:
+                claimed_row = session.get(OutboxRecord, claimed[0]["id"])
+                self.assertEqual(claimed_row.tenant_id, expected_tenant)
+            self.assertIn("statement", captured)
+            with self.repository.engine.connect() as connection:
+                with connection.begin():
+                    # The claim's SET LOCAL is scoped to its own transaction;
+                    # apply the same hard bound to this separate EXPLAIN session.
+                    connection.exec_driver_sql(
+                        "SET LOCAL statement_timeout = '10000ms'"
+                    )
+                    raw = connection.exec_driver_sql(
+                        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
+                        + captured["statement"],
+                        captured["parameters"],
+                    ).scalar_one()
+            document = raw if isinstance(raw, list) else json.loads(raw)
+            root = document[0]["Plan"]
+
+            def walk(node):
+                yield node
+                for child in node.get("Plans", []):
+                    yield from walk(child)
+
+            outbox_nodes = [
+                node for node in walk(root)
+                if node.get("Relation Name") == "workflow_outbox"
+            ]
+            self.assertTrue(outbox_nodes)
+            self.assertFalse(any(
+                node.get("Node Type") == "Seq Scan" for node in outbox_nodes
+            ))
+            index_nodes = [
+                node for node in outbox_nodes
+                if node.get("Index Name") == expected_index
+            ]
+            self.assertTrue(
+                index_nodes,
+                "expected bounded index {} in {}".format(
+                    expected_index,
+                    [node.get("Index Name") for node in outbox_nodes],
+                ),
+            )
+            self.assertTrue(all(
+                node.get("Actual Rows", 0) <= 4 for node in index_nodes
+            ))
+            removed = sum(
+                node.get("Rows Removed by Filter", 0)
+                for node in outbox_nodes
+            )
+            self.assertLessEqual(removed, 4)
+            return (
+                root.get("Shared Hit Blocks", 0)
+                + root.get("Shared Read Blocks", 0)
+            )
+
+        with self.repository._session.begin() as session:
+            # This is the final test in the class. Move earlier test deliveries
+            # out of the due window so only the fixture tenant is eligible.
+            session.query(OutboxRecord).filter(
+                OutboxRecord.state == "PENDING"
+            ).update(
+                {"available_at": now + timedelta(hours=1)},
+                synchronize_session=False,
+            )
+            session.query(OutboxRecord).filter(
+                OutboxRecord.state == "PROCESSING"
+            ).update(
+                {"lease_expires_at": now + timedelta(hours=1)},
+                synchronize_session=False,
+            )
+            for tenant_id in tenants:
+                if session.get(
+                        WorkflowTenantDispatchCursorRecord, tenant_id) is None:
+                    session.add(WorkflowTenantDispatchCursorRecord(
+                        tenant_id=tenant_id,
+                        last_claimed_at=None,
+                        updated_at=now,
+                    ))
+            insert_rows(
+                session, small_tenant, jobs[small_tenant],
+                workflows[small_tenant], 5001, "PENDING",
+                now - timedelta(seconds=1),
+            )
+            insert_rows(
+                session, large_tenant, jobs[large_tenant],
+                workflows[large_tenant], 50001, "PENDING",
+                now + timedelta(seconds=1),
+            )
+            session.execute(text("ANALYZE workflow_outbox"))
+
+        small_buffers = explain_claim(
+            "bounded-pending-small", "ix_workflow_outbox_tenant_head",
+            small_tenant,
+        )
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).filter(
+                OutboxRecord.tenant_id == small_tenant
+            ).update(
+                {"available_at": now + timedelta(hours=1)},
+                synchronize_session=False,
+            )
+            session.query(OutboxRecord).filter(
+                OutboxRecord.tenant_id == large_tenant
+            ).update(
+                {"available_at": now - timedelta(seconds=1)},
+                synchronize_session=False,
+            )
+            session.execute(text("ANALYZE workflow_outbox"))
+        large_buffers = explain_claim(
+            "bounded-pending-large", "ix_workflow_outbox_tenant_head",
+            large_tenant,
+        )
+        self.assertLessEqual(small_buffers, 100)
+        self.assertLessEqual(large_buffers, 100)
+        self.assertLessEqual(
+            large_buffers, small_buffers * 3 + 20,
+            "50,001 pending rows must not cause backlog-proportional reads",
+        )
+
+        with self.repository._session.begin() as session:
+            session.query(OutboxRecord).filter(
+                OutboxRecord.tenant_id == large_tenant
+            ).update(
+                {"available_at": now + timedelta(hours=1)},
+                synchronize_session=False,
+            )
+            insert_rows(
+                session, baseline_tenant, jobs[baseline_tenant],
+                workflows[baseline_tenant], 5000, "PROCESSING",
+                now - timedelta(seconds=10), now + timedelta(hours=1),
+            )
+            insert_rows(
+                session, baseline_tenant, jobs[baseline_tenant],
+                workflows[baseline_tenant], 2, "PROCESSING",
+                now - timedelta(seconds=10), now - timedelta(seconds=1),
+            )
+            session.execute(text("ANALYZE workflow_outbox"))
+        baseline_expired_buffers = explain_claim(
+            "bounded-expired-baseline",
+            "ix_workflow_outbox_tenant_expired_lease",
+            baseline_tenant,
+        )
+
+        with self.repository._session.begin() as session:
+            insert_rows(
+                session, large_prefix_tenant, jobs[large_prefix_tenant],
+                workflows[large_prefix_tenant], 50000, "PROCESSING",
+                now - timedelta(seconds=10), now + timedelta(hours=1),
+            )
+            insert_rows(
+                session, large_prefix_tenant, jobs[large_prefix_tenant],
+                workflows[large_prefix_tenant], 2, "PROCESSING",
+                now - timedelta(seconds=10), now - timedelta(seconds=1),
+            )
+            session.execute(text("ANALYZE workflow_outbox"))
+        large_expired_buffers = explain_claim(
+            "bounded-expired-live-prefix",
+            "ix_workflow_outbox_tenant_expired_lease",
+            large_prefix_tenant,
+        )
+        self.assertLessEqual(baseline_expired_buffers, 100)
+        self.assertLessEqual(large_expired_buffers, 100)
+        self.assertLessEqual(
+            large_expired_buffers, baseline_expired_buffers * 3 + 20,
+            "50,000 live PROCESSING leases must not inflate expired-head reads",
+        )
+
+
+    def test_exhausted_lease_discovery_skips_large_below_budget_backlog(self):
+        """Retirement discovery must seek past expired rows below the retry cap."""
+        if self.repository.engine.dialect.name != "postgresql":
+            self.skipTest("the exhausted-lease index acceptance requires PostgreSQL")
+        now = utcnow()
+        tenant_id = "tenant-retirement-index"
+        principal = self.make_owner_principal(
+            tenant=tenant_id, scopes=["video.jobs:create"]
+        )
+        stage_key = "retirement-index-stage"
+        job_id = self.create_owned_job([stage_key], principal)
+        workflow_id = self.repository.get_job_snapshot(job_id)["workflow"]["id"]
+        table = OutboxRecord.__table__
+
+        with self.repository._session.begin() as session:
+            if session.get(WorkflowTenantDispatchCursorRecord, tenant_id) is None:
+                session.add(WorkflowTenantDispatchCursorRecord(
+                    tenant_id=tenant_id, last_claimed_at=None, updated_at=now
+                ))
+            for start in range(0, 50000, 1000):
+                batch = []
+                for index in range(start, min(start + 1000, 50000)):
+                    row_id = str(uuid4())
+                    batch.append({
+                        "id": row_id, "job_id": job_id, "workflow_id": workflow_id,
+                        "tenant_id": tenant_id, "event_type": "WORKFLOW_PLAN_DISPATCH",
+                        "schema_version": 1, "plan_version": "1",
+                        "plan_fingerprint": "a" * 64, "dedupe_key": "below-budget-" + row_id,
+                        "payload_json": {"schema_version": 1}, "state": "PROCESSING",
+                        "attempts": 1, "available_at": now - timedelta(seconds=10),
+                        "created_at": now - timedelta(seconds=10), "updated_at": now,
+                        "locked_by": "retirement-index-worker", "lock_token_hash": "b" * 64,
+                        "lease_expires_at": now - timedelta(seconds=1),
+                    })
+                session.execute(table.insert(), batch)
+            exhausted = []
+            for index in range(1026):
+                row_id = str(uuid4())
+                exhausted.append({
+                    "id": row_id, "job_id": job_id, "workflow_id": workflow_id,
+                    "tenant_id": tenant_id, "event_type": "WORKFLOW_PLAN_DISPATCH",
+                    "schema_version": 1, "plan_version": "1",
+                    "plan_fingerprint": "a" * 64, "dedupe_key": "exhausted-" + row_id,
+                    "payload_json": {"schema_version": 1}, "state": "PROCESSING",
+                    "attempts": 20, "available_at": now - timedelta(seconds=10),
+                    "created_at": now - timedelta(seconds=10), "updated_at": now,
+                    "locked_by": "retirement-index-worker", "lock_token_hash": "c" * 64,
+                    "lease_expires_at": now - timedelta(seconds=2),
+                })
+            session.execute(table.insert(), exhausted)
+            session.execute(text("ANALYZE workflow_outbox"))
+
+        statement = text(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
+            "SELECT tenant_id FROM workflow_outbox "
+            "WHERE state = 'PROCESSING' "
+            "AND lease_expires_at <= :now AND attempts >= :max_attempts "
+            "ORDER BY attempts DESC, lease_expires_at, created_at, id LIMIT 1024"
+        )
+        with self.repository.engine.connect() as connection:
+            with connection.begin():
+                connection.exec_driver_sql("SET LOCAL statement_timeout = '10000ms'")
+                raw = connection.execute(
+                    statement, {"now": now, "max_attempts": 20}
+                ).scalar_one()
+        document = raw if isinstance(raw, list) else __import__("json").loads(raw)
+        root = document[0]["Plan"]
+
+        def walk(node):
+            yield node
+            for child in node.get("Plans", []):
+                yield from walk(child)
+
+        scans = [
+            node for node in walk(root)
+            if node.get("Index Name") == "ix_workflow_outbox_exhausted_lease"
+        ]
+        self.assertTrue(scans, "retirement discovery must use the attempts-leading index")
+        self.assertLessEqual(
+            sum(node.get("Actual Rows", 0) for node in scans), 1024,
+            "exhausted-row discovery must stay within its physical row cap",
+        )
+
+        self.repository.claim_outbox_batch(
+            "retirement-index-relay", limit=1, now=now, max_attempts=20
+        )
+        with self.repository._session() as session:
+            dead = session.query(OutboxRecord).filter(
+                OutboxRecord.tenant_id == tenant_id, OutboxRecord.state == "DEAD"
+            ).count()
+            still_exhausted = session.query(OutboxRecord).filter(
+                OutboxRecord.tenant_id == tenant_id,
+                OutboxRecord.state == "PROCESSING", OutboxRecord.attempts >= 20
+            ).count()
+            below_budget = session.query(OutboxRecord).filter(
+                OutboxRecord.tenant_id == tenant_id,
+                OutboxRecord.state == "PROCESSING", OutboxRecord.attempts < 20
+            ).count()
+        self.assertEqual(dead, 1024)
+        self.assertEqual(still_exhausted, 2)
+        self.assertGreaterEqual(below_budget, 50000)
 
 if __name__ == "__main__":
     unittest.main()

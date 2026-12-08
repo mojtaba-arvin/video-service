@@ -157,7 +157,7 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
             args=(job_id, workflow_id, plan_version, plan_fingerprint),
             **_trace_headers_kwargs()
         )
-    elif outcome["status"] in ("retryable_failure", "capacity_deferred"):
+    elif outcome["status"] == "retryable_failure":
         try:
             execute_node.apply_async(
                 args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
@@ -168,6 +168,70 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
             # The current late-acked delivery remains the durable retry signal
             # if publishing its replacement fails during a broker outage.
             raise Reject(requeue=True) from exc
+    elif outcome["status"] in ("capacity_deferred", "capacity_blocked"):
+        plan_nodes = snapshot.get("plan", {}).get("nodes", [])
+        plan_node = next(
+            (
+                item for item in plan_nodes
+                if item.get("node_id") == node_id
+            ),
+            None,
+        )
+        if plan_node is None or not isinstance(plan_node.get("stage_key"), str):
+            raise SafeTaskError(
+                "capacity outcome does not match a verified workflow Stage"
+            )
+        stage_key = plan_node["stage_key"]
+        retryable_capacity = outcome["status"] == "capacity_deferred"
+        if retryable_capacity:
+            should_retry = repository.record_capacity_admission_outcome(
+                job_id,
+                stage_key,
+                outcome["reason_codes"],
+                retryable=True,
+                max_deferrals=20,
+                expected_stage_version=outcome.get("stage_version"),
+                dry_run=True,
+            )
+            if should_retry is None:
+                return {"status": "stale_capacity_outcome", "node_id": node_id}
+            if should_retry:
+                try:
+                    execute_node.apply_async(
+                        args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
+                        countdown=outcome["retry_after_seconds"],
+                        **_trace_headers_kwargs()
+                    )
+                except Exception as exc:
+                    # Do not charge a deferral until the replacement message
+                    # has been accepted by the broker.
+                    raise Reject(requeue=True) from exc
+            committed = repository.record_capacity_admission_outcome(
+                job_id,
+                stage_key,
+                outcome["reason_codes"],
+                retryable=True,
+                max_deferrals=20,
+                expected_stage_version=outcome.get("stage_version"),
+            )
+            if committed is None:
+                return {"status": "stale_capacity_outcome", "node_id": node_id}
+            if not committed:
+                outcome["status"] = "capacity_blocked"
+                outcome["reason_codes"] = list(outcome["reason_codes"])
+        else:
+            committed = repository.record_capacity_admission_outcome(
+                job_id,
+                stage_key,
+                outcome["reason_codes"],
+                retryable=False,
+                max_deferrals=20,
+                expected_stage_version=outcome.get("stage_version"),
+            )
+            if committed is None:
+                return {"status": "stale_capacity_outcome", "node_id": node_id}
+            outcome["status"] = "capacity_blocked"
+            outcome["reason_codes"] = list(outcome["reason_codes"])
     elif outcome["status"] in ("already_running", "lease_lost"):
         # A duplicate delivery must not acquire a second lease. Recheck after
         # the current lease window so an abandoned Attempt can be recovered.

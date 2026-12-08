@@ -115,3 +115,26 @@ Green CI is necessary evidence for the tested commit; it is not production
 activation approval. The exporter implementation is repository code only:
 Staging scrape, alert routing, baseline-derived thresholds and alert delivery
 must still be exercised before the durable dispatch gate can be enabled.
+
+## Tenant-head fairness preflight
+
+The PostgreSQL relay selects active tenants from the durable
+`workflow_tenant_dispatch_cursors` registry, in least-recently-served order.
+It considers at most 256 tenant heads per claim and at most four due Outbox
+candidates per selected tenant (a maximum of 1,024 materialized candidates).
+A large backlog for one tenant therefore cannot hide another registered
+tenant's head behind a global Outbox prefix.
+
+New Jobs register their tenant cursor in the same transaction as Job creation.
+Before rolling this implementation onto a database with existing Outbox rows,
+run `WorkflowRepository.backfill_tenant_dispatch_cursors(limit=1000)` repeatedly
+until it returns zero. This is a bounded maintenance page over active legacy
+tenants; do not enable durable dispatch while the backfill remains incomplete.
+The relay uses PostgreSQL `FOR UPDATE SKIP LOCKED` on cursor rows and advances
+cursor timestamps monotonically in the claim transaction.
+
+The configured limits bound relay candidate materialization, not a measured
+production starvation SLO. Record query plans, lock wait, claim latency and
+per-tenant wait-time distributions under a sustained queue with more than
+5,000 queued Jobs for one tenant and low-volume tenants behind it. Keep durable
+dispatch disabled until the separate staging and rollback gates pass.

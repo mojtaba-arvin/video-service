@@ -12,11 +12,19 @@ from unittest import mock
 from datetime import timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import create_engine, delete, event, update
+from sqlalchemy import create_engine, delete, event, text, update, select, func, or_
 from sqlalchemy.exc import DBAPIError
 
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
-from video_streaming.workflows.domain import AttemptLeaseLost, InvalidStateTransition
+from video_streaming.workflows.domain import (
+    ALLOWED_STAGE_TRANSITIONS,
+    AttemptLeaseLost,
+    AttemptState,
+    CapacityUnavailable,
+    JobState,
+    InvalidStateTransition,
+    StageState,
+)
 from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.errors import PermanentOperationError
 from video_streaming.workflows.repository import (
@@ -25,9 +33,12 @@ from video_streaming.workflows.repository import (
     CapacityPoolRecord,
     CapacityReservationRecord,
     JobRecord,
+    StageRecord,
+    WorkflowRecord,
     TenantCapacityPolicyAuditRecord,
     TenantCapacityPolicyRecord,
     WorkflowEventRecord,
+    WorkflowTenantDispatchCursorRecord,
     WorkflowRepository,
     utcnow,
 )
@@ -101,6 +112,19 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 AttemptRecord.lease_expires_at: None,
                 AttemptRecord.heartbeat_at: None,
             }, synchronize_session=False)
+            # Retire unowned legacy Jobs left by earlier cases in the shared
+            # PostgreSQL acceptance database. The current case's own fixture
+            # is created immediately after this cleanup and remains testable.
+            session.query(JobRecord).filter(
+                JobRecord.owner_tenant_id.is_(None),
+                JobRecord.state.notin_((
+                    "CANCELLED", "FAILED", "FINISHED",
+                )),
+            ).update({
+                JobRecord.state: "FAILED",
+                JobRecord.version: JobRecord.version + 1,
+                JobRecord.updated_at: utcnow(),
+            }, synchronize_session=False)
         self.job_id = str(uuid4())
         self.plan = {
             "schema_version": 1,
@@ -121,19 +145,6 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         )
 
     def tearDown(self):
-        # The PostgreSQL acceptance job reuses its database across cases.
-        # Retire any still-running fixture Attempts after assertions so they
-        # cannot leak into the next test's capacity-admission setup.
-        with self.repository._session.begin() as session:
-            session.query(AttemptRecord).filter(
-                AttemptRecord.state == "RUNNING"
-            ).update({
-                AttemptRecord.state: "FAILED",
-                AttemptRecord.lease_owner: None,
-                AttemptRecord.lease_token_hash: None,
-                AttemptRecord.lease_expires_at: None,
-                AttemptRecord.heartbeat_at: None,
-            }, synchronize_session=False)
         self.repository.close()
 
     @staticmethod
@@ -148,7 +159,65 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             lease_ttl_seconds=30,
         )
 
-    def _create_tenant_job(self, tenant_id, resource_profile="control"):
+    def _retire_default_unowned_job_for_pool_activation(self):
+        # The integration database is reused across cases. Drain legacy fixtures
+        # from earlier tests, regardless of ownership, and clear running test
+        # Attempts so each activation test exercises only the state it creates.
+        now = utcnow()
+        with self.repository._session.begin() as session:
+            legacy_job_ids = session.execute(
+                select(JobRecord.id)
+                .outerjoin(WorkflowRecord, WorkflowRecord.job_id == JobRecord.id)
+                .where(
+                    JobRecord.state.notin_(("CANCELLED", "FAILED", "FINISHED")),
+                    or_(
+                        JobRecord.owner_tenant_id.is_(None),
+                        func.coalesce(WorkflowRecord.execution_backend, "")
+                        != "durable_vod_v1",
+                    ),
+                )
+            ).scalars().all()
+            if legacy_job_ids:
+                legacy_workflow_ids = session.execute(
+                    select(WorkflowRecord.id).where(
+                        WorkflowRecord.job_id.in_(legacy_job_ids)
+                    )
+                ).scalars().all()
+                if legacy_workflow_ids:
+                    session.query(StageRecord).filter(
+                        StageRecord.workflow_id.in_(legacy_workflow_ids)
+                    ).update(
+                        {StageRecord.status: StageState.FAILED.value},
+                        synchronize_session=False,
+                    )
+                session.query(WorkflowRecord).filter(
+                    WorkflowRecord.job_id.in_(legacy_job_ids)
+                ).update(
+                    {WorkflowRecord.state: "FAILED"},
+                    synchronize_session=False,
+                )
+                session.query(JobRecord).filter(
+                    JobRecord.id.in_(legacy_job_ids)
+                ).update(
+                    {JobRecord.state: JobState.FAILED.value},
+                    synchronize_session=False,
+                )
+            session.query(AttemptRecord).filter(
+                AttemptRecord.state == AttemptState.RUNNING.value
+            ).update(
+                {
+                    AttemptRecord.state: AttemptState.FAILED.value,
+                    AttemptRecord.lease_owner: None,
+                    AttemptRecord.lease_token_hash: None,
+                    AttemptRecord.lease_expires_at: None,
+                    AttemptRecord.heartbeat_at: None,
+                    AttemptRecord.finished_at: now,
+                },
+                synchronize_session=False,
+            )
+
+    def _create_tenant_job(
+            self, tenant_id, resource_profile="control", enqueue_dispatch=False):
         job_id = str(uuid4())
         principal = RequestPrincipal(
             issuer="https://issuer.example",
@@ -175,6 +244,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             execution_plan=plan,
             execution_backend="durable_vod_v1",
             owner_principal=principal,
+            enqueue_dispatch=enqueue_dispatch,
         )
         return job_id
 
@@ -197,7 +267,63 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 ))
         return pool_id
 
+    def test_capacity_deferrals_are_bounded_and_terminally_audited(self):
+        tenant = "capacity-deferral-bound-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        stage_version = self.repository.get_stage_snapshot(job_id, "check")["version"]
+        self.assertTrue(self.repository.record_capacity_admission_outcome(
+            job_id, "check", ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
+            retryable=True, max_deferrals=2,
+            expected_stage_version=stage_version,
+        ))
+        self.assertTrue(self.repository.record_capacity_admission_outcome(
+            job_id, "check", ["POOL_CPU_CAPACITY_EXHAUSTED"],
+            retryable=True, max_deferrals=2,
+            expected_stage_version=stage_version,
+        ))
+        self.assertFalse(self.repository.record_capacity_admission_outcome(
+            job_id, "check", ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
+            retryable=True, max_deferrals=2,
+            expected_stage_version=stage_version,
+        ))
+        with self.repository._session() as session:
+            job = session.get(JobRecord, job_id)
+            events = session.query(WorkflowEventRecord).filter_by(
+                job_id=job_id
+            ).all()
+            self.assertEqual(job.state, "FAILED")
+            self.assertEqual(
+                sum(event.event_type == "ATTEMPT_CAPACITY_DEFERRED" for event in events),
+                2,
+            )
+            blocked = [
+                event for event in events
+                if event.event_type == "ATTEMPT_CAPACITY_BLOCKED"
+            ]
+            self.assertEqual(len(blocked), 1)
+            self.assertEqual(
+                blocked[0].payload_json["redrive"],
+                "resubmit_after_capacity_policy_or_pool_change",
+            )
+        self.assertEqual(
+            self.repository.get_stage_snapshot(job_id, "check")["status"],
+            "FAILED",
+        )
+
+    def test_capacity_policy_refusal_is_terminal_not_retried(self):
+        tenant = "capacity-policy-block-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        stage_version = self.repository.get_stage_snapshot(job_id, "check")["version"]
+        self.assertFalse(self.repository.record_capacity_admission_outcome(
+            job_id, "check", ["TENANT_CPU_BUDGET_EXHAUSTED"],
+            retryable=False, max_deferrals=20,
+            expected_stage_version=stage_version,
+        ))
+        with self.repository._session() as session:
+            self.assertEqual(session.get(JobRecord, job_id).state, "FAILED")
+
     def test_capacity_pool_activation_rejects_unreserved_running_attempts(self):
+        self._retire_default_unowned_job_for_pool_activation()
         tenant = "capacity-unreserved-activation-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
         attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
@@ -234,8 +360,6 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     session.get(CapacityPoolRecord, pool_id)
                 )
         finally:
-            # Do not leak a deliberately unreserved RUNNING Attempt into the
-            # shared PostgreSQL acceptance database used by later test cases.
             self.repository.fail_attempt(
                 job_id, "check", attempt_id, retryable=False,
                 error_code="TEST_CLEANUP",
@@ -243,10 +367,113 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 lease_token=token,
             )
 
+    @unittest.skipUnless(
+        os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"),
+        "admission/pool-activation serialization requires PostgreSQL",
+    )
+    def test_first_pool_activation_waits_for_inflight_unreserved_claim(self):
+        self._retire_default_unowned_job_for_pool_activation()
+        tenant = "capacity-activation-race-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        operator = RequestPrincipal(
+            issuer="https://issuer.example",
+            subject="capacity-activation-admin",
+            tenant_id="platform",
+            scopes=frozenset(["video.capacity.admin"]),
+            roles=frozenset(["operator"]),
+            authentication_method="test",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        pool_id = "activation-race-" + str(uuid4())
+
+        claim_gate_acquired = threading.Event()
+        release_claim = threading.Event()
+        activation_lock_waiting = threading.Event()
+
+        def pause_claim_after_shared_gate(
+                connection, cursor, statement, parameters, context, executemany):
+            if "PG_ADVISORY_XACT_LOCK_SHARED" in statement.upper():
+                claim_gate_acquired.set()
+                if not release_claim.wait(timeout=10):
+                    raise AssertionError("claim test did not release its shared gate")
+
+        def observe_activation_lock(
+                connection, cursor, statement, parameters, context, executemany):
+            if "PG_ADVISORY_XACT_LOCK(" in statement.upper():
+                activation_lock_waiting.set()
+
+        event.listen(
+            self.engine, "after_cursor_execute", pause_claim_after_shared_gate
+        )
+        event.listen(
+            self.engine, "before_cursor_execute", observe_activation_lock
+        )
+        claim_result = None
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                try:
+                    # Pause the real claim transaction immediately after its
+                    # shared activation gate is acquired and before its Stage,
+                    # Job, Attempt, and reservation writes can commit.
+                    claim = executor.submit(
+                        self.repository.claim_node_attempt,
+                        job_id, "check", "legacy-worker",
+                    )
+                    self.assertTrue(
+                        claim_gate_acquired.wait(timeout=5),
+                        "claim did not acquire the shared activation gate",
+                    )
+                    activation = executor.submit(
+                        self.repository.provision_capacity_pool,
+                        pool_id, 2, operator,
+                        "activate only after unreserved claims drain",
+                        True,
+                    )
+                    self.assertTrue(
+                        activation_lock_waiting.wait(timeout=5),
+                        "pool activation did not enter the exclusive admission gate",
+                    )
+                    self.assertFalse(
+                        activation.done(),
+                        "exclusive pool activation must wait for the in-flight claim",
+                    )
+                finally:
+                    # Release before ThreadPoolExecutor waits for worker shutdown,
+                    # including when any assertion above fails.
+                    release_claim.set()
+                claim_result = claim.result(timeout=10)
+                with self.assertRaisesRegex(
+                        InvalidStateTransition, "draining running Attempts"):
+                    activation.result(timeout=10)
+        finally:
+            release_claim.set()
+            event.remove(
+                self.engine, "after_cursor_execute", pause_claim_after_shared_gate
+            )
+            event.remove(
+                self.engine, "before_cursor_execute", observe_activation_lock
+            )
+
+        attempt_id, _number, token, _expiry = claim_result
+        try:
+            with self.repository._session() as session:
+                self.assertIsNone(session.get(CapacityPoolRecord, pool_id))
+                self.assertEqual(
+                    session.get(AttemptRecord, attempt_id).state, "RUNNING"
+                )
+        finally:
+            self.repository.fail_attempt(
+                job_id, "check", attempt_id, retryable=False,
+                error_code="TEST_CLEANUP",
+                error_message="activation race test cleanup",
+                lease_token=token,
+            )
+
     def _assert_capacity_audit_is_append_only(self, model, record_id):
         if not os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"):
             return
-        with self.assertRaises(DBAPIError):
+        with self.assertRaisesRegex(
+                DBAPIError, "capacity audit records are append-only"):
             with self.repository._session.begin() as session:
                 session.execute(
                     update(model)
@@ -317,7 +544,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         tenant = "capacity-job-lock-expiry-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
         self._seed_capacity([tenant], pool_cpu=2, tenant_attempts=1, tenant_cpu=2)
-        attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
+        attempt_id, _number, token, lease_expiry = self.repository.claim_node_attempt(
             job_id,
             "check",
             lease_owner="worker-job-lock-expiry",
@@ -328,10 +555,12 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         lock_transaction = lock_session.begin()
         lock_session.query(JobRecord).filter_by(id=job_id).with_for_update().one()
         waiting_on_job = threading.Event()
+        lock_wait_started_at = []
 
         def observe_job_lock(connection, cursor, statement, parameters, context, executemany):
             normalized = statement.upper()
             if "WORKFLOW_JOBS" in normalized and "FOR UPDATE" in normalized:
+                lock_wait_started_at.append(utcnow())
                 waiting_on_job.set()
 
         event.listen(self.engine, "before_cursor_execute", observe_job_lock)
@@ -349,6 +578,16 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     self.assertTrue(
                         waiting_on_job.wait(timeout=5),
                         "failure transaction did not reach the blocked Job lock",
+                    )
+                    normalized_expiry = lease_expiry
+                    if normalized_expiry.tzinfo is None:
+                        normalized_expiry = normalized_expiry.replace(
+                            tzinfo=timezone.utc
+                        )
+                    self.assertLess(
+                        lock_wait_started_at[0],
+                        normalized_expiry,
+                        "the Job lock wait must begin before the Attempt lease expires",
                     )
                     time.sleep(6.2)
                     lock_transaction.commit()
@@ -436,6 +675,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     )
 
     def test_enabled_pool_fails_closed_until_tenant_policy_is_provisioned(self):
+        self._retire_default_unowned_job_for_pool_activation()
         tenant = "capacity-missing-policy-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
         operator = RequestPrincipal(
@@ -454,9 +694,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         executor = self.executor(
             lambda _node, _context: {"validation_report": dict(VALID)}
         )
-        deferred = executor.execute(job_id, "check")
-        self.assertEqual(deferred["status"], "capacity_deferred")
-        self.assertIn("TENANT_CAPACITY_POLICY_MISSING", deferred["reason_codes"])
+        blocked = executor.execute(job_id, "check")
+        self.assertEqual(blocked["status"], "capacity_blocked")
+        self.assertIn("TENANT_CAPACITY_POLICY_MISSING", blocked["reason_codes"])
 
         self.repository.provision_tenant_capacity_policy(
             tenant, 1, 2, operator, "provision tenant admission budget"
@@ -489,8 +729,8 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         result = self.executor(
             lambda _node, _context: {"validation_report": dict(VALID)}
         ).execute(job_id, "check")
-        self.assertEqual(result["status"], "capacity_deferred")
-        self.assertIn("GLOBAL_CPU_CAPACITY_EXHAUSTED", result["reason_codes"])
+        self.assertEqual(result["status"], "capacity_blocked")
+        self.assertIn("CPU_DEMAND_EXCEEDS_POOL_CAPACITY", result["reason_codes"])
 
     def test_tenant_capacity_blocks_second_job_and_failure_releases_reservation(self):
         tenant = "capacity-tenant-" + str(uuid4())
@@ -501,12 +741,11 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
             first_job, "check", lease_owner="tenant-worker"
         )
-        deferred = self.executor(
+        blocked = self.executor(
             lambda _node, _context: {"validation_report": dict(VALID)}
         ).execute(second_job, "check")
-        self.assertEqual(deferred["status"], "capacity_deferred")
-        self.assertIn("TENANT_CONCURRENCY_LIMIT", deferred["reason_codes"])
-        self.assertGreater(deferred["retry_after_seconds"], 0)
+        self.assertEqual(blocked["status"], "capacity_blocked")
+        self.assertIn("TENANT_CONCURRENCY_LIMIT", blocked["reason_codes"])
 
         self.repository.fail_attempt(
             first_job,
@@ -802,8 +1041,8 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     job_id, "check", lease_owner="global-worker-" + str(index)
                 )
                 return ("claimed", result[0])
-            except InvalidStateTransition as exc:
-                return ("deferred", getattr(exc, "reason_codes", ()))
+            except CapacityUnavailable as exc:
+                return ("deferred", tuple(exc.reason_codes))
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             outcomes = list(executor.map(
@@ -825,6 +1064,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.assertEqual(sum(item.cpu_units for item in active), 1)
 
     def test_capacity_pool_provisioning_is_versioned_and_audited(self):
+        self._retire_default_unowned_job_for_pool_activation()
         operator = RequestPrincipal(
             issuer="https://issuer.example",
             subject="capacity-pool-operator",
@@ -845,7 +1085,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         self.repository.provision_tenant_capacity_policy(
             tenant, 2, 4, operator, "grant capacity for shrink guard"
         )
-        job_id = self._create_tenant_job(tenant)
+        job_id = self._create_tenant_job(
+            tenant, enqueue_dispatch=True
+        )
         self.repository.claim_node_attempt(
             job_id, "check", lease_owner="pool-shrink-guard", cpu_units=2
         )
@@ -882,6 +1124,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         )
 
     def test_tenant_capacity_policy_changes_are_audited(self):
+        self._retire_default_unowned_job_for_pool_activation()
         tenant = "capacity-policy-" + str(uuid4())
         operator = RequestPrincipal(
             issuer="https://issuer.example",
@@ -902,7 +1145,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "policy-audit-pool-" + str(uuid4()), 4, operator,
             "CPU pool for policy shrink guard", enabled=True,
         )
-        job_id = self._create_tenant_job(tenant)
+        job_id = self._create_tenant_job(
+            tenant, enqueue_dispatch=True
+        )
         attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
             job_id, "check", lease_owner="policy-shrink-guard", cpu_units=2
         )
@@ -932,6 +1177,74 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         self._assert_capacity_audit_is_append_only(
             TenantCapacityPolicyAuditRecord, audits[0].id
         )
+
+    def test_enabled_cpu_pool_rejects_unreserved_legacy_claims_and_unowned_jobs(self):
+        self._retire_default_unowned_job_for_pool_activation()
+        tenant = "capacity-legacy-block-" + str(uuid4())
+
+        principal = RequestPrincipal(
+            issuer="https://issuer.example",
+            subject="legacy-capacity-test-" + tenant,
+            tenant_id=tenant,
+            scopes=frozenset(["video.jobs:create"]),
+            roles=frozenset(),
+            authentication_method="test",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        job_id = str(uuid4())
+        legacy_plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [node("check", "video.input.check")],
+        }
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="legacy-capacity-" + job_id,
+            request_hash="d" * 64,
+            execution_plan=legacy_plan,
+            execution_backend="durable_vod_v1",
+            owner_principal=principal,
+        )
+        self._seed_capacity([tenant])
+
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "legacy Attempt claims are disabled"):
+            self.repository.claim_attempt(
+                job_id, "check", lease_owner="legacy-worker",
+                execution_backend="celery",
+            )
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "publication Attempt claims are disabled"):
+            self.repository.claim_publication_attempt(
+                job_id, "check", lease_owner="legacy-publisher",
+            )
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "legacy start_attempt is disabled"):
+            self.repository.start_attempt(job_id, "check")
+        with self.repository._session() as session:
+            self.assertIsNone(
+                session.get(WorkflowTenantDispatchCursorRecord, tenant)
+            )
+
+        unowned_id = str(uuid4())
+        unowned_plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": unowned_id,
+            "nodes": [node("check", "video.input.check")],
+        }
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "new Jobs require tenant ownership"):
+            self.repository.create_job(
+                job_id=unowned_id,
+                idempotency_key="unowned-capacity-" + unowned_id,
+                request_hash="e" * 64,
+                execution_plan=unowned_plan,
+                execution_backend="celery",
+            )
 
     def test_legacy_tasks_cannot_claim_durable_owned_processing_or_publication(self):
         with self.assertRaises(InvalidStateTransition):
@@ -1003,6 +1316,12 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         self.assertEqual(observed["check"][0]["logical_name"], "source-video")
         self.assertEqual(observed["check"][0]["checksum_sha256"], checksum)
         self.assertTrue(observed["check"][0]["uri"].startswith("s3://"))
+
+    def test_retry_wait_can_transition_to_terminal_failure(self):
+        self.assertIn(
+            StageState.FAILED,
+            ALLOWED_STAGE_TRANSITIONS[StageState.RETRY_WAIT],
+        )
 
     def test_node_cannot_publish_local_paths_as_artifacts(self):
         def handler(_node, _context):
