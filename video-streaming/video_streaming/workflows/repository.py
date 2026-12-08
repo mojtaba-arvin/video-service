@@ -1398,6 +1398,14 @@ def _lock_capacity_activation_gate(session, shared):
     ))
 
 
+def _cpu_capacity_pool_enabled(session):
+    """Return whether authoritative CPU admission is active in this transaction."""
+    return session.query(CapacityPoolRecord.pool_id).filter(
+        CapacityPoolRecord.pool_kind == "CPU",
+        CapacityPoolRecord.enabled.is_(True),
+    ).first() is not None
+
+
 def _ensure_tenant_dispatch_cursor(session, job_id, now=None):
     """Register a tenant cursor atomically when its first outbox row is pending."""
     tenant_id = session.execute(
@@ -3446,6 +3454,14 @@ class WorkflowRepository:
                 )
         try:
             with self._session.begin() as session:
+                # Serialize Job creation with first pool activation. Before
+                # activation, an unowned Job is visible to the exclusive
+                # activation drain check; after activation, it is rejected.
+                _lock_capacity_activation_gate(session, shared=True)
+                if owner_principal is None and _cpu_capacity_pool_enabled(session):
+                    raise InvalidStateTransition(
+                        "new Jobs require tenant ownership while a CPU capacity pool is enabled"
+                    )
                 existing = session.execute(
                     select(JobRecord).where(
                         JobRecord.idempotency_key == idempotency_key
@@ -5689,6 +5705,12 @@ class WorkflowRepository:
 
         with self._session.begin() as session:
             _lock_capacity_activation_gate(session, shared=True)
+            if (
+                    execution_backend != "workflow_node"
+                    and _cpu_capacity_pool_enabled(session)):
+                raise InvalidStateTransition(
+                    "legacy Attempt claims are disabled while a CPU capacity pool is enabled"
+                )
             stage = self._find_stage(session, job_id, stage_key, lock=True)
             workflow = session.get(WorkflowRecord, stage.workflow_id)
             ingestion_revision = None
@@ -6695,6 +6717,11 @@ class WorkflowRepository:
 
         with self._session.begin() as session:
             _lock_capacity_activation_gate(session, shared=True)
+            if _cpu_capacity_pool_enabled(session):
+                raise InvalidStateTransition(
+                    "publication Attempt claims are disabled while a CPU capacity pool is enabled "
+                    "because this legacy path does not reserve CPU capacity"
+                )
             stage = self._find_stage(session, job_id, stage_key, lock=True)
             workflow = session.get(WorkflowRecord, stage.workflow_id)
             if workflow.execution_backend == "durable_vod_v1":

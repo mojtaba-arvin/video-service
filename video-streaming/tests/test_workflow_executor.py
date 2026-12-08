@@ -1102,6 +1102,67 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             TenantCapacityPolicyAuditRecord, audits[0].id
         )
 
+    def test_enabled_cpu_pool_rejects_unreserved_legacy_claims_and_unowned_jobs(self):
+        self._retire_default_unowned_job_for_pool_activation()
+        tenant = "capacity-legacy-block-" + str(uuid4())
+        self._seed_capacity([tenant])
+
+        principal = RequestPrincipal(
+            issuer="https://issuer.example",
+            subject="legacy-capacity-test-" + tenant,
+            tenant_id=tenant,
+            scopes=frozenset(["video.jobs:create"]),
+            roles=frozenset(),
+            authentication_method="test",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        job_id = str(uuid4())
+        legacy_plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [node("check", "video.input.check")],
+        }
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="legacy-capacity-" + job_id,
+            request_hash="d" * 64,
+            execution_plan=legacy_plan,
+            execution_backend="celery",
+            owner_principal=principal,
+        )
+
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "legacy Attempt claims are disabled"):
+            self.repository.claim_attempt(
+                job_id, "check", lease_owner="legacy-worker",
+                execution_backend="celery",
+            )
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "publication Attempt claims are disabled"):
+            self.repository.claim_publication_attempt(
+                job_id, "check", lease_owner="legacy-publisher",
+            )
+
+        unowned_id = str(uuid4())
+        unowned_plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": unowned_id,
+            "nodes": [node("check", "video.input.check")],
+        }
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "new Jobs require tenant ownership"):
+            self.repository.create_job(
+                job_id=unowned_id,
+                idempotency_key="unowned-capacity-" + unowned_id,
+                request_hash="e" * 64,
+                execution_plan=unowned_plan,
+                execution_backend="celery",
+            )
+
     def test_legacy_tasks_cannot_claim_durable_owned_processing_or_publication(self):
         with self.assertRaises(InvalidStateTransition):
             self.repository.claim_attempt(
