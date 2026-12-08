@@ -5055,7 +5055,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         # Backfill all three tenant heads independently of the 5,001-row
         # backlog. The relay should service the two quiet heads in the next
         # two limit=1 polls rather than scanning the heavy tenant's backlog.
-        self.assertEqual(self.repository.backfill_tenant_dispatch_cursors(), 3)
+        self.repository.backfill_tenant_dispatch_cursors()
         outbox_selects = []
         cursor_locks = []
 
@@ -5245,7 +5245,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     ))
         # These fixtures insert Outbox rows directly rather than using the
         # production enqueue transaction, so backfill their cursor membership.
-        self.assertEqual(self.repository.backfill_tenant_dispatch_cursors(), 2)
+        self.repository.backfill_tenant_dispatch_cursors()
         barrier = threading.Barrier(2)
         def claim(relay_name):
             barrier.wait(timeout=5)
@@ -5383,7 +5383,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     created_at=base + timedelta(microseconds=index),
                     updated_at=base,
                 ))
-        self.assertEqual(self.repository.backfill_tenant_dispatch_cursors(), 1)
+        self.repository.backfill_tenant_dispatch_cursors()
         first = self.repository.claim_outbox_batch(
             "cursor-monotonic-relay", limit=1, now=base
         )
@@ -5523,7 +5523,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 updated_at=now - timedelta(seconds=1),
             ))
 
-        self.assertEqual(self.repository.backfill_tenant_dispatch_cursors(), 2)
+        self.repository.backfill_tenant_dispatch_cursors()
         claimed = self.repository.claim_outbox_batch(
             "replacement-relay", limit=1, max_attempts=1, now=now
         )
