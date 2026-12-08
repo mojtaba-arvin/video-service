@@ -12,14 +12,16 @@ from unittest import mock
 from datetime import timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import create_engine, delete, event, text, update
+from sqlalchemy import create_engine, delete, event, text, update, select, func
 from sqlalchemy.exc import DBAPIError
 
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
 from video_streaming.workflows.domain import (
     ALLOWED_STAGE_TRANSITIONS,
     AttemptLeaseLost,
+    AttemptState,
     CapacityUnavailable,
+    JobState,
     InvalidStateTransition,
     StageState,
 )
@@ -31,6 +33,8 @@ from video_streaming.workflows.repository import (
     CapacityPoolRecord,
     CapacityReservationRecord,
     JobRecord,
+    StageRecord,
+    WorkflowRecord,
     TenantCapacityPolicyAuditRecord,
     TenantCapacityPolicyRecord,
     WorkflowEventRecord,
