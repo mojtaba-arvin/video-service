@@ -12,7 +12,7 @@ from unittest import mock
 from datetime import timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import create_engine, delete, event, text, update, select, func
+from sqlalchemy import create_engine, delete, event, text, update, select, func, or_
 from sqlalchemy.exc import DBAPIError
 
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
@@ -170,8 +170,11 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 .outerjoin(WorkflowRecord, WorkflowRecord.job_id == JobRecord.id)
                 .where(
                     JobRecord.state.notin_(("CANCELLED", "FAILED", "FINISHED")),
-                    func.coalesce(WorkflowRecord.execution_backend, "")
-                    != "durable_vod_v1",
+                    or_(
+                        JobRecord.owner_tenant_id.is_(None),
+                        func.coalesce(WorkflowRecord.execution_backend, "")
+                        != "durable_vod_v1",
+                    ),
                 )
             ).scalars().all()
             if legacy_job_ids:
