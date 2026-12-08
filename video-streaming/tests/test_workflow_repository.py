@@ -6140,7 +6140,32 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertIsNone(session.get(CapacityPoolRecord, "first-cpu-pool"))
 
 
+    def _finish_shared_test_jobs_for_capacity_activation(self):
+        # This PostgreSQL class intentionally reuses one disposable database.
+        # Clear earlier test fixtures so activation assertions are independent
+        # of the order in which other repository tests created Jobs/Attempts.
+        with self.repository._session.begin() as session:
+            session.query(AttemptRecord).filter(
+                AttemptRecord.state == AttemptState.RUNNING.value
+            ).update(
+                {AttemptRecord.state: AttemptState.FAILED.value},
+                synchronize_session=False,
+            )
+            session.query(StageRecord).update(
+                {StageRecord.status: StageState.FINISHED.value},
+                synchronize_session=False,
+            )
+            session.query(WorkflowRecord).update(
+                {WorkflowRecord.state: "FINISHED"},
+                synchronize_session=False,
+            )
+            session.query(JobRecord).update(
+                {JobRecord.state: JobState.FINISHED.value},
+                synchronize_session=False,
+            )
+
     def test_first_cpu_pool_activation_rejects_owned_nonterminal_legacy_jobs(self):
+        self._finish_shared_test_jobs_for_capacity_activation()
         owner = self.make_owner_principal(
             tenant="owned-legacy-before-pool",
             scopes=["video.jobs:create"],
@@ -6165,18 +6190,17 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
         with self.repository._session() as session:
             self.assertIsNone(session.get(CapacityPoolRecord, "first-cpu-pool"))
+        self._finish_shared_test_jobs_for_capacity_activation()
 
     def test_enabled_cpu_pool_rejects_new_owned_legacy_backed_jobs(self):
-        operator = self.make_owner_principal(
-            tenant="capacity-admin",
-            scopes=["video.capacity.admin"],
-        )
-        self.repository.provision_capacity_pool(
-            "active-cpu-pool",
-            8,
-            operator,
-            reason="enable CPU pool for legacy submission guard test",
-        )
+        with self.repository._session.begin() as session:
+            session.add(CapacityPoolRecord(
+                pool_id="active-cpu-pool-" + str(uuid4()),
+                pool_kind="CPU",
+                cpu_capacity_units=8,
+                enabled=True,
+                policy_version=1,
+            ))
         owner = self.make_owner_principal(
             tenant="new-legacy-owner",
             scopes=["video.jobs:create"],
