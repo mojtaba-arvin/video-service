@@ -23,9 +23,20 @@ def upgrade():
         "(tenant_id, lease_expires_at, available_at, created_at, id) "
         "WHERE state = 'PROCESSING' AND lease_expires_at IS NOT NULL"
     )
+    # max_attempts is a caller-supplied threshold (1..100). Leading with
+    # attempts lets PostgreSQL seek past below-budget expired lease rows.
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS ix_workflow_outbox_exhausted_lease "
+        "ON workflow_outbox "
+        "(attempts DESC, lease_expires_at, created_at, id, tenant_id) "
+        "WHERE state = 'PROCESSING' AND lease_expires_at IS NOT NULL"
+    )
 
 
 def downgrade():
+    op.execute(
+        "DROP INDEX IF EXISTS ix_workflow_outbox_exhausted_lease"
+    )
     op.execute(
         "DROP INDEX IF EXISTS ix_workflow_outbox_tenant_expired_lease"
     )

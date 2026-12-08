@@ -12,19 +12,22 @@
 
 All capacity administration RPCs require the authenticated principal scope `video.capacity.admin`. Each mutation requires a non-empty operator reason and writes an append-only audit event with operator issuer/subject and policy version.
 
-## Drain unowned legacy Jobs before first activation
+## Drain all nonterminal legacy Jobs before first activation
 
-The ownership migration deliberately does not infer a tenant from request payloads, caller metadata, or reference IDs. Before pausing legacy workers, inventory every non-terminal unowned Job with this read-only query:
+The ownership migration deliberately does not infer a tenant from request payloads, caller metadata, or reference IDs. Before pausing legacy workers, inventory **every nonterminal legacy Job, including owned Jobs**. A VALIDATED owned Job can still be waiting for its publication claim; ownership alone does not make that legacy claim compatible with an enabled CPU pool.
 
 ```sql
-SELECT id, state, updated_at
-FROM workflow_jobs
-WHERE owner_tenant_id IS NULL
-  AND state NOT IN ('CANCELLED', 'FAILED', 'FINISHED')
-ORDER BY updated_at, id;
+SELECT j.id, j.owner_tenant_id, j.state, w.execution_backend, j.updated_at
+FROM workflow_jobs AS j
+LEFT JOIN workflow_workflows AS w ON w.job_id = j.id
+WHERE COALESCE(w.execution_backend, 'legacy_celery') <> 'durable_vod_v1'
+  AND j.state NOT IN ('CANCELLED', 'FAILED', 'FINISHED')
+ORDER BY j.updated_at, j.id;
 ```
 
-Stop new legacy submissions first, but keep the existing legacy workers and dispatch path running while queued unowned Jobs are allowed to complete through their normal lifecycle. Re-run the inventory until it returns zero rows. Only then pause workers/dispatch, verify no unreserved running Attempts remain, configure tenant policies, and attempt first pool activation. The repository gate independently checks both unowned non-terminal Jobs and unreserved running Attempts.
+Stop new legacy-backed submissions first, but keep existing legacy workers and dispatch running while every listed Job completes through its normal lifecycle. Re-run the inventory until it returns zero rows. Do not activate the CPU pool while any nonterminal legacy Job remains, whether owned or unowned. The repository's ownership drain guard remains an additional protection; it is not a substitute for this full legacy drain.
+
+After the legacy inventory is empty, pause legacy workers/dispatch and verify no unreserved running Attempts remain. Keep the CPU pool disabled until the durable-dispatch cutover is approved and new submissions are confirmed to use the durable backend. Configure tenant policies and provision the pool only as part of that controlled cutover. If a legacy Job cannot complete, leave the pool disabled and escalate for a separately reviewed, audited reconciliation capability; do not infer ownership or edit Job state with direct SQL.
 
 There is no automatic ownership backfill or supported operator reassignment for an unowned Job. If a legacy Job cannot complete and there is no existing authenticated application-level cancellation path that can safely terminate it, leave the CPU pool disabled and escalate for a separately reviewed, audited ownership-reconciliation capability. Do not assign owners or change Job state with direct SQL, and do not weaken the activation guard.
 

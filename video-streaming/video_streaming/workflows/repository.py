@@ -3458,10 +3458,6 @@ class WorkflowRepository:
                 # activation, an unowned Job is visible to the exclusive
                 # activation drain check; after activation, it is rejected.
                 _lock_capacity_activation_gate(session, shared=True)
-                if owner_principal is None and _cpu_capacity_pool_enabled(session):
-                    raise InvalidStateTransition(
-                        "new Jobs require tenant ownership while a CPU capacity pool is enabled"
-                    )
                 existing = session.execute(
                     select(JobRecord).where(
                         JobRecord.idempotency_key == idempotency_key
@@ -3541,6 +3537,14 @@ class WorkflowRepository:
                     # A legacy workflow without a plan remains legacy on replay;
                     # never mutate already-accepted work during a deployment.
                     return existing.id, False
+
+                # Apply ownership only to new Jobs. Replaying an already
+                # accepted legacy Job remains idempotent after pool activation.
+                # The shared activation gate still serializes new Job creation.
+                if owner_principal is None and _cpu_capacity_pool_enabled(session):
+                    raise InvalidStateTransition(
+                        "new Jobs require tenant ownership while a CPU capacity pool is enabled"
+                    )
 
                 # A policy-row lock serializes admissions for this tenant.
                 # Re-check idempotency after acquiring the lock: another
@@ -4036,17 +4040,24 @@ class WorkflowRepository:
             # Discover exhausted leases independently of the bounded delivery
             # window. They are never delivery candidates, but must be retired
             # even when their tenant cursor is outside the current LRU window.
-            retirement_tenant_ids = session.execute(
+            # Seek directly to exhausted rows. A DISTINCT tenant query with a
+            # LIMIT still scans an unbounded below-cap expired prefix.
+            retirement_tenant_rows = session.execute(
                 select(OutboxRecord.tenant_id)
                 .where(
                     OutboxRecord.state == "PROCESSING",
                     OutboxRecord.lease_expires_at <= now,
                     OutboxRecord.attempts >= max_attempts,
                 )
-                .distinct()
-                .order_by(OutboxRecord.tenant_id)
+                .order_by(
+                    OutboxRecord.attempts.desc(),
+                    OutboxRecord.lease_expires_at,
+                    OutboxRecord.created_at,
+                    OutboxRecord.id,
+                )
                 .limit(1024)
             ).scalars().all()
+            retirement_tenant_ids = sorted(set(retirement_tenant_rows))
             lock_tenant_ids = sorted(
                 set(candidate_tenant_ids) | set(retirement_tenant_ids)
             )
@@ -4114,6 +4125,7 @@ class WorkflowRepository:
                     OutboxRecord.attempts >= max_attempts,
                 )
                 .order_by(
+                    OutboxRecord.attempts.desc(),
                     OutboxRecord.lease_expires_at,
                     OutboxRecord.created_at,
                     OutboxRecord.id,

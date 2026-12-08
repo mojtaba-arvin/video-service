@@ -12,22 +12,26 @@ uses the tenant dispatch cursor registry as the discovery index:
 
 1. Select at most 256 active tenant cursors ordered by least-recently-served
    timestamp (NULL first, then tenant ID).
-2. Lock the selected tenant cursors in stable ascending tenant-ID order before
-   selecting or locking any Outbox row. This is the global cursor-first lock
-   order used by relay and cancellation/refusal transactions.
-3. In one SQL window query, rank due Outbox rows within each selected tenant and
+2. Independently discover up to 1,024 exhausted expired Outbox rows using the
+   attempts-leading partial index. This is a bounded, non-locking read performed
+   before any cursor or Outbox row locks; below-budget expired rows are skipped
+   by the index rather than scanned to find distinct tenants.
+3. Union the tenant IDs from both discovery reads and lock cursor rows in stable
+   ascending tenant-ID order before locking any Outbox row. This cursor-first
+   order applies to relay transactions only. Cancellation and capacity-refusal
+   transactions do not lock tenant cursors; they lock pending Outbox rows
+   before Stage and Job rows.
+4. Retire at most 1,024 exhausted rows globally for that poll, ordered by
+   descending attempt count and then lease expiry/creation identity. These rows
+   never enter delivery-head candidates and cannot hide a quiet tenant outside
+   the LRU window.
+5. In one SQL window query, rank due Outbox rows within each selected tenant and
    materialize at most four heads per tenant. The result is bounded to 1,024
    rows regardless of one tenant's backlog size.
-4. Apply the existing fair queue order to those heads and lock only the requested
+6. Apply the existing fair queue order to those heads and lock only the requested
    Outbox batch with `FOR UPDATE SKIP LOCKED`. Advance the corresponding cursor
    in the same transaction, then start the delivery lease. The lease clock
    begins only after cursor and Outbox lock waits have completed.
-5. Independently discover up to 1,024 tenant cursors with already-expired,
-   exhausted leases, union them with the current delivery window, and lock the
-   full cursor set in ascending tenant-ID order before any Outbox lock. Retire
-   at most 1,024 exhausted rows globally for that poll. These rows never enter
-   the delivery-head candidates and cannot hide a quiet tenant outside the LRU
-   window.
 
 ## Bounds and starvation reasoning
 
@@ -39,7 +43,7 @@ uses the tenant dispatch cursor registry as the discovery index:
 - Outbox rows locked for delivery claims: at most the caller's `limit`.
 - Outbox rows locked for exhausted-lease retirement: at most 1,024 per poll,
   in addition to the delivery-claim bound.
-- Cursor rows locked: at most 256 active tenant cursors per poll, always in ascending tenant-ID order and before any Outbox row lock.
+- Cursor rows locked: at most 1,280 distinct tenant cursors per poll (256 delivery candidates plus 1,024 exhausted-row discovery tenants), always in ascending tenant-ID order and before any Outbox row lock.
 - Cursor rows updated: at most one distinct cursor per successfully claimed tenant; repeated claims for the same tenant update that cursor monotonically.
 
 A tenant just outside the 256-cursor discovery window becomes eligible after
@@ -58,10 +62,11 @@ and cursor locks for the small fixture.
 
 ## Query and lock cost
 
-The PostgreSQL path performs one bounded active-cursor query, one bounded
-global exhausted-tenant discovery query, one cursor-first lock phase, one
-bounded exhausted-lease retirement query, one window query for tenant heads,
-and one Outbox batch-lock query. It does not materialize the global Outbox
+The PostgreSQL path performs one bounded active-cursor query, one indexed
+attempts-threshold exhausted-row discovery query (bounded to 1,024 matching
+rows and skipping below-cap rows through the partial index), one cursor-first
+relay lock phase, one bounded exhausted-lease retirement query, one window
+query for tenant heads, and one Outbox batch-lock query. It does not materialize the global Outbox
 backlog. The SQLite fallback remains for unit-level repository
 tests and is not evidence for PostgreSQL fairness.
 

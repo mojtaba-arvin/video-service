@@ -6255,11 +6255,17 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 self.assertEqual(claimed_row.tenant_id, expected_tenant)
             self.assertIn("statement", captured)
             with self.repository.engine.connect() as connection:
-                raw = connection.exec_driver_sql(
-                    "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
-                    + captured["statement"],
-                    captured["parameters"],
-                ).scalar_one()
+                with connection.begin():
+                    # The claim's SET LOCAL is scoped to its own transaction;
+                    # apply the same hard bound to this separate EXPLAIN session.
+                    connection.exec_driver_sql(
+                        "SET LOCAL statement_timeout = '10000ms'"
+                    )
+                    raw = connection.exec_driver_sql(
+                        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
+                        + captured["statement"],
+                        captured["parameters"],
+                    ).scalar_one()
             document = raw if isinstance(raw, list) else json.loads(raw)
             root = document[0]["Plan"]
 
@@ -6411,6 +6417,109 @@ class WorkflowRepositoryTests(unittest.TestCase):
             large_expired_buffers, baseline_expired_buffers * 3 + 20,
             "50,000 live PROCESSING leases must not inflate expired-head reads",
         )
+
+
+    def test_exhausted_lease_discovery_skips_large_below_budget_backlog(self):
+        """Retirement discovery must seek past expired rows below the retry cap."""
+        if self.repository.engine.dialect.name != "postgresql":
+            self.skipTest("the exhausted-lease index acceptance requires PostgreSQL")
+        now = utcnow()
+        tenant_id = "tenant-retirement-index"
+        principal = self.make_owner_principal(
+            tenant=tenant_id, scopes=["video.jobs:create"]
+        )
+        stage_key = "retirement-index-stage"
+        job_id = self.create_owned_job([stage_key], principal)
+        workflow_id = self.repository.get_job_snapshot(job_id)["workflow"]["id"]
+        table = OutboxRecord.__table__
+
+        with self.repository._session.begin() as session:
+            if session.get(WorkflowTenantDispatchCursorRecord, tenant_id) is None:
+                session.add(WorkflowTenantDispatchCursorRecord(
+                    tenant_id=tenant_id, last_claimed_at=None, updated_at=now
+                ))
+            for start in range(0, 50000, 1000):
+                batch = []
+                for index in range(start, min(start + 1000, 50000)):
+                    row_id = str(uuid4())
+                    batch.append({
+                        "id": row_id, "job_id": job_id, "workflow_id": workflow_id,
+                        "tenant_id": tenant_id, "event_type": "WORKFLOW_PLAN_DISPATCH",
+                        "schema_version": 1, "plan_version": "1",
+                        "plan_fingerprint": "a" * 64, "dedupe_key": "below-budget-" + row_id,
+                        "payload_json": {"schema_version": 1}, "state": "PROCESSING",
+                        "attempts": 1, "available_at": now - timedelta(seconds=10),
+                        "created_at": now - timedelta(seconds=10), "updated_at": now,
+                        "locked_by": "retirement-index-worker", "lock_token_hash": "b" * 64,
+                        "lease_expires_at": now - timedelta(seconds=1),
+                    })
+                session.execute(table.insert(), batch)
+            exhausted = []
+            for index in range(1026):
+                row_id = str(uuid4())
+                exhausted.append({
+                    "id": row_id, "job_id": job_id, "workflow_id": workflow_id,
+                    "tenant_id": tenant_id, "event_type": "WORKFLOW_PLAN_DISPATCH",
+                    "schema_version": 1, "plan_version": "1",
+                    "plan_fingerprint": "a" * 64, "dedupe_key": "exhausted-" + row_id,
+                    "payload_json": {"schema_version": 1}, "state": "PROCESSING",
+                    "attempts": 20, "available_at": now - timedelta(seconds=10),
+                    "created_at": now - timedelta(seconds=10), "updated_at": now,
+                    "locked_by": "retirement-index-worker", "lock_token_hash": "c" * 64,
+                    "lease_expires_at": now - timedelta(seconds=2),
+                })
+            session.execute(table.insert(), exhausted)
+            session.execute(text("ANALYZE workflow_outbox"))
+
+        statement = text(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
+            "SELECT tenant_id FROM workflow_outbox "
+            "WHERE state = 'PROCESSING' "
+            "AND lease_expires_at <= :now AND attempts >= :max_attempts "
+            "ORDER BY attempts DESC, lease_expires_at, created_at, id LIMIT 1024"
+        )
+        with self.repository.engine.connect() as connection:
+            with connection.begin():
+                connection.exec_driver_sql("SET LOCAL statement_timeout = '10000ms'")
+                raw = connection.execute(
+                    statement, {"now": now, "max_attempts": 20}
+                ).scalar_one()
+        document = raw if isinstance(raw, list) else __import__("json").loads(raw)
+        root = document[0]["Plan"]
+
+        def walk(node):
+            yield node
+            for child in node.get("Plans", []):
+                yield from walk(child)
+
+        scans = [
+            node for node in walk(root)
+            if node.get("Index Name") == "ix_workflow_outbox_exhausted_lease"
+        ]
+        self.assertTrue(scans, "retirement discovery must use the attempts-leading index")
+        self.assertLessEqual(
+            sum(node.get("Actual Rows", 0) for node in scans), 1024,
+            "exhausted-row discovery must stay within its physical row cap",
+        )
+
+        self.repository.claim_outbox_batch(
+            "retirement-index-relay", limit=1, now=now, max_attempts=20
+        )
+        with self.repository._session() as session:
+            dead = session.query(OutboxRecord).filter(
+                OutboxRecord.tenant_id == tenant_id, OutboxRecord.state == "DEAD"
+            ).count()
+            still_exhausted = session.query(OutboxRecord).filter(
+                OutboxRecord.tenant_id == tenant_id,
+                OutboxRecord.state == "PROCESSING", OutboxRecord.attempts >= 20
+            ).count()
+            below_budget = session.query(OutboxRecord).filter(
+                OutboxRecord.tenant_id == tenant_id,
+                OutboxRecord.state == "PROCESSING", OutboxRecord.attempts < 20
+            ).count()
+        self.assertEqual(dead, 1024)
+        self.assertEqual(still_exhausted, 2)
+        self.assertGreaterEqual(below_budget, 50000)
 
 if __name__ == "__main__":
     unittest.main()
