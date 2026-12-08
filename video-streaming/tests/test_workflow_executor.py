@@ -171,12 +171,18 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 )
             ).scalars().all()
             if legacy_job_ids:
-                session.query(StageRecord).filter(
-                    StageRecord.job_id.in_(legacy_job_ids)
-                ).update(
-                    {StageRecord.status: StageState.FAILED.value},
-                    synchronize_session=False,
-                )
+                legacy_workflow_ids = session.execute(
+                    select(WorkflowRecord.id).where(
+                        WorkflowRecord.job_id.in_(legacy_job_ids)
+                    )
+                ).scalars().all()
+                if legacy_workflow_ids:
+                    session.query(StageRecord).filter(
+                        StageRecord.workflow_id.in_(legacy_workflow_ids)
+                    ).update(
+                        {StageRecord.status: StageState.FAILED.value},
+                        synchronize_session=False,
+                    )
                 session.query(WorkflowRecord).filter(
                     WorkflowRecord.job_id.in_(legacy_job_ids)
                 ).update(
