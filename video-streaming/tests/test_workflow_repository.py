@@ -480,20 +480,23 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
     def test_capacity_refusal_can_terminalize_retry_wait_stage(self):
         job_id = self.create_job("capacity-stage")
+        attempt_id, _number, lease_token, _expiry = (
+            self.repository.claim_attempt(
+                job_id, "capacity-stage", lease_owner="capacity-retry-worker"
+            )
+        )
+        self.assertTrue(self.repository.fail_attempt(
+            job_id,
+            "capacity-stage",
+            attempt_id,
+            retryable=True,
+            error_code="TRANSIENT_TEST_FAILURE",
+            error_message="exercise a real retryable Attempt before capacity refusal",
+            lease_token=lease_token,
+        ))
         stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
-        with self.repository._session.begin() as session:
-            stage_record = session.get(StageRecord, stage["id"])
-            job = session.get(JobRecord, job_id)
-            workflow = session.execute(
-                select(WorkflowRecord).where(
-                    WorkflowRecord.job_id == job_id
-                )
-            ).scalar_one()
-            stage_record.status = StageState.RETRY_WAIT.value
-            stage_record.version += 1
-            job.state = JobState.RUNNING.value
-            workflow.state = "RUNNING"
-            expected_version = stage_record.version
+        self.assertEqual(stage["status"], StageState.RETRY_WAIT.value)
+        expected_version = stage["version"]
 
         result = self.repository.record_capacity_admission_outcome(
             job_id,
