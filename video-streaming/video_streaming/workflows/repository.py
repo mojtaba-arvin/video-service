@@ -1844,6 +1844,30 @@ class WorkflowRepository:
                         "first CPU pool activation requires ownership "
                         "reconciliation for every non-terminal unowned Job"
                     )
+                legacy_nonterminal_job = session.execute(
+                    select(JobRecord.id)
+                    .outerjoin(
+                        WorkflowRecord,
+                        WorkflowRecord.job_id == JobRecord.id,
+                    )
+                    .where(
+                        JobRecord.state.notin_((
+                            JobState.CANCELLED.value,
+                            JobState.FAILED.value,
+                            JobState.FINISHED.value,
+                        )),
+                        or_(
+                            WorkflowRecord.id.is_(None),
+                            WorkflowRecord.execution_backend.is_(None),
+                            WorkflowRecord.execution_backend != "durable_vod_v1",
+                        ),
+                    )
+                    .limit(1)
+                ).scalar_one_or_none()
+                if legacy_nonterminal_job is not None:
+                    raise InvalidStateTransition(
+                        "first CPU pool activation requires every non-terminal legacy Job to be drained"
+                    )
             pool = session.execute(
                 select(CapacityPoolRecord)
                 .where(CapacityPoolRecord.pool_id == pool_id)
@@ -3541,10 +3565,15 @@ class WorkflowRepository:
                 # Apply ownership only to new Jobs. Replaying an already
                 # accepted legacy Job remains idempotent after pool activation.
                 # The shared activation gate still serializes new Job creation.
-                if owner_principal is None and _cpu_capacity_pool_enabled(session):
-                    raise InvalidStateTransition(
-                        "new Jobs require tenant ownership while a CPU capacity pool is enabled"
-                    )
+                if _cpu_capacity_pool_enabled(session):
+                    if owner_principal is None:
+                        raise InvalidStateTransition(
+                            "new Jobs require tenant ownership while a CPU capacity pool is enabled"
+                        )
+                    if execution_backend != "durable_vod_v1" or not enqueue_dispatch:
+                        raise InvalidStateTransition(
+                            "new Jobs must use durable workflow dispatch while a CPU capacity pool is enabled"
+                        )
 
                 # A policy-row lock serializes admissions for this tenant.
                 # Re-check idempotency after acquiring the lock: another

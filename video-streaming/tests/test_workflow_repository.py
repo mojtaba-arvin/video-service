@@ -6139,6 +6139,57 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with self.repository._session() as session:
             self.assertIsNone(session.get(CapacityPoolRecord, "first-cpu-pool"))
 
+
+    def test_first_cpu_pool_activation_rejects_owned_nonterminal_legacy_jobs(self):
+        owner = self.make_owner_principal(
+            tenant="owned-legacy-before-pool",
+            scopes=["video.jobs:create"],
+        )
+        self.create_owned_job(
+            ["owned-legacy-stage"],
+            owner,
+            execution_backend="celery",
+            enqueue_dispatch=False,
+        )
+        operator = self.make_owner_principal(
+            tenant="capacity-admin",
+            scopes=["video.capacity.admin"],
+        )
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "non-terminal legacy Job"):
+            self.repository.provision_capacity_pool(
+                "first-cpu-pool",
+                8,
+                operator,
+                reason="reject owned legacy work before activation",
+            )
+        with self.repository._session() as session:
+            self.assertIsNone(session.get(CapacityPoolRecord, "first-cpu-pool"))
+
+    def test_enabled_cpu_pool_rejects_new_owned_legacy_backed_jobs(self):
+        operator = self.make_owner_principal(
+            tenant="capacity-admin",
+            scopes=["video.capacity.admin"],
+        )
+        self.repository.provision_capacity_pool(
+            "active-cpu-pool",
+            8,
+            operator,
+            reason="enable CPU pool for legacy submission guard test",
+        )
+        owner = self.make_owner_principal(
+            tenant="new-legacy-owner",
+            scopes=["video.jobs:create"],
+        )
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "durable workflow dispatch"):
+            self.create_owned_job(
+                ["new-legacy-stage"],
+                owner,
+                execution_backend="celery",
+                enqueue_dispatch=False,
+            )
+
     def test_start_attempt_takes_shared_capacity_activation_gate(self):
         job_id = self.create_job("legacy-start")
         shared_locks = []
