@@ -22,21 +22,20 @@ uses the tenant dispatch cursor registry as the discovery index:
    Outbox batch with `FOR UPDATE SKIP LOCKED`. Advance the corresponding cursor
    in the same transaction, then start the delivery lease. The lease clock
    begins only after cursor and Outbox lock waits have completed.
-5. Retire up to 1,024 already-expired, exhausted leases for tenants in the
-   current bounded cursor window before delivery selection. Exhausted leases
-   belonging to tenants outside that window are excluded from delivery-head
-   candidates, so they do not consume a tenant-head slot; however, they remain
-   in PROCESSING until their tenant enters a later cursor window and a later
-   retirement prepass reaches them. This is a bounded-window retirement delay,
-   not a global retirement guarantee.
+5. Independently discover up to 1,024 tenant cursors with already-expired,
+   exhausted leases, union them with the current delivery window, and lock the
+   full cursor set in ascending tenant-ID order before any Outbox lock. Retire
+   at most 1,024 exhausted rows globally for that poll. These rows never enter
+   the delivery-head candidates and cannot hide a quiet tenant outside the LRU
+   window.
 
 ## Bounds and starvation reasoning
 
 - Active discovery window: 256 tenant cursors.
 - Per-tenant head materialization: 4 rows.
 - Maximum head rows per claim: 1,024.
-- Expired exhausted leases retired per poll: at most 1,024 among tenants in the
-  current bounded cursor window; this is not a global scan of all tenants.
+- Expired exhausted leases retired per poll: at most 1,024 across up to 1,024
+  independently discovered tenant cursors, outside the delivery-window bound.
 - Outbox rows locked for delivery claims: at most the caller's `limit`.
 - Outbox rows locked for exhausted-lease retirement: at most 1,024 per poll,
   in addition to the delivery-claim bound.
@@ -60,9 +59,10 @@ and cursor locks for the small fixture.
 ## Query and lock cost
 
 The PostgreSQL path performs one bounded active-cursor query, one bounded
-exhausted-lease prepass, one cursor-first lock phase, one window query for tenant
-heads, and one Outbox batch-lock query. It does not materialize the global
-Outbox backlog. The SQLite fallback remains for unit-level repository
+global exhausted-tenant discovery query, one cursor-first lock phase, one
+bounded exhausted-lease retirement query, one window query for tenant heads,
+and one Outbox batch-lock query. It does not materialize the global Outbox
+backlog. The SQLite fallback remains for unit-level repository
 tests and is not evidence for PostgreSQL fairness.
 
 ## Evidence boundary

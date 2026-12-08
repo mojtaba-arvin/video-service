@@ -4033,20 +4033,43 @@ class WorkflowRepository:
             if not candidate_tenant_ids:
                 return []
 
-            # Every relay takes cursor locks in the same global order and does
-            # so before locking any Outbox row. A waiting relay owns no Outbox
-            # locks, so overlapping batches cannot form a cursor/Outbox cycle.
-            session.execute(
-                select(WorkflowTenantDispatchCursorRecord)
+            # Discover exhausted leases independently of the bounded delivery
+            # window. They are never delivery candidates, but must be retired
+            # even when their tenant cursor is outside the current LRU window.
+            retirement_tenant_ids = session.execute(
+                select(OutboxRecord.tenant_id)
+                .where(
+                    OutboxRecord.state == "PROCESSING",
+                    OutboxRecord.lease_expires_at <= now,
+                    OutboxRecord.attempts >= max_attempts,
+                )
+                .distinct()
+                .order_by(OutboxRecord.tenant_id)
+                .limit(1024)
+            ).scalars().all()
+            lock_tenant_ids = sorted(
+                set(candidate_tenant_ids) | set(retirement_tenant_ids)
+            )
+
+            # Every relay takes the union of delivery and retirement cursor
+            # locks in one global tenant-ID order before locking any Outbox
+            # row. A waiting relay owns no Outbox locks, so overlapping
+            # batches cannot form a cursor/Outbox cycle.
+            locked_cursor_ids = session.execute(
+                select(WorkflowTenantDispatchCursorRecord.tenant_id)
                 .where(
                     WorkflowTenantDispatchCursorRecord.tenant_id.in_(
-                        candidate_tenant_ids
+                        lock_tenant_ids
                     )
                 )
                 .order_by(WorkflowTenantDispatchCursorRecord.tenant_id)
                 .with_for_update()
                 .execution_options(populate_existing=True)
             ).scalars().all()
+            if set(retirement_tenant_ids) - set(locked_cursor_ids):
+                raise InvalidStateTransition(
+                    "exhausted Outbox lease has no registered tenant cursor"
+                )
 
             # Refresh the cursor window after any lock wait. A preceding relay
             # may have advanced cursors and consumed the former tenant heads.
@@ -4085,7 +4108,7 @@ class WorkflowRepository:
             exhausted_rows = session.execute(
                 select(OutboxRecord)
                 .where(
-                    OutboxRecord.tenant_id.in_(tenant_ids),
+                    OutboxRecord.tenant_id.in_(retirement_tenant_ids),
                     OutboxRecord.state == "PROCESSING",
                     OutboxRecord.lease_expires_at <= claim_now,
                     OutboxRecord.attempts >= max_attempts,

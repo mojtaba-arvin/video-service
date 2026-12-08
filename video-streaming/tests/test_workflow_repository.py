@@ -5091,9 +5091,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ],
             [backlog_tenant] + quiet_tenants,
         )
-        # One bounded active-cursor query, one exhausted-lease query, at most
-        # one head query per active tenant, and one Outbox claim query.
-        self.assertLessEqual(len(outbox_selects), len(tenant_counts) + 3)
+        # Bounded active-cursor discovery, global exhausted-tenant discovery,
+        # one bounded retirement query, at most one head query per active
+        # tenant, and one Outbox claim query.
+        self.assertLessEqual(len(outbox_selects), len(tenant_counts) + 4)
         self.assertEqual(len(cursor_locks), 1)
 
     @unittest.skipUnless(
@@ -5108,7 +5109,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
         now = utcnow()
         run_id = str(uuid4())
-        tenants = ["window-{0:03d}-{1}".format(i, run_id) for i in range(257)]
+        tenants = ["window-{0:03d}-{1}".format(i, run_id) for i in range(258)]
         job_tenants = {}
         jobs = []
         workflows = []
@@ -5129,13 +5130,21 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 id=workflow_id, job_id=job_id, name="video.vod",
                 state="QUEUED", execution_backend="durable_vod_v1",
             ))
+            exhausted_outside_window = index == 256
             outbox_rows.append(OutboxRecord(
                 id=outbox_id, job_id=job_id, workflow_id=workflow_id,
                 event_type="WORKFLOW_PLAN_DISPATCH", schema_version=1,
                 plan_version="1", plan_fingerprint="e" * 64,
                 dedupe_key="window-" + outbox_id,
-                payload_json={"schema_version": 1}, state="PENDING",
-                attempts=0, available_at=now - timedelta(seconds=1),
+                payload_json={"schema_version": 1},
+                state="PROCESSING" if exhausted_outside_window else "PENDING",
+                attempts=20 if exhausted_outside_window else 0,
+                locked_by="stale-relay" if exhausted_outside_window else None,
+                lock_token_hash=("a" * 64) if exhausted_outside_window else None,
+                lease_expires_at=(
+                    now - timedelta(seconds=1) if exhausted_outside_window else None
+                ),
+                available_at=now - timedelta(seconds=1),
                 created_at=now, updated_at=now,
             ))
             if index < 256:
@@ -5170,18 +5179,26 @@ class WorkflowRepositoryTests(unittest.TestCase):
             session.add_all(cursors)
             session.flush()
 
-        # The 257th cursor is outside the first 256 by recency. A full bounded
-        # batch serves the older 256; the next poll must then discover it.
+        # The 257th cursor is outside the first 256 by recency and owns an
+        # expired exhausted lease. The global retirement prepass must dead-letter
+        # it without making it a delivery candidate. The 258th pending tenant
+        # then rotates into the delivery window after the full first batch.
         first_batch = self.repository.claim_outbox_batch(
             "cursor-window-relay", limit=256, now=now
         )
         self.assertEqual(len(first_batch), 256)
-        quiet_tenant = tenants[256]
+        exhausted_tenant = tenants[256]
+        with self.repository._session() as session:
+            exhausted = session.query(OutboxRecord).filter_by(
+                tenant_id=exhausted_tenant
+            ).one()
+            self.assertEqual(exhausted.state, "DEAD")
+            self.assertEqual(exhausted.last_error, "lease_expired_retry_limit")
         next_batch = self.repository.claim_outbox_batch(
             "cursor-window-relay-next", limit=1, now=now
         )
         self.assertEqual(len(next_batch), 1)
-        self.assertEqual(job_tenants[next_batch[0]["job_id"]], quiet_tenant)
+        self.assertEqual(job_tenants[next_batch[0]["job_id"]], tenants[257])
 
 
     @unittest.skipUnless(
