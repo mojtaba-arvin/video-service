@@ -5243,6 +5243,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
                         created_at=now,
                         updated_at=now,
                     ))
+        # These fixtures insert Outbox rows directly rather than using the
+        # production enqueue transaction, so backfill their cursor membership.
+        self.assertEqual(self.repository.backfill_tenant_dispatch_cursors(), 2)
         barrier = threading.Barrier(2)
         def claim(relay_name):
             barrier.wait(timeout=5)
@@ -5380,6 +5383,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     created_at=base + timedelta(microseconds=index),
                     updated_at=base,
                 ))
+        self.assertEqual(self.repository.backfill_tenant_dispatch_cursors(), 1)
         first = self.repository.claim_outbox_batch(
             "cursor-monotonic-relay", limit=1, now=base
         )
@@ -5446,6 +5450,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                         updated_at=now,
                     ))
 
+        self.assertEqual(self.repository.backfill_tenant_dispatch_cursors(), 3)
         claimed = []
         for index in range(60):
             batch = self.repository.claim_outbox_batch(
@@ -5518,6 +5523,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 updated_at=now - timedelta(seconds=1),
             ))
 
+        self.assertEqual(self.repository.backfill_tenant_dispatch_cursors(), 2)
         claimed = self.repository.claim_outbox_batch(
             "replacement-relay", limit=1, max_attempts=1, now=now
         )
