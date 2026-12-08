@@ -170,7 +170,8 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 job.version += 1
                 job.updated_at = utcnow()
 
-    def _create_tenant_job(self, tenant_id, resource_profile="control"):
+    def _create_tenant_job(
+            self, tenant_id, resource_profile="control", enqueue_dispatch=False):
         job_id = str(uuid4())
         principal = RequestPrincipal(
             issuer="https://issuer.example",
@@ -197,6 +198,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             execution_plan=plan,
             execution_backend="durable_vod_v1",
             owner_principal=principal,
+            enqueue_dispatch=enqueue_dispatch,
         )
         return job_id
 
@@ -1037,7 +1039,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         self.repository.provision_tenant_capacity_policy(
             tenant, 2, 4, operator, "grant capacity for shrink guard"
         )
-        job_id = self._create_tenant_job(tenant)
+        job_id = self._create_tenant_job(
+            tenant, enqueue_dispatch=True
+        )
         self.repository.claim_node_attempt(
             job_id, "check", lease_owner="pool-shrink-guard", cpu_units=2
         )
@@ -1095,7 +1099,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "policy-audit-pool-" + str(uuid4()), 4, operator,
             "CPU pool for policy shrink guard", enabled=True,
         )
-        job_id = self._create_tenant_job(tenant)
+        job_id = self._create_tenant_job(
+            tenant, enqueue_dispatch=True
+        )
         attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
             job_id, "check", lease_owner="policy-shrink-guard", cpu_units=2
         )
@@ -1129,7 +1135,6 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
     def test_enabled_cpu_pool_rejects_unreserved_legacy_claims_and_unowned_jobs(self):
         self._retire_default_unowned_job_for_pool_activation()
         tenant = "capacity-legacy-block-" + str(uuid4())
-        self._seed_capacity([tenant])
 
         principal = RequestPrincipal(
             issuer="https://issuer.example",
@@ -1153,9 +1158,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             idempotency_key="legacy-capacity-" + job_id,
             request_hash="d" * 64,
             execution_plan=legacy_plan,
-            execution_backend="celery",
+            execution_backend="durable_vod_v1",
             owner_principal=principal,
         )
+        self._seed_capacity([tenant])
 
         with self.assertRaisesRegex(
                 InvalidStateTransition, "legacy Attempt claims are disabled"):
