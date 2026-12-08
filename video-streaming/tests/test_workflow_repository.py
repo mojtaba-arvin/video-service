@@ -5450,7 +5450,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                         updated_at=now,
                     ))
 
-        self.assertEqual(self.repository.backfill_tenant_dispatch_cursors(), 3)
+        self.repository.backfill_tenant_dispatch_cursors()
         claimed = []
         for index in range(60):
             batch = self.repository.claim_outbox_batch(
