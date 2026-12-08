@@ -22,17 +22,21 @@ uses the tenant dispatch cursor registry as the discovery index:
    Outbox batch with `FOR UPDATE SKIP LOCKED`. Advance the corresponding cursor
    in the same transaction, then start the delivery lease. The lease clock
    begins only after cursor and Outbox lock waits have completed.
-5. Retire up to 1,024 already-expired, exhausted leases before tenant
-   selection so a dead-lettered head does not consume the one-head-per-tenant
-   window or hide another tenant's pending work. Exhausted leases beyond this
-   per-poll cap remain eligible and can delay another tenant until later polls.
+5. Retire up to 1,024 already-expired, exhausted leases for tenants in the
+   current bounded cursor window before delivery selection. Exhausted leases
+   belonging to tenants outside that window are excluded from delivery-head
+   candidates, so they do not consume a tenant-head slot; however, they remain
+   in PROCESSING until their tenant enters a later cursor window and a later
+   retirement prepass reaches them. This is a bounded-window retirement delay,
+   not a global retirement guarantee.
 
 ## Bounds and starvation reasoning
 
 - Active discovery window: 256 tenant cursors.
 - Per-tenant head materialization: 4 rows.
 - Maximum head rows per claim: 1,024.
-- Expired exhausted leases retired per poll: at most 1,024.
+- Expired exhausted leases retired per poll: at most 1,024 among tenants in the
+  current bounded cursor window; this is not a global scan of all tenants.
 - Outbox rows locked for delivery claims: at most the caller's `limit`.
 - Outbox rows locked for exhausted-lease retirement: at most 1,024 per poll,
   in addition to the delivery-claim bound.

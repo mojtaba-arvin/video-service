@@ -34,6 +34,7 @@ from video_streaming.workflows.repository import (
     TenantCapacityPolicyAuditRecord,
     TenantCapacityPolicyRecord,
     WorkflowEventRecord,
+    WorkflowTenantDispatchCursorRecord,
     WorkflowRepository,
     utcnow,
 )
@@ -337,13 +338,16 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         )
         pool_id = "activation-race-" + str(uuid4())
 
-        holder = self.repository._session()
-        holder_transaction = holder.begin()
-        holder.execute(text(
-            "SELECT pg_advisory_xact_lock_shared("
-            "hashtext('video-service.capacity-activation'))"
-        ))
+        claim_gate_acquired = threading.Event()
+        release_claim = threading.Event()
         activation_lock_waiting = threading.Event()
+
+        def pause_claim_after_shared_gate(
+                connection, cursor, statement, parameters, context, executemany):
+            if "PG_ADVISORY_XACT_LOCK_SHARED" in statement.upper():
+                claim_gate_acquired.set()
+                if not release_claim.wait(timeout=10):
+                    raise AssertionError("claim test did not release its shared gate")
 
         def observe_activation_lock(
                 connection, cursor, statement, parameters, context, executemany):
@@ -351,50 +355,70 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 activation_lock_waiting.set()
 
         event.listen(
+            self.engine, "after_cursor_execute", pause_claim_after_shared_gate
+        )
+        event.listen(
             self.engine, "before_cursor_execute", observe_activation_lock
         )
+        claim_result = None
         try:
             with ThreadPoolExecutor(max_workers=2) as executor:
-                # Create the legacy unreserved Attempt while the shared
-                # admission lock is still held. Queueing an exclusive waiter
-                # first would block this later shared claim behind PostgreSQL's
-                # advisory-lock queue and deadlock the test before it releases
-                # the holder transaction.
-                claim = executor.submit(
-                    self.repository.claim_node_attempt,
-                    job_id, "check", "legacy-worker",
-                )
-                attempt_id = claim.result(timeout=10)[0]
-                activation = executor.submit(
-                    self.repository.provision_capacity_pool,
-                    pool_id, 2, operator,
-                    "activate only after unreserved claims drain",
-                    True,
-                )
-                self.assertTrue(
-                    activation_lock_waiting.wait(timeout=5),
-                    "pool activation did not enter the exclusive admission gate",
-                )
-                self.assertFalse(
-                    activation.done(),
-                    "exclusive pool activation must wait for shared claim holders",
-                )
-                holder_transaction.commit()
+                try:
+                    # Pause the real claim transaction immediately after its
+                    # shared activation gate is acquired and before its Stage,
+                    # Job, Attempt, and reservation writes can commit.
+                    claim = executor.submit(
+                        self.repository.claim_node_attempt,
+                        job_id, "check", "legacy-worker",
+                    )
+                    self.assertTrue(
+                        claim_gate_acquired.wait(timeout=5),
+                        "claim did not acquire the shared activation gate",
+                    )
+                    activation = executor.submit(
+                        self.repository.provision_capacity_pool,
+                        pool_id, 2, operator,
+                        "activate only after unreserved claims drain",
+                        True,
+                    )
+                    self.assertTrue(
+                        activation_lock_waiting.wait(timeout=5),
+                        "pool activation did not enter the exclusive admission gate",
+                    )
+                    self.assertFalse(
+                        activation.done(),
+                        "exclusive pool activation must wait for the in-flight claim",
+                    )
+                finally:
+                    # Release before ThreadPoolExecutor waits for worker shutdown,
+                    # including when any assertion above fails.
+                    release_claim.set()
+                claim_result = claim.result(timeout=10)
                 with self.assertRaisesRegex(
                         InvalidStateTransition, "draining running Attempts"):
                     activation.result(timeout=10)
         finally:
+            release_claim.set()
+            event.remove(
+                self.engine, "after_cursor_execute", pause_claim_after_shared_gate
+            )
             event.remove(
                 self.engine, "before_cursor_execute", observe_activation_lock
             )
-            if holder_transaction.is_active:
-                holder_transaction.rollback()
-            holder.close()
 
-        with self.repository._session() as session:
-            self.assertIsNone(session.get(CapacityPoolRecord, pool_id))
-            self.assertEqual(
-                session.get(AttemptRecord, attempt_id).state, "RUNNING"
+        attempt_id, _number, token, _expiry = claim_result
+        try:
+            with self.repository._session() as session:
+                self.assertIsNone(session.get(CapacityPoolRecord, pool_id))
+                self.assertEqual(
+                    session.get(AttemptRecord, attempt_id).state, "RUNNING"
+                )
+        finally:
+            self.repository.fail_attempt(
+                job_id, "check", attempt_id, retryable=False,
+                error_code="TEST_CLEANUP",
+                error_message="activation race test cleanup",
+                lease_token=token,
             )
 
     def _assert_capacity_audit_is_append_only(self, model, record_id):
@@ -1143,6 +1167,13 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 InvalidStateTransition, "publication Attempt claims are disabled"):
             self.repository.claim_publication_attempt(
                 job_id, "check", lease_owner="legacy-publisher",
+            )
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "legacy start_attempt is disabled"):
+            self.repository.start_attempt(job_id, "check")
+        with self.repository._session() as session:
+            self.assertIsNone(
+                session.get(WorkflowTenantDispatchCursorRecord, tenant)
             )
 
         unowned_id = str(uuid4())

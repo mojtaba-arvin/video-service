@@ -3723,29 +3723,8 @@ class WorkflowRepository:
                     execution_plan_json=plan,
                 )
                 session.add_all([job, workflow])
-                # Register tenant queue membership in the same transaction as
-                # Job creation. This lets relay discovery use the bounded
-                # cursor registry instead of scanning an arbitrary Outbox prefix.
-                dispatch_tenant_id = (
-                    owner_principal.tenant_id if owner_principal else "system"
-                )
-                if session.bind.dialect.name == "postgresql":
-                    from sqlalchemy.dialects.postgresql import insert
-                elif session.bind.dialect.name == "sqlite":
-                    from sqlalchemy.dialects.sqlite import insert
-                else:
-                    raise RuntimeError(
-                        "tenant-fair dispatch requires PostgreSQL or SQLite"
-                    )
-                session.execute(
-                    insert(WorkflowTenantDispatchCursorRecord)
-                    .values(
-                        tenant_id=dispatch_tenant_id,
-                        last_claimed_at=None,
-                        updated_at=utcnow(),
-                    )
-                    .on_conflict_do_nothing(index_elements=["tenant_id"])
-                )
+                # Tenant cursor membership is created only in the same
+                # transaction that inserts the first pending Outbox row below.
                 # Parent rows, immutable plan and all stage projections commit
                 # together; no accepted plan can exist without its stages.
                 session.flush()
@@ -6908,6 +6887,11 @@ class WorkflowRepository:
         """Start or idempotently recover the currently-running stage attempt."""
         with self._session.begin() as session:
             _lock_capacity_activation_gate(session, shared=True)
+            if _cpu_capacity_pool_enabled(session):
+                raise InvalidStateTransition(
+                    "legacy start_attempt is disabled while a CPU capacity pool is enabled "
+                    "because it does not reserve CPU capacity"
+                )
             stage = self._find_stage(session, job_id, stage_key, lock=True)
             # Match cancellation's Stage -> Job lock order. A retry or
             # idempotent execution_ref replay must never reopen a cancelled

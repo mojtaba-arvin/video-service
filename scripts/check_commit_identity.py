@@ -229,7 +229,7 @@ query PullRequestCommitIdentity($owner: String!, $name: String!, $number: Int!, 
     pullRequest(number: $number) {
       body
       headRefName
-      author { login }
+      author { login __typename }
       commits(first: 100, after: $cursor) {
         totalCount
         pageInfo { hasNextPage endCursor }
@@ -442,11 +442,16 @@ def collect_graphql_pages(fetch_page):
     if len(shas) != len(set(shas)):
         raise RuntimeError("GitHub GraphQL returned duplicate commits")
     author = pull_request.get("author") or {}
-    if not author.get("login") or not pull_request.get("headRefName"):
+    author_login = author.get("login")
+    if not author_login or not pull_request.get("headRefName"):
         raise RuntimeError("GitHub GraphQL returned incomplete PR attribution")
+    if (
+            author.get("__typename") == "Bot"
+            and not author_login.casefold().endswith("[bot]")):
+        author_login += "[bot]"
     normalized_pr = {
         "body": pull_request.get("body") or "",
-        "user": {"login": author["login"]},
+        "user": {"login": author_login},
         "head": {"ref": pull_request["headRefName"]},
     }
     return normalized_pr, commits
@@ -614,7 +619,7 @@ def self_test():
     bot_pr, bot_commits = collect_graphql_pages(lambda cursor: {
         "pull_request": {
             "body": "",
-            "author": {"login": DEPENDABOT_LOGIN},
+            "author": {"login": "dependabot", "__typename": "Bot"},
             "headRefName": "dependabot/pip/example-1.2.3",
         },
         "connection": {
@@ -638,6 +643,7 @@ def self_test():
             "pageInfo": {"hasNextPage": False, "endCursor": None},
         },
     })
+    assert bot_pr["user"]["login"] == DEPENDABOT_LOGIN
     assert bot_commits[0]["author"]["type"] == "User"
     hydrate_graphql_author_types(
         bot_commits,
