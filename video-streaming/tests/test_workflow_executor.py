@@ -156,19 +156,52 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         )
 
     def _retire_default_unowned_job_for_pool_activation(self):
-        # The integration database is reused across cases. Each setUp creates
-        # one legacy unowned Job; mark that fixture terminal so a pool test
-        # exercises only the ownership state it deliberately creates.
+        # The integration database is reused across cases. Drain legacy fixtures
+        # from earlier tests, regardless of ownership, and clear running test
+        # Attempts so each activation test exercises only the state it creates.
+        now = utcnow()
         with self.repository._session.begin() as session:
-            job = session.get(JobRecord, self.job_id)
-            if (
-                    job is not None
-                    and job.owner_tenant_id is None
-                    and job.state not in ("CANCELLED", "FAILED", "FINISHED")
-            ):
-                job.state = "FAILED"
-                job.version += 1
-                job.updated_at = utcnow()
+            legacy_job_ids = session.execute(
+                select(JobRecord.id)
+                .outerjoin(WorkflowRecord, WorkflowRecord.job_id == JobRecord.id)
+                .where(
+                    JobRecord.state.notin_(("CANCELLED", "FAILED", "FINISHED")),
+                    func.coalesce(WorkflowRecord.execution_backend, "")
+                    != "durable_vod_v1",
+                )
+            ).scalars().all()
+            if legacy_job_ids:
+                session.query(StageRecord).filter(
+                    StageRecord.job_id.in_(legacy_job_ids)
+                ).update(
+                    {StageRecord.status: StageState.FAILED.value},
+                    synchronize_session=False,
+                )
+                session.query(WorkflowRecord).filter(
+                    WorkflowRecord.job_id.in_(legacy_job_ids)
+                ).update(
+                    {WorkflowRecord.state: "FAILED"},
+                    synchronize_session=False,
+                )
+                session.query(JobRecord).filter(
+                    JobRecord.id.in_(legacy_job_ids)
+                ).update(
+                    {JobRecord.state: JobState.FAILED.value},
+                    synchronize_session=False,
+                )
+            session.query(AttemptRecord).filter(
+                AttemptRecord.state == AttemptState.RUNNING.value
+            ).update(
+                {
+                    AttemptRecord.state: AttemptState.FAILED.value,
+                    AttemptRecord.lease_owner: None,
+                    AttemptRecord.lease_token_hash: None,
+                    AttemptRecord.lease_expires_at: None,
+                    AttemptRecord.heartbeat_at: None,
+                    AttemptRecord.finished_at: now,
+                },
+                synchronize_session=False,
+            )
 
     def _create_tenant_job(
             self, tenant_id, resource_profile="control", enqueue_dispatch=False):
