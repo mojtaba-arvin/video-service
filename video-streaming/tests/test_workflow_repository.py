@@ -430,6 +430,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.repository.get_ready_node_ids(job_id, now=due),
             ["capacity-node"],
         )
+        self.repository.claim_node_attempt(
+            job_id, "capacity-stage", lease_owner="eligible-worker"
+        )
+        with self.repository._session() as session:
+            claimed = session.get(StageRecord, stage["id"])
+        self.assertIsNone(claimed.capacity_retry_not_before)
+        self.assertIsNone(claimed.capacity_deferral_stage_version)
+        self.assertEqual(claimed.capacity_deferral_count, 1)
 
     def test_capacity_wakeup_reconciler_reissues_lost_published_message(self):
         job_id = self.create_durable_capacity_job()
