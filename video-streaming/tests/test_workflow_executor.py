@@ -1633,8 +1633,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 }
 
         @contextmanager
-        def fake_scope(attempt_id):
+        def fake_scope(attempt_id, receipt_context=None, receipt_sink=None):
             observed["scope_attempt_id"] = attempt_id
+            observed["receipt_context"] = receipt_context
+            observed["receipt_sink"] = receipt_sink
             observed["active"] = True
             try:
                 yield FakeCgroup()
@@ -1667,6 +1669,12 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "stages"
         ][0]["attempts"][-1]
         self.assertEqual(observed["scope_attempt_id"], attempt["id"])
+        self.assertEqual(observed["receipt_context"]["job_id"], self.job_id)
+        self.assertEqual(observed["receipt_context"]["worker_id"], "worker-1")
+        self.assertEqual(
+            len(observed["receipt_context"]["lease_identity_sha256"]), 64
+        )
+        self.assertTrue(callable(observed["receipt_sink"]))
         self.assertEqual(attempt["cpu_seconds"], 2.5)
         self.assertEqual(attempt["peak_memory_bytes"], 4096)
 
@@ -1678,7 +1686,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 raise OSError("synthetic counter read failure")
 
         @contextmanager
-        def fake_scope(_attempt_id):
+        def fake_scope(_attempt_id, receipt_context=None, receipt_sink=None):
             yield BrokenCgroup()
 
         contracts = dict(executor_module.OPERATION_CONTRACTS)
@@ -1720,7 +1728,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 }
 
         @contextmanager
-        def fake_scope(_attempt_id):
+        def fake_scope(_attempt_id, receipt_context=None, receipt_sink=None):
             yield FakeCgroup()
 
         contracts = dict(executor_module.OPERATION_CONTRACTS)
