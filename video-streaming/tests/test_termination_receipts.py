@@ -366,6 +366,52 @@ class TerminationReceiptTests(unittest.TestCase):
         self.assertEqual(result["failed"], 0)
         self.assertEqual(repository.reconciled, [attempt.id])
 
+    def test_supervisor_scan_is_scoped_to_the_configured_host_identity(self):
+        class Result:
+            def all(self):
+                return []
+
+        class Session:
+            def __init__(self):
+                self.statement = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, statement):
+                self.statement = statement
+                return Result()
+
+        class Repository:
+            def __init__(self):
+                self.session = Session()
+
+            def _session(self):
+                return self.session
+
+        repository = Repository()
+        result = reconcile_orphaned_attempt_cgroups(
+            repository,
+            None,
+            None,
+            None,
+            None,
+            worker_id="worker-host-a",
+        )
+        compiled = repository.session.statement.compile()
+        self.assertIn("lease_owner", str(compiled))
+        self.assertIn("worker-host-a", compiled.params.values())
+        self.assertEqual(result["scanned"], 0)
+
+    def test_supervisor_rejects_an_unconfigured_host_identity(self):
+        with self.assertRaisesRegex(ValueError, "worker_id"):
+            reconcile_orphaned_attempt_cgroups(
+                None, None, None, None, None, worker_id=""
+            )
+
     def test_payload_cannot_bind_another_attempt_cgroup(self):
         payload = dict(self.payload, scope_id="attempt-" + str(uuid4()))
         with self.assertRaises(TerminationReceiptError):
