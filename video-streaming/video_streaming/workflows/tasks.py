@@ -192,6 +192,9 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
                     retryable=True,
                     max_deferrals=20,
                     expected_stage_version=outcome.get("stage_version"),
+                    admission_window_marker=outcome.get(
+                        "admission_window_marker"
+                    ),
                     retry_after_seconds=outcome["retry_after_seconds"],
                 )
             except Exception as exc:
