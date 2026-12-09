@@ -5,6 +5,7 @@ import builtins
 import io
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
@@ -66,7 +67,7 @@ class AttemptScopeReceiptTests(unittest.TestCase):
                     "scope_inode": 2,
                     "boot_id": str(uuid4()),
                     "monotonic_ns": 123456,
-                    "observed_at": "2026-12-09T10:00:00+00:00",
+                    "observed_at": datetime.now(timezone.utc).isoformat(),
                     "outcome": "NATURAL_EXIT",
                     "process_exit_codes": [0],
                 }
@@ -88,8 +89,9 @@ class AttemptScopeReceiptTests(unittest.TestCase):
                 base64.b64encode(self.private_bytes).decode("ascii")
             ),
         }, clear=False):
+            attempt_id = str(uuid4())
             with attempt_cgroup_scope(
-                    "attempt-123",
+                    attempt_id,
                     receipt_context=self.context,
                     receipt_sink=envelopes.append):
                 pass
@@ -149,8 +151,9 @@ class AttemptScopeReceiptTests(unittest.TestCase):
             "ATTEMPT_TERMINATION_RECEIPT_KEY_ID": "",
             "ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64": "",
         }, clear=False):
+            attempt_id = str(uuid4())
             with attempt_cgroup_scope(
-                    "attempt-789",
+                    attempt_id,
                     receipt_context=self.context,
                     receipt_sink=lambda _envelope: None):
                 pass
