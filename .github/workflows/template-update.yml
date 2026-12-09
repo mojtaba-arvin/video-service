@@ -1,0 +1,149 @@
+name: Update Bootstrap-managed template files
+run-name: Template update / ${{ inputs.gateway_request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      gateway_request_id:
+        description: "Reserved correlation ID injected by the central Gateway"
+        type: string
+        required: true
+      source_sha:
+        description: "Full immutable 40-character Bootstrap source commit SHA"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: template-update-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Propose shared Bootstrap baseline update
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Validate dispatch context and immutable source SHA
+        id: validate
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GITHUB_REF: ${{ github.ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "source_sha must be a full lowercase 40-character commit SHA." >&2
+            exit 2
+          fi
+          if [[ -z "$DEFAULT_BRANCH" || "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "Template updates must be dispatched from the destination default branch." >&2
+            exit 2
+          fi
+          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          echo "default_branch=$DEFAULT_BRANCH" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+
+      - name: Fetch the exact Bootstrap source commit
+        env:
+          SOURCE_SHA: ${{ steps.validate.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/github-repository-bootstrap"
+          mkdir -p "$source_dir"
+          git -C "$source_dir" init
+          git -C "$source_dir" remote add origin https://github.com/mojtaba-arvin/github-repository-bootstrap.git
+          default_ref="$(git ls-remote --symref origin HEAD | awk '$1 == "ref:" && $3 == "HEAD" { print $2; exit }')"
+          if [[ ! "$default_ref" =~ ^refs/heads/[A-Za-z0-9._/-]+$ ]]; then
+            echo "Could not resolve the Bootstrap default branch." >&2
+            exit 2
+          fi
+          git -C "$source_dir" fetch --filter=blob:none --no-tags origin "$default_ref:refs/remotes/origin/bootstrap-default"
+          git -C "$source_dir" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/bootstrap-default
+          if ! git -C "$source_dir" cat-file -e "$SOURCE_SHA^{commit}" 2>/dev/null; then
+            echo "Requested Bootstrap commit is not reachable from the source default branch." >&2
+            exit 2
+          fi
+          if ! git -C "$source_dir" merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/HEAD; then
+            echo "Requested Bootstrap commit is not an ancestor of the source default branch." >&2
+            exit 2
+          fi
+          git -C "$source_dir" checkout --detach "$SOURCE_SHA"
+          actual_sha="$(git -C "$source_dir" rev-parse HEAD)"
+          if [[ "$actual_sha" != "$SOURCE_SHA" ]]; then
+            echo "Fetched Bootstrap commit does not match the requested source SHA." >&2
+            exit 2
+          fi
+          echo "Bootstrap source: $actual_sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create or reuse the destination update pull request
+        id: update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ steps.validate.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/github-repository-bootstrap"
+          result_file="$RUNNER_TEMP/template-update-result.json"
+          error_file="$RUNNER_TEMP/template-update-error.log"
+
+          set +e
+          python "$source_dir/scripts/github-repository-bootstrap/template_update.py" \
+            --target-repository "$TARGET_REPOSITORY" \
+            --source-sha "$SOURCE_SHA" \
+            --source-root "$source_dir" >"$result_file" 2>"$error_file"
+          exit_code=$?
+          set -e
+
+          if [[ -s "$result_file" ]]; then
+            python - "$result_file" "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          result = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          summary = Path(sys.argv[2])
+          lines = [
+              "",
+              "### Bootstrap template update",
+              "- Status: " + str(result.get("status", "UNKNOWN")),
+              "- Destination: " + str(result.get("repository", "unknown")),
+              "- Source commit: " + str(result.get("source_commit", "unknown")),
+          ]
+          if result.get("pull_request_url"):
+              lines.append("- Pull request: " + result["pull_request_url"])
+          if result.get("issue_number"):
+              lines.append("- Tracking Issue: #" + str(result["issue_number"]))
+          if result.get("verified_paths"):
+              lines.append("- Verified managed paths: " + str(len(result["verified_paths"])))
+          if result.get("conflicts"):
+              lines.append("- Conflicts: " + json.dumps(result["conflicts"], sort_keys=True))
+          if result.get("message"):
+              lines.append("- Detail: " + str(result["message"]))
+          with summary.open("a", encoding="utf-8") as stream:
+              stream.write("\n".join(lines) + "\n")
+          PY
+            cat "$result_file"
+          fi
+
+          if [[ -s "$error_file" ]]; then
+            cat "$error_file" >&2
+            {
+              echo ""
+              echo "### Template update execution error"
+              cat "$error_file"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          exit "$exit_code"

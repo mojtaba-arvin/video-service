@@ -1,0 +1,127 @@
+# Copy this workflow to .github/workflows/agent-task.yml in a target repository.
+# Pin gateway_ref in .github/agent-gateway.json to a reviewed immutable gateway commit.
+name: Agent task
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-task-${{ github.repository }}-${{ github.event.issue.number }}-${{ github.event.comment.id || github.event.issue.id }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Authenticate and validate task
+    if: >-
+      github.event.issue.pull_request == null &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (
+        (github.event_name == 'issues' && github.event.action == 'opened' && contains(github.event.issue.body, 'agent-task:v1')) ||
+        (github.event_name == 'issue_comment' && github.event.action == 'created' && contains(github.event.comment.body, 'agent-task:v1'))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      task_type: ${{ steps.validate.outputs.task_type }}
+      task_ref: ${{ steps.validate.outputs.task_ref }}
+      request_id: ${{ steps.validate.outputs.request_id }}
+    steps:
+      - name: Read protected policy and full default-branch history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          path: policy
+          persist-credentials: false
+
+      - name: Resolve immutable gateway revision from Gateway component config
+        id: gateway
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, re, os
+          from pathlib import Path
+          gateway_config = json.loads(Path("policy/.github/agent-gateway.json").read_text(encoding="utf-8"))
+          ref = gateway_config.get("gateway_ref")
+          if not isinstance(ref, str) or not re.fullmatch(r"[0-9a-f]{40}", ref):
+              raise SystemExit("gateway_ref must be a reviewed immutable 40-character commit SHA")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"ref={ref}\n")
+          PY
+
+      - name: Checkout the pinned public gateway
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: mojtaba-arvin/github-agent-gateway
+          ref: ${{ steps.gateway.outputs.ref }}
+          path: gateway-src
+          persist-credentials: false
+
+      - name: Authenticate actor, validate task, and require a merged source commit
+        id: validate
+        env:
+          GATEWAY_TASK_BODY_JSON: ${{ toJSON(github.event.comment.body || github.event.issue.body) }}
+          GATEWAY_ACTOR_ID: ${{ github.actor_id }}
+          GATEWAY_POLICY_PATH: policy/.github/agent-policy.json
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$(PYTHONPATH=gateway-src python -m gateway.cli)"
+          echo "$output"
+          task_ref="$(python -c 'import json,sys; print(json.loads(sys.argv[1])["ref"])' "$output")"
+          # A full SHA is not sufficient: only commits already merged into the
+          # protected default branch may execute repository-owned code.
+          auth_header="$(python -c 'import base64,os; print(base64.b64encode(("x-access-token:"+os.environ["GITHUB_TOKEN"]).encode()).decode())')"
+          git -C policy -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" fetch --no-tags origin "$task_ref"
+          unset auth_header GITHUB_TOKEN
+          git -C policy merge-base --is-ancestor "$task_ref" HEAD || {
+            echo "task ref is not an ancestor of the protected default branch" >&2
+            exit 1
+          }
+          python - "$output" <<'PY'
+          import json, os, sys
+          result = json.loads(sys.argv[1])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"task_type={result['task_type']}\n")
+              output.write(f"task_ref={result['ref']}\n")
+              output.write(f"request_id={result['request_id']}\n")
+          PY
+
+  execute:
+    name: Run repository-owned task script
+    needs: validate
+    if: needs.validate.result == 'success' && contains(fromJSON('["inspect","test","build"]'), needs.validate.outputs.task_type)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the validated merged target commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.validate.outputs.task_ref }}
+          persist-credentials: false
+
+      - name: Execute the fixed task-type script
+        env:
+          TASK_TYPE: ${{ needs.validate.outputs.task_type }}
+          TASK_REF: ${{ needs.validate.outputs.task_ref }}
+          REQUEST_ID: ${{ needs.validate.outputs.request_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          script=".github/agent-tasks/${TASK_TYPE}.sh"
+          test -f "$script" || { echo "Missing repository-owned task script: $script"; exit 1; }
+          echo "Executing ${TASK_TYPE} task ${REQUEST_ID} at ${TASK_REF}" >> "$GITHUB_STEP_SUMMARY"
+          bash "$script"

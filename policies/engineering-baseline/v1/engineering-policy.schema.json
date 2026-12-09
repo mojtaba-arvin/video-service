@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mojtaba-arvin/github-repository-bootstrap/blob/main/policies/engineering-baseline/v1/engineering-policy.schema.json",
+  "title": "Portable Engineering Baseline Policy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "policy_id",
+    "policy_version",
+    "issue_quality",
+    "pull_request_quality",
+    "evidence",
+    "architecture",
+    "provenance",
+    "security_and_licensing",
+    "dataset_readiness",
+    "inheritance"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "policy_id": { "const": "engineering-baseline" },
+    "policy_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "issue_quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["required_for_nontrivial_changes", "trivial_change_exemption"],
+      "properties": {
+        "required_for_nontrivial_changes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" } },
+        "trivial_change_exemption": { "type": "boolean" }
+      }
+    },
+    "pull_request_quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["required_for_nontrivial_changes", "issue_linking"],
+      "properties": {
+        "required_for_nontrivial_changes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" } },
+        "issue_linking": { "enum": ["always", "when_required_by_target_policy_or_material_scope", "never"] }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["preserve_requirement_to_pr_to_commit_traceability", "ci_evidence_must_match_exact_head_sha", "never_infer_external_acceptance_from_merge"],
+      "properties": {
+        "preserve_requirement_to_pr_to_commit_traceability": { "type": "boolean" },
+        "ci_evidence_must_match_exact_head_sha": { "type": "boolean" },
+        "never_infer_external_acceptance_from_merge": { "type": "boolean" }
+      }
+    },
+    "architecture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record_material_boundary_decisions", "decision_record_fields"],
+      "properties": {
+        "record_material_boundary_decisions": { "type": "boolean" },
+        "decision_record_fields": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" } }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["preserve_contributor_and_source_attribution", "disclose_ai_assistance_when_required", "forbid_fabricated_validation_or_authorship"],
+      "properties": {
+        "preserve_contributor_and_source_attribution": { "type": "boolean" },
+        "disclose_ai_assistance_when_required": { "type": "boolean" },
+        "forbid_fabricated_validation_or_authorship": { "type": "boolean" }
+      }
+    },
+    "security_and_licensing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exclude_secrets_by_default", "exclude_personal_and_customer_data_by_default", "require_rights_review_for_third_party_contributions", "public_visibility_is_not_commercial_training_authorization"],
+      "properties": {
+        "exclude_secrets_by_default": { "type": "boolean" },
+        "exclude_personal_and_customer_data_by_default": { "type": "boolean" },
+        "require_rights_review_for_third_party_contributions": { "type": "boolean" },
+        "public_visibility_is_not_commercial_training_authorization": { "type": "boolean" }
+      }
+    },
+    "dataset_readiness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "merge_gate", "commercial_export_requires_explicit_authorization"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "merge_gate": { "const": false },
+        "commercial_export_requires_explicit_authorization": { "type": "boolean" }
+      }
+    },
+    "inheritance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["preserve_stronger_target_controls", "conflicts_fail_closed", "private_tooling_dependency"],
+      "properties": {
+        "preserve_stronger_target_controls": { "type": "boolean" },
+        "conflicts_fail_closed": { "type": "boolean" },
+        "private_tooling_dependency": { "const": false }
+      }
+    }
+  }
+}
