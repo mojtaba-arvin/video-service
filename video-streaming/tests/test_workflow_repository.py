@@ -420,11 +420,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(
             self.repository.get_ready_node_ids(job_id, now=now), []
         )
-        with self.assertRaisesRegex(
-                InvalidStateTransition, "capacity retry eligibility"):
-            self.repository.claim_node_attempt(
-                job_id, "capacity-stage", lease_owner="early-worker"
-            )
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=now):
+            with self.assertRaisesRegex(
+                    InvalidStateTransition, "capacity retry eligibility"):
+                self.repository.claim_node_attempt(
+                    job_id, "capacity-stage", lease_owner="early-worker"
+                )
         due = now + timedelta(seconds=31)
         self.assertEqual(
             self.repository.get_ready_node_ids(job_id, now=due),
