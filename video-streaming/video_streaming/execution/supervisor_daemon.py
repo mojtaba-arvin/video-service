@@ -31,7 +31,7 @@ def run_once(limit=100):
         }
     try:
         repository = get_workflow_repository(required=True)
-        return reconcile_orphaned_attempt_cgroups(
+        result = reconcile_orphaned_attempt_cgroups(
             repository,
             settings.ATTEMPT_CGROUP_V2_ROOT,
             os.environ.get("ATTEMPT_TERMINATION_RECEIPT_KEY_ID"),
@@ -43,6 +43,9 @@ def run_once(limit=100):
                 settings.ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS
             ),
         )
+        if result.get("status") == "disabled":
+            result["status"] = "credentials_unavailable"
+        return result
     except Exception as exc:
         # Keep database and environment diagnostics out of supervisor output.
         return {
