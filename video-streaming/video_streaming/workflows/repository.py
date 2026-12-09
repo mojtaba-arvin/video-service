@@ -6073,6 +6073,8 @@ class WorkflowRepository:
             stage.capacity_retry_reason_codes = None
             stage.capacity_deferral_stage_version = None
             stage.capacity_wakeup_sequence = 0
+            stage.capacity_retry_scan_after = None
+            stage.capacity_wakeup_dead_at = None
             stage.updated_at = now
             stage.version += 1
             workflow = session.get(WorkflowRecord, stage.workflow_id)
