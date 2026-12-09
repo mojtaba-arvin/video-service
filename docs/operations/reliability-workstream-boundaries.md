@@ -22,7 +22,8 @@ Required repository implementation for #375:
 3. Add a bounded, concurrency-safe periodic reconciler for due claimable Stages with no live Attempt and no pending or recently published matching wake-up.
 4. Use the existing lock order (Outbox rows before Stage, Job, Workflow) and recheck Stage generation, dependencies, terminal state, and Attempt ownership under lock.
 5. Make duplicate wake-ups idempotent and ensure one committed deferral consumes exactly one budget unit.
-6. Add PostgreSQL concurrency, publish-failure, publish-then-loss, process-restart, stale-generation, terminal-stage, and budget-accounting tests.
+6. Enforce the persisted eligibility timestamp in both `get_ready_node_ids` and the locked Attempt-claim path, so sibling-triggered or directly delivered dispatches cannot bypass the delay.
+7. Add PostgreSQL concurrency, publish-failure, publish-then-loss, process-restart, stale-generation, terminal-stage, and budget-accounting tests.
 
 Do not mark #375 complete until those behaviors exist and pass against PostgreSQL and real Redis/Celery acceptance.
 
@@ -80,11 +81,11 @@ No paid infrastructure, CDN provider, KMS account, licensed corpus, or GPU insta
 
 ## 6. Release invariants
 
-- `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` until #212, #214, and #215 have accepted deployed evidence.
+- `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` until #212, #214, #215, and umbrella acceptance #238 have accepted evidence.
 - `ATTEMPT_CGROUP_V2_ENABLED=false` until #369 has real delegated-kernel evidence.
 - Conventional packaging remains the production default until representative codec/player evidence supports a change.
 - Delivery is at-least-once; exactly-once is not claimed.
 - Repository CI, local Docker acceptance, provider-neutral synthetic tests, staging acceptance, and production evidence must be labeled separately.
 
 
-**Maintenance note:** This register is updated only when a new exact-head run or an approved external evidence bundle changes one of the states above. Historical green runs are not carried forward to later source SHAs.
+**Maintenance note:** Update this register when a cited exact-head run finishes or when an approved external evidence bundle changes a state. Historical green runs are never carried forward to a later source SHA.
