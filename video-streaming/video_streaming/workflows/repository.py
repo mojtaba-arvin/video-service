@@ -9041,7 +9041,12 @@ class WorkflowRepository:
 
     def recover_expired_attempts(
             self, now=None, pricing=None, limit=100, cancel_only=False):
-        """Recover only running attempts whose durable worker lease has expired.
+        """Recover expired Attempts only after verified termination evidence.
+
+        A supervisor receipt or explicit operator-attested reservation
+        reconciliation is required before lease clearing, retry/cancel
+        transition or retry-outbox emission. Lease expiry alone never proves
+        the old process tree has stopped.
 
         Candidate discovery is unlocked. Mutations lock Stage then Attempt,
         matching claim/heartbeat/completion order and allowing safe pollers.
