@@ -8,6 +8,7 @@ import os
 import subprocess
 import time
 import uuid
+from datetime import datetime, timezone
 
 
 class CgroupV2Unavailable(RuntimeError):
@@ -105,6 +106,8 @@ class AttemptCgroupV2:
             os.rmdir(self.path)
             raise
         self._closed = False
+        self._processes = []
+        self._termination_requested = False
 
     def spawn(self, command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
               stderr=subprocess.PIPE, env=None):
@@ -131,6 +134,7 @@ class AttemptCgroupV2:
 
         process._video_service_process_group = True
         process._video_service_cgroup = self
+        self._processes.append(process)
         return process
 
     def usage(self):
@@ -154,6 +158,7 @@ class AttemptCgroupV2:
     def terminate(self):
         """Kill every process in this Attempt cgroup (including descendants)."""
         if not self._closed:
+            self._termination_requested = True
             _write(os.path.join(self.path, "cgroup.kill"), 1)
 
     def wait_empty(self, timeout_seconds):
@@ -167,6 +172,55 @@ class AttemptCgroupV2:
                 return True
             time.sleep(min(0.05, max(0, deadline - time.monotonic())))
         return False
+
+    def termination_receipt_payload(self, context):
+        """Build signed receipt claims after the kernel reports the cgroup empty."""
+        if self._closed or not self.wait_empty(0.05):
+            raise CgroupV2CleanupError(
+                "termination receipt requires an empty, still-present cgroup"
+            )
+        required = {
+            "job_id", "workflow_id", "stage_id",
+            "lease_identity_sha256", "worker_id",
+        }
+        if not isinstance(context, dict) or set(context) != required:
+            raise ValueError("termination receipt context is incomplete")
+        stat = os.stat(self.path)
+        with open(
+                "/proc/sys/kernel/random/boot_id", "r", encoding="ascii") as stream:
+            boot_id = stream.read().strip()
+        exit_codes = []
+        for process in self._processes:
+            code = process.poll()
+            if code is None:
+                raise CgroupV2CleanupError(
+                    "supervised process has not been reaped; refusing receipt"
+                )
+            exit_codes.append(int(code))
+        if len(exit_codes) > 256:
+            raise CgroupV2CleanupError(
+                "Attempt spawned too many processes for a bounded receipt"
+            )
+        return {
+            "schema_version": 1,
+            "attempt_id": self.attempt_id,
+            "job_id": context["job_id"],
+            "workflow_id": context["workflow_id"],
+            "stage_id": context["stage_id"],
+            "lease_identity_sha256": context["lease_identity_sha256"],
+            "worker_id": context["worker_id"],
+            "scope_id": os.path.basename(self.path),
+            "scope_device": int(stat.st_dev),
+            "scope_inode": int(stat.st_ino),
+            "boot_id": boot_id,
+            "monotonic_ns": time.monotonic_ns(),
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "outcome": (
+                "CGROUP_KILL" if self._termination_requested
+                else "NATURAL_EXIT"
+            ),
+            "process_exit_codes": exit_codes,
+        }
 
     def cleanup(self, timeout_seconds=5.0):
         """Remove only after the kernel confirms the entire cgroup is empty."""
