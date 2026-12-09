@@ -544,6 +544,11 @@ if WORKFLOW_DURABLE_DISPATCH_ENABLED:
         "schedule": 15.0,
         "options": {"expires": 14},
     }
+    CELERY_BEAT_SCHEDULE["reconcile-capacity-deferred-workflow-stages"] = {
+        "task": "video_streaming.workflows.reconcile_capacity_deferred_stages",
+        "schedule": 15.0,
+        "options": {"expires": 14},
+    }
 
 
 # Vendor-neutral durable workflow tracing is disabled unless explicitly enabled.
