@@ -379,6 +379,119 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(snapshot["workflow"]["status"], "FAILED")
         self.assertEqual(snapshot["stages"][0]["status"], StageState.FAILED.value)
 
+    def test_duplicate_capacity_refusal_uses_original_admission_window(self):
+        job_id = self.create_durable_capacity_job()
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        now = utcnow()
+        marker = "{}:0".format(stage["version"])
+
+        first = self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["CPU_CAPACITY_EXHAUSTED"],
+            retryable=True,
+            max_deferrals=1,
+            expected_stage_version=stage["version"],
+            retry_after_seconds=1,
+            now=now,
+            admission_window_marker=marker,
+        )
+        self.assertTrue(first)
+
+        # The second delivery observed the same pre-deferral admission window.
+        # Even after the retry deadline and at the exhausted budget, it is a
+        # duplicate, not a new refusal that can terminalize the Job.
+        duplicate = self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["CPU_CAPACITY_EXHAUSTED"],
+            retryable=True,
+            max_deferrals=1,
+            expected_stage_version=stage["version"],
+            retry_after_seconds=1,
+            now=now + timedelta(minutes=2),
+            admission_window_marker=marker,
+        )
+        self.assertTrue(duplicate)
+
+        with self.repository._session() as session:
+            persisted_stage = session.execute(
+                select(StageRecord).where(
+                    StageRecord.job_id == job_id,
+                    StageRecord.stage_key == "capacity-stage",
+                )
+            ).scalar_one()
+            wakeups = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == job_id,
+                    OutboxRecord.dedupe_key.like(
+                        "workflow.capacity_retry:%"
+                    ),
+                )
+            ).scalars().all()
+        self.assertEqual(persisted_stage.capacity_deferral_count, 1)
+        self.assertEqual(len(wakeups), 1)
+        self.assertEqual(
+            persisted_stage.status, StageState.RETRY_WAIT.value
+        )
+
+        # A fresh admission after the retry delay has its own marker and
+        # correctly consumes the exhausted budget.
+        fresh_window = self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["CPU_CAPACITY_EXHAUSTED"],
+            retryable=True,
+            max_deferrals=1,
+            expected_stage_version=stage["version"],
+            retry_after_seconds=1,
+            now=now + timedelta(minutes=2),
+            admission_window_marker="{}:1".format(stage["version"]),
+        )
+        self.assertFalse(fresh_window)
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["status"], JobState.FAILED.value)
+
+    def test_capacity_retry_delay_starts_after_stage_and_job_locks(self):
+        job_id = self.create_durable_capacity_job()
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        before_lock = utcnow()
+        after_lock = before_lock + timedelta(minutes=3)
+        lock_state = {"stage_locked": False}
+        original_find_stage = self.repository._find_stage
+
+        def find_stage_after_lock(*args, **kwargs):
+            result = original_find_stage(*args, **kwargs)
+            lock_state["stage_locked"] = True
+            return result
+
+        def clock_after_locks():
+            return after_lock if lock_state["stage_locked"] else before_lock
+
+        with patch.object(
+            self.repository, "_find_stage", side_effect=find_stage_after_lock
+        ), patch(
+            "video_streaming.workflows.repository.utcnow",
+            side_effect=clock_after_locks,
+        ):
+            self.repository.record_capacity_admission_outcome(
+                job_id,
+                "capacity-stage",
+                ["CPU_CAPACITY_EXHAUSTED"],
+                retryable=True,
+                expected_stage_version=stage["version"],
+                admission_window_marker="{}:0".format(stage["version"]),
+                retry_after_seconds=30,
+            )
+
+        persisted = self.repository.get_stage_snapshot(
+            job_id, "capacity-stage"
+        )
+        self.assertEqual(
+            persisted["capacity_retry_not_before"],
+            after_lock + timedelta(seconds=30),
+        )
+
     def test_capacity_deferral_persists_retry_eligibility_and_outbox_atomically(self):
         job_id = self.create_durable_capacity_job()
         stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
