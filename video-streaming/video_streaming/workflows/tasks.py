@@ -76,7 +76,11 @@ def _build_executor():
     return WorkflowNodeExecutor(
         repository=repository,
         handlers=handlers,
-        worker_id="{}:{}".format(socket.gethostname(), uuid.uuid4().hex),
+        worker_id=(
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID
+            if settings.ATTEMPT_CGROUP_V2_ENABLED
+            else "{}:{}".format(socket.gethostname(), uuid.uuid4().hex)
+        ),
         lease_ttl_seconds=settings.WORKFLOW_ATTEMPT_LEASE_TTL_SECONDS,
     )
 
