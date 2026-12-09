@@ -9737,6 +9737,27 @@ class WorkflowRepository:
                     "operation_contract_version": stage.operation_contract_version,
                     "status": stage.status,
                     "version": stage.version,
+                    "capacity_deferral_count": int(
+                        stage.capacity_deferral_count or 0
+                    ),
+                    "capacity_retry_not_before": (
+                        stage.capacity_retry_not_before.isoformat()
+                        if stage.capacity_retry_not_before is not None else None
+                    ),
+                    "capacity_retry_reason_codes": (
+                        list(stage.capacity_retry_reason_codes or [])
+                    ),
+                    "capacity_retry_scan_after": (
+                        stage.capacity_retry_scan_after.isoformat()
+                        if stage.capacity_retry_scan_after is not None else None
+                    ),
+                    "capacity_wakeup_dead_at": (
+                        stage.capacity_wakeup_dead_at.isoformat()
+                        if stage.capacity_wakeup_dead_at is not None else None
+                    ),
+                    "capacity_wakeup_sequence": int(
+                        stage.capacity_wakeup_sequence or 0
+                    ),
                     "input": stage.input_contract_json,
                     "output": stage.output_contract_json,
                     "attempts": [{
