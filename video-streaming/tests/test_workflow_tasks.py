@@ -218,7 +218,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             args=("job", "root", "workflow", "1", "a" * 64)
         )
 
-    def test_capacity_deferred_node_is_requeued_with_bounded_delay(self):
+    def test_capacity_deferred_node_commits_durable_retry_intent_without_broker_countdown(self):
         class Repository:
             def get_execution_plan(self, job_id):
                 return {
@@ -234,12 +234,13 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             def record_capacity_admission_outcome(
                     self, job_id, stage_key, reason_codes,
                     retryable, max_deferrals, expected_stage_version,
-                    dry_run=False):
+                    dry_run=False, retry_after_seconds=15):
                 if not hasattr(self, "capacity_outcomes"):
                     self.capacity_outcomes = []
                 self.capacity_outcomes.append((
                     job_id, stage_key, tuple(reason_codes), retryable,
                     max_deferrals, expected_stage_version, dry_run,
+                    retry_after_seconds,
                 ))
                 return True
 
@@ -271,16 +272,12 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         self.assertEqual(
             repository.capacity_outcomes,
             [
-                ("job", "root-stage", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",), True, 20, 4, True),
-                ("job", "root-stage", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",), True, 20, 4, False),
+                ("job", "root-stage", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",), True, 20, 4, False, 15),
             ],
         )
-        publish.assert_called_once_with(
-            args=("job", "root", "workflow", "1", "a" * 64),
-            countdown=15,
-        )
+        publish.assert_not_called()
 
-    def test_failed_capacity_retry_publish_does_not_charge_deferral_budget(self):
+    def test_capacity_retry_database_failure_requeues_late_acked_delivery(self):
         from celery.exceptions import Reject
 
         class Repository:
@@ -298,11 +295,12 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             def record_capacity_admission_outcome(
                     self, job_id, stage_key, reason_codes,
                     retryable, max_deferrals, expected_stage_version,
-                    dry_run=False):
-                if not hasattr(self, "capacity_outcomes"):
-                    self.capacity_outcomes = []
-                self.capacity_outcomes.append((dry_run, stage_key))
-                return True
+                    dry_run=False, retry_after_seconds=15):
+                self.arguments = (
+                    job_id, stage_key, tuple(reason_codes), retryable,
+                    max_deferrals, expected_stage_version, retry_after_seconds,
+                )
+                raise RuntimeError("database unavailable")
 
         class Executor:
             def execute(self, job_id, node_id):
@@ -321,15 +319,19 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             tasks, "get_workflow_repository", return_value=repository
         ), patch.object(
             tasks, "_build_executor", return_value=Executor()
-        ), patch.object(
-            tasks.execute_node, "apply_async", side_effect=RuntimeError("broker unavailable")
-        ):
+        ), patch.object(tasks.execute_node, "apply_async") as publish:
             with self.assertRaises(Reject):
                 tasks.execute_node.run(
                     "job", "root", "workflow", "1", "a" * 64
                 )
-
-        self.assertEqual(repository.capacity_outcomes, [(True, "root-stage")])
+        publish.assert_not_called()
+        self.assertEqual(
+            repository.arguments,
+            (
+                "job", "root-stage", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",),
+                True, 20, 4, 15,
+            ),
+        )
 
     def test_expired_lease_recovery_sweep_runs_cancel_only_when_dispatch_is_off(self):
         class Repository:
