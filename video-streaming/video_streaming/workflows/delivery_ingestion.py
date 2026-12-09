@@ -179,7 +179,7 @@ class DeliveryEventIngestionRunner:
                     current_cursor = next_cursor
                 elif page.has_more or page.events:
                     raise DeliveryIngestionContractError(
-                        "provider cursor did not advance after a non-empty page"
+                        "provider pagination cursor repeated or did not advance after a non-empty page"
                     )
             elif page.has_more:
                 raise DeliveryIngestionContractError(
