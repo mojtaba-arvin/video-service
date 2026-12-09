@@ -1,0 +1,275 @@
+"""Per-host recovery supervisor for orphaned Attempt cgroups.
+
+Run this process on the same host and with the same delegated cgroup root as
+the worker that created the Attempt scope. The required worker_id filter
+prevents one host from treating another host's local cgroup as missing.
+Missing keys or evidence leave capacity quarantined.
+"""
+import base64
+import json
+import math
+import os
+import time
+from datetime import timezone
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from sqlalchemy import or_, select
+
+from video_streaming.execution.termination_receipts import (
+    sign_termination_receipt,
+)
+from video_streaming.workflows.repository import (
+    AttemptRecord,
+    AttemptTerminationReceiptRecord,
+    CapacityReservationRecord,
+    StageRecord,
+    WorkflowRecord,
+    utcnow,
+)
+
+
+def _read_cgroup_events(path):
+    values = {}
+    with open(path, "r", encoding="ascii") as stream:
+        for line in stream:
+            key, value = line.split(None, 1)
+            values[key] = int(value.strip())
+    return values
+
+
+def _wait_for_empty(scope_path, timeout_seconds):
+    events_path = os.path.join(scope_path, "cgroup.events")
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        if _read_cgroup_events(events_path).get("populated") == 0:
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.05, remaining))
+
+
+def reconcile_orphaned_attempt_cgroups(
+        repository, delegated_root, key_id, private_key_b64,
+        public_keys_json, worker_id, limit=100, cleanup_timeout_seconds=10.0):
+    """Reconcile stored receipts first, then sign evidence for orphaned cgroups.
+
+    Stored receipts are already authenticated and can be re-applied without
+    the current signing-key configuration or a surviving cgroup directory.
+    New receipts require a valid matching private/public key pair and an
+    inspectable delegated cgroup. Missing evidence never frees capacity.
+    """
+    if (
+            not isinstance(limit, int) or isinstance(limit, bool)
+            or not 1 <= limit <= 1000):
+        raise ValueError("limit must be between 1 and 1000")
+    if (
+            not isinstance(cleanup_timeout_seconds, (int, float))
+            or isinstance(cleanup_timeout_seconds, bool)
+            or cleanup_timeout_seconds <= 0
+            or cleanup_timeout_seconds > 120
+            or (
+                isinstance(cleanup_timeout_seconds, float)
+                and not math.isfinite(cleanup_timeout_seconds)
+            )):
+        raise ValueError("cleanup_timeout_seconds must be between 0 and 120")
+
+    if (
+            not isinstance(worker_id, str)
+            or not worker_id.strip()
+            or len(worker_id.strip()) > 255):
+        raise ValueError("worker_id must identify this cgroup host")
+    worker_id = worker_id.strip()
+    now = utcnow()
+    stored_receipt_exists = select(
+        AttemptTerminationReceiptRecord.id
+    ).where(
+        AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id
+    ).exists()
+    with repository._session() as session:
+        candidates = session.execute(
+            select(
+                AttemptRecord, StageRecord, WorkflowRecord,
+                CapacityReservationRecord,
+            )
+            .join(StageRecord, StageRecord.id == AttemptRecord.stage_id)
+            .join(WorkflowRecord, WorkflowRecord.id == StageRecord.workflow_id)
+            .join(
+                CapacityReservationRecord,
+                CapacityReservationRecord.attempt_id == AttemptRecord.id,
+            )
+            .where(
+                CapacityReservationRecord.lease_owner == worker_id,
+                AttemptRecord.state.in_((
+                    "RUNNING", "RETRYABLE", "SUCCEEDED", "FAILED", "CANCELLED",
+                )),
+                CapacityReservationRecord.state.in_(("RESERVED", "RECONCILE_REQUIRED")),
+                CapacityReservationRecord.lease_expires_at <= now,
+                or_(
+                    CapacityReservationRecord.supervisor_scan_attempted_at.is_(None),
+                    stored_receipt_exists,
+                ),
+            )
+            .order_by(
+                CapacityReservationRecord.lease_expires_at,
+                AttemptRecord.id,
+            )
+            .limit(limit)
+        ).all()
+
+    receipts = 0
+    failed = 0
+    new_candidates = []
+    root = os.path.realpath(delegated_root) if delegated_root else None
+
+    # Stored receipts do not need a live cgroup path or the current key ring:
+    # signature verification happened before their append-only DB commit.
+    for attempt, stage, workflow, reservation in candidates:
+        try:
+            existing = repository.reconcile_recorded_supervisor_termination_receipt(
+                attempt.id
+            )
+            if existing is None:
+                new_candidates.append((attempt, stage, workflow, reservation))
+                continue
+            if existing.get("reservation_state") in (
+                    "EXPIRED", "RELEASED", None):
+                if root and os.path.isdir(root):
+                    scope_path = os.path.join(root, "attempt-" + attempt.id)
+                    if os.path.isdir(scope_path):
+                        events_path = os.path.join(scope_path, "cgroup.events")
+                        if _read_cgroup_events(events_path).get("populated") == 0:
+                            os.rmdir(scope_path)
+                receipts += 1
+            # A stored receipt for a still-live lease is retained, but it does
+            # not authorize release. The next expiry sweep re-applies it.
+        except Exception:
+            failed += 1
+
+    if not new_candidates:
+        return {
+            "status": "reconciled",
+            "scanned": len(candidates),
+            "receipts": receipts,
+            "failed": failed,
+        }
+
+    if not (
+            isinstance(key_id, str) and key_id.strip()
+            and isinstance(private_key_b64, str) and private_key_b64
+            and isinstance(public_keys_json, str) and public_keys_json):
+        return {
+            "status": "disabled",
+            "scanned": len(candidates),
+            "receipts": receipts,
+            "failed": failed,
+        }
+
+    try:
+        private_key = base64.b64decode(private_key_b64, validate=True)
+        key_values = json.loads(public_keys_json)
+        if not isinstance(key_values, dict) or not key_values:
+            raise ValueError("trusted public-key ring must be a non-empty object")
+        trusted_keys = {
+            key: base64.b64decode(value, validate=True)
+            for key, value in key_values.items()
+        }
+        if len(private_key) != 32 or key_id not in trusted_keys:
+            raise ValueError("receipt signing key is not configured")
+        if len(trusted_keys[key_id]) != 32:
+            raise ValueError("trusted receipt public key must be 32 bytes")
+        derived_public_key = Ed25519PrivateKey.from_private_bytes(
+            private_key
+        ).public_key().public_bytes(
+            serialization.Encoding.Raw,
+            serialization.PublicFormat.Raw,
+        )
+        if derived_public_key != trusted_keys[key_id]:
+            raise ValueError("receipt signing seed does not match trusted public key")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {
+            "status": "invalid_key_configuration",
+            "scanned": len(candidates),
+            "receipts": receipts,
+            "failed": failed + 1,
+        }
+
+    if not root or not os.path.isdir(root):
+        return {
+            "status": "unavailable",
+            "scanned": len(candidates),
+            "receipts": receipts,
+            "failed": failed,
+        }
+
+    for attempt, stage, workflow, reservation in new_candidates:
+        scope_path = os.path.realpath(
+            os.path.join(root, "attempt-" + attempt.id)
+        )
+        if not scope_path.startswith(root + os.sep):
+            continue
+        if not os.path.isdir(scope_path):
+            try:
+                repository.mark_supervisor_scope_missing(attempt.id, now=now)
+            except Exception:
+                failed += 1
+            continue
+        try:
+            kill_sent = False
+            events_path = os.path.join(scope_path, "cgroup.events")
+            kill_path = os.path.join(scope_path, "cgroup.kill")
+            # Empty the exact Attempt scope before creating a new receipt.
+            if _read_cgroup_events(events_path).get("populated") != 0:
+                if not os.path.isfile(kill_path):
+                    failed += 1
+                    continue
+                with open(kill_path, "w", encoding="ascii") as stream:
+                    stream.write("1")
+                kill_sent = True
+                if not _wait_for_empty(scope_path, cleanup_timeout_seconds):
+                    failed += 1
+                    continue
+            if _read_cgroup_events(events_path).get("populated") != 0:
+                failed += 1
+                continue
+            stat = os.stat(scope_path)
+            with open("/proc/sys/kernel/random/boot_id", "r", encoding="ascii") as stream:
+                boot_id = stream.read().strip()
+            payload = {
+                "schema_version": 1,
+                "attempt_id": attempt.id,
+                "job_id": workflow.job_id,
+                "workflow_id": workflow.id,
+                "stage_id": stage.id,
+                "lease_identity_sha256": reservation.lease_token_hash,
+                "worker_id": worker_id,
+                "scope_id": os.path.basename(scope_path),
+                "scope_device": int(stat.st_dev),
+                "scope_inode": int(stat.st_ino),
+                "boot_id": boot_id,
+                "monotonic_ns": time.monotonic_ns(),
+                "observed_at": utcnow().astimezone(timezone.utc).isoformat(),
+                "outcome": "CGROUP_KILL" if kill_sent else "SUPERVISOR_RESTART",
+                "process_exit_codes": [],
+            }
+            envelope = sign_termination_receipt(payload, key_id, private_key)
+            result = repository.record_supervisor_termination_receipt(
+                envelope, trusted_keys
+            )
+            if (
+                    result.get("reservation_state") == "EXPIRED"
+                    or result.get("reservation_state") is None):
+                if _read_cgroup_events(events_path).get("populated") == 0:
+                    os.rmdir(scope_path)
+            receipts += 1
+        except Exception:
+            # Never release capacity based on a partial or unpersisted receipt.
+            failed += 1
+    return {
+        "status": "reconciled",
+        "scanned": len(candidates),
+        "receipts": receipts,
+        "failed": failed,
+    }
