@@ -26,6 +26,7 @@ from .execution_plan import (
 )
 from .artifacts import attempt_scoped_object_key
 from .scheduling import fair_queue_order
+from video_streaming.execution.termination_receipts import verify_termination_receipt
 from .domain import (
     AttemptLeaseLost,
     AttemptState,
