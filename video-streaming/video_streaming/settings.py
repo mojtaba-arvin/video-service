@@ -281,13 +281,20 @@ if ATTEMPT_CGROUP_V2_ENABLED:
         raise ValueError(
             "ATTEMPT_CGROUP_V2_ROOT is required when cgroup v2 is enabled"
         )
+    worker_identity = ATTEMPT_CGROUP_V2_WORKER_ID.strip()
     if (
-            not ATTEMPT_CGROUP_V2_WORKER_ID.strip()
-            or len(ATTEMPT_CGROUP_V2_WORKER_ID.strip()) > 255):
+            not worker_identity
+            or len(worker_identity) > 255
+            or any(
+                not (char.isalnum() or char in "._:-")
+                for char in worker_identity
+            )
+            or not worker_identity[0].isalnum()):
         raise ValueError(
-            "ATTEMPT_CGROUP_V2_WORKER_ID must be a stable per-host identity "
-            "when cgroup v2 is enabled"
+            "ATTEMPT_CGROUP_V2_WORKER_ID must be a stable, safe per-host "
+            "identity when cgroup v2 is enabled"
         )
+    ATTEMPT_CGROUP_V2_WORKER_ID = worker_identity
     if ATTEMPT_CGROUP_V2_MEMORY_MAX_BYTES <= 0:
         raise ValueError("ATTEMPT_CGROUP_V2_MEMORY_MAX_BYTES must be positive")
     if ATTEMPT_CGROUP_V2_PIDS_MAX <= 0:
