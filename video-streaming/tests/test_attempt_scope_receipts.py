@@ -44,8 +44,8 @@ class AttemptScopeReceiptTests(unittest.TestCase):
 
     def make_fake_cgroup(self):
         class FakeCgroup:
-            def __init__(self, **kwargs):
-                self.kwargs = kwargs
+            def __init__(self, attempt_id, **kwargs):
+                self.kwargs = dict(kwargs, attempt_id=attempt_id)
                 self.cleaned = False
                 self.waits = 0
 
@@ -82,8 +82,8 @@ class AttemptScopeReceiptTests(unittest.TestCase):
         FakeCgroup = self.make_fake_cgroup()
         instances = []
 
-        def factory(**kwargs):
-            instance = FakeCgroup(**kwargs)
+        def factory(attempt_id, **kwargs):
+            instance = FakeCgroup(attempt_id, **kwargs)
             instances.append(instance)
             return instance
 
@@ -114,8 +114,8 @@ class AttemptScopeReceiptTests(unittest.TestCase):
         FakeCgroup = self.make_fake_cgroup()
         instances = []
 
-        def factory(**kwargs):
-            instance = FakeCgroup(**kwargs)
+        def factory(attempt_id, **kwargs):
+            instance = FakeCgroup(attempt_id, **kwargs)
             instances.append(instance)
             return instance
 
@@ -147,8 +147,8 @@ class AttemptScopeReceiptTests(unittest.TestCase):
         FakeCgroup = self.make_fake_cgroup()
         instances = []
 
-        def factory(**kwargs):
-            instance = FakeCgroup(**kwargs)
+        def factory(attempt_id, **kwargs):
+            instance = FakeCgroup(attempt_id, **kwargs)
             instances.append(instance)
             return instance
 
@@ -172,8 +172,8 @@ class AttemptScopeReceiptTests(unittest.TestCase):
         FakeCgroup = self.make_fake_cgroup()
         instances = []
 
-        def factory(**kwargs):
-            instance = FakeCgroup(**kwargs)
+        def factory(attempt_id, **kwargs):
+            instance = FakeCgroup(attempt_id, **kwargs)
             instances.append(instance)
             return instance
 
