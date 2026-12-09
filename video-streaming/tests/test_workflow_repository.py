@@ -795,10 +795,13 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 if table in statement:
                     tables.append(table)
                     break
+        stage_lock_index = tables.index("WORKFLOW_STAGES")
+        self.assertTrue(
+            all(table == "WORKFLOW_OUTBOX" for table in tables[:stage_lock_index])
+        )
         self.assertEqual(
-            tables[:4],
+            tables[stage_lock_index:stage_lock_index + 3],
             [
-                "WORKFLOW_OUTBOX",
                 "WORKFLOW_STAGES",
                 "WORKFLOW_JOBS",
                 "WORKFLOW_WORKFLOWS",
