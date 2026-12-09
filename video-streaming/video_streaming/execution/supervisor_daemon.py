@@ -29,19 +29,29 @@ def run_once(limit=100):
             "receipts": 0,
             "failed": 0,
         }
-    repository = get_workflow_repository(required=True)
-    return reconcile_orphaned_attempt_cgroups(
-        repository,
-        settings.ATTEMPT_CGROUP_V2_ROOT,
-        os.environ.get("ATTEMPT_TERMINATION_RECEIPT_KEY_ID"),
-        os.environ.get("ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64"),
-        os.environ.get("ATTEMPT_TERMINATION_RECEIPT_PUBLIC_KEYS_JSON"),
-        worker_id=settings.ATTEMPT_CGROUP_V2_WORKER_ID,
-        limit=limit,
-        cleanup_timeout_seconds=(
-            settings.ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS
-        ),
-    )
+    try:
+        repository = get_workflow_repository(required=True)
+        return reconcile_orphaned_attempt_cgroups(
+            repository,
+            settings.ATTEMPT_CGROUP_V2_ROOT,
+            os.environ.get("ATTEMPT_TERMINATION_RECEIPT_KEY_ID"),
+            os.environ.get("ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64"),
+            os.environ.get("ATTEMPT_TERMINATION_RECEIPT_PUBLIC_KEYS_JSON"),
+            worker_id=settings.ATTEMPT_CGROUP_V2_WORKER_ID,
+            limit=limit,
+            cleanup_timeout_seconds=(
+                settings.ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS
+            ),
+        )
+    except Exception as exc:
+        # Keep database and environment diagnostics out of supervisor output.
+        return {
+            "status": "unavailable",
+            "scanned": 0,
+            "receipts": 0,
+            "failed": 1,
+            "error_code": type(exc).__name__,
+        }
 
 
 def run_forever(interval_seconds=15, limit=100):
