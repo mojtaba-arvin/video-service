@@ -333,6 +333,17 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             ),
         )
 
+    def test_cgroup_enabled_attempts_use_stable_per_host_lease_owner(self):
+        with patch.object(
+            settings, "ATTEMPT_CGROUP_V2_ENABLED", True
+        ), patch.object(
+            settings, "ATTEMPT_CGROUP_V2_WORKER_ID", "worker-host-a"
+        ), patch.object(tasks, "WorkflowNodeExecutor") as executor:
+            tasks._build_executor()
+        self.assertEqual(
+            executor.call_args.kwargs["worker_id"], "worker-host-a"
+        )
+
     def test_capacity_deferred_reconciler_is_feature_gated_and_bounded(self):
         class Repository:
             def reconcile_capacity_deferred_stages(
