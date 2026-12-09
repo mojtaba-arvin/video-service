@@ -333,6 +333,34 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             ),
         )
 
+    def test_capacity_deferred_reconciler_is_feature_gated_and_bounded(self):
+        class Repository:
+            def reconcile_capacity_deferred_stages(
+                    self, limit, publish_loss_grace_seconds):
+                self.arguments = (limit, publish_loss_grace_seconds)
+                return {"reconciled": 2, "candidates": 3}
+
+        repository = Repository()
+        with patch.object(
+            settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", False
+        ), patch.object(
+            tasks, "get_workflow_repository", return_value=repository
+        ):
+            self.assertEqual(
+                tasks.reconcile_capacity_deferred_workflow_stages.run(),
+                {"status": "disabled", "reconciled": 0, "candidates": 0},
+            )
+        with patch.object(
+            settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", True
+        ), patch.object(
+            tasks, "get_workflow_repository", return_value=repository
+        ):
+            self.assertEqual(
+                tasks.reconcile_capacity_deferred_workflow_stages.run(),
+                {"status": "reconciled", "reconciled": 2, "candidates": 3},
+            )
+        self.assertEqual(repository.arguments, (100, 60))
+
     def test_expired_lease_recovery_sweep_runs_cancel_only_when_dispatch_is_off(self):
         class Repository:
             def mark_expired_capacity_reservations_for_reconciliation(self, limit):
