@@ -147,6 +147,39 @@ class DeliveryEventIngestionRunnerTests(unittest.TestCase):
 
         self.assertEqual(repository.events, {})
 
+    def test_event_from_another_source_is_rejected(self):
+        event = self.make_event(
+            "wrong-source",
+            datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc),
+            source="other-cdn",
+        )
+        client = FakeSourceClient([
+            DeliverySourcePage((event,), "checkpoint-1", False)
+        ])
+        runner, repository = self.build_runner(client)
+
+        with self.assertRaisesRegex(
+                DeliveryIngestionContractError, "does not match adapter"):
+            runner.run()
+
+        self.assertEqual(repository.events, {})
+
+    def test_nonempty_final_page_requires_checkpoint(self):
+        event = self.make_event(
+            "event-without-checkpoint",
+            datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc),
+        )
+        client = FakeSourceClient([
+            DeliverySourcePage((event,), None, False)
+        ])
+        runner, repository = self.build_runner(client)
+
+        with self.assertRaisesRegex(
+                DeliveryIngestionContractError, "must provide a checkpoint"):
+            runner.run()
+
+        self.assertEqual(repository.events, {})
+
     def test_repeated_pagination_cursor_fails_closed(self):
         event = self.make_event(
             "event-1", datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
