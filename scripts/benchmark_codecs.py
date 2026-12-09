@@ -8,6 +8,7 @@ perceptual-quality evidence.
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -19,7 +20,7 @@ import sys
 import tempfile
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 
@@ -67,6 +68,23 @@ EXCLUDED_COST_DIMENSIONS = [
 
 class BenchmarkError(RuntimeError):
     """Raised when a benchmark cannot produce an auditable measurement."""
+
+
+def validate_corpus_rights_manifest(data):
+    """Fail closed unless every source has an approved, current rights record."""
+    validator_path = VIDEO_STREAMING_ROOT / "tools" / "validate_codec_corpus_manifest.py"
+    spec = importlib.util.spec_from_file_location(
+        "video_service_codec_corpus_validator", str(validator_path)
+    )
+    if spec is None or spec.loader is None:
+        raise BenchmarkError("Codec corpus rights validator is unavailable")
+    validator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(validator)
+    errors = validator.validate_manifest(data)
+    if errors:
+        raise BenchmarkError(
+            "Invalid licensed corpus manifest: " + "; ".join(errors)
+        )
 
 
 def canonical_sha256(payload):
@@ -154,66 +172,83 @@ def sha256_file(path):
 
 
 def load_manifest(manifest_path):
-    """Load and validate a licensed, versioned reference-media manifest."""
+    """Load a rights-approved corpus manifest and resolve pre-acquired media."""
     manifest_path = Path(manifest_path).expanduser().resolve()
     if not manifest_path.is_file():
         raise BenchmarkError("Source manifest does not exist: {}".format(manifest_path))
 
     try:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise BenchmarkError("Could not parse source manifest: {}".format(exc))
+    except (OSError, ValueError):
+        raise BenchmarkError("Could not parse source manifest")
 
-    if data.get("schema_version") != 1:
-        raise BenchmarkError("Source manifest schema_version must be 1")
-    dataset_id = str(data.get("dataset_id") or "").strip()
-    if not dataset_id:
-        raise BenchmarkError("Source manifest requires dataset_id")
-    sources = data.get("sources")
-    if not isinstance(sources, list) or not sources:
-        raise BenchmarkError("Source manifest requires a non-empty sources array")
-
+    validate_corpus_rights_manifest(data)
+    corpus_id = data["corpus_id"]
     normalized = []
-    seen_ids = set()
-    for item in sources:
-        source_id = str(item.get("id") or "").strip()
-        content_class = str(item.get("content_class") or "").strip()
-        license_name = str(item.get("license") or "").strip()
-        if not source_id or not content_class or not license_name:
+    for item in data["sources"]:
+        source_id = item["source_id"]
+        content_class = str(item.get("content_class") or item["asset_type"]).strip()
+        if not content_class:
             raise BenchmarkError(
-                "Every source requires id, content_class and license provenance"
+                "Source {} requires a non-empty content_class".format(source_id)
             )
-        if source_id in seen_ids:
-            raise BenchmarkError("Duplicate source id: {}".format(source_id))
-        seen_ids.add(source_id)
+        if item.get("expires_at") and date.fromisoformat(
+                item["expires_at"]) < date.today():
+            raise BenchmarkError(
+                "Corpus rights approval has expired for source {}".format(source_id)
+            )
 
-        source_path = Path(str(item.get("path") or "")).expanduser()
+        # Media is never downloaded by this tool. The operator must supply an
+        # already-acquired local file whose hash matches the approved record.
+        local_path = item.get("local_path")
+        if not isinstance(local_path, str) or not local_path.strip():
+            raise BenchmarkError(
+                "Source {} requires a pre-acquired local_path".format(source_id)
+            )
+        source_path = Path(local_path).expanduser()
         if not source_path.is_absolute():
             source_path = manifest_path.parent / source_path
         source_path = source_path.resolve()
         if not source_path.is_file():
             raise BenchmarkError(
-                "Source media does not exist for {}: {}".format(
-                    source_id, source_path
-                )
+                "Source media is missing for source {}".format(source_id)
             )
         source_hash = sha256_file(source_path)
-        expected_hash = str(item.get("sha256") or "").lower()
-        if expected_hash and expected_hash != source_hash:
+        expected_hash = item["sha256"].lower()
+        if expected_hash != source_hash:
             raise BenchmarkError(
                 "SHA-256 mismatch for source {}".format(source_id)
             )
+
         normalized.append({
             "id": source_id,
             "path": str(source_path),
             "content_class": content_class,
-            "license": license_name,
+            "license": item["license_spdx_id"],
             "sha256": source_hash,
+            "source_uri": item["source_uri"],
+            "asset_type": item["asset_type"],
+            "license_url": item["license_url"],
+            "license_text_uri": item.get("license_text_uri"),
+            "license_text_sha256": item.get("license_text_sha256"),
+            "rights_holder": item["rights_holder"],
+            "attribution": item["attribution"],
+            "approved_by": item["approved_by"],
+            "approval_reference": item["approval_reference"],
+            "acquired_at": item["acquired_at"],
+            "expires_at": item.get("expires_at"),
+            "redistribution_allowed": item["redistribution_allowed"],
+            "derivatives_allowed": item["derivatives_allowed"],
         })
 
     return {
         "schema_version": 1,
-        "dataset_id": dataset_id,
+        "dataset_id": corpus_id,
+        "corpus_id": corpus_id,
+        "purpose": data["purpose"],
+        "approved_for_ci": data["approved_for_ci"],
+        "approved_by": data["approved_by"],
+        "approval_reference": data["approval_reference"],
         "manifest_path": str(manifest_path),
         "manifest_sha256": sha256_file(manifest_path),
         "sources": normalized,
@@ -520,7 +555,20 @@ def run_benchmark(args):
                 "source_id": source["id"],
                 "source_sha256": source["sha256"],
                 "content_class": source["content_class"],
+                "asset_type": source["asset_type"],
+                "source_uri": source["source_uri"],
                 "license": source["license"],
+                "license_url": source["license_url"],
+                "license_text_uri": source["license_text_uri"],
+                "license_text_sha256": source["license_text_sha256"],
+                "rights_holder": source["rights_holder"],
+                "attribution": source["attribution"],
+                "approved_by": source["approved_by"],
+                "approval_reference": source["approval_reference"],
+                "acquired_at": source["acquired_at"],
+                "expires_at": source["expires_at"],
+                "redistribution_allowed": source["redistribution_allowed"],
+                "derivatives_allowed": source["derivatives_allowed"],
                 "source_info": source_info,
                 "codecs": [],
             }
