@@ -250,7 +250,7 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 "INSERT INTO workflow_stages "
                 "(id, status, capacity_wakeup_dead_at) "
                 "VALUES ('stage-1', 'RETRY_WAIT', CURRENT_TIMESTAMP)",
-                "capacity wake-up retry budgets are exhausted",
+                "capacity wake-up recovery state exists",
                 "DELETE FROM workflow_stages",
                 "SELECT to_regclass('pg_temp.workflow_stages') IS NOT NULL "
                 "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
