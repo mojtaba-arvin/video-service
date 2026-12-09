@@ -6107,7 +6107,7 @@ class WorkflowRepository:
     def record_capacity_admission_outcome(
             self, job_id, stage_key, reason_codes, retryable,
             max_deferrals=20, expected_stage_version=None, dry_run=False,
-            retry_after_seconds=15, now=None):
+            retry_after_seconds=15, now=None, admission_window_marker=None):
         """Persist capacity outcomes only for the Stage generation that refused.
 
         Pending Outbox rows are locked before Stage/Job/Workflow rows, matching
@@ -6144,8 +6144,13 @@ class WorkflowRepository:
         if retryable and not set(normalized).issubset(retryable_codes):
             raise ValueError("only temporary CPU exhaustion may be retried")
 
-        now = now or utcnow()
-        if now.tzinfo is None or now.utcoffset() is None:
+        now_override = now
+        if (
+                now_override is not None
+                and (
+                    now_override.tzinfo is None
+                    or now_override.utcoffset() is None
+                )):
             raise ValueError("now must be timezone-aware")
         if (
                 isinstance(retry_after_seconds, bool)
@@ -6202,6 +6207,9 @@ class WorkflowRepository:
                         WorkflowState.FINISHED.value,
                     )):
                 return None
+            now = now_override or utcnow()
+            if now.tzinfo is None or now.utcoffset() is None:
+                raise ValueError("now must be timezone-aware")
             running_attempt = session.execute(
                 select(AttemptRecord.id)
                 .where(
@@ -6232,8 +6240,37 @@ class WorkflowRepository:
                 existing_retry_at = existing_retry_at.replace(
                     tzinfo=timezone.utc
                 )
-            # Duplicate deliveries for the same Stage generation share the
-            # already-committed retry intent even when its budget is exhausted.
+            # The marker is captured while the Stage row is locked during
+            # claim_attempt. It binds a refusal to the admission window that
+            # observed capacity, not to the later time at which this task runs.
+            if retryable:
+                if admission_window_marker is None:
+                    marker_version = expected_stage_version
+                    marker_deferrals = prior_deferrals
+                else:
+                    if (
+                            not isinstance(admission_window_marker, str)
+                            or not re.fullmatch(
+                                r"[0-9]{1,12}:[0-9]{1,12}",
+                                admission_window_marker,
+                            )):
+                        raise ValueError("admission_window_marker is invalid")
+                    marker_version_text, marker_deferrals_text = (
+                        admission_window_marker.split(":", 1)
+                    )
+                    marker_version = int(marker_version_text)
+                    marker_deferrals = int(marker_deferrals_text)
+                if marker_version != expected_stage_version:
+                    return None
+                if marker_deferrals < prior_deferrals:
+                    # A duplicate or delayed delivery from an already-consumed
+                    # admission window must not consume budget or create a new
+                    # wake-up, even after the prior retry deadline has elapsed.
+                    return True
+                if marker_deferrals > prior_deferrals:
+                    return None
+
+            # A fresh admission window cannot bypass a still-active retry delay.
             if (
                     retryable
                     and stage.capacity_deferral_stage_version == stage.version
@@ -6253,6 +6290,8 @@ class WorkflowRepository:
                 stage.capacity_retry_reason_codes = list(normalized)
                 stage.capacity_deferral_stage_version = stage.version
                 stage.capacity_wakeup_sequence = 0
+                stage.capacity_retry_scan_after = None
+                stage.capacity_wakeup_dead_at = None
                 wakeup_outbox_id = _enqueue_durable_dispatch(
                     session,
                     workflow,
@@ -6275,6 +6314,9 @@ class WorkflowRepository:
                         "deferral_number": deferral_number,
                         "max_deferrals": max_deferrals,
                         "stage_version": expected_stage_version,
+                        "admission_window_marker": (
+                            "{}:{}".format(marker_version, marker_deferrals)
+                        ),
                         "retry_not_before": retry_not_before.isoformat(),
                         "wakeup_outbox_id": wakeup_outbox_id,
                     },
