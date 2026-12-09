@@ -168,6 +168,10 @@ class DeliveryEventIngestionRunner:
 
             pages += 1
             next_cursor = page.next_cursor
+            if page.events and next_cursor is None:
+                raise DeliveryIngestionContractError(
+                    "a non-empty page must provide a checkpoint cursor"
+                )
             if next_cursor is not None:
                 _validate_cursor(next_cursor)
                 if next_cursor != current_cursor:
