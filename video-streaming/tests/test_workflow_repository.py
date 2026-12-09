@@ -452,6 +452,45 @@ class WorkflowRepositoryTests(unittest.TestCase):
         snapshot = self.repository.get_job_snapshot(job_id)
         self.assertEqual(snapshot["status"], JobState.FAILED.value)
 
+    def test_new_stage_generation_ignores_stale_capacity_wakeup_metadata(self):
+        job_id = self.create_durable_capacity_job()
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        now = utcnow()
+        self.assertTrue(self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["CPU_CAPACITY_EXHAUSTED"],
+            retryable=True,
+            expected_stage_version=stage["version"],
+            admission_window_marker="{}:0".format(stage["version"]),
+            retry_after_seconds=300,
+            now=now,
+        ))
+        with self.repository._session.begin() as session:
+            persisted = session.get(StageRecord, stage["id"])
+            persisted.version += 1
+            persisted.capacity_retry_not_before = now + timedelta(minutes=5)
+            persisted.capacity_retry_scan_after = now + timedelta(minutes=5)
+            persisted.capacity_wakeup_dead_at = now
+
+        self.assertEqual(
+            self.repository.get_ready_node_ids(job_id, now=now),
+            ["capacity-node"],
+        )
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=now):
+            self.repository.claim_node_attempt(
+                job_id, "capacity-stage", lease_owner="new-generation-worker"
+            )
+        refreshed = self.repository.get_stage_snapshot(
+            job_id, "capacity-stage"
+        )
+        self.assertIsNone(refreshed["capacity_retry_not_before"])
+        self.assertIsNone(refreshed["capacity_retry_scan_after"])
+        self.assertIsNone(refreshed["capacity_wakeup_dead_at"])
+        self.assertEqual(refreshed["capacity_deferral_count"], 1)
+
     def test_capacity_retry_delay_starts_after_stage_and_job_locks(self):
         job_id = self.create_durable_capacity_job()
         stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
