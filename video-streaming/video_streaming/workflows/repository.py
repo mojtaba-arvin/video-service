@@ -5820,7 +5820,9 @@ class WorkflowRepository:
                             stage.capacity_retry_not_before is not None
                             or stage.capacity_retry_scan_after is not None
                             or stage.capacity_wakeup_dead_at is not None
-                            or stage.capacity_retry_reason_codes is not None):
+                            or stage.capacity_retry_reason_codes is not None
+                            or stage.capacity_deferral_stage_version is not None
+                            or int(stage.capacity_wakeup_sequence or 0) != 0):
                         stage.capacity_retry_not_before = None
                         stage.capacity_retry_scan_after = None
                         stage.capacity_wakeup_dead_at = None
