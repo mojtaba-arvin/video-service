@@ -6202,26 +6202,26 @@ class WorkflowRepository:
                 int(stage.capacity_deferral_count or 0),
                 int(event_deferrals or 0),
             )
+            existing_retry_at = stage.capacity_retry_not_before
+            if (
+                    existing_retry_at is not None
+                    and (
+                        existing_retry_at.tzinfo is None
+                        or existing_retry_at.utcoffset() is None
+                    )):
+                existing_retry_at = existing_retry_at.replace(
+                    tzinfo=timezone.utc
+                )
+            # Duplicate deliveries for the same Stage generation share the
+            # already-committed retry intent even when its budget is exhausted.
+            if (
+                    retryable
+                    and stage.capacity_deferral_stage_version == stage.version
+                    and existing_retry_at is not None
+                    and existing_retry_at > now):
+                return True
             exhausted = retryable and prior_deferrals >= max_deferrals
             if retryable and not exhausted:
-                existing_retry_at = stage.capacity_retry_not_before
-                if (
-                        existing_retry_at is not None
-                        and (
-                            existing_retry_at.tzinfo is None
-                            or existing_retry_at.utcoffset() is None
-                        )):
-                    existing_retry_at = existing_retry_at.replace(
-                        tzinfo=timezone.utc
-                    )
-                # Duplicate deliveries for the same Stage generation share
-                # the already-committed retry intent and never spend budget
-                # or create a second wake-up while that intent is pending.
-                if (
-                        stage.capacity_deferral_stage_version == stage.version
-                        and existing_retry_at is not None
-                        and existing_retry_at > now):
-                    return True
                 if dry_run:
                     return True
                 deferral_number = prior_deferrals + 1
