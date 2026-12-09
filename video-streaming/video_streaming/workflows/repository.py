@@ -1673,6 +1673,324 @@ class WorkflowRepository:
             "updated_at": updated_at,
         }
 
+    @staticmethod
+    def _apply_supervisor_termination_receipt(
+            session, attempt, reservation, receipt, now):
+        """Release only an expired lease whose exact worker/cgroup receipt verifies."""
+        if reservation.state not in ("RESERVED", "RECONCILE_REQUIRED"):
+            return False
+        if (
+            not hmac.compare_digest(
+                reservation.lease_token_hash,
+                receipt.lease_identity_sha256,
+            )
+            or reservation.lease_owner != receipt.worker_id
+        ):
+            return False
+        if attempt.state == AttemptState.RUNNING.value:
+            attempt_expiry = attempt.lease_expires_at
+            if attempt_expiry is not None and (
+                    attempt_expiry.tzinfo is None
+                    or attempt_expiry.utcoffset() is None):
+                attempt_expiry = attempt_expiry.replace(tzinfo=timezone.utc)
+            if attempt_expiry is None or attempt_expiry > now:
+                return False
+        elif attempt.lease_token_hash is not None:
+            return False
+        reservation.state = "EXPIRED"
+        reservation.released_at = now
+        reservation.updated_at = now
+        decision = dict(reservation.decision_json or {})
+        decision.update({
+            "release_reason": "authenticated_supervisor_termination_receipt",
+            "termination_receipt_sha256": receipt.receipt_sha256,
+            "termination_receipt_key_id": receipt.key_id,
+            "termination_receipt_outcome": receipt.outcome,
+            "termination_receipt_boot_id": receipt.boot_id,
+        })
+        reservation.decision_json = decision
+        _record_event(
+            session,
+            reservation.job_id,
+            reservation.workflow_id,
+            "CAPACITY_RECONCILED_BY_RECEIPT",
+            stage_id=reservation.stage_id,
+            attempt_id=reservation.attempt_id,
+            payload={
+                "reservation_id": reservation.id,
+                "pool_id": reservation.pool_id,
+                "cpu_units": reservation.cpu_units,
+                "termination_receipt_sha256": receipt.receipt_sha256,
+                "key_id": receipt.key_id,
+            },
+        )
+        return True
+
+    def mark_supervisor_scope_missing(self, attempt_id, now=None):
+        """Quarantine an expired reservation whose local cgroup evidence is absent.
+
+        This terminal scan marker prevents the same oldest missing-scope rows
+        from occupying every bounded supervisor batch. A later authenticated
+        receipt remains eligible for replay regardless of this marker.
+        """
+        now = now or utcnow()
+        with self._session.begin() as session:
+            attempt = session.execute(
+                select(AttemptRecord)
+                .where(AttemptRecord.id == attempt_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                return False
+            reservation = session.execute(
+                select(CapacityReservationRecord)
+                .where(CapacityReservationRecord.attempt_id == attempt_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if reservation is None or reservation.state not in (
+                    "RESERVED", "RECONCILE_REQUIRED"):
+                return False
+            lease_expiry = reservation.lease_expires_at
+            if lease_expiry.tzinfo is None or lease_expiry.utcoffset() is None:
+                lease_expiry = lease_expiry.replace(tzinfo=timezone.utc)
+            if lease_expiry > now:
+                return False
+            if reservation.supervisor_scan_attempted_at is not None:
+                return False
+            reservation.state = "RECONCILE_REQUIRED"
+            reservation.supervisor_scan_attempted_at = now
+            reservation.updated_at = now
+            decision = dict(reservation.decision_json or {})
+            decision["supervisor_scope_missing"] = True
+            decision["supervisor_scope_missing_at"] = now.isoformat()
+            reservation.decision_json = decision
+            _record_event(
+                session,
+                reservation.job_id,
+                reservation.workflow_id,
+                "ATTEMPT_SUPERVISOR_SCOPE_MISSING",
+                stage_id=reservation.stage_id,
+                attempt_id=reservation.attempt_id,
+                payload={
+                    "reservation_id": reservation.id,
+                    "pool_id": reservation.pool_id,
+                    "cpu_units": reservation.cpu_units,
+                    "reason": "local_cgroup_scope_not_found",
+                },
+            )
+            return True
+
+    def reconcile_recorded_supervisor_termination_receipt(self, attempt_id):
+        """Re-apply an already authenticated receipt when an Attempt lease expires."""
+        now = utcnow()
+        with self._session.begin() as session:
+            attempt_row = session.execute(
+                select(AttemptRecord, StageRecord, WorkflowRecord)
+                .join(StageRecord, StageRecord.id == AttemptRecord.stage_id)
+                .join(WorkflowRecord, WorkflowRecord.id == StageRecord.workflow_id)
+                .where(AttemptRecord.id == attempt_id)
+                .with_for_update(of=AttemptRecord)
+            ).one_or_none()
+            if attempt_row is None:
+                return None
+            attempt, stage, workflow = attempt_row
+            reservation = session.execute(
+                select(CapacityReservationRecord)
+                .where(CapacityReservationRecord.attempt_id == attempt.id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            receipt = session.execute(
+                select(AttemptTerminationReceiptRecord)
+                .where(AttemptTerminationReceiptRecord.attempt_id == attempt.id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if receipt is None:
+                return None
+            if (
+                receipt.job_id != workflow.job_id
+                or receipt.workflow_id != workflow.id
+                or receipt.stage_id != stage.id
+                or receipt.lease_identity_sha256 is None
+            ):
+                raise InvalidStateTransition(
+                    "stored termination receipt no longer matches its Attempt"
+                )
+            if reservation is None:
+                return {
+                    "found": True, "reconciled": False,
+                    "reservation_state": None,
+                    "receipt_sha256": receipt.receipt_sha256,
+                }
+            reconciled = self._apply_supervisor_termination_receipt(
+                session, attempt, reservation, receipt, now
+            )
+            return {
+                "found": True,
+                "reconciled": reconciled,
+                "reservation_state": (
+                    "EXPIRED" if reconciled else reservation.state
+                ),
+                "receipt_sha256": receipt.receipt_sha256,
+            }
+
+    def record_supervisor_termination_receipt(
+            self, envelope, trusted_public_keys):
+        """Verify and persist one append-only receipt for the exact Attempt lease."""
+        from video_streaming.execution.termination_receipts import (
+            verify_termination_receipt,
+        )
+
+        verified = verify_termination_receipt(envelope, trusted_public_keys)
+        payload = verified["payload"]
+        observed_at = datetime.fromisoformat(payload["observed_at"])
+        if observed_at.tzinfo is None or observed_at.utcoffset() is None:
+            raise InvalidStateTransition(
+                "supervisor termination receipt timestamp must be timezone-aware"
+            )
+        now = utcnow()
+        if observed_at > now + timedelta(seconds=30):
+            raise InvalidStateTransition(
+                "supervisor termination receipt timestamp is in the future"
+            )
+        with self._session.begin() as session:
+            attempt_row = session.execute(
+                select(AttemptRecord, StageRecord, WorkflowRecord)
+                .join(StageRecord, StageRecord.id == AttemptRecord.stage_id)
+                .join(WorkflowRecord, WorkflowRecord.id == StageRecord.workflow_id)
+                .where(AttemptRecord.id == payload["attempt_id"])
+                .with_for_update(of=AttemptRecord)
+            ).one_or_none()
+            if attempt_row is None:
+                raise InvalidStateTransition("termination receipt Attempt was not found")
+            attempt, stage, workflow = attempt_row
+            if (
+                payload["job_id"] != workflow.job_id
+                or payload["workflow_id"] != workflow.id
+                or payload["stage_id"] != stage.id
+                or attempt.stage_id != stage.id
+            ):
+                raise InvalidStateTransition(
+                    "termination receipt does not match the Attempt workflow identity"
+                )
+            reservation = session.execute(
+                select(CapacityReservationRecord)
+                .where(CapacityReservationRecord.attempt_id == attempt.id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            stored_lease_hash = (
+                attempt.lease_token_hash
+                or (reservation.lease_token_hash if reservation is not None else None)
+            )
+            stored_lease_owner = (
+                attempt.lease_owner
+                or (reservation.lease_owner if reservation is not None else None)
+            )
+            if (
+                stored_lease_hash is None
+                or not hmac.compare_digest(
+                    stored_lease_hash,
+                    payload["lease_identity_sha256"],
+                )
+                or stored_lease_owner != payload["worker_id"]
+                or (
+                    attempt.lease_token_hash is None
+                    and attempt.state not in (
+                        AttemptState.SUCCEEDED.value,
+                        AttemptState.FAILED.value,
+                        AttemptState.CANCELLED.value,
+                        AttemptState.RETRYABLE.value,
+                    )
+                )
+            ):
+                raise InvalidStateTransition(
+                    "termination receipt lease identity does not match the Attempt"
+                )
+            started_at = attempt.started_at
+            if started_at is not None and (
+                    started_at.tzinfo is None or started_at.utcoffset() is None):
+                started_at = started_at.replace(tzinfo=timezone.utc)
+            if started_at is not None and observed_at < started_at - timedelta(seconds=30):
+                raise InvalidStateTransition(
+                    "termination receipt predates the Attempt start"
+                )
+            existing = session.execute(
+                select(AttemptTerminationReceiptRecord).where(
+                    AttemptTerminationReceiptRecord.attempt_id == attempt.id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if existing is not None:
+                if existing.receipt_sha256 == verified["receipt_sha256"]:
+                    reconciled = (
+                        self._apply_supervisor_termination_receipt(
+                            session, attempt, reservation, existing, now
+                        )
+                        if reservation is not None else False
+                    )
+                    return {
+                        "attempt_id": attempt.id,
+                        "receipt_sha256": existing.receipt_sha256,
+                        "replayed": True,
+                        "reservation_state": (
+                            "EXPIRED" if reconciled
+                            else reservation.state if reservation is not None else None
+                        ),
+                    }
+                raise InvalidStateTransition(
+                    "a different termination receipt is already recorded for this Attempt"
+                )
+            receipt = AttemptTerminationReceiptRecord(
+                id=new_id(),
+                attempt_id=attempt.id,
+                stage_id=stage.id,
+                workflow_id=workflow.id,
+                job_id=workflow.job_id,
+                lease_identity_sha256=payload["lease_identity_sha256"],
+                worker_id=payload["worker_id"],
+                scope_id=payload["scope_id"],
+                scope_device=payload["scope_device"],
+                scope_inode=payload["scope_inode"],
+                boot_id=payload["boot_id"],
+                monotonic_ns=payload["monotonic_ns"],
+                observed_at=observed_at,
+                outcome=payload["outcome"],
+                process_exit_codes_json=payload["process_exit_codes"],
+                key_id=verified["key_id"],
+                signature_sha256=verified["signature_sha256"],
+                receipt_sha256=verified["receipt_sha256"],
+                payload_json=payload,
+                created_at=now,
+            )
+            session.add(receipt)
+            _record_event(
+                session,
+                workflow.job_id,
+                workflow.id,
+                "TERMINATION_RECEIPT_RECORDED",
+                stage_id=stage.id,
+                attempt_id=attempt.id,
+                payload={
+                    "receipt_sha256": receipt.receipt_sha256,
+                    "key_id": receipt.key_id,
+                    "outcome": receipt.outcome,
+                    "boot_id": receipt.boot_id,
+                    "monotonic_ns": receipt.monotonic_ns,
+                },
+            )
+            reconciled = False
+            if reservation is not None:
+                reconciled = self._apply_supervisor_termination_receipt(
+                    session, attempt, reservation, receipt, now
+                )
+            return {
+                "attempt_id": attempt.id,
+                "receipt_sha256": receipt.receipt_sha256,
+                "replayed": False,
+                "reservation_state": (
+                    "EXPIRED" if reconciled
+                    else reservation.state if reservation is not None else None
+                ),
+            }
+
     def mark_expired_capacity_reservations_for_reconciliation(self, limit=100):
         """Quarantine expired reservations without freeing their CPU capacity."""
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
