@@ -85,3 +85,6 @@ No paid infrastructure, CDN provider, KMS account, licensed corpus, or GPU insta
 - Conventional packaging remains the production default until representative codec/player evidence supports a change.
 - Delivery is at-least-once; exactly-once is not claimed.
 - Repository CI, local Docker acceptance, provider-neutral synthetic tests, staging acceptance, and production evidence must be labeled separately.
+
+
+**Maintenance note:** This register is updated only when a new exact-head run or an approved external evidence bundle changes one of the states above. Historical green runs are not carried forward to later source SHAs.
