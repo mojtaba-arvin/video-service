@@ -576,10 +576,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
         now = utcnow()
         terminal_job = self.create_durable_capacity_job()
         live_job = self.create_durable_capacity_job()
-        terminal_stage = self._create_due_capacity_deferral(
+        self._create_due_capacity_deferral(
             terminal_job, now - timedelta(minutes=5)
         )
-        live_stage = self._create_due_capacity_deferral(
+        self._create_due_capacity_deferral(
             live_job, now - timedelta(minutes=3)
         )
         with self.repository._session.begin() as session:
