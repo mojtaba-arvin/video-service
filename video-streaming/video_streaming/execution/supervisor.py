@@ -76,12 +76,18 @@ def reconcile_orphaned_attempt_cgroups(
             )):
         raise ValueError("cleanup_timeout_seconds must be between 0 and 120")
 
-    if (
-            not isinstance(worker_id, str)
-            or not worker_id.strip()
-            or len(worker_id.strip()) > 255):
+    if not isinstance(worker_id, str):
         raise ValueError("worker_id must identify this cgroup host")
     worker_id = worker_id.strip()
+    if (
+            not worker_id
+            or len(worker_id) > 255
+            or not worker_id[0].isalnum()
+            or any(
+                not (char.isalnum() or char in "._:-")
+                for char in worker_id
+            )):
+        raise ValueError("worker_id must be a stable, safe cgroup host identity")
     now = utcnow()
     stored_receipt_exists = select(
         AttemptTerminationReceiptRecord.id
