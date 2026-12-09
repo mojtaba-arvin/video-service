@@ -9741,18 +9741,39 @@ class WorkflowRepository:
                         stage.capacity_deferral_count or 0
                     ),
                     "capacity_retry_not_before": (
-                        stage.capacity_retry_not_before.isoformat()
+                        (
+                            stage.capacity_retry_not_before.replace(
+                                tzinfo=timezone.utc
+                            )
+                            if stage.capacity_retry_not_before.tzinfo is None
+                            or stage.capacity_retry_not_before.utcoffset() is None
+                            else stage.capacity_retry_not_before.astimezone(timezone.utc)
+                        ).isoformat()
                         if stage.capacity_retry_not_before is not None else None
                     ),
                     "capacity_retry_reason_codes": (
                         list(stage.capacity_retry_reason_codes or [])
                     ),
                     "capacity_retry_scan_after": (
-                        stage.capacity_retry_scan_after.isoformat()
+                        (
+                            stage.capacity_retry_scan_after.replace(
+                                tzinfo=timezone.utc
+                            )
+                            if stage.capacity_retry_scan_after.tzinfo is None
+                            or stage.capacity_retry_scan_after.utcoffset() is None
+                            else stage.capacity_retry_scan_after.astimezone(timezone.utc)
+                        ).isoformat()
                         if stage.capacity_retry_scan_after is not None else None
                     ),
                     "capacity_wakeup_dead_at": (
-                        stage.capacity_wakeup_dead_at.isoformat()
+                        (
+                            stage.capacity_wakeup_dead_at.replace(
+                                tzinfo=timezone.utc
+                            )
+                            if stage.capacity_wakeup_dead_at.tzinfo is None
+                            or stage.capacity_wakeup_dead_at.utcoffset() is None
+                            else stage.capacity_wakeup_dead_at.astimezone(timezone.utc)
+                        ).isoformat()
                         if stage.capacity_wakeup_dead_at is not None else None
                     ),
                     "capacity_wakeup_sequence": int(
