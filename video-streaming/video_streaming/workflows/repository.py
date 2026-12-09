@@ -4886,6 +4886,26 @@ class WorkflowRepository:
                         )
                         .with_for_update()
                     ).scalar_one_or_none()
+                    if replayed_stage is None:
+                        raise InvalidStateTransition(
+                            "capacity retry wake-up Stage no longer exists"
+                        )
+                    try:
+                        wakeup_version = int(key_parts[3])
+                        wakeup_deferrals = int(key_parts[4])
+                    except (TypeError, ValueError):
+                        raise InvalidStateTransition(
+                            "capacity retry wake-up identity is invalid"
+                        )
+                    if (
+                            replayed_stage.version != wakeup_version
+                            or int(replayed_stage.capacity_deferral_count or 0)
+                            != wakeup_deferrals
+                            or replayed_stage.capacity_deferral_stage_version
+                            != replayed_stage.version):
+                        raise InvalidStateTransition(
+                            "capacity retry wake-up belongs to a stale Stage generation"
+                        )
             row.state = "PENDING"
             row.attempts = 0
             row.available_at = now
