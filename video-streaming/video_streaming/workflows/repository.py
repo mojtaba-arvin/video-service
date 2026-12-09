@@ -6791,16 +6791,25 @@ class WorkflowRepository:
                 workflow_id, stage_id, candidate_version, candidate_deferrals
             )
             with self._session.begin() as session:
-                # Match cancellation and manual replay lock order. In-flight
-                # PROCESSING rows must be locked before the Stage as well.
+                # Match cancel_attempt exactly: lock every PENDING and
+                # PROCESSING Outbox row for this Job in id order before Stage.
+                session.execute(
+                    select(OutboxRecord)
+                    .where(
+                        OutboxRecord.job_id == job_id,
+                        OutboxRecord.state.in_(("PENDING", "PROCESSING")),
+                    )
+                    .order_by(OutboxRecord.id)
+                    .with_for_update()
+                ).scalars().all()
+                # DEAD/PUBLISHED rows for this wake-up also precede Stage so
+                # manual replay cannot race the dead-letter decision.
                 session.execute(
                     select(OutboxRecord)
                     .where(
                         OutboxRecord.job_id == job_id,
                         OutboxRecord.dedupe_key.like(prefix + "%"),
-                        OutboxRecord.state.in_((
-                            "PENDING", "PROCESSING", "PUBLISHED", "DEAD",
-                        )),
+                        OutboxRecord.state.in_(("PUBLISHED", "DEAD")),
                     )
                     .order_by(OutboxRecord.id)
                     .with_for_update()
