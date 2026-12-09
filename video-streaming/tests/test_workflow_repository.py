@@ -761,8 +761,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 )
             ).scalar_one()
             wakeup.state = "PROCESSING"
-            wakeup.lease_owner = "relay-worker"
-            wakeup.lease_token_hash = "b" * 64
+            wakeup.locked_by = "relay-worker"
+            wakeup.lock_token_hash = "b" * 64
             wakeup.lease_expires_at = now + timedelta(minutes=1)
 
         lock_statements = []
