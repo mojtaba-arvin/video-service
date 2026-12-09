@@ -93,6 +93,11 @@ def attempt_cgroup_scope(attempt_id, receipt_context=None, receipt_sink=None):
                         type(exc).__name__,
                     )
                     receipt_persisted = False
+            elif receipt_context is not None:
+                logger.warning(
+                    "attempt termination receipt signing is not configured; "
+                    "preserving cgroup for supervisor reconciliation"
+                )
             if receipt_persisted:
                 cgroup.cleanup(
                     timeout_seconds=settings.ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS
