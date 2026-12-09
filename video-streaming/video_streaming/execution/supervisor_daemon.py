@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 def run_once(limit=100):
     """Run one bounded local-host scan without exposing secret configuration."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+        raise ValueError("limit must be between 1 and 500")
     if not settings.ATTEMPT_CGROUP_V2_ENABLED:
         return {
             "status": "disabled",
@@ -54,6 +56,9 @@ def run_forever(interval_seconds=15, limit=100):
             or not isinstance(limit, int)
             or not 1 <= limit <= 500):
         raise ValueError("limit must be between 1 and 500")
+    if not settings.ATTEMPT_CGROUP_V2_ENABLED:
+        logger.info("cgroup supervisor disabled")
+        return
     while True:
         try:
             result = run_once(limit=limit)
