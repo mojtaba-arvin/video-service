@@ -16,6 +16,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_SAFE_WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$")
+_SAFE_KEY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _FIELDS = frozenset({
     "schema_version",
     "attempt_id",
@@ -66,6 +68,8 @@ def validate_receipt_payload(payload):
             raise TerminationReceiptError("{} is required".format(field))
     if payload["scope_id"] != "attempt-" + payload["attempt_id"]:
         raise TerminationReceiptError("receipt cgroup scope does not match Attempt")
+    if not _SAFE_WORKER_ID.fullmatch(payload["worker_id"]):
+        raise TerminationReceiptError("worker_id is invalid")
     if (
             not isinstance(payload["lease_identity_sha256"], str)
             or not _SHA256.fullmatch(payload["lease_identity_sha256"])
@@ -103,8 +107,8 @@ def validate_receipt_payload(payload):
 def sign_termination_receipt(payload, key_id, private_key):
     """Sign a validated receipt payload with a raw 32-byte Ed25519 private seed."""
     validate_receipt_payload(payload)
-    if not isinstance(key_id, str) or not key_id.strip() or len(key_id) > 128:
-        raise TerminationReceiptError("key_id is required")
+    if not isinstance(key_id, str) or not _SAFE_KEY_ID.fullmatch(key_id):
+        raise TerminationReceiptError("key_id is invalid")
     if isinstance(private_key, bytes):
         if len(private_key) != 32:
             raise TerminationReceiptError("Ed25519 private key must be 32 bytes")
@@ -127,7 +131,10 @@ def verify_termination_receipt(envelope, public_keys):
         raise TerminationReceiptError("termination receipt envelope is invalid")
     payload = validate_receipt_payload(envelope["payload"])
     key_id = envelope["key_id"]
-    if not isinstance(key_id, str) or key_id not in public_keys:
+    if (
+            not isinstance(key_id, str)
+            or not _SAFE_KEY_ID.fullmatch(key_id)
+            or key_id not in public_keys):
         raise TerminationReceiptError("termination receipt key is not trusted")
     try:
         signature = base64.b64decode(envelope["signature"], validate=True)
