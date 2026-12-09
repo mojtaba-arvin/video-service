@@ -259,6 +259,10 @@ ATTEMPT_CGROUP_V2_ENABLED = env_config.get(
     "ATTEMPT_CGROUP_V2_ENABLED", default=False, cast=bool)
 ATTEMPT_CGROUP_V2_ROOT = env_config.get(
     "ATTEMPT_CGROUP_V2_ROOT", default="", cast=str)
+# Stable identity shared by the worker and supervisor on one host. It must
+# differ between hosts because cgroup roots are local, not fleet-global.
+ATTEMPT_CGROUP_V2_WORKER_ID = env_config.get(
+    "ATTEMPT_CGROUP_V2_WORKER_ID", default="", cast=str)
 ATTEMPT_CGROUP_V2_CPU_MAX = env_config.get(
     "ATTEMPT_CGROUP_V2_CPU_MAX", default="100000 100000", cast=str)
 ATTEMPT_CGROUP_V2_MEMORY_MAX_BYTES = env_config.get(
@@ -276,6 +280,13 @@ if ATTEMPT_CGROUP_V2_ENABLED:
     if not ATTEMPT_CGROUP_V2_ROOT:
         raise ValueError(
             "ATTEMPT_CGROUP_V2_ROOT is required when cgroup v2 is enabled"
+        )
+    if (
+            not ATTEMPT_CGROUP_V2_WORKER_ID.strip()
+            or len(ATTEMPT_CGROUP_V2_WORKER_ID.strip()) > 255):
+        raise ValueError(
+            "ATTEMPT_CGROUP_V2_WORKER_ID must be a stable per-host identity "
+            "when cgroup v2 is enabled"
         )
     if ATTEMPT_CGROUP_V2_MEMORY_MAX_BYTES <= 0:
         raise ValueError("ATTEMPT_CGROUP_V2_MEMORY_MAX_BYTES must be positive")
