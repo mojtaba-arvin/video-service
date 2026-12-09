@@ -6,6 +6,10 @@ executor can be constructed. Each adapter receives a deterministic idempotency
 key and is responsible for applying it to every external side effect.
 """
 
+import base64
+import hashlib
+import json
+import os
 import re
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -254,8 +258,38 @@ class WorkflowNodeExecutor:
                     lease_token=token,
                 )
                 return {"status": "cancelled", "node_id": node_id}
+            def persist_termination_receipt(envelope):
+                public_keys_json = os.environ.get(
+                    "ATTEMPT_TERMINATION_RECEIPT_PUBLIC_KEYS_JSON"
+                )
+                if not public_keys_json:
+                    raise RuntimeError("trusted termination receipt keys are unavailable")
+                parsed_keys = json.loads(public_keys_json)
+                if not isinstance(parsed_keys, dict) or not parsed_keys:
+                    raise RuntimeError("trusted termination receipt key ring is invalid")
+                trusted_keys = {
+                    key: base64.b64decode(value, validate=True)
+                    for key, value in parsed_keys.items()
+                }
+                self.repository.record_supervisor_termination_receipt(
+                    envelope, trusted_keys
+                )
+
+            receipt_context = {
+                "job_id": job_id,
+                "workflow_id": snapshot["workflow_id"],
+                "stage_id": stage["id"],
+                "lease_identity_sha256": hashlib.sha256(
+                    token.encode("utf-8")
+                ).hexdigest(),
+                "worker_id": self.worker_id,
+            }
             scope = (
-                attempt_cgroup_scope(attempt_id)
+                attempt_cgroup_scope(
+                    attempt_id,
+                    receipt_context=receipt_context,
+                    receipt_sink=persist_termination_receipt,
+                )
                 if self._uses_cgroup(operation) else nullcontext(None)
             )
             with scope as cgroup:
