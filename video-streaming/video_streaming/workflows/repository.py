@@ -7041,7 +7041,13 @@ class WorkflowRepository:
             by_key = {stage.stage_key: stage for stage in stages}
             claimable = set()
             for stage in stages:
-                capacity_retry_not_before = stage.capacity_retry_not_before
+                capacity_generation_matches = (
+                    stage.capacity_deferral_stage_version == stage.version
+                )
+                capacity_retry_not_before = (
+                    stage.capacity_retry_not_before
+                    if capacity_generation_matches else None
+                )
                 if (
                         capacity_retry_not_before is not None
                         and (
@@ -7055,9 +7061,14 @@ class WorkflowRepository:
                         capacity_retry_not_before is not None
                         and capacity_retry_not_before > now):
                     continue
-                if stage.capacity_wakeup_dead_at is not None:
+                if (
+                        capacity_generation_matches
+                        and stage.capacity_wakeup_dead_at is not None):
                     continue
-                capacity_retry_scan_after = stage.capacity_retry_scan_after
+                capacity_retry_scan_after = (
+                    stage.capacity_retry_scan_after
+                    if capacity_generation_matches else None
+                )
                 if (
                         capacity_retry_scan_after is not None
                         and (
