@@ -1446,7 +1446,7 @@ def _ensure_tenant_dispatch_cursor(session, job_id, now=None):
 
 def _enqueue_durable_dispatch(
         session, workflow, job_id, attempt_id, stage_id, available_at,
-        reason, event_type):
+        reason, event_type, dedupe_identity=None):
     """Persist a retry/continuation wake-up with the state transition."""
     if not workflow.dispatch_enabled:
         return None
@@ -1473,7 +1473,9 @@ def _enqueue_durable_dispatch(
         plan_version=workflow.workflow_version,
         plan_fingerprint=workflow.execution_plan_fingerprint,
         dedupe_key="workflow.{}:{}:{}".format(
-            reason, workflow.id, attempt_id
+            reason,
+            workflow.id,
+            attempt_id if dedupe_identity is None else dedupe_identity,
         ),
         payload_json={
             "schema_version": workflow.execution_plan_schema_version,
@@ -6235,13 +6237,14 @@ class WorkflowRepository:
                     session,
                     workflow,
                     job_id,
-                    "{}:{}:{}:0".format(
-                        stage.id, stage.version, deferral_number
-                    ),
+                    None,
                     stage.id,
                     retry_not_before,
                     "capacity_retry",
                     "CAPACITY_RETRY_WAKEUP_ENQUEUED",
+                    dedupe_identity="{}:{}:{}:0".format(
+                        stage.id, stage.version, deferral_number
+                    ),
                 )
                 _record_event(
                     session, job_id, stage.workflow_id,
@@ -6816,16 +6819,17 @@ class WorkflowRepository:
                     session,
                     workflow,
                     job_id,
-                    "{}:{}:{}:{}".format(
+                    None,
+                    stage.id,
+                    now,
+                    "capacity_retry",
+                    "CAPACITY_RETRY_WAKEUP_RECONCILED",
+                    dedupe_identity="{}:{}:{}:{}".format(
                         stage.id,
                         stage.version,
                         stage.capacity_deferral_count,
                         next_sequence,
                     ),
-                    stage.id,
-                    now,
-                    "capacity_retry",
-                    "CAPACITY_RETRY_WAKEUP_RECONCILED",
                 )
                 if outbox_id is not None:
                     reconciled += 1
