@@ -4874,6 +4874,18 @@ class WorkflowRepository:
             ).scalar_one_or_none()
             if row is None or row.state != "DEAD":
                 return False
+            replayed_stage = None
+            if row.dedupe_key.startswith("workflow.capacity_retry:"):
+                key_parts = row.dedupe_key.split(":")
+                if len(key_parts) == 6:
+                    replayed_stage = session.execute(
+                        select(StageRecord)
+                        .where(
+                            StageRecord.id == key_parts[2],
+                            StageRecord.workflow_id == row.workflow_id,
+                        )
+                        .with_for_update()
+                    ).scalar_one_or_none()
             row.state = "PENDING"
             row.attempts = 0
             row.available_at = now
@@ -4882,16 +4894,22 @@ class WorkflowRepository:
             row.locked_by = None
             row.lock_token_hash = None
             row.lease_expires_at = None
+            if replayed_stage is not None:
+                replayed_stage.capacity_wakeup_dead_at = None
+                replayed_stage.capacity_retry_scan_after = None
+                replayed_stage.updated_at = now
             _ensure_tenant_dispatch_cursor(session, row.job_id, now=now)
             _record_event(
                 session,
                 row.job_id,
                 row.workflow_id,
                 "OUTBOX_MANUAL_REPLAY_REQUESTED",
+                stage_id=replayed_stage.id if replayed_stage is not None else None,
                 payload={
                     "outbox_id": row.id,
                     "operator_id": operator_id.strip(),
                     "reason": reason.strip(),
+                    "capacity_retry_wakeup": replayed_stage is not None,
                 },
             )
             return True
