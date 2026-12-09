@@ -129,11 +129,12 @@ def downgrade():
     bind = op.get_bind()
     dead_count = bind.execute(sa.text(
         "SELECT COUNT(*) FROM workflow_stages "
-        "WHERE capacity_wakeup_dead_at IS NOT NULL"
+        "WHERE capacity_wakeup_dead_at IS NOT NULL "
+        "OR capacity_retry_scan_after IS NOT NULL"
     )).scalar_one()
     if dead_count > 0:
         raise RuntimeError(
-            "cannot downgrade while capacity wake-up retry budgets are exhausted"
+            "cannot downgrade while capacity wake-up recovery state exists"
         )
     op.drop_index(
         "ix_workflow_stages_capacity_retry_scan",
