@@ -658,6 +658,7 @@ def self_test():
                 "body": "",
                 "author": {"login": "human"},
                 "headRefName": "feature/large-pr",
+                "baseRefName": "develop",
             },
             "connection": {
                 "totalCount": len(graph_commits),
@@ -684,6 +685,7 @@ def self_test():
             "body": "",
             "author": {"login": "dependabot", "__typename": "Bot"},
             "headRefName": "dependabot/pip/example-1.2.3",
+            "baseRefName": "develop",
         },
         "connection": {
             "totalCount": 1,
