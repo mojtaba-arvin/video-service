@@ -144,6 +144,28 @@ class DeliveryEventIngestionRunner:
                 raise DeliveryIngestionContractError(
                     "source client returned a malformed page"
                 )
+            next_cursor = page.next_cursor
+            if page.events and next_cursor is None:
+                raise DeliveryIngestionContractError(
+                    "a non-empty page must provide a checkpoint cursor"
+                )
+            if next_cursor is not None:
+                _validate_cursor(next_cursor)
+                if next_cursor == current_cursor and (page.has_more or page.events):
+                    raise DeliveryIngestionContractError(
+                        "provider pagination cursor repeated or did not advance after a non-empty page"
+                    )
+                if next_cursor != current_cursor and next_cursor in seen_cursors:
+                    raise DeliveryIngestionContractError(
+                        "provider pagination cursor repeated"
+                    )
+            elif page.has_more:
+                raise DeliveryIngestionContractError(
+                    "a paginated source must provide a next cursor"
+                )
+
+            # Validate the page/checkpoint before committing any event from it.
+            # The cursor itself advances only after every event has been accepted.
             for event in page.events:
                 if not isinstance(event, DeliveryEvent):
                     raise DeliveryIngestionContractError(
@@ -167,28 +189,9 @@ class DeliveryEventIngestionRunner:
                     accepted += 1
 
             pages += 1
-            next_cursor = page.next_cursor
-            if page.events and next_cursor is None:
-                raise DeliveryIngestionContractError(
-                    "a non-empty page must provide a checkpoint cursor"
-                )
-            if next_cursor is not None:
-                _validate_cursor(next_cursor)
-                if next_cursor != current_cursor:
-                    if next_cursor in seen_cursors:
-                        raise DeliveryIngestionContractError(
-                            "provider pagination cursor repeated"
-                        )
-                    seen_cursors.add(next_cursor)
-                    current_cursor = next_cursor
-                elif page.has_more or page.events:
-                    raise DeliveryIngestionContractError(
-                        "provider pagination cursor repeated or did not advance after a non-empty page"
-                    )
-            elif page.has_more:
-                raise DeliveryIngestionContractError(
-                    "a paginated source must provide a next cursor"
-                )
+            if next_cursor is not None and next_cursor != current_cursor:
+                seen_cursors.add(next_cursor)
+                current_cursor = next_cursor
 
             if not page.has_more:
                 return {
