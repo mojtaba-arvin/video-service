@@ -1,6 +1,6 @@
 """Persist and reconcile capacity-deferred workflow wake-ups.
 
-Revision ID: 0022_capacity_deferred_wakeup_reconciliation
+Revision ID: 0022_capacity_retry_wakeup
 Revises: 0021_tenant_expired_lease_index
 """
 
@@ -8,7 +8,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0022_capacity_deferred_wakeup_reconciliation"
+revision = "0022_capacity_retry_wakeup"
 down_revision = "0021_tenant_expired_lease_index"
 branch_labels = None
 depends_on = None
