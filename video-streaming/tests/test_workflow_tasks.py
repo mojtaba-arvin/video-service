@@ -8,6 +8,7 @@ from unittest.mock import patch
 if importlib.util.find_spec("celery"):
     from video_streaming import settings
     from video_streaming.workflows import tasks
+from video_streaming.workflows import tracing
     from video_streaming.ffmpeg.tasks.upload_file import (
         _cleanup_local_scratch_file,
         _publish_leased_file,
@@ -331,6 +332,12 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                 "job", "root-stage", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",),
                 True, 20, 4, 15,
             ),
+        )
+
+    def test_capacity_retry_reconciler_span_name_is_allowlisted(self):
+        self.assertIn(
+            "workflow.reconcile_capacity_deferred_stages",
+            tracing._ALLOWED_SPAN_NAMES,
         )
 
     def test_capacity_deferred_reconciler_is_feature_gated_and_bounded(self):
