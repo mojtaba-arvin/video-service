@@ -905,6 +905,11 @@ class StageRecord(Base):
         UniqueConstraint("workflow_id", "stage_key", name="uq_workflow_stage_key"),
         UniqueConstraint("id", "workflow_id", name="uq_workflow_stage_id_workflow"),
         Index("ix_workflow_stages_status_updated", "status", "updated_at"),
+        Index(
+            "ix_workflow_stages_capacity_retry_scan",
+            "status", "capacity_retry_not_before",
+            "capacity_retry_scan_after", "capacity_wakeup_dead_at",
+        ),
     )
 
     id = Column(String(36), primary_key=True)
@@ -931,6 +936,8 @@ class StageRecord(Base):
     capacity_wakeup_sequence = Column(
         Integer, nullable=False, default=0, server_default=text("0")
     )
+    capacity_retry_scan_after = Column(DateTime(timezone=True), nullable=True)
+    capacity_wakeup_dead_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class StageDependencyRecord(Base):
