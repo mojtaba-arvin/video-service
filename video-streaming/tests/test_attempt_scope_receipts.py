@@ -80,9 +80,16 @@ class AttemptScopeReceiptTests(unittest.TestCase):
     def test_scope_cleans_only_after_signed_receipt_is_persisted(self):
         envelopes = []
         FakeCgroup = self.make_fake_cgroup()
+        instances = []
+
+        def factory(**kwargs):
+            instance = FakeCgroup(**kwargs)
+            instances.append(instance)
+            return instance
+
         with patch.object(settings, "ATTEMPT_CGROUP_V2_ENABLED", True), patch(
             "video_streaming.execution.attempt_scope.AttemptCgroupV2",
-            FakeCgroup,
+            side_effect=factory,
         ), patch.dict("os.environ", {
             "ATTEMPT_TERMINATION_RECEIPT_KEY_ID": "worker-key",
             "ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64": (
@@ -97,6 +104,7 @@ class AttemptScopeReceiptTests(unittest.TestCase):
                 pass
 
         self.assertEqual(len(envelopes), 1)
+        self.assertTrue(instances[0].cleaned)
         verified = verify_termination_receipt(
             envelopes[0], {"worker-key": self.public_bytes}
         )
