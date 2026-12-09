@@ -50,6 +50,21 @@ class SupervisorDaemonTests(unittest.TestCase):
             cleanup_timeout_seconds=7.0,
         )
 
+    def test_database_startup_failure_is_redacted(self):
+        with patch.object(
+            settings, "ATTEMPT_CGROUP_V2_ENABLED", True
+        ), patch.object(
+            settings, "ATTEMPT_CGROUP_V2_WORKER_ID", "worker-host-a"
+        ), patch(
+            "video_streaming.execution.supervisor_daemon.get_workflow_repository",
+            side_effect=RuntimeError("postgres://secret-password"),
+        ):
+            result = supervisor_daemon.run_once()
+
+        self.assertEqual(result["status"], "unavailable")
+        self.assertEqual(result["error_code"], "RuntimeError")
+        self.assertNotIn("secret-password", repr(result))
+
     def test_supervisor_loop_bounds_are_validated(self):
         with self.assertRaisesRegex(ValueError, "interval_seconds"):
             supervisor_daemon.run_forever(interval_seconds=0)
