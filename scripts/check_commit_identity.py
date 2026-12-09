@@ -97,7 +97,7 @@ def is_gateway_update_merge(pr, item, name, email, login, account_type):
         and email.casefold() == GATEWAY_AUTOMATION_EMAIL.casefold()
         and isinstance(parents, list)
         and len(parents) == 2
-        and commit.get("message", "").splitlines()[0] == expected_message
+        and commit.get("message", "").splitlines()[:1] == [expected_message]
     )
 
 
@@ -572,6 +572,32 @@ def self_test():
     assert validate(ordinary_pr, [
         item(DEPENDABOT_LOGIN, DEPENDABOT_EMAIL, DEPENDABOT_LOGIN, "Bot")
     ])
+
+    # Gateway may author only its exact two-parent base-into-head update merge.
+    gateway_pr = dict(
+        ordinary_pr,
+        head={"ref": "feature/gateway-update"},
+        base={"ref": "develop"},
+    )
+    gateway_merge = item(
+        GATEWAY_AUTOMATION_LOGIN,
+        GATEWAY_AUTOMATION_EMAIL,
+        GATEWAY_AUTOMATION_LOGIN,
+        "Bot",
+        "Merge branch 'develop' into feature/gateway-update",
+    )
+    gateway_merge["parents"] = [{"sha": "1"}, {"sha": "2"}]
+    assert not validate(gateway_pr, [gateway_merge])
+    wrong_gateway_merge = dict(gateway_merge)
+    wrong_gateway_merge["parents"] = [{"sha": "1"}]
+    assert validate(gateway_pr, [wrong_gateway_merge])
+    wrong_gateway_merge = dict(gateway_merge)
+    wrong_gateway_merge["commit"] = dict(gateway_merge["commit"])
+    wrong_gateway_merge["commit"]["message"] = (
+        "Merge branch 'other' into feature/gateway-update"
+    )
+    assert validate(gateway_pr, [wrong_gateway_merge])
+    assert validate(ordinary_pr, [gateway_merge])
 
     # The committer identity does not replace the human author identity.
     assert not validate(ordinary_pr, [
