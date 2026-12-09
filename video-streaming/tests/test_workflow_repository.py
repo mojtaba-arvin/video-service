@@ -558,6 +558,254 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertIsNone(claimed.capacity_deferral_stage_version)
         self.assertEqual(claimed.capacity_deferral_count, 1)
 
+    def _create_due_capacity_deferral(self, job_id, due_at):
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        self.assertTrue(self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["POOL_CPU_CAPACITY_EXHAUSTED"],
+            retryable=True,
+            expected_stage_version=stage["version"],
+            admission_window_marker="{}:0".format(stage["version"]),
+            retry_after_seconds=1,
+            now=due_at - timedelta(seconds=120),
+        ))
+        return stage
+
+    def test_reconciler_excludes_terminal_jobs_before_candidate_limit(self):
+        now = utcnow()
+        terminal_job = self.create_durable_capacity_job()
+        live_job = self.create_durable_capacity_job()
+        terminal_stage = self._create_due_capacity_deferral(
+            terminal_job, now - timedelta(minutes=5)
+        )
+        live_stage = self._create_due_capacity_deferral(
+            live_job, now - timedelta(minutes=3)
+        )
+        with self.repository._session.begin() as session:
+            terminal_job_row = session.get(JobRecord, terminal_job)
+            terminal_workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == terminal_job
+                )
+            ).scalar_one()
+            terminal_job_row.state = JobState.FINISHED.value
+            terminal_workflow.state = WorkflowState.FINISHED.value
+            for job_id, published_at in (
+                (terminal_job, now - timedelta(minutes=5)),
+                (live_job, now - timedelta(minutes=3)),
+            ):
+                wakeup = session.execute(
+                    select(OutboxRecord).where(
+                        OutboxRecord.job_id == job_id,
+                        OutboxRecord.dedupe_key.like(
+                            "workflow.capacity_retry:%"
+                        ),
+                    )
+                ).scalar_one()
+                wakeup.state = "PUBLISHED"
+                wakeup.published_at = published_at
+                wakeup.updated_at = published_at
+
+        result = self.repository.reconcile_capacity_deferred_stages(
+            limit=1, publish_loss_grace_seconds=30, now=now
+        )
+        self.assertEqual(result["reconciled"], 1)
+        with self.repository._session() as session:
+            terminal_rows = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == terminal_job,
+                    OutboxRecord.dedupe_key.like("workflow.capacity_retry:%"),
+                )
+            ).scalars().all()
+            live_rows = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == live_job,
+                    OutboxRecord.dedupe_key.like("workflow.capacity_retry:%"),
+                )
+            ).scalars().all()
+        self.assertEqual(len(terminal_rows), 1)
+        self.assertEqual(len(live_rows), 2)
+        self.assertEqual(
+            self.repository.get_stage_snapshot(
+                live_job, "capacity-stage"
+            )["capacity_wakeup_sequence"],
+            1,
+        )
+
+    def test_reconciler_scan_cooldown_advances_past_blocked_rows(self):
+        now = utcnow()
+        blocked_job = self.create_durable_capacity_job()
+        eligible_job = self.create_durable_capacity_job()
+        self._create_due_capacity_deferral(
+            blocked_job, now - timedelta(minutes=5)
+        )
+        self._create_due_capacity_deferral(
+            eligible_job, now - timedelta(minutes=3)
+        )
+        with self.repository._session.begin() as session:
+            blocked_wakeup = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == blocked_job,
+                    OutboxRecord.dedupe_key.like("workflow.capacity_retry:%"),
+                )
+            ).scalar_one()
+            eligible_wakeup = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == eligible_job,
+                    OutboxRecord.dedupe_key.like("workflow.capacity_retry:%"),
+                )
+            ).scalar_one()
+            blocked_wakeup.state = "PENDING"
+            eligible_wakeup.state = "PUBLISHED"
+            eligible_wakeup.published_at = now - timedelta(minutes=3)
+            eligible_wakeup.updated_at = now - timedelta(minutes=3)
+
+        first = self.repository.reconcile_capacity_deferred_stages(
+            limit=1, publish_loss_grace_seconds=30, now=now
+        )
+        self.assertEqual(first["reconciled"], 0)
+        blocked_stage = self.repository.get_stage_snapshot(
+            blocked_job, "capacity-stage"
+        )
+        self.assertEqual(
+            blocked_stage["capacity_retry_scan_after"],
+            (now + timedelta(seconds=30)).isoformat(),
+        )
+
+        second = self.repository.reconcile_capacity_deferred_stages(
+            limit=1, publish_loss_grace_seconds=30, now=now
+        )
+        self.assertEqual(second["reconciled"], 1)
+        eligible_stage = self.repository.get_stage_snapshot(
+            eligible_job, "capacity-stage"
+        )
+        self.assertEqual(eligible_stage["capacity_wakeup_sequence"], 1)
+
+    def test_dead_capacity_wakeup_requires_audited_manual_replay(self):
+        job_id = self.create_durable_capacity_job()
+        now = utcnow()
+        stage = self._create_due_capacity_deferral(
+            job_id, now - timedelta(minutes=3)
+        )
+        with self.repository._session.begin() as session:
+            wakeup = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == job_id,
+                    OutboxRecord.dedupe_key.like("workflow.capacity_retry:%"),
+                )
+            ).scalar_one()
+            wakeup.state = "DEAD"
+            wakeup.attempts = 8
+            wakeup.last_error = "retry budget exhausted"
+
+        first = self.repository.reconcile_capacity_deferred_stages(
+            limit=10, now=now
+        )
+        second = self.repository.reconcile_capacity_deferred_stages(
+            limit=10, now=now
+        )
+        self.assertEqual(first["reconciled"], 0)
+        self.assertEqual(second["candidates"], 0)
+        persisted = self.repository.get_stage_snapshot(
+            job_id, "capacity-stage"
+        )
+        self.assertIsNotNone(persisted["capacity_wakeup_dead_at"])
+        self.assertEqual(
+            self.repository.get_ready_node_ids(job_id, now=now), []
+        )
+        with self.assertRaisesRegex(
+                InvalidStateTransition, "wake-up is dead"):
+            self.repository.claim_node_attempt(
+                job_id, "capacity-stage", lease_owner="dead-wakeup-worker"
+            )
+
+        with self.repository._session() as session:
+            wakeup_id = session.execute(
+                select(OutboxRecord.id).where(
+                    OutboxRecord.job_id == job_id,
+                    OutboxRecord.dedupe_key.like("workflow.capacity_retry:%"),
+                )
+            ).scalar_one()
+        self.assertTrue(self.repository.replay_dead_outbox(
+            wakeup_id,
+            operator_id="operator-capacity-admin",
+            reason="reviewed and approved capacity wake-up replay",
+            now=now + timedelta(seconds=1),
+        ))
+        replayed = self.repository.get_stage_snapshot(
+            job_id, "capacity-stage"
+        )
+        self.assertIsNone(replayed["capacity_wakeup_dead_at"])
+        self.assertIsNone(replayed["capacity_retry_scan_after"])
+        self.assertEqual(
+            self.repository.get_ready_node_ids(
+                job_id, now=now + timedelta(seconds=2)
+            ),
+            ["capacity-node"],
+        )
+
+    def test_capacity_reconciler_locks_processing_outbox_before_stage(self):
+        if not os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"):
+            self.skipTest("row-lock ordering acceptance requires PostgreSQL")
+        job_id = self.create_durable_capacity_job()
+        now = utcnow()
+        self._create_due_capacity_deferral(
+            job_id, now - timedelta(minutes=3)
+        )
+        with self.repository._session.begin() as session:
+            wakeup = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == job_id,
+                    OutboxRecord.dedupe_key.like("workflow.capacity_retry:%"),
+                )
+            ).scalar_one()
+            wakeup.state = "PROCESSING"
+            wakeup.lease_owner = "relay-worker"
+            wakeup.lease_token_hash = "b" * 64
+            wakeup.lease_expires_at = now + timedelta(minutes=1)
+
+        lock_statements = []
+
+        def capture_locks(_conn, _cursor, statement, parameters, _context, _many):
+            normalized = statement.upper()
+            if "FOR UPDATE" in normalized:
+                lock_statements.append((normalized, parameters))
+
+        event.listen(
+            self.repository.engine, "before_cursor_execute", capture_locks
+        )
+        try:
+            self.repository.reconcile_capacity_deferred_stages(
+                limit=10, now=now
+            )
+        finally:
+            event.remove(
+                self.repository.engine, "before_cursor_execute", capture_locks
+            )
+
+        tables = []
+        for statement, _parameters in lock_statements:
+            for table in (
+                "WORKFLOW_OUTBOX",
+                "WORKFLOW_STAGES",
+                "WORKFLOW_JOBS",
+                "WORKFLOW_WORKFLOWS",
+            ):
+                if table in statement:
+                    tables.append(table)
+                    break
+        self.assertEqual(
+            tables[:4],
+            [
+                "WORKFLOW_OUTBOX",
+                "WORKFLOW_STAGES",
+                "WORKFLOW_JOBS",
+                "WORKFLOW_WORKFLOWS",
+            ],
+        )
+        self.assertIn("PROCESSING", repr(lock_statements[0][1]))
+
     def test_capacity_wakeup_reconciler_reissues_lost_published_message(self):
         job_id = self.create_durable_capacity_job()
         stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
