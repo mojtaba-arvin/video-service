@@ -1368,6 +1368,18 @@ class AttemptTerminationReceiptRecord(Base):
             "length(receipt_sha256) = 64",
             name="ck_workflow_attempt_termination_receipt_hash",
         ),
+        CheckConstraint(
+            "length(signature_sha256) = 64",
+            name="ck_workflow_attempt_termination_receipt_signature_hash",
+        ),
+        CheckConstraint(
+            "scope_device > 0 AND scope_inode > 0 AND monotonic_ns > 0",
+            name="ck_workflow_attempt_termination_receipt_scope_identity",
+        ),
+        CheckConstraint(
+            "outcome IN ('NATURAL_EXIT', 'CGROUP_KILL', 'SUPERVISOR_RESTART')",
+            name="ck_workflow_attempt_termination_receipt_outcome",
+        ),
         Index(
             "ix_workflow_attempt_termination_receipts_job_time",
             "job_id", "created_at",
