@@ -576,6 +576,7 @@ def self_test():
     # Gateway may author only its exact two-parent base-into-head update merge.
     gateway_pr = dict(
         ordinary_pr,
+        user={"login": "mojtaba-arvin"},
         head={"ref": "feature/gateway-update"},
         base={"ref": "develop"},
     )
