@@ -271,20 +271,27 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         tenant = "capacity-deferral-bound-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
         stage_version = self.repository.get_stage_snapshot(job_id, "check")["version"]
+        first_deferral_at = utcnow()
         self.assertTrue(self.repository.record_capacity_admission_outcome(
             job_id, "check", ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
             retryable=True, max_deferrals=2,
             expected_stage_version=stage_version,
+            now=first_deferral_at,
         ))
+        # A new capacity refusal is a new budget unit only after the previous
+        # persisted eligibility time has elapsed. Redeliveries inside that
+        # window are idempotent and reuse the same durable wake-up.
         self.assertTrue(self.repository.record_capacity_admission_outcome(
             job_id, "check", ["POOL_CPU_CAPACITY_EXHAUSTED"],
             retryable=True, max_deferrals=2,
             expected_stage_version=stage_version,
+            now=first_deferral_at + timedelta(seconds=16),
         ))
         self.assertFalse(self.repository.record_capacity_admission_outcome(
             job_id, "check", ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
             retryable=True, max_deferrals=2,
             expected_stage_version=stage_version,
+            now=first_deferral_at + timedelta(seconds=32),
         ))
         with self.repository._session() as session:
             job = session.get(JobRecord, job_id)
