@@ -180,71 +180,126 @@ class CodecBenchmarkManifestTests(unittest.TestCase):
         self.assertEqual(result["bit_rate"], 4500000)
         self.assertEqual(result["duration_seconds"], 12.0)
 
+    def approved_manifest(self, media, source_overrides=None):
+        source = {
+            "source_id": "sports-clip-01",
+            "asset_type": "video",
+            "source_uri": "https://example.invalid/media/source.mp4",
+            "local_path": Path(media).name,
+            "sha256": sha256_file(media),
+            "license_spdx_id": "CC0-1.0",
+            "license_url": "https://example.invalid/licenses/cc0-1.0",
+            "rights_holder": "Test Fixture Only",
+            "attribution": "Synthetic schema fixture; no real media is included",
+            "acquired_at": "2026-01-01",
+            "ci_use_allowed": True,
+            "redistribution_allowed": False,
+            "derivatives_allowed": False,
+            "approved_by": "test-only-fixture",
+            "approval_reference": "TEST-FIXTURE-NOT-A-REAL-LICENSE-GRANT",
+            "duration_seconds": 10.0,
+            "content_class": "sports",
+        }
+        source.update(source_overrides or {})
+        return {
+            "schema_version": 1,
+            "corpus_id": "approved-codec-corpus",
+            "purpose": "codec_benchmark",
+            "approved_for_ci": True,
+            "approved_by": "test-only-fixture",
+            "approval_reference": "TEST-FIXTURE-NOT-A-REAL-LICENSE-GRANT",
+            "sources": [source],
+        }
+
     def test_manifest_resolves_sources_and_records_content_hashes(self):
         with tempfile.TemporaryDirectory(prefix="codec-benchmark-manifest-") as directory:
             root = Path(directory)
             media = root / "licensed-reference.mp4"
-            media.write_bytes(b"representative-reference-content")
+            media.write_bytes(b"synthetic-only-reference-bytes")
             manifest_path = root / "manifest.json"
-            manifest_path.write_text(json.dumps({
-                "schema_version": 1,
-                "dataset_id": "licensed-vod-reference-v1",
-                "sources": [{
-                    "id": "sports-clip-01",
-                    "path": media.name,
-                    "content_class": "sports",
-                    "license": "internal-cleared-for-benchmarking",
-                    "sha256": sha256_file(media),
-                }],
-            }), encoding="utf-8")
+            manifest_path.write_text(
+                json.dumps(self.approved_manifest(media)),
+                encoding="utf-8",
+            )
 
             manifest = load_manifest(manifest_path)
             source = manifest["sources"][0]
 
-            self.assertEqual(manifest["dataset_id"], "licensed-vod-reference-v1")
-            self.assertEqual(source["path"], str(media.resolve()))
+            self.assertEqual(manifest["dataset_id"], "approved-codec-corpus")
+            self.assertEqual(manifest["corpus_id"], "approved-codec-corpus")
+            self.assertEqual(manifest["approved_for_ci"], True)
+            self.assertEqual(
+                source["path"], str(media.resolve())
+            )
             self.assertEqual(source["sha256"], sha256_file(media))
             self.assertEqual(source["content_class"], "sports")
-            self.assertEqual(source["license"], "internal-cleared-for-benchmarking")
+            self.assertEqual(source["license"], "CC0-1.0")
+            self.assertEqual(
+                source["approval_reference"],
+                "TEST-FIXTURE-NOT-A-REAL-LICENSE-GRANT",
+            )
 
-    def test_manifest_rejects_unlicensed_or_unclassified_sources(self):
+    def test_manifest_rejects_unlicensed_or_unapproved_sources(self):
         with tempfile.TemporaryDirectory(prefix="codec-benchmark-manifest-") as directory:
             root = Path(directory)
             media = root / "reference.mp4"
-            media.write_bytes(b"reference")
+            media.write_bytes(b"synthetic-only-reference")
             manifest_path = root / "manifest.json"
-            manifest_path.write_text(json.dumps({
-                "schema_version": 1,
-                "dataset_id": "incomplete",
-                "sources": [{
-                    "id": "clip-01",
-                    "path": media.name,
-                    "content_class": "documentary",
-                }],
-            }), encoding="utf-8")
+            manifest = self.approved_manifest(
+                media,
+                {"license_spdx_id": "NOASSERTION"},
+            )
+            manifest["approved_for_ci"] = False
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-            with self.assertRaisesRegex(BenchmarkError, "license"):
+            with self.assertRaisesRegex(
+                    BenchmarkError, "Invalid licensed corpus manifest"):
                 load_manifest(manifest_path)
 
     def test_manifest_rejects_changed_source_hash(self):
         with tempfile.TemporaryDirectory(prefix="codec-benchmark-manifest-") as directory:
             root = Path(directory)
             media = root / "reference.mp4"
-            media.write_bytes(b"reference")
+            media.write_bytes(b"synthetic-only-reference")
             manifest_path = root / "manifest.json"
-            manifest_path.write_text(json.dumps({
-                "schema_version": 1,
-                "dataset_id": "hash-checked",
-                "sources": [{
-                    "id": "clip-01",
-                    "path": media.name,
-                    "content_class": "interview",
-                    "license": "cleared",
-                    "sha256": "0" * 64,
-                }],
-            }), encoding="utf-8")
+            manifest_path.write_text(
+                json.dumps(self.approved_manifest(
+                    media, {"sha256": "0" * 64}
+                )),
+                encoding="utf-8",
+            )
 
             with self.assertRaisesRegex(BenchmarkError, "SHA-256 mismatch"):
+                load_manifest(manifest_path)
+
+    def test_manifest_rejects_expired_rights_approval(self):
+        with tempfile.TemporaryDirectory(prefix="codec-benchmark-manifest-") as directory:
+            root = Path(directory)
+            media = root / "reference.mp4"
+            media.write_bytes(b"synthetic-only-reference")
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text(
+                json.dumps(self.approved_manifest(
+                    media, {"expires_at": "2026-01-01"}
+                )),
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(BenchmarkError, "approval has expired"):
+                load_manifest(manifest_path)
+
+    def test_manifest_requires_preacquired_local_media_and_never_downloads(self):
+        with tempfile.TemporaryDirectory(prefix="codec-benchmark-manifest-") as directory:
+            root = Path(directory)
+            media = root / "reference.mp4"
+            media.write_bytes(b"synthetic-only-reference")
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text(
+                json.dumps(self.approved_manifest(media, {"local_path": ""})),
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(BenchmarkError, "pre-acquired local_path"):
                 load_manifest(manifest_path)
 
 
