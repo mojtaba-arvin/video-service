@@ -53,6 +53,7 @@ def build_graphql_commit_query(repository, shas):
         fields.append(
             f"c{index}: object(oid: {json.dumps(sha)}) {{ "
             "... on Commit { oid message "
+            "parents(first: 3) { totalCount } "
             "author { name email user { login } } "
             "committer { name email user { login } } } }"
         )
@@ -121,6 +122,9 @@ def fetch_commit_batch(repository, token, shas):
             },
             "author": {"login": author_user.get("login")} if author_user else None,
             "committer": {"login": committer_user.get("login")} if committer_user else None,
+            "parents": [
+                {} for _ in range((item.get("parents") or {}).get("totalCount", 0))
+            ],
         })
     return commits
 
@@ -202,6 +206,7 @@ def self_test():
     query = build_graphql_commit_query("mojtaba-arvin/video-service", shas[:2])
     assert 'repository(owner: "mojtaba-arvin", name: "video-service")' in query
     assert 'object(oid: "' + shas[0] + '")' in query
+    assert "parents(first: 3) { totalCount }" in query
 
     def shallow_run(args, check, capture_output, text):
         if args[:3] == ["git", "rev-parse", "--is-shallow-repository"]:
