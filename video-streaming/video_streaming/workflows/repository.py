@@ -1373,6 +1373,10 @@ class AttemptTerminationReceiptRecord(Base):
             name="ck_workflow_attempt_termination_receipt_signature_hash",
         ),
         CheckConstraint(
+            "length(worker_id) > 0 AND length(key_id) > 0",
+            name="ck_workflow_attempt_termination_receipt_identity",
+        ),
+        CheckConstraint(
             "scope_device > 0 AND scope_inode > 0 AND monotonic_ns > 0",
             name="ck_workflow_attempt_termination_receipt_scope_identity",
         ),
