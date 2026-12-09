@@ -1,5 +1,6 @@
 """PostgreSQL-backed tests for durable workflow state and recovery."""
 
+import hashlib
 import os
 import threading
 import time
@@ -10,6 +11,10 @@ from unittest.mock import patch
 
 from sqlalchemy import select, func, event, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import (
+    Encoding, PrivateFormat, NoEncryption, PublicFormat,
+)
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -36,6 +41,7 @@ from video_streaming.workflows.repository import (
     WorkflowTenantDispatchCursorRecord, utcnow
 )
 from video_streaming.security import RequestPrincipal, AuthorizationError
+from video_streaming.execution.termination_receipts import sign_termination_receipt
 from video_streaming.workflows.execution_plan import execution_plan_sha256
 from video_streaming.workflows.vod_plan import build_vod_execution_plan
 from video_streaming.workflows.artifacts import attempt_scoped_object_key
@@ -326,6 +332,51 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertTrue(created)
         self.assertEqual(returned_id, job_id)
         return job_id
+
+
+    def record_test_termination_receipt(
+            self, job_id, stage_key, attempt_id, lease_token, worker_id,
+            observed_at=None):
+        """Record signed test evidence that the exact worker scope is empty."""
+        snapshot = self.repository.get_job_snapshot(job_id)
+        stage = self.repository.get_stage_snapshot(job_id, stage_key)
+        private_key = Ed25519PrivateKey.generate()
+        private_bytes = private_key.private_bytes(
+            Encoding.Raw, PrivateFormat.Raw, NoEncryption()
+        )
+        public_bytes = private_key.public_key().public_bytes(
+            Encoding.Raw, PublicFormat.Raw
+        )
+        payload = {
+            "schema_version": 1,
+            "attempt_id": attempt_id,
+            "job_id": job_id,
+            "workflow_id": snapshot["workflow"]["id"],
+            "stage_id": stage["id"],
+            "lease_identity_sha256": hashlib.sha256(
+                lease_token.encode("utf-8")
+            ).hexdigest(),
+            "worker_id": worker_id,
+            "scope_id": "attempt-" + attempt_id,
+            "scope_device": 1,
+            "scope_inode": 2,
+            "boot_id": str(uuid4()),
+            "monotonic_ns": 123456789,
+            "observed_at": (observed_at or utcnow()).isoformat(),
+            "outcome": "CGROUP_KILL",
+            "process_exit_codes": [-9],
+        }
+        envelope = sign_termination_receipt(
+            payload, "test-supervisor-key", private_bytes
+        )
+        result = self.repository.record_supervisor_termination_receipt(
+            envelope, {"test-supervisor-key": public_bytes}
+        )
+        self.repository.reconcile_recorded_supervisor_termination_receipt(
+            attempt_id
+        )
+        return result
+
 
 
     def make_owner_principal(
@@ -684,6 +735,190 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(snapshot["status"], JobState.FAILED.value)
         self.assertEqual(snapshot["workflow"]["status"], "FAILED")
         self.assertEqual(snapshot["stages"][0]["status"], StageState.FAILED.value)
+
+    def test_expired_capacity_stays_quarantined_until_signed_supervisor_receipt(self):
+        tenant = "receipt-gate-" + str(uuid4())
+        owner = self.make_owner_principal(
+            tenant=tenant, scopes=["video.jobs:create"]
+        )
+        job_id = self.create_owned_job(["active"], owner)
+        worker_id = "receipt-gate-worker"
+        attempt_id, _, lease_token, _ = self.repository.claim_attempt(
+            job_id, "active", lease_owner=worker_id, lease_ttl_seconds=30
+        )
+        snapshot = self.repository.get_job_snapshot(job_id)
+        stage = self.repository.get_stage_snapshot(job_id, "active")
+        now = utcnow()
+        expired_at = now - timedelta(minutes=5)
+        pool_id = "receipt-gate-pool-" + str(uuid4())
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.lease_expires_at = expired_at
+            session.add(CapacityPoolRecord(
+                pool_id=pool_id, pool_kind="CPU", cpu_capacity_units=100,
+                enabled=True, policy_version=1, created_at=now, updated_at=now,
+            ))
+            session.add(CapacityReservationRecord(
+                id=str(uuid4()),
+                job_id=job_id,
+                workflow_id=snapshot["workflow"]["id"],
+                stage_id=stage["id"],
+                attempt_id=attempt_id,
+                tenant_id=tenant,
+                pool_id=pool_id,
+                cpu_units=1,
+                policy_version=1,
+                lease_owner=worker_id,
+                lease_token_hash=lease_hash,
+                lease_expires_at=expired_at,
+                state="RESERVED",
+                released_at=None,
+                decision_json={"reason_codes": ["test"]},
+                created_at=now,
+                updated_at=now,
+            ))
+
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=now):
+            self.repository.mark_expired_capacity_reservations_for_reconciliation(
+                limit=1000
+            )
+            self.assertEqual(
+                self.repository.recover_expired_attempts(now=now, limit=1000),
+                0,
+            )
+            with self.repository._session() as session:
+                attempt = session.get(AttemptRecord, attempt_id)
+                reservation = session.query(CapacityReservationRecord).filter_by(
+                    attempt_id=attempt_id
+                ).one()
+                self.assertEqual(attempt.state, AttemptState.RUNNING.value)
+                self.assertIsNotNone(attempt.lease_token_hash)
+                self.assertEqual(reservation.state, "RECONCILE_REQUIRED")
+                self.assertIsNone(reservation.released_at)
+
+            self.record_test_termination_receipt(
+                job_id, "active", attempt_id, lease_token, worker_id,
+                observed_at=now,
+            )
+            recovered = self.repository.recover_expired_attempts(
+                now=now, limit=1000
+            )
+            self.assertGreaterEqual(recovered, 1)
+
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
+            recovered_stage = session.get(StageRecord, stage["id"])
+            self.assertEqual(recovered_stage.status, StageState.RETRY_WAIT.value)
+            self.assertEqual(reservation.state, "EXPIRED")
+            self.assertIsNotNone(reservation.released_at)
+
+
+    def test_operator_attested_termination_preserves_manual_recovery_fallback(self):
+        tenant = "operator-reconcile-" + str(uuid4())
+        operator = self.make_owner_principal(
+            tenant=tenant,
+            scopes=["video.jobs:create", "video.capacity.admin"],
+        )
+        job_id = self.create_owned_job(["active"], operator)
+        worker_id = "operator-reconcile-worker"
+        attempt_id, _, lease_token, _ = self.repository.claim_attempt(
+            job_id, "active", lease_owner=worker_id, lease_ttl_seconds=30
+        )
+        snapshot = self.repository.get_job_snapshot(job_id)
+        stage = self.repository.get_stage_snapshot(job_id, "active")
+        now = utcnow()
+        expired_at = now - timedelta(minutes=5)
+        pool_id = "operator-reconcile-pool-" + str(uuid4())
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.lease_expires_at = expired_at
+            session.add(CapacityPoolRecord(
+                pool_id=pool_id, pool_kind="CPU", cpu_capacity_units=100,
+                enabled=True, policy_version=1, created_at=now, updated_at=now,
+            ))
+            session.add(CapacityReservationRecord(
+                id=str(uuid4()),
+                job_id=job_id,
+                workflow_id=snapshot["workflow"]["id"],
+                stage_id=stage["id"],
+                attempt_id=attempt_id,
+                tenant_id=tenant,
+                pool_id=pool_id,
+                cpu_units=1,
+                policy_version=1,
+                lease_owner=worker_id,
+                lease_token_hash=lease_hash,
+                lease_expires_at=expired_at,
+                state="RESERVED",
+                released_at=None,
+                decision_json={"reason_codes": ["test"]},
+                created_at=now,
+                updated_at=now,
+            ))
+
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=now):
+            self.repository.mark_expired_capacity_reservations_for_reconciliation(
+                limit=1000
+            )
+            lock_order = []
+
+            def capture_reconciliation_locks(
+                    connection, cursor, statement, parameters, context,
+                    executemany):
+                normalized = statement.upper()
+                if "FOR UPDATE" in normalized:
+                    if "FROM WORKFLOW_ATTEMPTS" in normalized:
+                        lock_order.append("attempt")
+                    elif "FROM WORKFLOW_CAPACITY_RESERVATIONS" in normalized:
+                        lock_order.append("reservation")
+
+            event.listen(
+                self.repository.engine, "before_cursor_execute",
+                capture_reconciliation_locks,
+            )
+            try:
+                result = self.repository.reconcile_capacity_reservation(
+                    attempt_id,
+                    operator,
+                    termination_evidence=(
+                        "operator verified cgroup empty for attempt " + attempt_id
+                    ),
+                    reason="manual host-level process verification",
+                )
+            finally:
+                event.remove(
+                    self.repository.engine, "before_cursor_execute",
+                    capture_reconciliation_locks,
+                )
+            self.assertEqual(lock_order[:2], ["attempt", "reservation"])
+            self.assertEqual(result["state"], "EXPIRED")
+            recovered = self.repository.recover_expired_attempts(
+                now=now, limit=1000
+            )
+            self.assertGreaterEqual(recovered, 1)
+
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
+            self.assertEqual(reservation.state, "EXPIRED")
+            decision = dict(reservation.decision_json or {})
+            self.assertTrue(decision.get("termination_evidence_sha256"))
+            self.assertEqual(decision.get("reconciled_by_issuer"), operator.issuer)
+            self.assertEqual(decision.get("reconciled_by_subject"), operator.subject)
+
 
     def test_webhook_delivery_history_is_redacted_tenant_scoped_and_bounded(self):
         owner = self.make_owner_principal(
