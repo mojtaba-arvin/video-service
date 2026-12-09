@@ -87,6 +87,11 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
         ("0018_cdn_delivery_telemetry.py", "cdn_delivery_events", "retained CDN delivery evidence"),
         ("0019_workflow_capacity_reservations.py", "workflow_capacity_reservations", "capacity reservations"),
         ("0020_ingestion_revision.py", "workflow_workflows", "auto-dispatch disabled"),
+        (
+            "0022_capacity_deferred_wakeup_reconciliation.py",
+            "workflow_stages",
+            "capacity wake-up retry budgets are exhausted",
+        ),
     )
 
     def test_ingestion_revision_upgrade_retains_rolling_deploy_defaults(self):
