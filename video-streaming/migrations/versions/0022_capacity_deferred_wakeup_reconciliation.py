@@ -65,6 +65,14 @@ def upgrade():
             WHERE event.stage_id = stage.id
               AND event.event_type = 'ATTEMPT_CAPACITY_DEFERRED'
         ),
+        capacity_retry_reason_codes = (
+            SELECT event.payload_json -> 'reason_codes'
+            FROM workflow_events AS event
+            WHERE event.stage_id = stage.id
+              AND event.event_type = 'ATTEMPT_CAPACITY_DEFERRED'
+            ORDER BY event.occurred_at DESC
+            LIMIT 1
+        ),
         capacity_retry_not_before = CASE
             WHEN stage.status IN ('PENDING', 'RETRY_WAIT') THEN CURRENT_TIMESTAMP
             ELSE NULL
