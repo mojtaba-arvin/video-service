@@ -6945,6 +6945,22 @@ class WorkflowRepository:
                         capacity_retry_not_before is not None
                         and capacity_retry_not_before > now):
                     continue
+                if stage.capacity_wakeup_dead_at is not None:
+                    continue
+                capacity_retry_scan_after = stage.capacity_retry_scan_after
+                if (
+                        capacity_retry_scan_after is not None
+                        and (
+                            capacity_retry_scan_after.tzinfo is None
+                            or capacity_retry_scan_after.utcoffset() is None
+                        )):
+                    capacity_retry_scan_after = (
+                        capacity_retry_scan_after.replace(tzinfo=timezone.utc)
+                    )
+                if (
+                        capacity_retry_scan_after is not None
+                        and capacity_retry_scan_after > now):
+                    continue
                 if stage.status == StageState.PENDING.value:
                     if self._stage_input_contract_satisfied(
                             session, job_id, stage):
