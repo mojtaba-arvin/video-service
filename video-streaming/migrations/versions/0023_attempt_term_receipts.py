@@ -81,6 +81,10 @@ def upgrade():
             name="ck_workflow_attempt_termination_receipt_signature_hash",
         ),
         sa.CheckConstraint(
+            "length(worker_id) > 0 AND length(key_id) > 0",
+            name="ck_workflow_attempt_termination_receipt_identity",
+        ),
+        sa.CheckConstraint(
             "length(receipt_sha256) = 64",
             name="ck_workflow_attempt_termination_receipt_hash",
         ),
