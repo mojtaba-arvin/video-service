@@ -90,7 +90,7 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
         (
             "0022_capacity_deferred_wakeup_reconciliation.py",
             "workflow_stages",
-            "capacity wake-up retry budgets are exhausted",
+            "capacity wake-up recovery state exists",
         ),
     )
 
