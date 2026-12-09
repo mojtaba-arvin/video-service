@@ -5774,19 +5774,24 @@ class WorkflowRepository:
                 )
             stage = self._find_stage(session, job_id, stage_key, lock=True)
             workflow = session.get(WorkflowRecord, stage.workflow_id)
-            if (
-                    execution_backend == "workflow_node"
-                    and stage.capacity_retry_not_before is not None):
+            if execution_backend == "workflow_node":
+                now_for_capacity_gate = utcnow()
                 retry_not_before = stage.capacity_retry_not_before
-                if (
-                        retry_not_before.tzinfo is None
-                        or retry_not_before.utcoffset() is None):
-                    retry_not_before = retry_not_before.replace(
-                        tzinfo=timezone.utc
-                    )
-                if utcnow() < retry_not_before:
+                scan_after = stage.capacity_retry_scan_after
+                for field_name, timestamp in (
+                    ("capacity retry eligibility", retry_not_before),
+                    ("capacity retry scan cooldown", scan_after),
+                ):
+                    if timestamp is not None:
+                        if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+                            timestamp = timestamp.replace(tzinfo=timezone.utc)
+                        if now_for_capacity_gate < timestamp:
+                            raise InvalidStateTransition(
+                                "{} has not elapsed".format(field_name)
+                            )
+                if stage.capacity_wakeup_dead_at is not None:
                     raise InvalidStateTransition(
-                        "capacity retry eligibility time has not elapsed"
+                        "capacity retry wake-up is dead; audited operator replay is required"
                     )
             ingestion_revision = None
             provisional_contract = (
@@ -6012,6 +6017,9 @@ class WorkflowRepository:
                     self._lock_capacity_admission_rows_in_session(session, job)
                 except CapacityUnavailable as exc:
                     exc.stage_version = stage.version
+                    exc.admission_window_marker = "{}:{}".format(
+                        stage.version, int(stage.capacity_deferral_count or 0)
+                    )
                     raise
 
             # The Job row is the final blocking lock in this claim path.
@@ -6056,6 +6064,9 @@ class WorkflowRepository:
                     # the observed Stage generation to the task so a delayed
                     # refusal cannot fail a Stage claimed by a newer delivery.
                     exc.stage_version = stage.version
+                    exc.admission_window_marker = "{}:{}".format(
+                        stage.version, int(stage.capacity_deferral_count or 0)
+                    )
                     raise
             stage.status = StageState.PROCESSING.value
             stage.capacity_retry_not_before = None
