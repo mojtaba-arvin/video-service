@@ -89,6 +89,17 @@ class TerminationReceiptTests(unittest.TestCase):
                         malformed, {"worker-key-2026-12": self.public_bytes}
                     )
 
+    def test_receipt_rejects_unsafe_host_and_key_identifiers(self):
+        unsafe_worker = dict(self.payload, worker_id="worker-host\nforged")
+        with self.assertRaises(TerminationReceiptError):
+            sign_termination_receipt(
+                unsafe_worker, "worker-key-2026-12", self.private_bytes
+            )
+        with self.assertRaises(TerminationReceiptError):
+            sign_termination_receipt(
+                self.payload, "worker-key\nforged", self.private_bytes
+            )
+
     def test_supervisor_rejects_non_finite_cleanup_timeout(self):
         with self.assertRaisesRegex(ValueError, "cleanup_timeout_seconds"):
             reconcile_orphaned_attempt_cgroups(
