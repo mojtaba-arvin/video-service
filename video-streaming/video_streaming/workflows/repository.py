@@ -5793,6 +5793,21 @@ class WorkflowRepository:
             stage = self._find_stage(session, job_id, stage_key, lock=True)
             workflow = session.get(WorkflowRecord, stage.workflow_id)
             if execution_backend == "workflow_node":
+                if stage.capacity_deferral_stage_version != stage.version:
+                    # A newer Stage generation supersedes all retry/wakeup
+                    # metadata from the old admission window.
+                    if (
+                            stage.capacity_retry_not_before is not None
+                            or stage.capacity_retry_scan_after is not None
+                            or stage.capacity_wakeup_dead_at is not None
+                            or stage.capacity_retry_reason_codes is not None):
+                        stage.capacity_retry_not_before = None
+                        stage.capacity_retry_scan_after = None
+                        stage.capacity_wakeup_dead_at = None
+                        stage.capacity_retry_reason_codes = None
+                        stage.capacity_deferral_stage_version = None
+                        stage.capacity_wakeup_sequence = 0
+                        stage.updated_at = utcnow()
                 now_for_capacity_gate = utcnow()
                 retry_not_before = stage.capacity_retry_not_before
                 scan_after = stage.capacity_retry_scan_after
