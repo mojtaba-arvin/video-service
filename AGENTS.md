@@ -36,6 +36,7 @@ Read the detailed guide above and the applicable canonical references before the
 - `docs/engineering/agent-engineering-standard.md` for roles, lifecycle, handoffs, ownership, validation, and agent capability boundaries.
 - `COMMIT_IDENTITY.md` and `docs/commit-message-policy.md` before authoring commits or PR titles.
 - `docs/engineering/issue-title-convention.md` and `docs/engineering/branch-naming.md` before creating Issues or branches.
+- Issue titles must follow the literal grammar `<type>(<scope>): <description>`; the linked issue-title policy is canonical.
 - Relevant architecture decisions under `docs/decisions/`; for authentication, tenant ownership, callbacks, or secrets, read the applicable security/identity decisions.
 - Relevant procedural guides under `.agents/skills/`; skills are guidance, not evidence that a platform capability exists.
 
