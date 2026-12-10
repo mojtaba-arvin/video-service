@@ -2,7 +2,7 @@
 
 ## Mandatory full operating guide
 
-Before planning, editing, testing, reviewing, creating branches or PRs, or merging, read [the complete repository agent operating guide](docs/engineering/agent-operating-guide.md). It preserves the former root `AGENTS.md` guidance in full and remains authoritative for repository-specific engineering, security, GitHub, CI, review, attribution, and merge procedures. This root file is a compact entry point, not a replacement for that policy.
+Before planning, editing, testing, reviewing, creating branches or PRs, or merging, read [the complete repository agent operating guide](AGENTS.full.md). It preserves the former root `AGENTS.md` guidance in full and remains authoritative for repository-specific engineering, security, GitHub, CI, review, attribution, and merge procedures. This root file is a compact entry point, not a replacement for that policy.
 
 ## Product reality
 
