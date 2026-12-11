@@ -313,6 +313,21 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         return job_id
 
+    def _create_due_capacity_deferral(self, job_id, due_at):
+        stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
+        self.assertTrue(self.repository.record_capacity_admission_outcome(
+            job_id,
+            "capacity-stage",
+            ["POOL_CPU_CAPACITY_EXHAUSTED"],
+            retryable=True,
+            expected_stage_version=stage["version"],
+            admission_window_marker="{}:0".format(stage["version"]),
+            retry_after_seconds=1,
+            now=due_at - timedelta(seconds=120),
+        ))
+        return stage
+
+
     def create_job(self, stage_key=None):
         job_id = str(uuid4())
         stage_specs = []
