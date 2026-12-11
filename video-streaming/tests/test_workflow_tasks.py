@@ -8,7 +8,7 @@ from unittest.mock import patch
 if importlib.util.find_spec("celery"):
     from video_streaming import settings
     from video_streaming.workflows import tasks
-from video_streaming.workflows import tracing
+    from video_streaming.workflows import tracing
     from video_streaming.ffmpeg.tasks.upload_file import (
         _cleanup_local_scratch_file,
         _publish_leased_file,
@@ -16,6 +16,7 @@ from video_streaming.workflows import tracing
 else:
     settings = None
     tasks = None
+    tracing = None
     _cleanup_local_scratch_file = None
     _publish_leased_file = None
 
@@ -321,10 +322,11 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         ), patch.object(
             tasks, "_build_executor", return_value=Executor()
         ), patch.object(tasks.execute_node, "apply_async") as publish:
-            with self.assertRaises(Reject):
+            with self.assertRaises(Reject) as rejected:
                 tasks.execute_node.run(
                     "job", "root", "workflow", "1", "a" * 64
                 )
+        self.assertTrue(rejected.exception.requeue)
         publish.assert_not_called()
         self.assertEqual(
             repository.arguments,
