@@ -183,14 +183,22 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
                     RuntimeError, "supervisor missing-scope scan history"):
                 migration.downgrade()
 
-        self.assertEqual(len(operations.connection.statements), 2)
+        self.assertEqual(len(operations.connection.statements), 4)
         self.assertIn(
             "LOCK TABLE workflow_attempt_termination_receipts",
             operations.connection.statements[0],
         )
         self.assertIn(
-            "LOCK TABLE workflow_capacity_reservations",
+            "FROM workflow_attempt_termination_receipts",
             operations.connection.statements[1],
+        )
+        self.assertIn(
+            "LOCK TABLE workflow_capacity_reservations",
+            operations.connection.statements[2],
+        )
+        self.assertIn(
+            "supervisor_scan_attempted_at",
+            operations.connection.statements[3],
         )
         self.assertEqual(operations.calls, [])
 
