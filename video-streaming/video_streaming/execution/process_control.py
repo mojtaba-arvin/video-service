@@ -222,15 +222,20 @@ def _start_managed_process(command, stdin, stdout, stderr, attempt_cgroup=None):
             current_attempt_cgroup,
         )
         attempt_cgroup = current_attempt_cgroup()
+    # The Ed25519 signing seed belongs only to the worker/supervisor trust
+    # boundary. Never inherit it into FFmpeg/FFprobe or any child process.
+    child_env = os.environ.copy()
+    child_env.pop("ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64", None)
     if attempt_cgroup is not None:
         return attempt_cgroup.spawn(
-            command, stdin=stdin, stdout=stdout, stderr=stderr
+            command, stdin=stdin, stdout=stdout, stderr=stderr, env=child_env
         )
     process = subprocess.Popen(
         command,
         stdin=stdin,
         stdout=stdout,
         stderr=stderr,
+        env=child_env,
         start_new_session=True,
         bufsize=0,
     )
