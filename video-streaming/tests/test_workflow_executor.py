@@ -779,7 +779,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             ).one()
             self.assertEqual(active.cpu_units, 1)
 
-    def test_expired_worker_recovery_expires_capacity_reservation(self):
+    def test_expired_worker_recovery_quarantines_capacity_without_receipt(self):
         tenant = "capacity-expiry-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
         other_tenant = "capacity-expiry-other-" + str(uuid4())
@@ -811,7 +811,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 reservation.decision_json["reservation_lease_matches_attempt"]
             )
             attempt = session.get(AttemptRecord, attempt_id)
-            self.assertEqual(attempt.state, "RETRYABLE")
+            # The expired lease is not proof that the worker process stopped.
+            # Keep the Attempt non-terminal until an authenticated receipt exists.
+            self.assertEqual(attempt.state, "RUNNING")
             self.assertIsNone(attempt.lease_token_hash)
 
         blocked = self.executor(
