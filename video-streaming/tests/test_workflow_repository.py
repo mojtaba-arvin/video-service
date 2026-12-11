@@ -22,6 +22,7 @@ from video_streaming.workflows.domain import (
     InvalidStateTransition,
     StageAlreadyRunning,
     StageState,
+    WorkflowState,
     JobState,
     TenantQuotaExceeded,
     TenantQuotaPolicyMissing,
@@ -388,7 +389,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         first = self.repository.record_capacity_admission_outcome(
             job_id,
             "capacity-stage",
-            ["CPU_CAPACITY_EXHAUSTED"],
+            ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
             retryable=True,
             max_deferrals=1,
             expected_stage_version=stage["version"],
@@ -404,7 +405,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         duplicate = self.repository.record_capacity_admission_outcome(
             job_id,
             "capacity-stage",
-            ["CPU_CAPACITY_EXHAUSTED"],
+            ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
             retryable=True,
             max_deferrals=1,
             expected_stage_version=stage["version"],
@@ -440,7 +441,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         fresh_window = self.repository.record_capacity_admission_outcome(
             job_id,
             "capacity-stage",
-            ["CPU_CAPACITY_EXHAUSTED"],
+            ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
             retryable=True,
             max_deferrals=1,
             expected_stage_version=stage["version"],
@@ -459,7 +460,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertTrue(self.repository.record_capacity_admission_outcome(
             job_id,
             "capacity-stage",
-            ["CPU_CAPACITY_EXHAUSTED"],
+            ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
             retryable=True,
             expected_stage_version=stage["version"],
             admission_window_marker="{}:0".format(stage["version"]),
@@ -516,7 +517,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.repository.record_capacity_admission_outcome(
                 job_id,
                 "capacity-stage",
-                ["CPU_CAPACITY_EXHAUSTED"],
+                ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
                 retryable=True,
                 expected_stage_version=stage["version"],
                 admission_window_marker="{}:0".format(stage["version"]),
