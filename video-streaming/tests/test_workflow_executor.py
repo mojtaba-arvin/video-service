@@ -814,7 +814,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             # The expired lease is not proof that the worker process stopped.
             # Keep the Attempt non-terminal until an authenticated receipt exists.
             self.assertEqual(attempt.state, "RUNNING")
-            self.assertIsNone(attempt.lease_token_hash)
+            # Keep the lease identity hash until authenticated termination
+            # evidence binds the receipt to this exact Attempt lease.
+            self.assertEqual(attempt.lease_token_hash, "f" * 64)
 
         blocked = self.executor(
             lambda _node, _context: {"validation_report": dict(VALID)}
