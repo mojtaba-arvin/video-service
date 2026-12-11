@@ -2018,10 +2018,11 @@ class WorkflowRepository:
             # Serialize with expired-Attempt recovery so a worker-loss sweep
             # cannot skip the same Stage while the recovery transaction holds
             # its lock and then leave an expired reservation unquarantined.
-            session.execute(
-                text("SELECT pg_advisory_xact_lock(:lock_id)"),
-                {"lock_id": 0x56535245},
-            )
+            if session.bind.dialect.name == "postgresql":
+                session.execute(
+                    text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                    {"lock_id": 0x56535245},
+                )
             candidates = session.execute(
                 select(
                     CapacityReservationRecord.id,
