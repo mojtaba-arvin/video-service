@@ -418,8 +418,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with self.repository._session() as session:
             persisted_stage = session.execute(
                 select(StageRecord).where(
-                    StageRecord.job_id == job_id,
-                    StageRecord.stage_key == "capacity-stage",
+                    StageRecord.id == stage["id"],
                 )
             ).scalar_one()
             wakeups = session.execute(
@@ -529,7 +528,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         self.assertEqual(
             persisted["capacity_retry_not_before"],
-            after_lock + timedelta(seconds=30),
+            (after_lock + timedelta(seconds=30)).isoformat(),
         )
 
     def test_capacity_deferral_persists_retry_eligibility_and_outbox_atomically(self):
@@ -716,7 +715,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
         second = self.repository.reconcile_capacity_deferred_stages(
             limit=1, publish_loss_grace_seconds=30, now=now
         )
-        self.assertEqual(second["reconciled"], 1)
+        self.assertEqual(second["candidates"], 1, msg="eligible candidate should remain after the blocked row is cooled down: {}".format(second))
+        self.assertEqual(second["reconciled"], 1, msg="eligible published wake-up should be recreated: {}".format(second))
         eligible_stage = self.repository.get_stage_snapshot(
             eligible_job, "capacity-stage"
         )
