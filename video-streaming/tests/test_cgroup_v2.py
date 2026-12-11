@@ -110,6 +110,46 @@ class AttemptCgroupV2Tests(unittest.TestCase):
             self.assertFalse(os.path.exists(attempt.path))
             self.assertTrue(attempt._closed)
 
+    def test_spawn_does_not_pass_receipt_signing_seed_to_media_child(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._delegated_root(root)
+            attempt = self._attempt(root)
+            attempt.helper_path = "/trusted/cgroup-exec"
+            process = mock.Mock()
+            with mock.patch.dict(
+                    os.environ,
+                    {"ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64": "secret-seed"}):
+                with mock.patch(
+                        "video_streaming.execution.cgroup_v2.os.path.isfile",
+                        return_value=True), mock.patch(
+                        "video_streaming.execution.cgroup_v2.os.access",
+                        return_value=True), mock.patch(
+                        "video_streaming.execution.cgroup_v2.os.open",
+                        return_value=91), mock.patch(
+                        "video_streaming.execution.cgroup_v2.os.close"), mock.patch(
+                        "video_streaming.execution.cgroup_v2.subprocess.Popen",
+                        return_value=process) as popen:
+                    attempt.spawn(["ffmpeg", "-version"])
+            child_env = popen.call_args.kwargs["env"]
+            self.assertNotIn(
+                "ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64", child_env
+            )
+            self.assertEqual(popen.call_args.kwargs["pass_fds"], (91,))
+            self._remove_fake_cgroup_files(attempt)
+            os.rmdir(attempt.path)
+
+    def test_failed_kill_write_does_not_claim_cgroup_kill(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._delegated_root(root)
+            attempt = self._attempt(root)
+            with mock.patch(
+                    "video_streaming.execution.cgroup_v2._write",
+                    side_effect=OSError("cgroup.kill unavailable")):
+                with self.assertRaises(OSError):
+                    attempt.terminate()
+            self.assertFalse(attempt._termination_requested)
+            self._remove_fake_cgroup_files(attempt)
+            os.rmdir(attempt.path)
 
 if __name__ == "__main__":
     unittest.main()
