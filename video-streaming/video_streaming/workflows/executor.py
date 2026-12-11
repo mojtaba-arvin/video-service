@@ -187,6 +187,9 @@ class WorkflowNodeExecutor:
                 ),
                 "node_id": node_id,
                 "stage_version": getattr(exc, "stage_version", None),
+                "admission_window_marker": getattr(
+                    exc, "admission_window_marker", None
+                ),
                 "reason_codes": reason_codes,
                 "retry_after_seconds": (
                     exc.retry_after_seconds if retryable else None
