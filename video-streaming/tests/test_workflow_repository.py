@@ -731,7 +731,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
             self.assertEqual(
                 session.execute(
-                    select(StageDependencyRecord.id).where(
+                    select(StageDependencyRecord.stage_id).where(
                         StageDependencyRecord.workflow_id == eligible_workflow_id
                     )
                 ).scalars().all(),
