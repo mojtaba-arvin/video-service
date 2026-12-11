@@ -73,6 +73,34 @@ def is_approved_automation(pr, name, email, login, account_type):
     )
 
 
+GATEWAY_AUTOMATION_LOGIN = "mojtaba-repository-automation[bot]"
+GATEWAY_AUTOMATION_EMAIL = "365439602+mojtaba-repository-automation[bot]@users.noreply.github.com"
+
+
+def is_gateway_update_merge(pr, item, name, email, login, account_type):
+    """Allow only Gateway's exact base-into-head merge commit on maintainer PRs."""
+    user = pr.get("user") or {}
+    head = pr.get("head") or {}
+    base = pr.get("base") or {}
+    commit = item.get("commit") or {}
+    parents = item.get("parents")
+    expected_message = "Merge branch '{}' into {}".format(
+        base.get("ref", ""), head.get("ref", "")
+    )
+    return (
+        user.get("login") == "mojtaba-arvin"
+        and bool(head.get("ref"))
+        and bool(base.get("ref"))
+        and login == GATEWAY_AUTOMATION_LOGIN
+        and account_type == "Bot"
+        and name == GATEWAY_AUTOMATION_LOGIN
+        and email.casefold() == GATEWAY_AUTOMATION_EMAIL.casefold()
+        and isinstance(parents, list)
+        and len(parents) == 2
+        and commit.get("message", "").splitlines()[:1] == [expected_message]
+    )
+
+
 def validate(pr, commits):
     if not isinstance(pr, dict):
         raise RuntimeError("GitHub API returned a non-object PR response")
@@ -110,7 +138,10 @@ def validate(pr, commits):
             errors.append(sha + ": missing author name/email")
 
         if is_prohibited_identity(name, email, login, account_type):
-            if not is_approved_automation(pr, name, email, login, account_type):
+            if not (
+                is_approved_automation(pr, name, email, login, account_type)
+                or is_gateway_update_merge(pr, item, name, email, login, account_type)
+            ): 
                 errors.append(
                     f"{sha}: prohibited AI/agent/bot author: "
                     f"{name!r} <{email}> login={login!r}"
@@ -229,6 +260,7 @@ query PullRequestCommitIdentity($owner: String!, $name: String!, $number: Int!, 
     pullRequest(number: $number) {
       body
       headRefName
+      baseRefName
       author { login __typename }
       commits(first: 100, after: $cursor) {
         totalCount
@@ -237,6 +269,7 @@ query PullRequestCommitIdentity($owner: String!, $name: String!, $number: Int!, 
           commit {
             oid
             message
+            parents(first: 3) { totalCount }
             author { name email user { login __typename } }
             committer { name email user { login __typename } }
           }
@@ -314,7 +347,9 @@ def _graphql_commit_item(node):
                 "email": committer.get("email") or "",
             },
             "message": commit.get("message") or "",
+            "parents_count": (commit.get("parents") or {}).get("totalCount"),
         },
+        "parents": [{} for _ in range((commit.get("parents") or {}).get("totalCount", 0))],
         "author": _graphql_user(author.get("user")),
         "committer": _graphql_user(committer.get("user")),
     }
@@ -453,6 +488,7 @@ def collect_graphql_pages(fetch_page):
         "body": pull_request.get("body") or "",
         "user": {"login": author_login},
         "head": {"ref": pull_request["headRefName"]},
+        "base": {"ref": pull_request["baseRefName"]},
     }
     return normalized_pr, commits
 
@@ -537,6 +573,33 @@ def self_test():
         item(DEPENDABOT_LOGIN, DEPENDABOT_EMAIL, DEPENDABOT_LOGIN, "Bot")
     ])
 
+    # Gateway may author only its exact two-parent base-into-head update merge.
+    gateway_pr = dict(
+        ordinary_pr,
+        user={"login": "mojtaba-arvin"},
+        head={"ref": "feature/gateway-update"},
+        base={"ref": "develop"},
+    )
+    gateway_merge = item(
+        GATEWAY_AUTOMATION_LOGIN,
+        GATEWAY_AUTOMATION_EMAIL,
+        GATEWAY_AUTOMATION_LOGIN,
+        "Bot",
+        "Merge branch 'develop' into feature/gateway-update",
+    )
+    gateway_merge["parents"] = [{"sha": "1"}, {"sha": "2"}]
+    assert not validate(gateway_pr, [gateway_merge])
+    wrong_gateway_merge = dict(gateway_merge)
+    wrong_gateway_merge["parents"] = [{"sha": "1"}]
+    assert validate(gateway_pr, [wrong_gateway_merge])
+    wrong_gateway_merge = dict(gateway_merge)
+    wrong_gateway_merge["commit"] = dict(gateway_merge["commit"])
+    wrong_gateway_merge["commit"]["message"] = (
+        "Merge branch 'other' into feature/gateway-update"
+    )
+    assert validate(gateway_pr, [wrong_gateway_merge])
+    assert validate(ordinary_pr, [gateway_merge])
+
     # The committer identity does not replace the human author identity.
     assert not validate(ordinary_pr, [
         item("External Human", "human@example.org", "human-account", "User",
@@ -595,6 +658,7 @@ def self_test():
                 "body": "",
                 "author": {"login": "human"},
                 "headRefName": "feature/large-pr",
+                "baseRefName": "develop",
             },
             "connection": {
                 "totalCount": len(graph_commits),
@@ -621,6 +685,7 @@ def self_test():
             "body": "",
             "author": {"login": "dependabot", "__typename": "Bot"},
             "headRefName": "dependabot/pip/example-1.2.3",
+            "baseRefName": "develop",
         },
         "connection": {
             "totalCount": 1,
