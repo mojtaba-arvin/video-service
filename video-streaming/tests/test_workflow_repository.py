@@ -7509,8 +7509,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(
             second["reconciled"],
             1,
-            msg="eligible wake-up was not recreated: result={}, stage={}, wakeups={}".format(
+            msg="eligible wake-up was not recreated: result={}, blocked_stage_id={}, eligible_stage={}, wakeups={}".format(
                 second,
+                blocked_stage["id"],
                 eligible_stage,
                 [(row.state, row.dedupe_key, row.published_at) for row in eligible_wakeups],
             ),
