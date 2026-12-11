@@ -6592,6 +6592,9 @@ class WorkflowRepository:
                     self._lock_capacity_admission_rows_in_session(session, job)
                 except CapacityUnavailable as exc:
                     exc.stage_version = stage.version
+                    exc.admission_window_marker = "{}:{}".format(
+                        stage.version, int(stage.capacity_deferral_count or 0)
+                    )
                     raise
 
             # The Job row is the final blocking lock in this claim path.
