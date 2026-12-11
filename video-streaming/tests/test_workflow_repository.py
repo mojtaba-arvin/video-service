@@ -431,8 +431,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ).scalars().all()
         self.assertEqual(persisted_stage.capacity_deferral_count, 1)
         self.assertEqual(len(wakeups), 1)
+        # Deferral is represented by durable retry metadata; the unclaimed
+        # Stage remains PENDING until a worker can acquire it.
         self.assertEqual(
-            persisted_stage.status, StageState.RETRY_WAIT.value
+            persisted_stage.status, StageState.PENDING.value
         )
 
         # A fresh admission after the retry delay has its own marker and
@@ -712,15 +714,43 @@ class WorkflowRepositoryTests(unittest.TestCase):
             (now + timedelta(seconds=30)).isoformat(),
         )
 
+        with self.repository._session() as session:
+            persisted_eligible_wakeup = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == eligible_job,
+                    OutboxRecord.dedupe_key.like("workflow.capacity_retry:%"),
+                )
+            ).scalar_one()
+        self.assertEqual(persisted_eligible_wakeup.state, "PUBLISHED")
+        self.assertEqual(
+            persisted_eligible_wakeup.published_at,
+            now - timedelta(minutes=3),
+        )
         second = self.repository.reconcile_capacity_deferred_stages(
             limit=1, publish_loss_grace_seconds=30, now=now
         )
-        self.assertEqual(second["candidates"], 1, msg="eligible candidate should remain after the blocked row is cooled down: {}".format(second))
-        self.assertEqual(second["reconciled"], 1, msg="eligible published wake-up should be recreated: {}".format(second))
         eligible_stage = self.repository.get_stage_snapshot(
             eligible_job, "capacity-stage"
         )
+        with self.repository._session() as session:
+            eligible_wakeups = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == eligible_job,
+                    OutboxRecord.dedupe_key.like("workflow.capacity_retry:%"),
+                ).order_by(OutboxRecord.id)
+            ).scalars().all()
+        self.assertEqual(second["candidates"], 1, msg="eligible candidate should remain after the blocked row is cooled down: {}".format(second))
+        self.assertEqual(
+            second["reconciled"],
+            1,
+            msg="eligible wake-up was not recreated: result={}, stage={}, wakeups={}".format(
+                second,
+                eligible_stage,
+                [(row.state, row.dedupe_key, row.published_at) for row in eligible_wakeups],
+            ),
+        )
         self.assertEqual(eligible_stage["capacity_wakeup_sequence"], 1)
+        self.assertIsNone(eligible_stage["capacity_retry_scan_after"])
 
     def test_dead_capacity_wakeup_requires_audited_manual_replay(self):
         job_id = self.create_durable_capacity_job()
