@@ -6376,7 +6376,9 @@ class WorkflowRepository:
             workflow = session.get(WorkflowRecord, stage.workflow_id)
             if (
                     execution_backend == "workflow_node"
-                    and stage.capacity_retry_not_before is not None):
+                    and stage.capacity_retry_not_before is not None
+                    and stage.capacity_deferral_stage_version == stage.version
+                    and int(stage.capacity_deferral_count or 0) > 0):
                 retry_not_before = stage.capacity_retry_not_before
                 if (
                         retry_not_before.tzinfo is None
@@ -10339,6 +10341,30 @@ class WorkflowRepository:
                     "operation_contract_version": stage.operation_contract_version,
                     "status": stage.status,
                     "version": stage.version,
+                    "capacity_retry_not_before": (
+                        stage.capacity_retry_not_before.isoformat()
+                        if stage.capacity_retry_not_before is not None else None
+                    ),
+                    "capacity_deferral_count": int(
+                        stage.capacity_deferral_count or 0
+                    ),
+                    "capacity_retry_reason_codes": (
+                        stage.capacity_retry_reason_codes
+                    ),
+                    "capacity_deferral_stage_version": (
+                        stage.capacity_deferral_stage_version
+                    ),
+                    "capacity_wakeup_sequence": int(
+                        stage.capacity_wakeup_sequence or 0
+                    ),
+                    "capacity_retry_scan_after": (
+                        stage.capacity_retry_scan_after.isoformat()
+                        if stage.capacity_retry_scan_after is not None else None
+                    ),
+                    "capacity_wakeup_dead_at": (
+                        stage.capacity_wakeup_dead_at.isoformat()
+                        if stage.capacity_wakeup_dead_at is not None else None
+                    ),
                     "input": stage.input_contract_json,
                     "output": stage.output_contract_json,
                     "attempts": [{
