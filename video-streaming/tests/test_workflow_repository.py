@@ -702,6 +702,18 @@ class WorkflowRepositoryTests(unittest.TestCase):
             eligible_wakeup.published_at = now - timedelta(minutes=3)
             eligible_wakeup.updated_at = now - timedelta(minutes=3)
 
+        # This test isolates wake-up scan fairness, not incremental-ingestion
+        # readiness. Make both Stage input gates explicitly satisfied.
+        blocked_snapshot = self.repository.get_stage_snapshot(
+            blocked_job, "capacity-stage"
+        )
+        eligible_snapshot = self.repository.get_stage_snapshot(
+            eligible_job, "capacity-stage"
+        )
+        with self.repository._session.begin() as session:
+            session.get(StageRecord, blocked_snapshot["id"]).input_contract_json = {}
+            session.get(StageRecord, eligible_snapshot["id"]).input_contract_json = {}
+
         first = self.repository.reconcile_capacity_deferred_stages(
             limit=1, publish_loss_grace_seconds=30, now=now
         )
