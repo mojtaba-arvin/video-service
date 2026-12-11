@@ -2066,9 +2066,6 @@ class WorkflowRepository:
                     .with_for_update(skip_locked=True)
                 ).scalar_one_or_none()
                 if stage is None:
-                    revalidation_skips["stage_missing_after_candidate"] = (
-                        revalidation_skips.get("stage_missing_after_candidate", 0) + 1
-                    )
                     continue
                 attempt = session.execute(
                     select(AttemptRecord)
@@ -7342,7 +7339,6 @@ class WorkflowRepository:
                     WorkflowRecord.job_id,
                     StageRecord.version,
                     StageRecord.capacity_deferral_count,
-                    StageRecord.capacity_retry_scan_after,
                 )
                 .join(
                     WorkflowRecord,
@@ -7376,12 +7372,8 @@ class WorkflowRepository:
             ).all()
 
         reconciled = 0
-        revalidation_skips = {}
         for candidate in candidates:
-            (
-                stage_id, workflow_id, job_id, candidate_version,
-                candidate_deferrals, candidate_scan_after,
-            ) = candidate
+            stage_id, workflow_id, job_id, candidate_version, candidate_deferrals = candidate
             prefix = "workflow.capacity_retry:{}:{}:{}:{}:".format(
                 workflow_id, stage_id, candidate_version, candidate_deferrals
             )
@@ -7427,8 +7419,6 @@ class WorkflowRepository:
                     .with_for_update()
                 ).scalar_one_or_none()
                 if job is None or workflow is None:
-                    reason = "job_missing_after_candidate" if job is None else "workflow_missing_after_candidate"
-                    revalidation_skips[reason] = revalidation_skips.get(reason, 0) + 1
                     continue
 
                 now = now_override or utcnow()
@@ -7447,38 +7437,22 @@ class WorkflowRepository:
                         or scan_after.utcoffset() is None):
                     scan_after = scan_after.replace(tzinfo=timezone.utc)
 
-                failed_revalidation = []
-                if workflow.execution_backend != "durable_vod_v1":
-                    failed_revalidation.append("workflow_backend_changed")
-                if not workflow.dispatch_enabled:
-                    failed_revalidation.append("dispatch_disabled")
-                if job.state in terminal_jobs:
-                    failed_revalidation.append("job_terminal")
-                if workflow.state in terminal_workflows:
-                    failed_revalidation.append("workflow_terminal")
-                if stage.status not in (
-                        StageState.PENDING.value,
-                        StageState.RETRY_WAIT.value):
-                    failed_revalidation.append("stage_not_claimable")
-                if stage.version != candidate_version:
-                    failed_revalidation.append("stage_version_changed")
-                if stage.capacity_deferral_stage_version != stage.version:
-                    failed_revalidation.append("deferral_generation_changed")
-                if int(stage.capacity_deferral_count or 0) != int(candidate_deferrals or 0):
-                    failed_revalidation.append("deferral_count_changed")
-                if retry_not_before is None:
-                    failed_revalidation.append("retry_time_missing")
-                elif retry_not_before > now:
-                    failed_revalidation.append("retry_not_due")
-                if stage.capacity_wakeup_dead_at is not None:
-                    failed_revalidation.append("wakeup_dead")
-                if scan_after is not None and scan_after > now:
-                    failed_revalidation.append("scan_cooldown_active")
-                if failed_revalidation:
-                    for reason in failed_revalidation:
-                        revalidation_skips[reason] = (
-                            revalidation_skips.get(reason, 0) + 1
+                if (
+                        workflow.execution_backend != "durable_vod_v1"
+                        or not workflow.dispatch_enabled
+                        or job.state in terminal_jobs
+                        or workflow.state in terminal_workflows
+                        or stage.status not in (
+                            StageState.PENDING.value,
+                            StageState.RETRY_WAIT.value,
                         )
+                        or stage.version != candidate_version
+                        or stage.capacity_deferral_stage_version != stage.version
+                        or int(stage.capacity_deferral_count or 0) != int(candidate_deferrals or 0)
+                        or retry_not_before is None
+                        or retry_not_before > now
+                        or stage.capacity_wakeup_dead_at is not None
+                        or (scan_after is not None and scan_after > now)):
                     continue
 
                 def defer_scan():
@@ -7496,12 +7470,10 @@ class WorkflowRepository:
                     .limit(1)
                 ).scalar_one_or_none()
                 if running_attempt is not None:
-                    revalidation_skips["running_attempt"] = revalidation_skips.get("running_attempt", 0) + 1
                     defer_scan()
                     continue
                 if not self._stage_input_contract_satisfied(
                         session, job_id, stage):
-                    revalidation_skips["input_contract_unsatisfied"] = revalidation_skips.get("input_contract_unsatisfied", 0) + 1
                     defer_scan()
                     continue
                 dependency_statuses = session.execute(
@@ -7519,7 +7491,6 @@ class WorkflowRepository:
                 if any(
                         status != StageState.FINISHED.value
                         for status in dependency_statuses):
-                    revalidation_skips["dependencies_unfinished"] = revalidation_skips.get("dependencies_unfinished", 0) + 1
                     defer_scan()
                     continue
 
@@ -7541,7 +7512,6 @@ class WorkflowRepository:
                 )
                 if latest_outbox is not None:
                     if latest_outbox.state == "DEAD":
-                        revalidation_skips["latest_wakeup_dead"] = revalidation_skips.get("latest_wakeup_dead", 0) + 1
                         stage.capacity_wakeup_dead_at = now
                         stage.capacity_retry_scan_after = None
                         stage.updated_at = now
@@ -7563,7 +7533,6 @@ class WorkflowRepository:
                         continue
                     if latest_outbox.state in (
                             "PENDING", "PROCESSING", "CANCELLED"):
-                        revalidation_skips["latest_wakeup_in_flight"] = revalidation_skips.get("latest_wakeup_in_flight", 0) + 1
                         defer_scan()
                         continue
                     if latest_outbox.state == "PUBLISHED":
@@ -7579,7 +7548,6 @@ class WorkflowRepository:
                                 and published_at > now - timedelta(
                                     seconds=publish_loss_grace_seconds
                                 )):
-                            revalidation_skips["latest_wakeup_recently_published"] = revalidation_skips.get("latest_wakeup_recently_published", 0) + 1
                             stage.capacity_retry_scan_after = (
                                 published_at + timedelta(
                                     seconds=publish_loss_grace_seconds
@@ -7609,22 +7577,7 @@ class WorkflowRepository:
                 )
                 if outbox_id is not None:
                     reconciled += 1
-        return {
-            "reconciled": reconciled,
-            "candidates": len(candidates),
-            "revalidation_skips": revalidation_skips,
-            "candidate_details": [
-                {
-                    "stage_id": row[0],
-                    "version": row[3],
-                    "deferrals": row[4],
-                    "scan_after": (
-                        row[5].isoformat() if row[5] is not None else None
-                    ),
-                }
-                for row in candidates
-            ],
-        }
+        return {"reconciled": reconciled, "candidates": len(candidates)}
 
     def get_ready_node_ids(self, job_id, now=None):
         """Return only nodes whose dependencies are FINISHED and stage is claimable.
