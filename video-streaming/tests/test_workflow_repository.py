@@ -2447,6 +2447,155 @@ class WorkflowRepositoryTests(unittest.TestCase):
             lease_ttl_seconds=30,
         )
 
+    def test_expired_recovery_commits_when_retry_claim_is_rejected(self):
+        from unittest.mock import patch
+
+        job_id = str(uuid4())
+        plan = build_vod_execution_plan(
+            job_id,
+            {
+                "video": {"bucket": "source", "key": "input.mp4"},
+                "playlists": [{
+                    "bucket": "output",
+                    "key": "master.m3u8",
+                    "protocol": "hls",
+                }],
+            },
+        )
+        first_node = plan["nodes"][0]
+        first_node["retry_policy"] = {
+            "max_attempts": 3,
+            "backoff": "fixed",
+            "initial_delay_seconds": 60,
+            "max_delay_seconds": 60,
+        }
+        owner = self.make_owner_principal(
+            tenant="retry-recovery-" + str(uuid4())
+        )
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="idem-recovery-{}".format(uuid4()),
+            request_hash="c" * 64,
+            workflow_name="video.vod",
+            execution_plan=plan,
+            owner_principal=owner,
+            enqueue_dispatch=True,
+            execution_backend="durable_vod_v1",
+        )
+        stage_key = first_node["stage_key"]
+        attempt_id, _, lease_token, expiry = self.repository.claim_node_attempt(
+            job_id, stage_key, lease_owner="worker-before-crash"
+        )
+        recovery_time = expiry + timedelta(seconds=1)
+
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=recovery_time):
+            self.record_test_termination_receipt(
+                job_id, stage_key, attempt_id, lease_token,
+                "worker-before-crash", observed_at=recovery_time,
+            )
+            with self.assertRaisesRegex(
+                    InvalidStateTransition, "retry delay has not elapsed"):
+                self.repository.claim_node_attempt(
+                    job_id, stage_key, lease_owner="worker-retry-too-early"
+                )
+
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            stage = session.execute(
+                select(StageRecord).where(
+                    StageRecord.workflow_id == session.execute(
+                        select(WorkflowRecord.id).where(
+                            WorkflowRecord.job_id == job_id
+                        )
+                    ).scalar_one(),
+                    StageRecord.stage_key == stage_key,
+                )
+            ).scalar_one()
+            workflow_id = session.execute(
+                select(WorkflowRecord.id).where(WorkflowRecord.job_id == job_id)
+            ).scalar_one()
+            outbox = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == job_id,
+                    OutboxRecord.event_type == "WORKFLOW_PLAN_DISPATCH",
+                    OutboxRecord.dedupe_key == "workflow.retry:{}:{}".format(
+                        workflow_id, attempt_id
+                    ),
+                )
+            ).scalar_one()
+            self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
+            self.assertEqual(stage.status, StageState.RETRY_WAIT.value)
+            self.assertEqual(
+                outbox.available_at,
+                attempt.finished_at + timedelta(seconds=60),
+            )
+            retry_not_before = outbox.available_at
+
+        # Eligibility and the durable wake-up use the exact same timestamp.
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=retry_not_before + timedelta(seconds=1)):
+            next_attempt = self.repository.claim_node_attempt(
+                job_id, stage_key, lease_owner="worker-retry-after-delay"
+            )
+        self.assertEqual(next_attempt[1], 2)
+
+    def test_expired_lease_recovery_is_bounded_and_resumable(self):
+        from unittest.mock import patch
+
+        job_ids = [self.create_job("p0"), self.create_job("p0")]
+        attempts = []
+        fixed_now = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        # Put these test leases before any unrelated stale rows that may remain
+        # in the shared PostgreSQL CI database.
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=fixed_now):
+            for index, job_id in enumerate(job_ids):
+                attempt_id, _, token, expiry = self.repository.claim_attempt(
+                    job_id,
+                    "p0",
+                    lease_owner="worker-{}".format(index),
+                    lease_ttl_seconds=30,
+                )
+                attempts.append((
+                    job_id, attempt_id, token, "worker-{}".format(index), expiry
+                ))
+
+        recovery_time = max(item[4] for item in attempts) + timedelta(seconds=1)
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=recovery_time):
+            for job_id, attempt_id, token, worker_id, _expiry in attempts:
+                self.record_test_termination_receipt(
+                    job_id, "p0", attempt_id, token, worker_id,
+                    observed_at=recovery_time,
+                )
+            self.assertEqual(
+                self.repository.recover_expired_attempts(
+                    now=recovery_time, limit=1
+                ),
+                1,
+            )
+            self.assertEqual(
+                self.repository.recover_expired_attempts(
+                    now=recovery_time, limit=1
+                ),
+                1,
+            )
+            self.assertEqual(
+                self.repository.recover_expired_attempts(
+                    now=recovery_time, limit=1
+                ),
+                0,
+            )
+        for job_id in job_ids:
+            stage = self.repository.get_stage_snapshot(job_id, "p0")
+            self.assertEqual(stage["status"], "RETRY_WAIT")
+            self.assertEqual(stage["attempts"][0]["error_code"], "WORKER_LEASE_EXPIRED")
+
     def test_expired_attempt_lease_waits_for_termination_evidence_and_fences_old_worker(self):
         from unittest.mock import patch
 
