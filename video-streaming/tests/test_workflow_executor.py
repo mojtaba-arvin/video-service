@@ -1768,3 +1768,82 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_late_supervisor_receipt_releases_quarantined_reservation_and_replays(self):
+        tenant = "capacity-late-receipt-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        self._seed_capacity([tenant], pool_cpu=2, tenant_attempts=2, tenant_cpu=2)
+        attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
+            job_id, "check", lease_owner="receipt-worker", cpu_units=1
+        )
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            stage = session.query(StageRecord).filter_by(
+                id=attempt.stage_id
+            ).one()
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            lease_hash = reservation.lease_token_hash
+            worker_id = reservation.lease_owner
+            # The worker lease is expired, but no receipt has proved that the
+            # process stopped. Keep the Attempt lease identity and quarantine
+            # the reservation until the supervisor evidence is authenticated.
+            expired_at = utcnow() - timedelta(seconds=1)
+            attempt.lease_expires_at = expired_at
+            attempt.heartbeat_at = expired_at
+            reservation.lease_expires_at = expired_at
+            reservation.state = "RECONCILE_REQUIRED"
+            reservation.released_at = None
+
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import (
+            Encoding, PrivateFormat, NoEncryption,
+        )
+        from video_streaming.execution.termination_receipts import sign_termination_receipt
+
+        private_key = Ed25519PrivateKey.generate()
+        private_seed = private_key.private_bytes(
+            Encoding.Raw, PrivateFormat.Raw, NoEncryption()
+        )
+        payload = {
+            "schema_version": 1,
+            "attempt_id": attempt_id,
+            "job_id": job_id,
+            "workflow_id": workflow.id,
+            "stage_id": stage.id,
+            "lease_identity_sha256": lease_hash,
+            "worker_id": worker_id,
+            "scope_id": "attempt-" + attempt_id,
+            "scope_device": 1,
+            "scope_inode": 2,
+            "boot_id": str(uuid4()),
+            "monotonic_ns": 123456789,
+            "observed_at": utcnow().isoformat(),
+            "outcome": "CGROUP_KILL",
+            "process_exit_codes": [-9],
+        }
+        envelope = sign_termination_receipt(
+            payload, "worker-key", private_seed
+        )
+        public_key = private_key.public_key().public_bytes(
+            Encoding.Raw, PublicFormat.Raw
+        )
+        first = self.repository.record_supervisor_termination_receipt(
+            envelope, {"worker-key": public_key}
+        )
+        self.assertEqual(first["reservation_state"], "EXPIRED")
+        replay = self.repository.record_supervisor_termination_receipt(
+            envelope, {"worker-key": public_key}
+        )
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["reservation_state"], "EXPIRED")
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(reservation.state, "EXPIRED")
+            attempt = session.get(AttemptRecord, attempt_id)
+            self.assertEqual(attempt.state, "RETRYABLE")
+            self.assertIsNone(attempt.lease_token_hash)
