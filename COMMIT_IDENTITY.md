@@ -53,3 +53,8 @@ git config --global user.email "m.arvin@live.com"
 ```
 
 Never rewrite historical commits.
+
+## Machine-readable identity contract
+
+Git author `Mojtaba Arvin <m.arvin@live.com>` only.
+GitHub-resolved author is `mojtaba-arvin`.
