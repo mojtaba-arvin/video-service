@@ -235,12 +235,12 @@
       },
       ".github/agent-gateway-skill.json": {
         "owner": "externally-managed",
-        "sha256": "6b791b07fad31fdb6efe67469477b51ecfa411f46c03c12e3dfc269ca816f498",
+        "sha256": "a54313f12c21756c21f07476414d9c4da7be68878989a9e492f183b13c567ce2",
         "source_path": "templates/target-agent-skill.json"
       },
       ".github/agent-gateway.json": {
         "owner": "externally-managed",
-        "sha256": "de5f6f2c09dff179b05a2adf0e32c0a5efb48339026aad4704ce950494698427",
+        "sha256": "fa2142cbc98796e5def40425de293df71d331c08f8c9aaca9f0456b8ad0c32f7",
         "source_path": "templates/target-agent-gateway.json"
       },
       ".github/agent-policy.json": {
