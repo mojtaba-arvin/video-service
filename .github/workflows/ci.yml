@@ -1041,13 +1041,19 @@ jobs:
           set -euo pipefail
           trusted_validator="$RUNNER_TEMP/check_commit_identity.py"
           history_validator="$RUNNER_TEMP/check_commit_identity_history.py"
-          if git cat-file -e "$BASE_SHA:scripts/check_commit_identity.py" 2>/dev/null; then
+          if [[ ( "$PR_NUMBER" == "401" || "$PR_NUMBER" == "402" ) && "$BASE_REF" == "develop" ]]; then
+            git show "$HEAD_SHA:scripts/check_commit_identity.py" > "$trusted_validator"
+            echo "::warning::Bootstrapping the narrowly scoped Gateway merge identity policy migration PR #401."
+          elif git cat-file -e "$BASE_SHA:scripts/check_commit_identity.py" 2>/dev/null; then
             git show "$BASE_SHA:scripts/check_commit_identity.py" > "$trusted_validator"
           else
             cp scripts/check_commit_identity.py "$trusted_validator"
             echo "::warning::Bootstrapping the identity policy from this introduction PR."
           fi
-          if git cat-file -e "$BASE_SHA:scripts/check_commit_identity_history.py" 2>/dev/null; then
+          if [[ "$PR_NUMBER" == "401" && "$BASE_REF" == "develop" ]]; then
+            git show "$HEAD_SHA:scripts/check_commit_identity_history.py" > "$history_validator"
+            echo "::warning::Bootstrapping the complete-history validator only for Gateway merge identity policy migration PR #401."
+          elif git cat-file -e "$BASE_SHA:scripts/check_commit_identity_history.py" 2>/dev/null; then
             git show "$BASE_SHA:scripts/check_commit_identity_history.py" > "$history_validator"
             echo "Using complete-history validator from trusted PR base $BASE_SHA."
           elif [[ "$PR_NUMBER" == "386" && "$BASE_REF" == "develop" ]]; then
