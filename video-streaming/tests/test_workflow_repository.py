@@ -699,8 +699,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ).scalar_one()
             blocked_wakeup.state = "PENDING"
             eligible_wakeup.state = "PUBLISHED"
-            eligible_wakeup.published_at = now - timedelta(minutes=3)
-            eligible_wakeup.updated_at = now - timedelta(minutes=3)
+            eligible_wakeup.published_at = now - timedelta(minutes=10)
+            eligible_wakeup.updated_at = now - timedelta(minutes=10)
 
         # This test isolates wake-up scan fairness, not incremental-ingestion
         # readiness. Make both Stage input gates explicitly satisfied.
@@ -768,7 +768,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(persisted_eligible_wakeup.state, "PUBLISHED")
         self.assertEqual(
             persisted_eligible_wakeup.published_at,
-            now - timedelta(minutes=3),
+            now - timedelta(minutes=10),
         )
         second = self.repository.reconcile_capacity_deferred_stages(
             limit=1, publish_loss_grace_seconds=30, now=now
