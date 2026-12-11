@@ -191,8 +191,10 @@ class CgroupTerminationReceiptPayloadTests(unittest.TestCase):
 
     def test_payload_binds_empty_scope_and_reaped_process_exit_codes(self):
         with tempfile.TemporaryDirectory() as root:
+            cgroup_path = os.path.join(root, "attempt-123")
+            os.mkdir(cgroup_path)
             cgroup = AttemptCgroupV2.__new__(AttemptCgroupV2)
-            cgroup.path = root
+            cgroup.path = cgroup_path
             cgroup.attempt_id = "attempt-123"
             cgroup._closed = False
             cgroup._termination_requested = False
