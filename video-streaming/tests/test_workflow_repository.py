@@ -38,7 +38,7 @@ from video_streaming.workflows.repository import (
     CreativeSceneRecord, CreativeAssetRecord,
     CreativeProjectRevisionReferenceRecord,
     CreativeAssetProvenanceRecord, CreativeAssetProvenanceParentRecord,
-    WorkflowTenantDispatchCursorRecord, utcnow
+    WorkflowTenantDispatchCursorRecord, AttemptTerminationReceiptRecord, utcnow
 )
 from video_streaming.security import RequestPrincipal, AuthorizationError
 from video_streaming.execution.termination_receipts import sign_termination_receipt
@@ -7155,3 +7155,63 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_supervisor_termination_receipt_is_bound_to_attempt_lease(self):
+        tenant = "termination-receipt-" + str(uuid4())
+        owner = self.make_owner_principal(
+            tenant=tenant, scopes=["video.jobs:create"]
+        )
+        job_id = self.create_owned_job(
+            ["receipt"], owner, execution_backend="durable_vod_v1"
+        )
+        stage = self.repository.get_stage_snapshot(job_id, "receipt")
+        snapshot = self.repository.get_job_snapshot(job_id)
+        attempt_id, _number, lease_token, _expiry = (
+            self.repository.claim_node_attempt(
+                job_id, "receipt", "receipt-worker"
+            )
+        )
+        private_key = Ed25519PrivateKey.generate()
+        private_bytes = private_key.private_bytes(
+            Encoding.Raw, PrivateFormat.Raw, NoEncryption()
+        )
+        public_bytes = private_key.public_key().public_bytes(
+            Encoding.Raw, PublicFormat.Raw
+        )
+        payload = {
+            "schema_version": 1,
+            "attempt_id": attempt_id,
+            "job_id": job_id,
+            "workflow_id": snapshot["workflow"]["id"],
+            "stage_id": stage["id"],
+            "lease_identity_sha256": hashlib.sha256(
+                lease_token.encode("utf-8")
+            ).hexdigest(),
+            "worker_id": "receipt-worker",
+            "scope_id": "attempt-" + attempt_id,
+            "scope_device": 1,
+            "scope_inode": 2,
+            "boot_id": str(uuid4()),
+            "monotonic_ns": 123456789,
+            "observed_at": utcnow().isoformat(),
+            "outcome": "CGROUP_KILL",
+            "process_exit_codes": [-9],
+        }
+        envelope = sign_termination_receipt(
+            payload, "test-supervisor-key", private_bytes
+        )
+        result = self.repository.record_supervisor_termination_receipt(
+            envelope, {"test-supervisor-key": public_bytes}
+        )
+        self.assertFalse(result["replayed"])
+        self.assertEqual(result["attempt_id"], attempt_id)
+        replay = self.repository.record_supervisor_termination_receipt(
+            envelope, {"test-supervisor-key": public_bytes}
+        )
+        self.assertTrue(replay["replayed"])
+        with self.repository._session() as session:
+            receipt = session.query(AttemptTerminationReceiptRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(receipt.receipt_sha256, result["receipt_sha256"])
+            self.assertEqual(receipt.lease_identity_sha256, payload["lease_identity_sha256"])
