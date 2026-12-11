@@ -88,6 +88,11 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
         ("0019_workflow_capacity_reservations.py", "workflow_capacity_reservations", "capacity reservations"),
         ("0020_ingestion_revision.py", "workflow_workflows", "auto-dispatch disabled"),
         (
+            "0022_capacity_deferred_wakeup_reconciliation.py",
+            "workflow_stages",
+            "capacity wake-up recovery state exists",
+        ),
+        (
             "0023_attempt_term_receipts.py",
             "workflow_attempt_termination_receipts",
             "authenticated Attempt termination receipts",
