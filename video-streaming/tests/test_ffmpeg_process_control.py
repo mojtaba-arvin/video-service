@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 import psutil
 
@@ -431,3 +432,22 @@ class ProcessTreeTerminationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_fallback_media_process_does_not_inherit_receipt_signing_seed(self):
+        import os
+
+        from video_streaming.execution.process_control import run_cancellable_process
+
+        code = (
+            "import os, sys; "
+            "sys.exit(9 if 'ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64' "
+            "in os.environ else 0)"
+        )
+        with mock.patch.dict(
+                os.environ,
+                {"ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64": "secret-seed"}):
+            result = run_cancellable_process(
+                [sys.executable, "-c", code],
+                timeout_seconds=2,
+            )
+        self.assertEqual(result, (b"", b""))
