@@ -711,15 +711,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
             eligible_job, "capacity-stage"
         )
         with self.repository._session.begin() as session:
-            session.get(StageRecord, blocked_snapshot["id"]).input_contract_json = {
-                "provisional_input": None
-            }
             eligible_stage_row = session.get(
                 StageRecord, eligible_snapshot["id"]
             )
-            eligible_stage_row.input_contract_json = {
-                "provisional_input": None
-            }
             # Remove dependency rows only from the candidate intended to be
             # eligible; this test is about scan fairness, not DAG readiness.
             eligible_workflow_id = session.execute(
