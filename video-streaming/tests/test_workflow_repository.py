@@ -4505,6 +4505,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertIsNotNone(sibling_token)
 
     def test_crash_after_package_upload_retries_with_a_new_namespace(self):
+        from unittest.mock import patch
+
         job_id = self.create_job("p0")
         processing_id, _, processing_token, _ = self.repository.claim_attempt(
             job_id, "p0", lease_owner="processing"
