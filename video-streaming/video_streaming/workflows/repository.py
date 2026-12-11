@@ -2128,6 +2128,30 @@ class WorkflowRepository:
             termination_evidence.encode("utf-8")
         ).hexdigest()
         with self._session.begin() as session:
+            # Follow the same global lock order as lease recovery:
+            # Attempt -> Job -> CapacityReservation -> Receipt.
+            attempt = session.execute(
+                select(AttemptRecord)
+                .where(AttemptRecord.id == attempt_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one_or_none()
+            if attempt is None:
+                raise InvalidStateTransition("capacity reservation Attempt is missing")
+            stage = session.get(StageRecord, attempt.stage_id)
+            workflow = (
+                session.get(WorkflowRecord, stage.workflow_id)
+                if stage is not None else None
+            )
+            if workflow is None:
+                raise InvalidStateTransition("capacity reservation Workflow is missing")
+            job = session.execute(
+                select(JobRecord)
+                .where(JobRecord.id == workflow.job_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                raise InvalidStateTransition("capacity reservation Job is missing")
             reservation = session.execute(
                 select(CapacityReservationRecord)
                 .where(CapacityReservationRecord.attempt_id == attempt_id)
@@ -2139,9 +2163,6 @@ class WorkflowRepository:
                 raise InvalidStateTransition(
                     "capacity reservation is not awaiting reconciliation"
                 )
-            attempt = session.get(AttemptRecord, attempt_id)
-            if attempt is None:
-                raise InvalidStateTransition("capacity reservation Attempt is missing")
             attempt_lease_expires_at = attempt.lease_expires_at
             if (
                     attempt_lease_expires_at is not None
