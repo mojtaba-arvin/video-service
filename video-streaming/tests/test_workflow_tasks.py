@@ -236,7 +236,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             def record_capacity_admission_outcome(
                     self, job_id, stage_key, reason_codes,
                     retryable, max_deferrals, expected_stage_version,
-                    dry_run=False, retry_after_seconds=15):
+                    dry_run=False, retry_after_seconds=15, admission_window_marker=None):
                 if not hasattr(self, "capacity_outcomes"):
                     self.capacity_outcomes = []
                 self.capacity_outcomes.append((
@@ -297,7 +297,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             def record_capacity_admission_outcome(
                     self, job_id, stage_key, reason_codes,
                     retryable, max_deferrals, expected_stage_version,
-                    dry_run=False, retry_after_seconds=15):
+                    dry_run=False, retry_after_seconds=15, admission_window_marker=None):
                 self.arguments = (
                     job_id, stage_key, tuple(reason_codes), retryable,
                     max_deferrals, expected_stage_version, retry_after_seconds,
