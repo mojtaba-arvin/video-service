@@ -8,7 +8,7 @@ from unittest.mock import patch
 if importlib.util.find_spec("celery"):
     from video_streaming import settings
     from video_streaming.workflows import tasks
-from video_streaming.workflows import tracing
+    from video_streaming.workflows import tracing
     from video_streaming.ffmpeg.tasks.upload_file import (
         _cleanup_local_scratch_file,
         _publish_leased_file,
@@ -16,6 +16,7 @@ from video_streaming.workflows import tracing
 else:
     settings = None
     tasks = None
+    tracing = None
     _cleanup_local_scratch_file = None
     _publish_leased_file = None
 
