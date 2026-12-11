@@ -722,13 +722,34 @@ class WorkflowRepositoryTests(unittest.TestCase):
             }
             # Remove dependency rows only from the candidate intended to be
             # eligible; this test is about scan fairness, not DAG readiness.
+            eligible_workflow_id = session.execute(
+                select(WorkflowRecord.id).where(
+                    WorkflowRecord.job_id == eligible_job
+                )
+            ).scalar_one()
             session.query(StageDependencyRecord).filter(
-                StageDependencyRecord.stage_id == eligible_snapshot["id"]
+                StageDependencyRecord.workflow_id == eligible_workflow_id
             ).delete(synchronize_session=False)
             self.assertTrue(
                 self.repository._stage_input_contract_satisfied(
                     session, eligible_job, eligible_stage_row
                 )
+            )
+            self.assertEqual(
+                session.execute(
+                    select(StageDependencyRecord.id).where(
+                        StageDependencyRecord.workflow_id == eligible_workflow_id
+                    )
+                ).scalars().all(),
+                [],
+            )
+            self.assertIsNone(
+                session.execute(
+                    select(AttemptRecord.id).where(
+                        AttemptRecord.stage_id == eligible_snapshot["id"],
+                        AttemptRecord.state == AttemptState.RUNNING.value,
+                    )
+                ).scalar_one_or_none()
             )
 
         first = self.repository.reconcile_capacity_deferred_stages(
