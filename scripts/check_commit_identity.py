@@ -576,6 +576,7 @@ def self_test():
     # Gateway may author only its exact two-parent base-into-head update merge.
     gateway_pr = dict(
         ordinary_pr,
+        user={"login": "mojtaba-arvin"},
         head={"ref": "feature/gateway-update"},
         base={"ref": "develop"},
     )
@@ -657,6 +658,7 @@ def self_test():
                 "body": "",
                 "author": {"login": "human"},
                 "headRefName": "feature/large-pr",
+                "baseRefName": "develop",
             },
             "connection": {
                 "totalCount": len(graph_commits),
@@ -683,6 +685,7 @@ def self_test():
             "body": "",
             "author": {"login": "dependabot", "__typename": "Bot"},
             "headRefName": "dependabot/pip/example-1.2.3",
+            "baseRefName": "develop",
         },
         "connection": {
             "totalCount": 1,
