@@ -7342,6 +7342,7 @@ class WorkflowRepository:
                     WorkflowRecord.job_id,
                     StageRecord.version,
                     StageRecord.capacity_deferral_count,
+                    StageRecord.capacity_retry_scan_after,
                 )
                 .join(
                     WorkflowRecord,
@@ -7377,7 +7378,10 @@ class WorkflowRepository:
         reconciled = 0
         revalidation_skips = {}
         for candidate in candidates:
-            stage_id, workflow_id, job_id, candidate_version, candidate_deferrals = candidate
+            (
+                stage_id, workflow_id, job_id, candidate_version,
+                candidate_deferrals, candidate_scan_after,
+            ) = candidate
             prefix = "workflow.capacity_retry:{}:{}:{}:{}:".format(
                 workflow_id, stage_id, candidate_version, candidate_deferrals
             )
@@ -7609,6 +7613,17 @@ class WorkflowRepository:
             "reconciled": reconciled,
             "candidates": len(candidates),
             "revalidation_skips": revalidation_skips,
+            "candidate_details": [
+                {
+                    "stage_id": row[0],
+                    "version": row[3],
+                    "deferrals": row[4],
+                    "scan_after": (
+                        row[5].isoformat() if row[5] is not None else None
+                    ),
+                }
+                for row in candidates
+            ],
         }
 
     def get_ready_node_ids(self, job_id, now=None):
