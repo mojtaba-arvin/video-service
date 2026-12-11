@@ -428,11 +428,6 @@ class ProcessTreeTerminationTests(unittest.TestCase):
             self.assertTrue(pid_path.exists(), "child process did not start")
             self.assertFalse(self._is_running(int(pid_path.read_text())))
 
-
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_fallback_media_process_does_not_inherit_receipt_signing_seed(self):
         import os
 
@@ -451,3 +446,7 @@ if __name__ == "__main__":
                 timeout_seconds=2,
             )
         self.assertEqual(result, (b"", b""))
+
+
+if __name__ == "__main__":
+    unittest.main()
