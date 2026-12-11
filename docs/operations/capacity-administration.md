@@ -57,3 +57,42 @@ List APIs are bounded to 1–1000 records (default 100). Audit responses expose 
 ## Rollback
 
 To stop new reservations, disable the CPU pool only after all RESERVED and RECONCILE_REQUIRED reservations are released or reconciled. The repository prevents disabling/shrinking below reserved usage. Keep the durable-dispatch feature flag off during rollback; do not use database edits to bypass the audited API.
+
+## Supervisor-confirmed process termination
+
+On cgroup-v2 workers, a capacity reservation in `RECONCILE_REQUIRED` may be
+released automatically only after an Ed25519-signed termination receipt has
+been persisted for the exact Attempt lease. The receipt must match the stored
+Attempt ID, Job/Workflow/Stage, worker identity, and lease-token digest; the
+supervisor also records the cgroup device/inode, boot ID, monotonic timestamp,
+termination outcome, and process exit codes.
+
+Configure `ATTEMPT_TERMINATION_RECEIPT_KEY_ID`,
+`ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64`, and
+`ATTEMPT_TERMINATION_RECEIPT_PUBLIC_KEYS_JSON` through the worker secret
+manager. Never place private key material in the repository or task payloads.
+The private signing seed is removed from both cgroup-launched and fallback
+media subprocess environments; only the trusted worker/supervisor process may
+read it. If worker-side receipt persistence fails, the empty Attempt cgroup is
+retained so the periodic supervisor can retry rather than losing termination
+evidence during cleanup.
+
+A missing/invalid receipt or public-key ring does not free capacity; use the
+existing explicit operator reconciliation procedure. A receipt observed while
+the lease is still live is retained as authenticated evidence but cannot
+release that live reservation. The expiry sweep re-applies already-verified
+stored receipts even after the worker cgroup directory has been removed, and
+rechecks the exact reservation lease before releasing quarantined capacity.
+
+The insert path verifies the Ed25519 signature against the configured public-key
+ring. The append-only database row retains the canonical receipt payload,
+key ID, signature digest, and receipt digest, but not the raw signature bytes.
+Replaying an already-authenticated row therefore does not consult the current
+key ring; removing a key prevents authentication of new receipts, not reuse of
+evidence already accepted by the database. Database integrity and audit access
+remain part of this trust boundary.
+
+This is not evidence that production cgroup delegation or signing-key
+provisioning is complete. Keep durable dispatch disabled until Linux cgroup
+acceptance, PostgreSQL receipt/reconciliation tests, staging monitoring, and
+rollback evidence pass.
