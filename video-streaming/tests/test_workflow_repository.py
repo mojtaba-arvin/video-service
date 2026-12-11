@@ -713,6 +713,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with self.repository._session.begin() as session:
             session.get(StageRecord, blocked_snapshot["id"]).input_contract_json = {}
             session.get(StageRecord, eligible_snapshot["id"]).input_contract_json = {}
+            eligible_dependencies = session.execute(
+                select(StageDependencyRecord.depends_on_stage_id).where(
+                    StageDependencyRecord.stage_id == eligible_snapshot["id"]
+                )
+            ).scalars().all()
+            for dependency_id in eligible_dependencies:
+                dependency = session.get(StageRecord, dependency_id)
+                dependency.status = StageState.FINISHED.value
 
         first = self.repository.reconcile_capacity_deferred_stages(
             limit=1, publish_loss_grace_seconds=30, now=now
