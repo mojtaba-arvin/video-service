@@ -906,6 +906,11 @@ class StageRecord(Base):
         UniqueConstraint("workflow_id", "stage_key", name="uq_workflow_stage_key"),
         UniqueConstraint("id", "workflow_id", name="uq_workflow_stage_id_workflow"),
         Index("ix_workflow_stages_status_updated", "status", "updated_at"),
+        Index(
+            "ix_workflow_stages_capacity_retry_scan",
+            "status", "capacity_retry_not_before",
+            "capacity_retry_scan_after", "capacity_wakeup_dead_at",
+        ),
     )
 
     id = Column(String(36), primary_key=True)
@@ -923,6 +928,17 @@ class StageRecord(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     version = Column(Integer, nullable=False, default=1)
     operation_contract_version = Column(Integer, nullable=False, default=1)
+    capacity_retry_not_before = Column(DateTime(timezone=True), nullable=True)
+    capacity_deferral_count = Column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    capacity_retry_reason_codes = Column(JSON, nullable=True)
+    capacity_deferral_stage_version = Column(Integer, nullable=True)
+    capacity_wakeup_sequence = Column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    capacity_retry_scan_after = Column(DateTime(timezone=True), nullable=True)
+    capacity_wakeup_dead_at = Column(DateTime(timezone=True), nullable=True)
     capacity_retry_not_before = Column(DateTime(timezone=True), nullable=True)
     capacity_deferral_count = Column(
         Integer, nullable=False, default=0, server_default=text("0")
@@ -5303,6 +5319,38 @@ class WorkflowRepository:
             ).scalar_one_or_none()
             if row is None or row.state != "DEAD":
                 return False
+            replayed_stage = None
+            if row.dedupe_key.startswith("workflow.capacity_retry:"):
+                key_parts = row.dedupe_key.split(":")
+                if len(key_parts) == 6:
+                    replayed_stage = session.execute(
+                        select(StageRecord)
+                        .where(
+                            StageRecord.id == key_parts[2],
+                            StageRecord.workflow_id == row.workflow_id,
+                        )
+                        .with_for_update()
+                    ).scalar_one_or_none()
+                    if replayed_stage is None:
+                        raise InvalidStateTransition(
+                            "capacity retry wake-up Stage no longer exists"
+                        )
+                    try:
+                        wakeup_version = int(key_parts[3])
+                        wakeup_deferrals = int(key_parts[4])
+                    except (TypeError, ValueError):
+                        raise InvalidStateTransition(
+                            "capacity retry wake-up identity is invalid"
+                        )
+                    if (
+                            replayed_stage.version != wakeup_version
+                            or int(replayed_stage.capacity_deferral_count or 0)
+                            != wakeup_deferrals
+                            or replayed_stage.capacity_deferral_stage_version
+                            != replayed_stage.version):
+                        raise InvalidStateTransition(
+                            "capacity retry wake-up belongs to a stale Stage generation"
+                        )
             row.state = "PENDING"
             row.attempts = 0
             row.available_at = now
@@ -5311,16 +5359,22 @@ class WorkflowRepository:
             row.locked_by = None
             row.lock_token_hash = None
             row.lease_expires_at = None
+            if replayed_stage is not None:
+                replayed_stage.capacity_wakeup_dead_at = None
+                replayed_stage.capacity_retry_scan_after = None
+                replayed_stage.updated_at = now
             _ensure_tenant_dispatch_cursor(session, row.job_id, now=now)
             _record_event(
                 session,
                 row.job_id,
                 row.workflow_id,
                 "OUTBOX_MANUAL_REPLAY_REQUESTED",
+                stage_id=replayed_stage.id if replayed_stage is not None else None,
                 payload={
                     "outbox_id": row.id,
                     "operator_id": operator_id.strip(),
                     "reason": reason.strip(),
+                    "capacity_retry_wakeup": replayed_stage is not None,
                 },
             )
             return True
@@ -6620,7 +6674,7 @@ class WorkflowRepository:
     def record_capacity_admission_outcome(
             self, job_id, stage_key, reason_codes, retryable,
             max_deferrals=20, expected_stage_version=None, dry_run=False,
-            retry_after_seconds=15, now=None):
+            retry_after_seconds=15, now=None, admission_window_marker=None):
         """Persist capacity outcomes only for the Stage generation that refused.
 
         Pending Outbox rows are locked before Stage/Job/Workflow rows, matching
@@ -6657,8 +6711,13 @@ class WorkflowRepository:
         if retryable and not set(normalized).issubset(retryable_codes):
             raise ValueError("only temporary CPU exhaustion may be retried")
 
-        now = now or utcnow()
-        if now.tzinfo is None or now.utcoffset() is None:
+        now_override = now
+        if (
+                now_override is not None
+                and (
+                    now_override.tzinfo is None
+                    or now_override.utcoffset() is None
+                )):
             raise ValueError("now must be timezone-aware")
         if (
                 isinstance(retry_after_seconds, bool)
@@ -6715,6 +6774,9 @@ class WorkflowRepository:
                         WorkflowState.FINISHED.value,
                     )):
                 return None
+            now = now_override or utcnow()
+            if now.tzinfo is None or now.utcoffset() is None:
+                raise ValueError("now must be timezone-aware")
             running_attempt = session.execute(
                 select(AttemptRecord.id)
                 .where(
@@ -6745,8 +6807,37 @@ class WorkflowRepository:
                 existing_retry_at = existing_retry_at.replace(
                     tzinfo=timezone.utc
                 )
-            # Duplicate deliveries for the same Stage generation share the
-            # already-committed retry intent even when its budget is exhausted.
+            # The marker is captured while the Stage row is locked during
+            # claim_attempt. It binds a refusal to the admission window that
+            # observed capacity, not to the later time at which this task runs.
+            if retryable:
+                if admission_window_marker is None:
+                    marker_version = expected_stage_version
+                    marker_deferrals = prior_deferrals
+                else:
+                    if (
+                            not isinstance(admission_window_marker, str)
+                            or not re.fullmatch(
+                                r"[0-9]{1,12}:[0-9]{1,12}",
+                                admission_window_marker,
+                            )):
+                        raise ValueError("admission_window_marker is invalid")
+                    marker_version_text, marker_deferrals_text = (
+                        admission_window_marker.split(":", 1)
+                    )
+                    marker_version = int(marker_version_text)
+                    marker_deferrals = int(marker_deferrals_text)
+                if marker_version != expected_stage_version:
+                    return None
+                if marker_deferrals < prior_deferrals:
+                    # A duplicate or delayed delivery from an already-consumed
+                    # admission window must not consume budget or create a new
+                    # wake-up, even after the prior retry deadline has elapsed.
+                    return True
+                if marker_deferrals > prior_deferrals:
+                    return None
+
+            # A fresh admission window cannot bypass a still-active retry delay.
             if (
                     retryable
                     and stage.capacity_deferral_stage_version == stage.version
@@ -6766,6 +6857,8 @@ class WorkflowRepository:
                 stage.capacity_retry_reason_codes = list(normalized)
                 stage.capacity_deferral_stage_version = stage.version
                 stage.capacity_wakeup_sequence = 0
+                stage.capacity_retry_scan_after = None
+                stage.capacity_wakeup_dead_at = None
                 wakeup_outbox_id = _enqueue_durable_dispatch(
                     session,
                     workflow,
@@ -6788,6 +6881,9 @@ class WorkflowRepository:
                         "deferral_number": deferral_number,
                         "max_deferrals": max_deferrals,
                         "stage_version": expected_stage_version,
+                        "admission_window_marker": (
+                            "{}:{}".format(marker_version, marker_deferrals)
+                        ),
                         "retry_not_before": retry_not_before.isoformat(),
                         "wakeup_outbox_id": wakeup_outbox_id,
                     },
@@ -7162,12 +7258,12 @@ class WorkflowRepository:
 
     def reconcile_capacity_deferred_stages(
             self, limit=100, publish_loss_grace_seconds=60, now=None):
-        """Recreate durable wake-ups lost after broker acceptance.
+        """Recreate lost capacity wake-ups with bounded, fair per-stage scans.
 
-        Candidate discovery is bounded and unlocked. Each candidate is then
-        revalidated under the cancellation-compatible lock order: Outbox,
-        Stage, Job, Workflow. A published wake-up receives a grace window
-        before another deterministic sequence is emitted.
+        Candidate discovery excludes terminal Jobs/Workflows before applying
+        the limit. A persisted scan cooldown moves rows blocked by a live
+        Attempt, dependency, or in-flight Outbox row behind later candidates.
+        Outbox rows for this wake-up are locked before Stage/Job/Workflow.
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
             raise ValueError("limit must be between 1 and 500")
@@ -7176,13 +7272,32 @@ class WorkflowRepository:
                 or not isinstance(publish_loss_grace_seconds, int)
                 or not 1 <= publish_loss_grace_seconds <= 3600):
             raise ValueError("publish_loss_grace_seconds must be between 1 and 3600")
-        now = now or utcnow()
-        if now.tzinfo is None or now.utcoffset() is None:
+        now_override = now
+        if (
+                now_override is not None
+                and (
+                    now_override.tzinfo is None
+                    or now_override.utcoffset() is None
+                )):
             raise ValueError("now must be timezone-aware")
+        candidate_now = now_override or utcnow()
+        terminal_jobs = (
+            JobState.CANCEL_REQUESTED.value,
+            JobState.CANCELLED.value,
+            JobState.FAILED.value,
+            JobState.FINISHED.value,
+        )
+        terminal_workflows = (
+            WorkflowState.CANCEL_REQUESTED.value,
+            WorkflowState.CANCELLED.value,
+            WorkflowState.FAILED.value,
+            WorkflowState.FINISHED.value,
+        )
         with self._session() as session:
             candidates = session.execute(
                 select(
                     StageRecord.id,
+                    WorkflowRecord.id,
                     WorkflowRecord.job_id,
                     StageRecord.version,
                     StageRecord.capacity_deferral_count,
@@ -7191,17 +7306,25 @@ class WorkflowRepository:
                     WorkflowRecord,
                     WorkflowRecord.id == StageRecord.workflow_id,
                 )
+                .join(JobRecord, JobRecord.id == WorkflowRecord.job_id)
                 .where(
                     WorkflowRecord.execution_backend == "durable_vod_v1",
                     WorkflowRecord.dispatch_enabled.is_(True),
+                    WorkflowRecord.state.notin_(terminal_workflows),
+                    JobRecord.state.notin_(terminal_jobs),
                     StageRecord.status.in_(
                         (StageState.PENDING.value, StageState.RETRY_WAIT.value)
                     ),
                     StageRecord.capacity_retry_not_before.is_not(None),
-                    StageRecord.capacity_retry_not_before <= now,
+                    StageRecord.capacity_retry_not_before <= candidate_now,
                     StageRecord.capacity_deferral_stage_version
                     == StageRecord.version,
                     StageRecord.capacity_deferral_count > 0,
+                    or_(
+                        StageRecord.capacity_retry_scan_after.is_(None),
+                        StageRecord.capacity_retry_scan_after <= candidate_now,
+                    ),
+                    StageRecord.capacity_wakeup_dead_at.is_(None),
                 )
                 .order_by(
                     StageRecord.capacity_retry_not_before,
@@ -7212,14 +7335,30 @@ class WorkflowRepository:
 
         reconciled = 0
         for candidate in candidates:
-            stage_id, job_id, candidate_version, candidate_deferrals = candidate
+            stage_id, workflow_id, job_id, candidate_version, candidate_deferrals = candidate
+            prefix = "workflow.capacity_retry:{}:{}:{}:{}:".format(
+                workflow_id, stage_id, candidate_version, candidate_deferrals
+            )
             with self._session.begin() as session:
-                # Match cancellation's lock order before touching Stage/Job.
+                # Match cancel_attempt exactly: lock every PENDING and
+                # PROCESSING Outbox row for this Job in id order before Stage.
                 session.execute(
                     select(OutboxRecord)
                     .where(
                         OutboxRecord.job_id == job_id,
-                        OutboxRecord.state == "PENDING",
+                        OutboxRecord.state.in_(("PENDING", "PROCESSING")),
+                    )
+                    .order_by(OutboxRecord.id)
+                    .with_for_update()
+                ).scalars().all()
+                # DEAD/PUBLISHED rows for this wake-up also precede Stage so
+                # manual replay cannot race the dead-letter decision.
+                session.execute(
+                    select(OutboxRecord)
+                    .where(
+                        OutboxRecord.job_id == job_id,
+                        OutboxRecord.dedupe_key.like(prefix + "%"),
+                        OutboxRecord.state.in_(("PUBLISHED", "DEAD")),
                     )
                     .order_by(OutboxRecord.id)
                     .with_for_update()
@@ -7238,36 +7377,33 @@ class WorkflowRepository:
                 ).scalar_one_or_none()
                 workflow = session.execute(
                     select(WorkflowRecord)
-                    .where(WorkflowRecord.id == stage.workflow_id)
+                    .where(WorkflowRecord.id == workflow_id)
                     .with_for_update()
                 ).scalar_one_or_none()
                 if job is None or workflow is None:
                     continue
+
+                now = now_override or utcnow()
+                if now.tzinfo is None or now.utcoffset() is None:
+                    raise ValueError("now must be timezone-aware")
                 retry_not_before = stage.capacity_retry_not_before
-                if (
-                        retry_not_before is not None
-                        and (
-                            retry_not_before.tzinfo is None
-                            or retry_not_before.utcoffset() is None
-                        )):
+                scan_after = stage.capacity_retry_scan_after
+                if retry_not_before is not None and (
+                        retry_not_before.tzinfo is None
+                        or retry_not_before.utcoffset() is None):
                     retry_not_before = retry_not_before.replace(
                         tzinfo=timezone.utc
                     )
+                if scan_after is not None and (
+                        scan_after.tzinfo is None
+                        or scan_after.utcoffset() is None):
+                    scan_after = scan_after.replace(tzinfo=timezone.utc)
+
                 if (
                         workflow.execution_backend != "durable_vod_v1"
                         or not workflow.dispatch_enabled
-                        or job.state in (
-                            JobState.CANCEL_REQUESTED.value,
-                            JobState.CANCELLED.value,
-                            JobState.FAILED.value,
-                            JobState.FINISHED.value,
-                        )
-                        or workflow.state in (
-                            WorkflowState.CANCEL_REQUESTED.value,
-                            WorkflowState.CANCELLED.value,
-                            WorkflowState.FAILED.value,
-                            WorkflowState.FINISHED.value,
-                        )
+                        or job.state in terminal_jobs
+                        or workflow.state in terminal_workflows
                         or stage.status not in (
                             StageState.PENDING.value,
                             StageState.RETRY_WAIT.value,
@@ -7276,45 +7412,16 @@ class WorkflowRepository:
                         or stage.capacity_deferral_stage_version != stage.version
                         or int(stage.capacity_deferral_count or 0) != int(candidate_deferrals or 0)
                         or retry_not_before is None
-                        or retry_not_before > now):
+                        or retry_not_before > now
+                        or stage.capacity_wakeup_dead_at is not None
+                        or (scan_after is not None and scan_after > now)):
                     continue
 
-                prefix = "workflow.capacity_retry:{}:{}:{}:{}:".format(
-                    workflow.id,
-                    stage.id,
-                    stage.version,
-                    stage.capacity_deferral_count,
-                )
-                matching_outbox = session.execute(
-                    select(OutboxRecord)
-                    .where(
-                        OutboxRecord.job_id == job_id,
-                        OutboxRecord.dedupe_key.like(prefix + "%"),
+                def defer_scan():
+                    stage.capacity_retry_scan_after = now + timedelta(
+                        seconds=publish_loss_grace_seconds
                     )
-                    .order_by(OutboxRecord.id)
-                    .with_for_update()
-                ).scalars().all()
-                if any(
-                        row.state in ("PENDING", "PROCESSING")
-                        for row in matching_outbox):
-                    continue
-                latest_published = max(
-                    (
-                        row.published_at for row in matching_outbox
-                        if row.state == "PUBLISHED" and row.published_at is not None
-                    ),
-                    default=None,
-                )
-                if latest_published is not None:
-                    if (
-                            latest_published.tzinfo is None
-                            or latest_published.utcoffset() is None):
-                        latest_published = latest_published.replace(
-                            tzinfo=timezone.utc
-                        )
-                    if latest_published > now - timedelta(
-                            seconds=publish_loss_grace_seconds):
-                        continue
+                    stage.updated_at = now
 
                 running_attempt = session.execute(
                     select(AttemptRecord.id)
@@ -7325,9 +7432,11 @@ class WorkflowRepository:
                     .limit(1)
                 ).scalar_one_or_none()
                 if running_attempt is not None:
+                    defer_scan()
                     continue
                 if not self._stage_input_contract_satisfied(
                         session, job_id, stage):
+                    defer_scan()
                     continue
                 dependency_statuses = session.execute(
                     select(StageRecord.status)
@@ -7344,10 +7453,74 @@ class WorkflowRepository:
                 if any(
                         status != StageState.FINISHED.value
                         for status in dependency_statuses):
+                    defer_scan()
                     continue
+
+                # Re-read without acquiring a new Outbox lock after Stage. The
+                # relevant pre-existing rows were locked above; a concurrent
+                # insertion is visible after its Stage transaction commits.
+                matching_outbox = session.execute(
+                    select(OutboxRecord)
+                    .where(
+                        OutboxRecord.job_id == job_id,
+                        OutboxRecord.dedupe_key.like(prefix + "%"),
+                    )
+                    .order_by(OutboxRecord.id)
+                ).scalars().all()
+                latest_outbox = max(
+                    matching_outbox,
+                    key=lambda row: int(row.dedupe_key.rsplit(":", 1)[-1]),
+                    default=None,
+                )
+                if latest_outbox is not None:
+                    if latest_outbox.state == "DEAD":
+                        stage.capacity_wakeup_dead_at = now
+                        stage.capacity_retry_scan_after = None
+                        stage.updated_at = now
+                        _record_event(
+                            session,
+                            job_id,
+                            workflow.id,
+                            "CAPACITY_RETRY_WAKEUP_DEAD",
+                            stage_id=stage.id,
+                            payload={
+                                "outbox_id": latest_outbox.id,
+                                "attempts": int(latest_outbox.attempts or 0),
+                                "wakeup_sequence": int(
+                                    latest_outbox.dedupe_key.rsplit(":", 1)[-1]
+                                ),
+                                "operator_action": "replay_dead_outbox",
+                            },
+                        )
+                        continue
+                    if latest_outbox.state in (
+                            "PENDING", "PROCESSING", "CANCELLED"):
+                        defer_scan()
+                        continue
+                    if latest_outbox.state == "PUBLISHED":
+                        published_at = latest_outbox.published_at
+                        if published_at is not None and (
+                                published_at.tzinfo is None
+                                or published_at.utcoffset() is None):
+                            published_at = published_at.replace(
+                                tzinfo=timezone.utc
+                            )
+                        if (
+                                published_at is not None
+                                and published_at > now - timedelta(
+                                    seconds=publish_loss_grace_seconds
+                                )):
+                            stage.capacity_retry_scan_after = (
+                                published_at + timedelta(
+                                    seconds=publish_loss_grace_seconds
+                                )
+                            )
+                            stage.updated_at = now
+                            continue
 
                 next_sequence = int(stage.capacity_wakeup_sequence or 0) + 1
                 stage.capacity_wakeup_sequence = next_sequence
+                stage.capacity_retry_scan_after = None
                 outbox_id = _enqueue_durable_dispatch(
                     session,
                     workflow,
