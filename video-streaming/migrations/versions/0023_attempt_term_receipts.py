@@ -149,11 +149,11 @@ def downgrade():
 
     op.execute(
         "DROP TRIGGER IF EXISTS workflow_attempt_termination_receipts_append_only "
-        "ON workflow_attempt_termination_receipts"
+        "ON public.workflow_attempt_termination_receipts"
     )
     op.execute(
         "DROP FUNCTION IF EXISTS "
-        "workflow_reject_attempt_termination_receipt_mutation()"
+        "public.workflow_reject_attempt_termination_receipt_mutation()"
     )
     op.drop_index(
         "ix_workflow_attempt_termination_receipts_job_time",
