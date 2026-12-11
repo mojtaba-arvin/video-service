@@ -6376,6 +6376,14 @@ class WorkflowRepository:
             workflow = session.get(WorkflowRecord, stage.workflow_id)
             if (
                     execution_backend == "workflow_node"
+                    and stage.capacity_deferral_stage_version == stage.version
+                    and int(stage.capacity_deferral_count or 0) > 0
+                    and stage.capacity_wakeup_dead_at is not None):
+                raise InvalidStateTransition(
+                    "capacity retry wake-up is dead; audited manual replay is required"
+                )
+            if (
+                    execution_backend == "workflow_node"
                     and stage.capacity_retry_not_before is not None
                     and stage.capacity_deferral_stage_version == stage.version
                     and int(stage.capacity_deferral_count or 0) > 0):
