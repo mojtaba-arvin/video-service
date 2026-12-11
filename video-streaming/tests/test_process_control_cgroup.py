@@ -15,11 +15,11 @@ class FakeAttemptCgroup:
         self.terminated = False
         self.usage_calls = 0
 
-    def spawn(self, command, stdin, stdout, stderr):
+    def spawn(self, command, stdin, stdout, stderr, env=None):
         self.spawn_calls += 1
         process = subprocess.Popen(
             command, stdin=stdin, stdout=stdout, stderr=stderr,
-            start_new_session=True, bufsize=0,
+            env=env, start_new_session=True, bufsize=0,
         )
         process._video_service_process_group = True
         process._video_service_cgroup = self
