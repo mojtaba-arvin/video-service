@@ -8,6 +8,7 @@ from unittest.mock import patch
 if importlib.util.find_spec("celery"):
     from video_streaming import settings
     from video_streaming.workflows import tasks
+from video_streaming.workflows import tracing
     from video_streaming.ffmpeg.tasks.upload_file import (
         _cleanup_local_scratch_file,
         _publish_leased_file,
@@ -234,7 +235,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             def record_capacity_admission_outcome(
                     self, job_id, stage_key, reason_codes,
                     retryable, max_deferrals, expected_stage_version,
-                    dry_run=False, retry_after_seconds=15):
+                    dry_run=False, retry_after_seconds=15, admission_window_marker=None):
                 if not hasattr(self, "capacity_outcomes"):
                     self.capacity_outcomes = []
                 self.capacity_outcomes.append((
@@ -295,7 +296,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             def record_capacity_admission_outcome(
                     self, job_id, stage_key, reason_codes,
                     retryable, max_deferrals, expected_stage_version,
-                    dry_run=False, retry_after_seconds=15):
+                    dry_run=False, retry_after_seconds=15, admission_window_marker=None):
                 self.arguments = (
                     job_id, stage_key, tuple(reason_codes), retryable,
                     max_deferrals, expected_stage_version, retry_after_seconds,
@@ -320,10 +321,11 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         ), patch.object(
             tasks, "_build_executor", return_value=Executor()
         ), patch.object(tasks.execute_node, "apply_async") as publish:
-            with self.assertRaises(Reject):
+            with self.assertRaises(Reject) as rejected:
                 tasks.execute_node.run(
                     "job", "root", "workflow", "1", "a" * 64
                 )
+        self.assertTrue(rejected.exception.requeue)
         publish.assert_not_called()
         self.assertEqual(
             repository.arguments,
@@ -529,6 +531,11 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "module:callable"):
                 tasks._load_handler_factory()
 
+    def test_capacity_retry_reconciler_span_name_is_allowlisted(self):
+        self.assertIn(
+            "workflow.reconcile_capacity_deferred_stages",
+            tracing._ALLOWED_SPAN_NAMES,
+        )
 
 if __name__ == "__main__":
     unittest.main()
