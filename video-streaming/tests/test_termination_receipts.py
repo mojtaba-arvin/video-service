@@ -211,6 +211,7 @@ class TerminationReceiptTests(unittest.TestCase):
                     "worker-key",
                     base64.b64encode(self.private_bytes).decode("ascii"),
                     public_ring,
+                    worker_id="worker-restarted",
                 )
             self.assertEqual(replay["receipts"], 1)
             self.assertEqual(repository.record_count, 1)
@@ -309,6 +310,7 @@ class TerminationReceiptTests(unittest.TestCase):
                     "worker-key",
                     base64.b64encode(self.private_bytes).decode("ascii"),
                     public_ring,
+                    worker_id="worker",
                     limit=2,
                 )
 
