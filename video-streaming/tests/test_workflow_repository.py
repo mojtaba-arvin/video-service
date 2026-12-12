@@ -7486,6 +7486,17 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
     def test_reconciler_excludes_terminal_jobs_before_candidate_limit(self):
         now = utcnow()
+        # The PostgreSQL acceptance database is shared across tests. Park
+        # older due stages so limit=1 exercises only these two fixtures.
+        with self.repository._session.begin() as session:
+            session.query(StageRecord).filter(
+                StageRecord.capacity_retry_not_before.is_not(None)
+            ).update(
+                {
+                    "capacity_retry_scan_after": now + timedelta(days=1),
+                },
+                synchronize_session=False,
+            )
         terminal_job = self.create_durable_capacity_job()
         live_job = self.create_durable_capacity_job()
         self._create_due_capacity_deferral(
@@ -7748,11 +7759,24 @@ class WorkflowRepositoryTests(unittest.TestCase):
     def test_capacity_reconciler_locks_processing_outbox_before_stage(self):
         if not os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"):
             self.skipTest("row-lock ordering acceptance requires PostgreSQL")
-        job_id = self.create_durable_capacity_job()
         now = utcnow()
+        # Isolate this fixture from older due wake-ups in the shared database.
+        with self.repository._session.begin() as session:
+            session.query(StageRecord).filter(
+                StageRecord.capacity_retry_not_before.is_not(None)
+            ).update(
+                {
+                    "capacity_retry_scan_after": now + timedelta(days=1),
+                },
+                synchronize_session=False,
+            )
+        job_id = self.create_durable_capacity_job()
         self._create_due_capacity_deferral(
             job_id, now - timedelta(minutes=3)
         )
+        stage_id = self.repository.get_stage_snapshot(
+            job_id, "capacity-stage"
+        )["id"]
         with self.repository._session.begin() as session:
             wakeup = session.execute(
                 select(OutboxRecord).where(
@@ -7777,7 +7801,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         try:
             self.repository.reconcile_capacity_deferred_stages(
-                limit=10, now=now
+                limit=1, now=now
             )
         finally:
             event.remove(
@@ -7808,6 +7832,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ],
         )
         self.assertIn("PROCESSING", repr(lock_statements[0][1]))
+        self.assertIn(stage_id, repr(lock_statements[stage_lock_index][1]))
+        job_lock_index = tables.index("WORKFLOW_JOBS")
+        self.assertIn(job_id, repr(lock_statements[job_lock_index][1]))
 
 
     def test_supervisor_termination_receipt_is_bound_to_attempt_lease(self):
