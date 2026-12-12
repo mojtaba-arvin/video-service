@@ -984,12 +984,17 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.assertEqual(reservation.state, "RECONCILE_REQUIRED")
             self.assertIsNone(reservation.released_at)
             self.assertIn(
-                reservation.decision_json.get("reconciliation_reason"),
-                ("WORKER_TERMINATION_UNVERIFIED", None),
-            )
-            self.assertIn(
-                reservation.decision_json.get("release_reason"),
-                ("lease_expired_pending_process_reconciliation", None),
+                (
+                    reservation.decision_json.get("release_reason"),
+                    reservation.decision_json.get("reconciliation_reason"),
+                ),
+                (
+                    (
+                        "lease_expired_pending_process_reconciliation",
+                        None,
+                    ),
+                    (None, "WORKER_TERMINATION_UNVERIFIED"),
+                ),
             )
             self.assertEqual(attempt.state, "RUNNING")
         self.assertGreaterEqual(sweep_result, 0)
