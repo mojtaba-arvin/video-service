@@ -129,6 +129,9 @@ class TerminationReceiptTests(unittest.TestCase):
 
     def test_supervisor_accepts_worker_cleanup_timeout_above_legacy_limit(self):
         class Result:
+            def scalars(self):
+                return self
+
             def all(self):
                 return []
 
@@ -172,6 +175,9 @@ class TerminationReceiptTests(unittest.TestCase):
         )
 
         class Result:
+            def scalars(self):
+                return self
+
             def all(self):
                 return [(attempt, stage, workflow, reservation)]
 
@@ -318,6 +324,9 @@ class TerminationReceiptTests(unittest.TestCase):
         }
 
         class Result:
+            def scalars(self):
+                return self
+
             def all(self):
                 return [
                     (attempt, stage, workflow, reservations[attempt.id])
@@ -458,6 +467,9 @@ class TerminationReceiptTests(unittest.TestCase):
         workflow = SimpleNamespace(id=str(uuid4()), job_id=str(uuid4()))
 
         class Result:
+            def scalars(self):
+                return self
+
             def all(self):
                 return [(attempt, stage, workflow, None)]
 
@@ -547,6 +559,9 @@ class TerminationReceiptTests(unittest.TestCase):
         )
 
         class Result:
+            def scalars(self):
+                return self
+
             def all(self):
                 return [(attempt, stage, workflow, reservation)]
 
@@ -618,6 +633,9 @@ class TerminationReceiptTests(unittest.TestCase):
         )
 
         class Result:
+            def scalars(self):
+                return self
+
             def all(self):
                 return [(attempt, stage, workflow, reservation)]
 
@@ -664,6 +682,9 @@ class TerminationReceiptTests(unittest.TestCase):
 
     def test_supervisor_scan_is_scoped_to_the_configured_host_identity(self):
         class Result:
+            def scalars(self):
+                return self
+
             def all(self):
                 return []
 

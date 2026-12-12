@@ -1886,14 +1886,10 @@ class WorkflowRepository:
         inode = scope_identity["scope_inode"]
         if (
             not isinstance(worker_id, str) or not worker_id.strip()
-            or len(worker_id) > 255
-            or not isinstance(lease_hash, str)
-            or not re.fullmatch(r"[0-9a-f]{64}", lease_hash)
+            or not isinstance(lease_hash, str) or len(lease_hash) != 64
             or not isinstance(scope_id, str)
-            or len(scope_id) > 255
             or scope_id != "attempt-" + str(attempt_id)
             or not isinstance(boot_id, str) or not boot_id.strip()
-            or len(boot_id) > 64
             or any(
                 isinstance(value, bool) or not isinstance(value, int) or value <= 0
                 for value in (device, inode)
@@ -1903,10 +1899,13 @@ class WorkflowRepository:
         now = utcnow()
         with self._session.begin() as session:
             stage = session.execute(
-                select(StageRecord).where(
+                select(StageRecord)
+                .join(WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id)
+                .where(
+                    WorkflowRecord.job_id == receipt_context["job_id"],
                     StageRecord.id == receipt_context["stage_id"],
-                    StageRecord.workflow_id == receipt_context["workflow_id"],
-                ).with_for_update()
+                )
+                .with_for_update(of=StageRecord)
             ).scalar_one_or_none()
             if stage is None:
                 raise InvalidStateTransition("Attempt scope Stage was not found")
@@ -1924,226 +1923,7 @@ class WorkflowRepository:
                 or workflow.id != receipt_context["workflow_id"]
                 or workflow.job_id != receipt_context["job_id"]
             ):
-                raise InvalidStateTransition("Attempt scope Workflow identity does not match")
-            job = session.execute(
-                select(JobRecord).where(
-                    JobRecord.id == workflow.job_id
-                ).with_for_update()
-            ).scalar_one_or_none()
-            if job is None:
-                raise InvalidStateTransition("Attempt scope Job was not found")
-            reservation = session.execute(
-                select(CapacityReservationRecord).where(
-                    CapacityReservationRecord.attempt_id == attempt_id
-                ).with_for_update()
-            ).scalar_one_or_none()
-            stored_hash = attempt.lease_token_hash or (
-                reservation.lease_token_hash if reservation is not None else None
-            )
-            stored_owner = attempt.lease_owner or (
-                reservation.lease_owner if reservation is not None else None
-            )
-            expiry = attempt.lease_expires_at or (
-                reservation.lease_expires_at if reservation is not None else None
-            )
-            if (
-                attempt.state != AttemptState.RUNNING.value
-                or stored_hash is None
-                or stored_owner != worker_id
-                or not hmac.compare_digest(stored_hash, lease_hash)
-                or expiry is None
-            ):
-                raise AttemptLeaseLost("Attempt scope lease identity is no longer current")
-            if expiry.tzinfo is None or expiry.utcoffset() is None:
-                expiry = expiry.replace(tzinfo=timezone.utc)
-            if expiry <= now:
-                raise AttemptLeaseLost("Attempt scope lease expired before registration")
-            if reservation is not None and (
-                not reservation.termination_evidence_required
-                or reservation.state != "RESERVED"
-                or reservation.lease_owner != worker_id
-                or not hmac.compare_digest(reservation.lease_token_hash, lease_hash)
-            ):
-                raise InvalidStateTransition(
-                    "capacity reservation does not require this Attempt scope evidence"
-                )
-            existing = session.execute(
-                select(AttemptScopeOwnershipRecord).where(
-                    AttemptScopeOwnershipRecord.attempt_id == attempt_id
-                ).with_for_update()
-            ).scalar_one_or_none()
-            identity = (
-                stage.id, workflow.id, workflow.job_id, worker_id, lease_hash,
-                scope_id, device, inode, boot_id,
-            )
-            if existing is not None:
-                current = (
-                    existing.stage_id, existing.workflow_id, existing.job_id,
-                    existing.worker_id, existing.lease_identity_sha256,
-                    existing.scope_id, existing.scope_device, existing.scope_inode,
-                    existing.boot_id,
-                )
-                if current != identity or existing.state != "REGISTERED":
-                    raise InvalidStateTransition(
-                        "Attempt already owns a different, fenced, or completed cgroup scope"
-                    )
-                return True
-            session.add(AttemptScopeOwnershipRecord(
-                id=new_id(),
-                attempt_id=attempt_id,
-                stage_id=stage.id,
-                workflow_id=workflow.id,
-                job_id=workflow.job_id,
-                worker_id=worker_id,
-                lease_identity_sha256=lease_hash,
-                scope_id=scope_id,
-                scope_device=device,
-                scope_inode=inode,
-                boot_id=boot_id,
-                state="REGISTERED",
-                registered_at=now,
-                updated_at=now,
-            ))
-            _record_event(
-                session,
-                workflow.job_id,
-                workflow.id,
-                "ATTEMPT_SCOPE_REGISTERED",
-                stage_id=stage.id,
-                attempt_id=attempt.id,
-                payload={
-                    "worker_id": worker_id,
-                    "scope_id": scope_id,
-                    "scope_device": device,
-                    "scope_inode": inode,
-                    "boot_id": boot_id,
-                },
-            )
-            return True
-
-    def mark_attempt_scope_cleanup_pending(self, attempt_id, reason=None, now=None):
-        """Retain durable ownership when worker-side receipt or cleanup fails."""
-        now = now or utcnow()
-        with self._session.begin() as session:
-            stage_id = session.execute(
-                select(AttemptRecord.stage_id).where(
-                    AttemptRecord.id == attempt_id
-                )
-            ).scalar_one_or_none()
-            if stage_id is None:
-                return False
-            stage = session.execute(
-                select(StageRecord).where(
-                    StageRecord.id == stage_id
-                ).with_for_update()
-            ).scalar_one_or_none()
-            if stage is None:
-                return False
-            attempt = session.execute(
-                select(AttemptRecord).where(
-                    AttemptRecord.id == attempt_id,
-                    AttemptRecord.stage_id == stage.id,
-                ).with_for_update()
-            ).scalar_one_or_none()
-            if attempt is None:
-                return False
-            workflow = session.get(WorkflowRecord, stage.workflow_id)
-            if workflow is None:
-                return False
-            job = session.execute(
-                select(JobRecord).where(
-                    JobRecord.id == workflow.job_id
-                ).with_for_update()
-            ).scalar_one_or_none()
-            if job is None:
-                return False
-            reservation = session.execute(
-                select(CapacityReservationRecord).where(
-                    CapacityReservationRecord.attempt_id == attempt_id
-                ).with_for_update()
-            ).scalar_one_or_none()
-            scope = session.execute(
-                select(AttemptScopeOwnershipRecord).where(
-                    AttemptScopeOwnershipRecord.attempt_id == attempt_id
-                ).with_for_update()
-            ).scalar_one_or_none()
-            if scope is None or scope.state == "CLEANED":
-                return False
-            receipt = session.execute(
-                select(AttemptTerminationReceiptRecord.id).where(
-                    AttemptTerminationReceiptRecord.attempt_id == attempt_id
-                )
-            ).scalar_one_or_none()
-            scope.state = "RECEIPT_PERSISTED" if receipt is not None else "CLEANUP_PENDING"
-            scope.last_error_code = re.sub(
-                r"[^A-Za-z0-9_.-]", "_", str(reason or "cleanup_pending")
-            )[:128]
-            scope.scan_retry_after = None
-            scope.updated_at = now
-            _record_event(
-                session,
-                workflow.job_id,
-                workflow.id,
-                "ATTEMPT_SCOPE_CLEANUP_PENDING",
-                stage_id=stage.id,
-                attempt_id=attempt.id,
-                payload={
-                    "reservation_id": reservation.id if reservation is not None else None,
-                    "scope_id": scope.scope_id,
-                    "receipt_persisted": receipt is not None,
-                    "reason": scope.last_error_code,
-                },
-            )
-            return True
-
-    def register_attempt_scope(self, attempt_id, receipt_context, scope_identity):
-        """Persist the exact host cgroup identity before admitting any child."""
-        required_context = {
-            "job_id", "workflow_id", "stage_id",
-            "lease_identity_sha256", "worker_id",
-        }
-        required_scope = {
-            "scope_id", "scope_device", "scope_inode", "boot_id",
-        }
-        if not isinstance(receipt_context, dict) or set(receipt_context) != required_context:
-            raise ValueError("Attempt scope ownership context is incomplete")
-        if not isinstance(scope_identity, dict) or set(scope_identity) != required_scope:
-            raise ValueError("Attempt scope identity is incomplete")
-        worker_id = receipt_context["worker_id"]
-        lease_hash = receipt_context["lease_identity_sha256"]
-        scope_id = scope_identity["scope_id"]
-        boot_id = scope_identity["boot_id"]
-        device = scope_identity["scope_device"]
-        inode = scope_identity["scope_inode"]
-        if (
-            not isinstance(worker_id, str) or not worker_id.strip()
-            or not isinstance(lease_hash, str) or len(lease_hash) != 64
-            or not isinstance(scope_id, str)
-            or scope_id != "attempt-" + str(attempt_id)
-            or not isinstance(boot_id, str) or not boot_id.strip()
-            or any(
-                isinstance(value, bool) or not isinstance(value, int) or value <= 0
-                for value in (device, inode)
-            )
-        ):
-            raise ValueError("Attempt scope ownership identity is invalid")
-        now = utcnow()
-        with self._session.begin() as session:
-            stage = self._find_stage(
-                session, receipt_context["job_id"],
-                receipt_context["stage_id"], lock=True
-            )
-            attempt = session.execute(
-                select(AttemptRecord).where(
-                    AttemptRecord.id == attempt_id,
-                    AttemptRecord.stage_id == stage.id,
-                ).with_for_update()
-            ).scalar_one_or_none()
-            if attempt is None:
-                raise InvalidStateTransition("Attempt scope owner was not found")
-            workflow = session.get(WorkflowRecord, stage.workflow_id)
-            if workflow is None:
-                raise InvalidStateTransition("Attempt scope Workflow was not found")
+                raise InvalidStateTransition("Attempt scope Workflow identity changed")
             job = session.execute(
                 select(JobRecord).where(
                     JobRecord.id == workflow.job_id
@@ -6991,6 +6771,14 @@ class WorkflowRepository:
                     StageState.PUBLISHING.value)):
             return False
 
+        scope_state = session.execute(
+            select(AttemptScopeOwnershipRecord.state).where(
+                AttemptScopeOwnershipRecord.attempt_id == attempt.id
+            )
+        ).scalar_one_or_none()
+        if scope_state is not None and scope_state not in ("CLEANED", "MISSING"):
+            return False
+
         workflow = session.get(WorkflowRecord, stage.workflow_id)
         job = session.execute(
             select(JobRecord).where(
@@ -7520,6 +7308,15 @@ class WorkflowRepository:
             session, attempt, lease_token=None, lease_token_hash=None,
             now=None, expired=False, reason="attempt_terminal",
             require_termination_evidence=True):
+        scope_state = session.execute(
+            select(AttemptScopeOwnershipRecord.state).where(
+                AttemptScopeOwnershipRecord.attempt_id == attempt.id
+            )
+        ).scalar_one_or_none()
+        if scope_state is not None and scope_state not in ("CLEANED", "MISSING"):
+            raise InvalidStateTransition(
+                "Attempt cgroup scope must be reconciled before lease or capacity release"
+            )
         reservation = session.execute(
             select(CapacityReservationRecord)
             .where(
@@ -7627,6 +7424,24 @@ class WorkflowRepository:
                     "legacy Attempt claims are disabled while a CPU capacity pool is enabled"
                 )
             stage = self._find_stage(session, job_id, stage_key, lock=True)
+            pending_scope_attempt = session.execute(
+                select(AttemptScopeOwnershipRecord.attempt_id)
+                .join(
+                    AttemptRecord,
+                    AttemptRecord.id == AttemptScopeOwnershipRecord.attempt_id,
+                )
+                .where(
+                    AttemptRecord.stage_id == stage.id,
+                    AttemptScopeOwnershipRecord.state.notin_(("CLEANED", "MISSING")),
+                )
+                .order_by(AttemptScopeOwnershipRecord.registered_at)
+                .limit(1)
+                .with_for_update(of=AttemptScopeOwnershipRecord)
+            ).scalar_one_or_none()
+            if pending_scope_attempt is not None:
+                raise InvalidStateTransition(
+                    "previous Attempt cgroup scope requires supervisor reconciliation"
+                )
             workflow = session.get(WorkflowRecord, stage.workflow_id)
             if (
                     execution_backend == "workflow_node"

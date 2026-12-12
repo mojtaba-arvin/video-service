@@ -1755,7 +1755,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 }
 
         @contextmanager
-        def fake_scope(attempt_id, receipt_context=None, receipt_sink=None):
+        def fake_scope(attempt_id, receipt_context=None, receipt_sink=None, **_kwargs):
             observed["scope_attempt_id"] = attempt_id
             observed["receipt_context"] = receipt_context
             observed["receipt_sink"] = receipt_sink
@@ -1831,6 +1831,11 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             raise cgroup_v2.CgroupV2CleanupError(
                 "synthetic termination evidence failure"
             )
+
+        stage_id = self.repository.get_job_snapshot(self.job_id)["stages"][0]["id"]
+        with self.repository._session.begin() as session:
+            stage = session.get(StageRecord, stage_id)
+            stage.operation = "video.hls.package"
 
         contracts = dict(executor_module.OPERATION_CONTRACTS)
         contracts["video.input.check"] = replace(
@@ -2004,7 +2009,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 raise OSError("synthetic counter read failure")
 
         @contextmanager
-        def fake_scope(_attempt_id, receipt_context=None, receipt_sink=None):
+        def fake_scope(_attempt_id, receipt_context=None, receipt_sink=None, **_kwargs):
             yield BrokenCgroup()
 
         contracts = dict(executor_module.OPERATION_CONTRACTS)
@@ -2046,7 +2051,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 }
 
         @contextmanager
-        def fake_scope(_attempt_id, receipt_context=None, receipt_sink=None):
+        def fake_scope(_attempt_id, receipt_context=None, receipt_sink=None, **_kwargs):
             yield FakeCgroup()
 
         contracts = dict(executor_module.OPERATION_CONTRACTS)
