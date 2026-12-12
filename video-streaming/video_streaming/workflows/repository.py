@@ -928,15 +928,6 @@ class StageRecord(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     version = Column(Integer, nullable=False, default=1)
     operation_contract_version = Column(Integer, nullable=False, default=1)
-    capacity_retry_not_before = Column(DateTime(timezone=True), nullable=True)
-    capacity_deferral_count = Column(
-        Integer, nullable=False, default=0, server_default=text("0")
-    )
-    capacity_retry_reason_codes = Column(JSON, nullable=True)
-    capacity_deferral_stage_version = Column(Integer, nullable=True)
-    capacity_wakeup_sequence = Column(
-        Integer, nullable=False, default=0, server_default=text("0")
-    )
     capacity_retry_scan_after = Column(DateTime(timezone=True), nullable=True)
     capacity_wakeup_dead_at = Column(DateTime(timezone=True), nullable=True)
     capacity_retry_not_before = Column(DateTime(timezone=True), nullable=True)
