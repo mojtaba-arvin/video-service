@@ -9840,7 +9840,13 @@ class WorkflowRepository:
                     )
                 if (
                     stored_receipt is not None
+                    or blocked_stage.status not in (
+                        StageState.PROCESSING.value,
+                        StageState.VALIDATED.value,
+                        StageState.PUBLISHING.value,
+                    )
                     or blocked_attempt.state != AttemptState.RUNNING.value
+                    or blocked_attempt.lease_token_hash is None
                     or blocked_attempt_expiry is None
                     or blocked_attempt_expiry > now
                     or blocked_reservation_expiry is None
