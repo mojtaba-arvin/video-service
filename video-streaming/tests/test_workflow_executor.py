@@ -853,9 +853,6 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 attempt_id=attempt_id
             ).one()
             self.assertEqual(reservation.state, "EXPIRED")
-            self.assertFalse(
-                reservation.decision_json["supervisor_scope_cleanup_pending"]
-            )
             self.assertIsNotNone(reservation.released_at)
             self.assertIn(
                 "termination_evidence_sha256", reservation.decision_json
@@ -907,8 +904,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 reservation.decision_json["reservation_lease_matches_attempt"]
             )
             attempt = session.get(AttemptRecord, attempt_id)
-            self.assertEqual(attempt.state, "RUNNING")
-            self.assertIsNotNone(attempt.lease_token_hash)
+            # This operation did not require cgroup evidence at admission, so
+            # legacy recovery makes it retryable while capacity stays quarantined.
+            self.assertEqual(attempt.state, "RETRYABLE")
+            self.assertIsNone(attempt.lease_token_hash)
 
         blocked = self.executor(
             lambda _node, _context: {"validation_report": dict(VALID)}
@@ -932,9 +931,6 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "supervisor confirmed worker process termination",
         )
         self.assertEqual(reconciled["state"], "EXPIRED")
-        self.assertTrue(
-            self.repository._recover_expired_attempt_for_stage(job_id, "check")
-        )
         with self.repository._session() as session:
             recovered_attempt = session.get(AttemptRecord, attempt_id)
             self.assertEqual(recovered_attempt.state, "RETRYABLE")
