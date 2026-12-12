@@ -127,6 +127,31 @@ class TerminationReceiptTests(unittest.TestCase):
                 cleanup_timeout_seconds=float("nan"),
             )
 
+    def test_supervisor_accepts_worker_cleanup_timeout_above_legacy_limit(self):
+        class Result:
+            def all(self):
+                return []
+
+        class Session:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, statement):
+                return Result()
+
+        class Repository:
+            def _session(self):
+                return Session()
+
+        result = reconcile_orphaned_attempt_cgroups(
+            Repository(), None, None, None, None,
+            worker_id="worker-test-1", cleanup_timeout_seconds=121,
+        )
+        self.assertEqual(result["status"], "reconciled")
+
     def test_expired_attempt_cgroup_gets_supervisor_restart_receipt(self):
         attempt_id = str(uuid4())
         job_id = str(uuid4())
@@ -182,6 +207,7 @@ class TerminationReceiptTests(unittest.TestCase):
                 return lease_identity_sha256
 
             def mark_supervisor_scan_failed(self, attempt_id, reason, now=None):
+                self.scan_failures.append((attempt_id, reason))
                 return True
 
             def record_supervisor_termination_receipt(self, envelope, public_keys):
@@ -306,6 +332,7 @@ class TerminationReceiptTests(unittest.TestCase):
             def __init__(self):
                 self.missing = []
                 self.receipts = []
+                self.scan_failures = []
 
             def _session(self):
                 return Session()
@@ -337,7 +364,18 @@ class TerminationReceiptTests(unittest.TestCase):
 
         repository = Repository()
         with tempfile.TemporaryDirectory() as root:
-            valid_scope = os.path.join(root, "attempt-" + attempts[2].id)
+            permission_attempt_id = attempts[0].id
+            missing_attempt_id = attempts[1].id
+            valid_attempt_id = attempts[2].id
+            permission_scope = os.path.join(
+                root, "attempt-" + permission_attempt_id
+            )
+            os.mkdir(permission_scope)
+            with open(os.path.join(permission_scope, "cgroup.events"), "w") as stream:
+                stream.write("populated 0\nfrozen 0\n")
+            with open(os.path.join(permission_scope, "pids.max"), "w") as stream:
+                stream.write("64")
+            valid_scope = os.path.join(root, "attempt-" + valid_attempt_id)
             os.mkdir(valid_scope)
             with open(os.path.join(valid_scope, "cgroup.events"), "w") as stream:
                 stream.write("populated 0\nfrozen 0\n")
@@ -346,7 +384,17 @@ class TerminationReceiptTests(unittest.TestCase):
             public_ring = json.dumps({
                 "worker-key": base64.b64encode(self.public_bytes).decode("ascii")
             })
-            with patch("video_streaming.execution.supervisor.os.rmdir"):
+            real_stat = os.stat
+
+            def stat_with_temporary_permission_error(path, *args, **kwargs):
+                if os.fspath(path) == permission_scope:
+                    raise PermissionError("temporary scope inspection denial")
+                return real_stat(path, *args, **kwargs)
+
+            with patch(
+                "video_streaming.execution.supervisor.os.stat",
+                side_effect=stat_with_temporary_permission_error,
+            ), patch("video_streaming.execution.supervisor.os.rmdir"):
                 first = reconcile_orphaned_attempt_cgroups(
                     repository,
                     root,
@@ -356,6 +404,7 @@ class TerminationReceiptTests(unittest.TestCase):
                     worker_id="worker",
                     limit=2,
                 )
+            with patch("video_streaming.execution.supervisor.os.rmdir"):
                 second = reconcile_orphaned_attempt_cgroups(
                     repository,
                     root,
@@ -370,15 +419,19 @@ class TerminationReceiptTests(unittest.TestCase):
 
         self.assertEqual(first["scanned"], 2)
         self.assertEqual(first["receipts"], 0)
-        self.assertEqual(first["failed"], 0)
-        self.assertEqual(len(repository.missing), 2)
-        self.assertEqual(second["scanned"], 1)
-        self.assertEqual(second["receipts"], 1)
+        self.assertEqual(first["failed"], 1)
+        self.assertEqual(repository.missing, [missing_attempt_id])
+        self.assertIn(
+            (permission_attempt_id, "scope_lookup_failed"),
+            repository.scan_failures,
+        )
+        self.assertEqual(second["scanned"], 2)
+        self.assertEqual(second["receipts"], 2)
         self.assertEqual(second["failed"], 0)
-        self.assertEqual(len(repository.receipts), 1)
+        self.assertEqual(len(repository.receipts), 2)
         self.assertEqual(
-            repository.receipts[0]["payload"]["attempt_id"],
-            attempts[0].id,
+            {item["payload"]["attempt_id"] for item in repository.receipts},
+            {permission_attempt_id, valid_attempt_id},
         )
 
     def test_persisted_receipt_reconciles_after_worker_removed_cgroup(self):
