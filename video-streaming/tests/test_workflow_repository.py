@@ -5337,11 +5337,19 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 "video_streaming.workflows.repository.utcnow",
                 return_value=fixed_now):
             for index, job_id in enumerate(job_ids):
-                _, _, _, expiry = self.repository.claim_attempt(
+                attempt_id, _, token, expiry = self.repository.claim_attempt(
                     job_id,
                     "p0",
                     lease_owner="worker-{}".format(index),
                     lease_ttl_seconds=30,
+                )
+                self.add_capacity_reservation_for_attempt(
+                    job_id,
+                    "p0",
+                    attempt_id,
+                    token,
+                    "worker-{}".format(index),
+                    expiry,
                 )
                 expiries.append(expiry)
 
