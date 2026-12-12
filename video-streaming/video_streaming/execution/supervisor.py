@@ -9,7 +9,7 @@ import base64
 import json
 import math
 import os
-import stat
+import stat as stat_module
 import time
 from datetime import timedelta, timezone
 
@@ -269,7 +269,7 @@ def reconcile_orphaned_attempt_cgroups(
             mark_scan_failed(attempt.id, "scope_lookup_failed")
             failed += 1
             continue
-        if not stat.S_ISDIR(scope_stat.st_mode):
+        if not stat_module.S_ISDIR(scope_stat.st_mode):
             mark_scan_failed(attempt.id, "scope_path_not_directory")
             failed += 1
             continue
