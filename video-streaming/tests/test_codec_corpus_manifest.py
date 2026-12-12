@@ -94,6 +94,29 @@ class CodecCorpusManifestTests(unittest.TestCase):
         self.assertTrue(errors)
         self.assertFalse(marker in rendered, "validator errors must not echo approval references")
 
+    def test_optional_execution_metadata_is_validated_when_present(self):
+        source = dict(
+            self.manifest["sources"][0],
+            local_path="sintel-trailer-1080p.ogv",
+            content_class="animation",
+        )
+        manifest = dict(self.manifest, sources=[source])
+        self.assertEqual(validate_manifest(manifest), [])
+
+        source["local_path"] = " "
+        errors = validate_manifest(manifest)
+        self.assertIn(
+            "sources[0].local_path must be a non-empty path when supplied", errors
+        )
+
+        source["local_path"] = "sintel-trailer-1080p.ogv"
+        source["content_class"] = "x" * 129
+        errors = validate_manifest(manifest)
+        self.assertIn(
+            "sources[0].content_class must be a non-empty label of at most 128 characters",
+            errors,
+        )
+
     def test_duplicate_source_ids_are_rejected(self):
         source = self.manifest["sources"][0]
         manifest = dict(self.manifest, sources=[source, dict(source)])
