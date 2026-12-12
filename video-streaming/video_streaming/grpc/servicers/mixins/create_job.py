@@ -23,7 +23,6 @@ from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.application import (
     SubmitJobCommand,
     SubmitJobService,
-    authorize_tenant_storage_request,
 )
 from video_streaming.grpc.authentication import get_request_principal
 
@@ -448,9 +447,6 @@ class CreateJobMixin(object):
             principal,
             request.project_id or None,
             request.project_revision_id or None,
-        )
-        authorize_tenant_storage_request(
-            principal, self._build_durable_vod_request(request)
         )
         request_id: str = str(uuid.uuid4())
         logger.info(

@@ -276,10 +276,9 @@ class SubmitJobService:
             command.project_id,
             command.project_revision_id,
         )
-        authorize_tenant_storage_plan(
-            command.principal, command.execution_plan
-        )
-
+        # Exact owner-authorized retries return the already accepted Job
+        # before re-evaluating mutable storage-prefix policy. New admissions
+        # still pass the complete storage-plan authorization before any write.
         existing_job_id = self._repository.find_idempotent_job(
             command.idempotency_key,
             command.request_hash,
@@ -287,6 +286,10 @@ class SubmitJobService:
         )
         if existing_job_id is not None:
             return SubmitJobResult(job_id=existing_job_id, created=False)
+
+        authorize_tenant_storage_plan(
+            command.principal, command.execution_plan
+        )
 
         job_id, created = self._repository.create_job(
             job_id=command.job_id,
@@ -535,9 +538,6 @@ class VideoOperationService:
 
     def probe_video(self, bucket, key, idempotency_key, principal):
         request = self._base_request(bucket, key, idempotency_key)
-        authorize_tenant_storage_request(principal, {
-            "video": {"bucket": request["bucket"], "key": request["key"]},
-        })
         job_id = str(uuid.uuid4())
         plan = self._probe_plan(job_id, request["bucket"], request["key"])
         return self._submit_plan("probe", request, principal, plan)
@@ -560,16 +560,6 @@ class VideoOperationService:
             "thumbnail_time": thumbnail_time,
             "scale_width": scale_width,
             "scale_height": scale_height,
-        })
-        authorize_tenant_storage_request(principal, {
-            "video": {"bucket": request["bucket"], "key": request["key"]},
-            "watermark": {},
-            "playlists": [],
-            "thumbnails": [{
-                "bucket": output_bucket,
-                "key": output_key,
-                "create_bucket": False,
-            }],
         })
         from video_streaming.workflows.vod_plan import build_vod_execution_plan
         job_id = str(uuid.uuid4())
@@ -634,16 +624,6 @@ class VideoOperationService:
             "protocol": protocol,
             "quality_names": list(quality_names or []),
             "encode_format": encode_format,
-        })
-        authorize_tenant_storage_request(principal, {
-            "video": {"bucket": request["bucket"], "key": request["key"]},
-            "watermark": {},
-            "playlists": [{
-                "bucket": output_bucket,
-                "key": output_key,
-                "create_bucket": False,
-            }],
-            "thumbnails": [],
         })
         from video_streaming.workflows.vod_plan import build_vod_execution_plan
         job_id = str(uuid.uuid4())
