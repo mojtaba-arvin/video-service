@@ -16,7 +16,7 @@ from datetime import timedelta, timezone
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from video_streaming.execution.termination_receipts import (
     sign_termination_receipt,
@@ -191,9 +191,11 @@ def reconcile_orphaned_attempt_cgroups(
                 ).exists(),
             )
             .order_by(
-                AttemptRecord.supervisor_scan_attempted_at.asc().nulls_first(),
-                CapacityReservationRecord.supervisor_scan_attempted_at.asc().nulls_first(),
-                AttemptRecord.lease_expires_at,
+                func.coalesce(
+                    CapacityReservationRecord.supervisor_scan_attempted_at,
+                    AttemptRecord.supervisor_scan_attempted_at,
+                ).asc().nulls_first(),
+                AttemptRecord.started_at.asc().nulls_first(),
                 AttemptRecord.id,
             )
             .limit(limit)
@@ -233,8 +235,11 @@ def reconcile_orphaned_attempt_cgroups(
                 ),
             )
             .order_by(
-                AttemptScopeOwnershipRecord.scan_retry_after.asc().nulls_first(),
-                AttemptScopeOwnershipRecord.registered_at,
+                func.coalesce(
+                    AttemptScopeOwnershipRecord.scan_retry_after,
+                    AttemptScopeOwnershipRecord.registered_at,
+                ).asc(),
+                AttemptScopeOwnershipRecord.registered_at.asc(),
                 AttemptRecord.id,
             )
             .limit(limit)
