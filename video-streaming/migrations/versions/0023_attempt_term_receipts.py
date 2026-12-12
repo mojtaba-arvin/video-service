@@ -133,6 +133,11 @@ def upgrade():
 
 def downgrade():
     bind = op.get_bind()
+    # Match the repository's lock order: CapacityReservation before Receipt.
+    # Hold both locks through all checks and DDL to prevent concurrent writes.
+    bind.execute(sa.text(
+        "LOCK TABLE workflow_capacity_reservations IN ACCESS EXCLUSIVE MODE"
+    ))
     bind.execute(sa.text(
         "LOCK TABLE workflow_attempt_termination_receipts IN ACCESS EXCLUSIVE MODE"
     ))
@@ -144,9 +149,6 @@ def downgrade():
             "cannot downgrade while authenticated Attempt termination receipts exist"
         )
 
-    bind.execute(sa.text(
-        "LOCK TABLE workflow_capacity_reservations IN ACCESS EXCLUSIVE MODE"
-    ))
     scan_count = bind.execute(sa.text(
         "SELECT COUNT(*) FROM workflow_capacity_reservations "
         "WHERE supervisor_scan_attempted_at IS NOT NULL"
