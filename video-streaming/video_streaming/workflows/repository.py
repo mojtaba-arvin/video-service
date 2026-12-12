@@ -1988,7 +1988,8 @@ class WorkflowRepository:
             decision = dict(reservation.decision_json or {})
             if decision.get("supervisor_scope_missing"):
                 return False
-            reservation.state = "RECONCILE_REQUIRED"
+            if not cleanup_pending:
+                reservation.state = "RECONCILE_REQUIRED"
             reservation.supervisor_scan_attempted_at = now
             reservation.updated_at = now
             decision["supervisor_scope_missing"] = True
@@ -2123,13 +2124,18 @@ class WorkflowRepository:
                     CapacityReservationRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
-            if (
-                reservation is None
-                or not reservation.termination_evidence_required
-                or reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
-            ):
+            if reservation is None or not reservation.termination_evidence_required:
                 return False
             decision = dict(reservation.decision_json or {})
+            cleanup_pending = (
+                reservation.state == "EXPIRED"
+                and decision.get("supervisor_scope_cleanup_pending") is True
+            )
+            if (
+                reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
+                and not cleanup_pending
+            ):
+                return False
             existing_receipt = session.execute(
                 select(AttemptTerminationReceiptRecord.id).where(
                     AttemptTerminationReceiptRecord.attempt_id == attempt_id
@@ -7877,6 +7883,7 @@ class WorkflowRepository:
                     publish_grace_eligible,
                 )
                 .order_by(
+                    StageRecord.capacity_retry_scan_after.asc().nulls_first(),
                     StageRecord.capacity_retry_not_before,
                     StageRecord.id,
                 )

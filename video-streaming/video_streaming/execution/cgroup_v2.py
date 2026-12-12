@@ -177,10 +177,29 @@ class AttemptCgroupV2:
 
     def terminate(self):
         """Seal and kill every process in this Attempt cgroup."""
-        if not self._closed:
+        if self._closed:
+            return
+        seal_error = None
+        try:
             self.seal()
+        except Exception as exc:
+            # A failed admission seal must not prevent a best-effort cgroup-wide
+            # kill. The caller still receives an error and must not issue a
+            # termination receipt or release capacity without verified emptiness.
+            seal_error = exc
+        try:
             _write(os.path.join(self.path, "cgroup.kill"), 1)
-            self._termination_requested = True
+        except Exception as kill_error:
+            if seal_error is not None:
+                raise CgroupV2CleanupError(
+                    "Attempt cgroup sealing and kill both failed"
+                ) from kill_error
+            raise
+        self._termination_requested = True
+        if seal_error is not None:
+            raise CgroupV2CleanupError(
+                "Attempt cgroup kill requested after admission seal failed"
+            ) from seal_error
 
     def wait_empty(self, timeout_seconds):
         if timeout_seconds <= 0:

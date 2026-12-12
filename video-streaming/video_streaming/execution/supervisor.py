@@ -181,15 +181,25 @@ def reconcile_orphaned_attempt_cgroups(
             pass
 
     def mark_cleanup_complete(attempt_id, reservation):
+        nonlocal failed
         if reservation is None:
-            return
+            return True
         callback = getattr(repository, "mark_supervisor_scope_cleanup_complete", None)
         if callback is None:
-            return
+            mark_scan_failed(attempt_id, "scope_cleanup_completion_writer_unavailable")
+            failed += 1
+            return False
         try:
-            callback(attempt_id, now=now)
+            completed = callback(attempt_id, now=now)
+            if completed is False:
+                mark_scan_failed(attempt_id, "scope_cleanup_completion_persist_failed")
+                failed += 1
+                return False
+            return True
         except Exception:
             mark_scan_failed(attempt_id, "scope_cleanup_completion_persist_failed")
+            failed += 1
+            return False
 
     # Stored receipts do not need a live cgroup path or the current key ring:
     # signature verification happened before their append-only DB commit.
@@ -317,7 +327,14 @@ def reconcile_orphaned_attempt_cgroups(
         try:
             scope_stat = os.stat(scope_path)
         except FileNotFoundError:
-            if reservation is None:
+            # A missing scope is permanent only while the exact delegated root
+            # is still mounted and unchanged. Root disappearance/replacement is
+            # a transient host condition, not evidence that this Attempt cgroup
+            # was removed.
+            if not os.path.isdir(root) or os.path.realpath(delegated_root) != root:
+                mark_scan_failed(attempt.id, "delegated_cgroup_root_unavailable")
+                failed += 1
+            elif reservation is None:
                 # No capacity reservation exists to quarantine. Keep this
                 # host-scoped Attempt eligible for a later bounded scan.
                 mark_scan_failed(attempt.id, "unreserved_scope_missing")

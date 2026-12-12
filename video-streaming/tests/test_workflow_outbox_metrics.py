@@ -35,6 +35,12 @@ class _TelemetryRepository:
                 "publish": 0, "retry": 0, "dead_letter": 0,
                 "cancel": 0, "lease_loss": 0, "manual_replay": 0,
             },
+            "termination_receipts": {
+                "NATURAL_EXIT": 0,
+                "CGROUP_KILL": 0,
+                "SUPERVISOR_RESTART": 0,
+            },
+            "supervisor_reconciliations_total": 0,
             "last_success_timestamp_seconds": 1795866000.0,
         }
         self.error = error

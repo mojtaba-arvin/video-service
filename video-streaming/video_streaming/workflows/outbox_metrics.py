@@ -122,7 +122,12 @@ def render_prometheus_metrics(snapshot, thresholds=None):
             )
         )
 
-    termination_receipts = snapshot.get("termination_receipts", {})
+    if (
+        "termination_receipts" not in snapshot
+        or "supervisor_reconciliations_total" not in snapshot
+    ):
+        raise ValueError("termination receipt telemetry snapshot is incomplete")
+    termination_receipts = snapshot["termination_receipts"]
     if not isinstance(termination_receipts, dict):
         raise ValueError("termination receipt counts must be an object")
     lines.extend([
@@ -130,7 +135,9 @@ def render_prometheus_metrics(snapshot, thresholds=None):
         "# TYPE video_workflow_attempt_termination_receipts_total counter",
     ])
     for outcome in TERMINATION_OUTCOMES:
-        value = termination_receipts.get(outcome, 0)
+        if outcome not in termination_receipts:
+            raise ValueError("termination receipt outcome counts are incomplete")
+        value = termination_receipts[outcome]
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ValueError("termination receipt counts must be nonnegative integers")
         lines.append(
@@ -138,7 +145,7 @@ def render_prometheus_metrics(snapshot, thresholds=None):
                 outcome, value
             )
         )
-    reconciled = snapshot.get("supervisor_reconciliations_total", 0)
+    reconciled = snapshot["supervisor_reconciliations_total"]
     if isinstance(reconciled, bool) or not isinstance(reconciled, int) or reconciled < 0:
         raise ValueError("supervisor reconciliation count must be a nonnegative integer")
     lines.extend([
