@@ -9,6 +9,7 @@ import base64
 import json
 import math
 import os
+import stat
 import time
 from datetime import timedelta, timezone
 
@@ -69,12 +70,12 @@ def reconcile_orphaned_attempt_cgroups(
             not isinstance(cleanup_timeout_seconds, (int, float))
             or isinstance(cleanup_timeout_seconds, bool)
             or cleanup_timeout_seconds <= 0
-            or cleanup_timeout_seconds > 120
+            or cleanup_timeout_seconds > 300
             or (
                 isinstance(cleanup_timeout_seconds, float)
                 and not math.isfinite(cleanup_timeout_seconds)
             )):
-        raise ValueError("cleanup_timeout_seconds must be between 0 and 120")
+        raise ValueError("cleanup_timeout_seconds must be between 0 and 300")
 
     if not isinstance(worker_id, str):
         raise ValueError("worker_id must identify this cgroup host")
@@ -253,12 +254,24 @@ def reconcile_orphaned_attempt_cgroups(
             mark_scan_failed(attempt.id, "scope_path_outside_delegated_root")
             failed += 1
             continue
-        if not os.path.isdir(scope_path):
+        try:
+            scope_stat = os.stat(scope_path)
+        except FileNotFoundError:
             try:
                 repository.mark_supervisor_scope_missing(attempt.id, now=now)
             except Exception:
                 mark_scan_failed(attempt.id, "missing_scope_marker_failed")
                 failed += 1
+            continue
+        except OSError:
+            # Permission and transient filesystem errors are not evidence that
+            # the scope is absent. Keep the reservation eligible for a later scan.
+            mark_scan_failed(attempt.id, "scope_lookup_failed")
+            failed += 1
+            continue
+        if not stat.S_ISDIR(scope_stat.st_mode):
+            mark_scan_failed(attempt.id, "scope_path_not_directory")
+            failed += 1
             continue
         try:
             def seal_scope():
