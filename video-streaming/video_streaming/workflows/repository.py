@@ -1874,55 +1874,147 @@ class WorkflowRepository:
             return True
 
     def mark_supervisor_scope_missing(self, attempt_id, now=None):
-        """Quarantine an expired reservation whose local cgroup evidence is absent.
-
-        This terminal scan marker prevents the same oldest missing-scope rows
-        from occupying every bounded supervisor batch. A later authenticated
-        receipt remains eligible for replay regardless of this marker.
-        """
-        now = now or utcnow()
+        """Permanently quarantine an expired reservation with no local cgroup."""
         with self._session.begin() as session:
+            stage_id = session.execute(
+                select(AttemptRecord.stage_id).where(
+                    AttemptRecord.id == attempt_id
+                )
+            ).scalar_one_or_none()
+            if stage_id is None:
+                return False
+            stage = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if stage is None:
+                return False
             attempt = session.execute(
-                select(AttemptRecord)
-                .where(AttemptRecord.id == attempt_id)
-                .with_for_update()
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
+                ).with_for_update()
             ).scalar_one_or_none()
             if attempt is None:
                 return False
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            if workflow is None:
+                return False
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == workflow.job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                return False
             reservation = session.execute(
-                select(CapacityReservationRecord)
-                .where(CapacityReservationRecord.attempt_id == attempt_id)
-                .with_for_update()
+                select(CapacityReservationRecord).where(
+                    CapacityReservationRecord.attempt_id == attempt_id
+                ).with_for_update()
             ).scalar_one_or_none()
             if reservation is None or reservation.state not in (
                     "RESERVED", "RECONCILE_REQUIRED"):
                 return False
+            now = now or utcnow()
             lease_expiry = reservation.lease_expires_at
+            if lease_expiry is None:
+                return False
             if lease_expiry.tzinfo is None or lease_expiry.utcoffset() is None:
                 lease_expiry = lease_expiry.replace(tzinfo=timezone.utc)
             if lease_expiry > now:
                 return False
-            if reservation.supervisor_scan_attempted_at is not None:
+            decision = dict(reservation.decision_json or {})
+            if decision.get("supervisor_scope_missing"):
                 return False
             reservation.state = "RECONCILE_REQUIRED"
             reservation.supervisor_scan_attempted_at = now
             reservation.updated_at = now
-            decision = dict(reservation.decision_json or {})
             decision["supervisor_scope_missing"] = True
             decision["supervisor_scope_missing_at"] = now.isoformat()
             reservation.decision_json = decision
             _record_event(
                 session,
-                reservation.job_id,
-                reservation.workflow_id,
+                workflow.job_id,
+                workflow.id,
                 "ATTEMPT_SUPERVISOR_SCOPE_MISSING",
-                stage_id=reservation.stage_id,
-                attempt_id=reservation.attempt_id,
+                stage_id=stage.id,
+                attempt_id=attempt.id,
                 payload={
                     "reservation_id": reservation.id,
                     "pool_id": reservation.pool_id,
                     "cpu_units": reservation.cpu_units,
                     "reason": "local_cgroup_scope_not_found",
+                },
+            )
+            return True
+
+    def mark_supervisor_scan_failed(self, attempt_id, reason, now=None):
+        """Persist a retry cooldown after a transient host-local scan failure."""
+        with self._session.begin() as session:
+            stage_id = session.execute(
+                select(AttemptRecord.stage_id).where(
+                    AttemptRecord.id == attempt_id
+                )
+            ).scalar_one_or_none()
+            if stage_id is None:
+                return False
+            stage = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if stage is None:
+                return False
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                return False
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            if workflow is None:
+                return False
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == workflow.job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                return False
+            reservation = session.execute(
+                select(CapacityReservationRecord).where(
+                    CapacityReservationRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if reservation is None or reservation.state not in (
+                    "RESERVED", "RECONCILE_REQUIRED"):
+                return False
+            decision = dict(reservation.decision_json or {})
+            if decision.get("supervisor_scope_missing"):
+                return False
+            now = now or utcnow()
+            retry_after = now + timedelta(seconds=60)
+            reason = str(reason or "scan_failed")[:128]
+            reservation.state = "RECONCILE_REQUIRED"
+            reservation.supervisor_scan_attempted_at = now
+            reservation.updated_at = now
+            decision["supervisor_scan_last_error"] = reason
+            decision["supervisor_scan_retry_after"] = retry_after.isoformat()
+            reservation.decision_json = decision
+            _record_event(
+                session,
+                workflow.job_id,
+                workflow.id,
+                "ATTEMPT_SUPERVISOR_SCAN_RETRY_SCHEDULED",
+                stage_id=stage.id,
+                attempt_id=attempt.id,
+                payload={
+                    "reservation_id": reservation.id,
+                    "reason": reason,
+                    "retry_after": retry_after.isoformat(),
                 },
             )
             return True
