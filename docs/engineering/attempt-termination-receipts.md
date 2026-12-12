@@ -39,31 +39,39 @@ logs, metrics, and receipt payloads. Rotate by adding the new public key to the
 trusted ring before deploying workers that sign with the new key; remove the
 old public key only after its workers and outstanding receipts are retired.
 
-If any signing or persistence configuration is missing or invalid, cgroup
-cleanup still runs, but no receipt is recorded and no capacity is automatically
-released. The reservation remains in the existing `RECONCILE_REQUIRED` path
-for explicit operator reconciliation.
+If signing or receipt-persistence configuration is missing or invalid,
+the worker does not remove the cgroup directory. The directory (which may be
+empty after process termination) remains available for the per-host supervisor
+to inspect. No receipt is recorded and no capacity is automatically released;
+the reservation remains `RECONCILE_REQUIRED` until evidence-backed or explicit
+operator reconciliation.
 
 ## Worker-loss and supervisor-restart recovery
 
-The periodic `recover_expired_workflow_attempts` task runs its cgroup recovery
-pass before the ordinary capacity-quarantine sweep, even when durable dispatch
-is disabled. It scans only expired RUNNING Attempt leases. For an existing
-Attempt cgroup it checks the kernel population counter, uses `cgroup.kill`
-when descendants remain, and waits for an empty scope before producing a
-`SUPERVISOR_RESTART` receipt. The receipt is bound to the expired Attempt's
-persisted lease hash, worker, Job, Workflow, Stage, boot ID and cgroup device /
-inode. If a valid receipt was already stored during graceful worker shutdown,
-the recovery pass re-applies that same receipt after lease expiry instead of
-creating a conflicting second receipt.
+Host-local cgroup inspection runs in the standalone
+`video_streaming.execution.supervisor_daemon` process on each worker host,
+using that host's delegated cgroup root and stable worker identity. It scans
+expired reservations for that host and can reconcile RUNNING as well as terminal
+Attempts. For an existing Attempt cgroup it checks the kernel population
+counter, writes `cgroup.kill` when descendants remain, and waits for an empty
+scope before recording a receipt. The outcome is `CGROUP_KILL` when the daemon
+sent the kill and `SUPERVISOR_RESTART` when it found the scope already empty.
+The receipt is bound to the Attempt lease hash, worker, Job, Workflow, Stage,
+boot ID and cgroup device/inode. Previously stored, authenticated receipts are
+re-applied before new receipts are considered.
 
-A missing cgroup directory (including after a host reboot), unreadable cgroup
-state, missing signing keys, failed kill, or incomplete evidence is not treated
-as termination. No receipt is fabricated and the reservation remains
+The periodic `recover_expired_workflow_attempts` Celery task is database-only:
+it quarantines expired capacity and runs the independent Attempt recovery path.
+It does not inspect or wait for host-local cgroups, so a slow supervisor cannot
+delay cancellation or database recovery.
+
+A missing cgroup directory (including after a host reboot), unreadable
+cgroup state, missing signing keys, failed kill, or incomplete evidence is not
+treated as termination. No receipt is fabricated and the reservation remains
 quarantined for manual reconciliation. After worker loss, per-process exit
-codes may be unavailable; the supervisor receipt records an empty exit-code
-list and the authenticated `SUPERVISOR_RESTART` outcome rather than inventing
-process results.
+codes may be unavailable; the receipt records an empty exit-code list rather
+than inventing process results. The outcome distinguishes a kill sent by the
+daemon (`CGROUP_KILL`) from an already-empty scope (`SUPERVISOR_RESTART`).
 
 ## Capacity reconciliation
 
@@ -81,9 +89,28 @@ manual reconciliation path.
 
 ## Retry and cancellation gating
 
-An expired lease is not sufficient to start a replacement Attempt. The repository's expired-attempt recovery path requires either a persisted, verified supervisor receipt or explicit operator-attested termination evidence before it clears the old lease, transitions the Stage to retry/cancel state, or emits a retry outbox event. Without either form of evidence, the Attempt remains RUNNING with its expired lease retained and any capacity reservation remains `RECONCILE_REQUIRED`. This prevents a replacement worker from overlapping an old process tree.
+For an active Job, an expired lease is not sufficient to start a replacement
+Attempt. Recovery requires either a persisted, verified supervisor receipt or
+explicit operator-attested termination evidence before it clears the old lease,
+transitions the Stage to retry state, or emits a retry outbox event. Without
+either form of evidence, the Attempt remains RUNNING with its expired lease
+retained and any capacity reservation remains `RECONCILE_REQUIRED`.
 
-The periodic Celery Beat task runs every 15 seconds. cgroup-v2 recovery is explicitly opt-in (`ATTEMPT_CGROUP_V2_ENABLED` defaults to false); when it is disabled or evidence cannot be verified, automatic retry/cancellation finalization stays blocked and an operator must use the existing manual reconciliation path. With durable dispatch disabled, only receipt-backed cancellation is finalized; ordinary jobs are not retried.
+A terminal or cancellation-requested Job is different: recovery may finalize
+the expired Attempt as `CANCELLED` and clear its lease without a receipt, but
+it retains the unresolved capacity reservation in `RECONCILE_REQUIRED`; it
+does not release that capacity without termination evidence. An identical,
+previously authenticated receipt may be replayed and reconciled even if the
+current signing configuration is missing or invalid. Missing configuration
+blocks creation of new receipts, not replay of stored evidence.
+
+Celery Beat runs the database-only recovery task every 15 seconds. The
+cgroup-v2 supervisor is separately opt-in
+(`ATTEMPT_CGROUP_V2_ENABLED` defaults to false) and runs as a per-host daemon.
+When it is disabled or evidence cannot be verified, capacity remains
+quarantined for the existing manual reconciliation path. With durable dispatch
+disabled, ordinary Jobs are not retried; terminal cancellation can still
+finalize while unresolved capacity remains quarantined.
 ## Operational boundary
 
 This code does not establish that cgroup v2 is delegated on a production host,
