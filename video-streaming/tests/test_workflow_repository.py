@@ -8136,6 +8136,19 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
 
     def test_expired_attempt_without_capacity_reservation_keeps_legacy_recovery(self):
+        now = utcnow()
+        # Isolate this bounded scan from expired Attempts left by other fixtures.
+        with self.repository._session.begin() as session:
+            session.query(AttemptRecord).filter(
+                AttemptRecord.state == AttemptState.RUNNING.value,
+                AttemptRecord.lease_token_hash.is_not(None),
+                AttemptRecord.lease_expires_at <= now,
+            ).update(
+                {
+                    "lease_expires_at": now + timedelta(days=1),
+                },
+                synchronize_session=False,
+            )
         blocked_job = self.create_durable_capacity_job()
         blocked_attempt, _number, _lease, _expiry = (
             self.repository.claim_node_attempt(
@@ -8148,7 +8161,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 unreserved_job, "capacity-stage", "legacy-worker"
             )
         )
-        now = utcnow()
         blocked_expiry = now - timedelta(minutes=5)
         unreserved_expiry = now - timedelta(minutes=4)
         with self.repository._session.begin() as session:
