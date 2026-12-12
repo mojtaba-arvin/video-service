@@ -6823,26 +6823,53 @@ class WorkflowRepository:
             if manual_reservation is not None else {}
         )
         evidence_hash = decision.get("termination_evidence_sha256")
+        scope_registration_required = _operation_requires_termination_evidence(
+            stage.operation, cgroup_enabled=True
+        )
         evidence_required = bool(
             scope_record is not None
+            or scope_registration_required
             or (
                 manual_reservation is not None
                 and manual_reservation.termination_evidence_required
             )
         )
-        receipt_applied = bool(
-            scope_record is not None
-            and receipt is not None
-            and scope_state in ("RECEIPT_PERSISTED", "CLEANED")
+        expected_worker = (
+            scope_record.worker_id if scope_record is not None
+            else attempt.lease_owner
+        )
+        expected_lease_hash = (
+            scope_record.lease_identity_sha256 if scope_record is not None
+            else attempt.lease_token_hash
+        )
+        expected_scope_id = (
+            scope_record.scope_id if scope_record is not None
+            else "attempt-" + attempt.id
+        )
+        receipt_matches_attempt = bool(
+            receipt is not None
             and receipt.job_id == workflow.job_id
             and receipt.workflow_id == workflow.id
             and receipt.stage_id == stage.id
-            and receipt.worker_id == scope_record.worker_id
-            and receipt.lease_identity_sha256 == scope_record.lease_identity_sha256
-            and receipt.scope_id == scope_record.scope_id
-            and receipt.scope_device == scope_record.scope_device
-            and receipt.scope_inode == scope_record.scope_inode
-            and receipt.boot_id == scope_record.boot_id
+            and receipt.worker_id == expected_worker
+            and expected_lease_hash is not None
+            and hmac.compare_digest(
+                receipt.lease_identity_sha256, expected_lease_hash
+            )
+            and receipt.scope_id == expected_scope_id
+            and (
+                scope_record is None
+                or (
+                    receipt.scope_device == scope_record.scope_device
+                    and receipt.scope_inode == scope_record.scope_inode
+                    and receipt.boot_id == scope_record.boot_id
+                )
+            )
+        )
+        receipt_applied = bool(
+            scope_record is not None
+            and receipt_matches_attempt
+            and scope_state in ("RECEIPT_PERSISTED", "CLEANED")
         )
         if (
             manual_reservation is not None
@@ -6860,6 +6887,16 @@ class WorkflowRepository:
                     ) == receipt.receipt_sha256
                 )
             decision = dict(manual_reservation.decision_json or {})
+        elif (
+            scope_record is None
+            and manual_reservation is None
+            and scope_registration_required
+        ):
+            # A worker may die after creating the deterministic cgroup but
+            # before its ownership-row transaction commits. The supervisor can
+            # still inspect attempt-{id} and persist a signed receipt against
+            # the live Attempt lease; never recover this Attempt without it.
+            receipt_applied = receipt_matches_attempt
         manual_evidence = (
             manual_reservation is not None
             and manual_reservation.state == "EXPIRED"
