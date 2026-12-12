@@ -17,12 +17,21 @@ depends_on = None
 def upgrade():
     op.add_column(
         "workflow_capacity_reservations",
+        sa.Column(
+            "termination_evidence_required",
+            sa.Boolean(),
+            nullable=False,
+            server_default=sa.false(),
+        ),
+    )
+    op.add_column(
+        "workflow_capacity_reservations",
         sa.Column("supervisor_scan_attempted_at", sa.DateTime(timezone=True), nullable=True),
     )
     op.create_index(
         "ix_workflow_capacity_reservations_supervisor_scan",
         "workflow_capacity_reservations",
-        ["state", "lease_expires_at", "supervisor_scan_attempted_at"],
+        ["termination_evidence_required", "state", "lease_expires_at", "supervisor_scan_attempted_at"],
     )
     op.create_table(
         "workflow_attempt_termination_receipts",
@@ -146,6 +155,15 @@ def downgrade():
         raise RuntimeError(
             "cannot downgrade while supervisor missing-scope scan history exists"
         )
+    evidence_required_count = bind.execute(sa.text(
+        "SELECT COUNT(*) FROM workflow_capacity_reservations "
+        "WHERE termination_evidence_required IS TRUE "
+        "AND state IN ('RESERVED', 'RECONCILE_REQUIRED')"
+    )).scalar_one()
+    if evidence_required_count > 0:
+        raise RuntimeError(
+            "cannot downgrade while cgroup termination evidence is required"
+        )
 
     op.execute(
         "DROP TRIGGER IF EXISTS workflow_attempt_termination_receipts_append_only "
@@ -167,4 +185,8 @@ def downgrade():
     op.drop_column(
         "workflow_capacity_reservations",
         "supervisor_scan_attempted_at",
+    )
+    op.drop_column(
+        "workflow_capacity_reservations",
+        "termination_evidence_required",
     )

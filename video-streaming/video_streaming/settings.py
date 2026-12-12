@@ -286,9 +286,10 @@ if ATTEMPT_CGROUP_V2_ENABLED:
             not worker_identity
             or len(worker_identity) > 255
             or any(
-                not (char.isalnum() or char in "._:-")
+                not ((char.isascii() and char.isalnum()) or char in "._:-")
                 for char in worker_identity
             )
+            or not worker_identity[0].isascii()
             or not worker_identity[0].isalnum()):
         raise ValueError(
             "ATTEMPT_CGROUP_V2_WORKER_ID must be a stable, safe per-host "

@@ -1089,7 +1089,8 @@ class CapacityReservationRecord(Base):
         ),
         Index(
             "ix_workflow_capacity_reservations_supervisor_scan",
-            "state", "lease_expires_at", "supervisor_scan_attempted_at",
+            "termination_evidence_required", "state", "lease_expires_at",
+            "supervisor_scan_attempted_at",
         ),
     )
 
@@ -1105,6 +1106,9 @@ class CapacityReservationRecord(Base):
     lease_owner = Column(String(255), nullable=False)
     lease_token_hash = Column(String(64), nullable=False)
     lease_expires_at = Column(DateTime(timezone=True), nullable=False)
+    termination_evidence_required = Column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     state = Column(String(24), nullable=False, default="RESERVED")
     decision_json = Column(JSON, nullable=False, default=dict)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
@@ -1701,7 +1705,17 @@ class WorkflowRepository:
     def _apply_supervisor_termination_receipt(
             session, attempt, reservation, receipt, now):
         """Release only an expired lease whose exact worker/cgroup receipt verifies."""
-        if reservation.state not in ("RESERVED", "RECONCILE_REQUIRED"):
+        if (
+            not reservation.termination_evidence_required
+            or reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
+        ):
+            return False
+        reservation_expiry = reservation.lease_expires_at
+        if reservation_expiry is not None and (
+                reservation_expiry.tzinfo is None
+                or reservation_expiry.utcoffset() is None):
+            reservation_expiry = reservation_expiry.replace(tzinfo=timezone.utc)
+        if reservation_expiry is None or reservation_expiry > now:
             return False
         if (
             not hmac.compare_digest(
@@ -1798,6 +1812,7 @@ class WorkflowRepository:
             ).scalar_one_or_none()
             if (
                 reservation is None
+                or not reservation.termination_evidence_required
                 or reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
                 or reservation.lease_owner != worker_id
                 or reservation.lease_expires_at is None
@@ -1918,8 +1933,11 @@ class WorkflowRepository:
                     CapacityReservationRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
-            if reservation is None or reservation.state not in (
-                    "RESERVED", "RECONCILE_REQUIRED"):
+            if (
+                reservation is None
+                or not reservation.termination_evidence_required
+                or reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
+            ):
                 return False
             now = now or utcnow()
             lease_expiry = reservation.lease_expires_at
@@ -1994,8 +2012,11 @@ class WorkflowRepository:
                     CapacityReservationRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
-            if reservation is None or reservation.state not in (
-                    "RESERVED", "RECONCILE_REQUIRED"):
+            if (
+                reservation is None
+                or not reservation.termination_evidence_required
+                or reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
+            ):
                 return False
             decision = dict(reservation.decision_json or {})
             existing_receipt = session.execute(
@@ -2175,6 +2196,10 @@ class WorkflowRepository:
                 .where(CapacityReservationRecord.attempt_id == attempt.id)
                 .with_for_update()
             ).scalar_one_or_none()
+            if reservation is not None and not reservation.termination_evidence_required:
+                raise InvalidStateTransition(
+                    "this Attempt's operation contract does not require cgroup termination evidence"
+                )
             existing = session.execute(
                 select(AttemptTerminationReceiptRecord).where(
                     AttemptTerminationReceiptRecord.attempt_id == attempt.id
@@ -2419,17 +2444,33 @@ class WorkflowRepository:
             termination_evidence.encode("utf-8")
         ).hexdigest()
         with self._session.begin() as session:
-            # Follow the same global lock order as lease recovery:
-            # Attempt -> Job -> CapacityReservation -> Receipt.
+            # Follow the global order used by claims, receipts and recovery:
+            # Stage -> Attempt -> Job -> CapacityReservation -> Receipt.
+            stage_id = session.execute(
+                select(AttemptRecord.stage_id).where(
+                    AttemptRecord.id == attempt_id
+                )
+            ).scalar_one_or_none()
+            if stage_id is None:
+                raise InvalidStateTransition("capacity reservation Attempt is missing")
+            stage = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if stage is None:
+                raise InvalidStateTransition("capacity reservation Stage is missing")
             attempt = session.execute(
                 select(AttemptRecord)
-                .where(AttemptRecord.id == attempt_id)
+                .where(
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
+                )
                 .with_for_update()
                 .execution_options(populate_existing=True)
             ).scalar_one_or_none()
             if attempt is None:
                 raise InvalidStateTransition("capacity reservation Attempt is missing")
-            stage = session.get(StageRecord, attempt.stage_id)
             workflow = (
                 session.get(WorkflowRecord, stage.workflow_id)
                 if stage is not None else None
@@ -2450,6 +2491,15 @@ class WorkflowRepository:
             ).scalar_one_or_none()
             if reservation is None:
                 raise InvalidStateTransition("capacity reservation not found")
+            receipt = session.execute(
+                select(AttemptTerminationReceiptRecord)
+                .where(AttemptTerminationReceiptRecord.attempt_id == attempt_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if receipt is not None:
+                raise InvalidStateTransition(
+                    "an authenticated supervisor receipt must be applied by recovery"
+                )
             if reservation.state != "RECONCILE_REQUIRED":
                 raise InvalidStateTransition(
                     "capacity reservation is not awaiting reconciliation"
@@ -6388,6 +6438,15 @@ class WorkflowRepository:
             select_capacity,
         )
         from video_streaming.workflows.workload import WorkloadClass, classify_operation
+        from video_streaming.workflows.operation_contracts import OPERATION_CONTRACTS
+        from video_streaming import settings
+
+        operation_contract = OPERATION_CONTRACTS.get(stage.operation)
+        termination_evidence_required = bool(
+            settings.ATTEMPT_CGROUP_V2_ENABLED
+            and operation_contract is not None
+            and operation_contract.cancellation == "process_group_termination"
+        )
 
         pools = session.execute(
             select(CapacityPoolRecord)
@@ -6494,6 +6553,7 @@ class WorkflowRepository:
             lease_owner=lease_owner,
             lease_token_hash=lease_token_hash,
             lease_expires_at=lease_expires_at,
+            termination_evidence_required=termination_evidence_required,
             state="RESERVED",
             decision_json={
                 "reason_codes": list(decision.reason_codes),
@@ -6575,10 +6635,11 @@ class WorkflowRepository:
                     reservation.lease_token_hash, attempt.lease_token_hash
                 )
             )
-            next_state = (
-                "RECONCILE_REQUIRED"
-                if require_termination_evidence else "EXPIRED"
-            )
+            # Lease expiry is not termination evidence. Keep capacity
+            # quarantined even when this operation has no cgroup receipt
+            # producer; the Attempt may recover, but the reservation cannot
+            # be freed without a receipt or operator attestation.
+            next_state = "RECONCILE_REQUIRED"
         else:
             lease_expires_at = reservation.lease_expires_at
             if lease_expires_at.tzinfo is None or lease_expires_at.utcoffset() is None:
@@ -6604,16 +6665,16 @@ class WorkflowRepository:
                 raise AttemptLeaseLost("Capacity reservation lease is no longer valid")
             next_state = "RELEASED"
         reservation.state = next_state
-        reservation.released_at = (
-            None if expired and require_termination_evidence else now
-        )
+        reservation.released_at = None if expired else now
         reservation.updated_at = now
         decision = dict(reservation.decision_json or {})
         decision["release_reason"] = (
             "lease_expired_pending_process_reconciliation"
-            if expired and require_termination_evidence else reason[:128]
+            if expired and reservation.termination_evidence_required
+            else "lease_expired_capacity_quarantined"
+            if expired else reason[:128]
         )
-        if expired and require_termination_evidence:
+        if expired:
             decision["reservation_lease_matches_attempt"] = lease_identity_matches
         reservation.decision_json = decision
         return True

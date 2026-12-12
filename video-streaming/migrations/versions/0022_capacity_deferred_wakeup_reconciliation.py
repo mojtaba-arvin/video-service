@@ -130,7 +130,8 @@ def downgrade():
     dead_count = bind.execute(sa.text(
         "SELECT COUNT(*) FROM workflow_stages "
         "WHERE capacity_wakeup_dead_at IS NOT NULL "
-        "OR capacity_retry_scan_after IS NOT NULL"
+        "OR capacity_retry_scan_after IS NOT NULL "
+        "OR capacity_retry_not_before IS NOT NULL"
     )).scalar_one()
     if dead_count > 0:
         raise RuntimeError(

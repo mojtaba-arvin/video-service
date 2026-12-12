@@ -82,9 +82,10 @@ def reconcile_orphaned_attempt_cgroups(
     if (
             not worker_id
             or len(worker_id) > 255
+            or not worker_id[0].isascii()
             or not worker_id[0].isalnum()
             or any(
-                not (char.isalnum() or char in "._:-")
+                not ((char.isascii() and char.isalnum()) or char in "._:-")
                 for char in worker_id
             )):
         raise ValueError("worker_id must be a stable, safe cgroup host identity")
@@ -108,6 +109,7 @@ def reconcile_orphaned_attempt_cgroups(
             )
             .where(
                 CapacityReservationRecord.lease_owner == worker_id,
+                CapacityReservationRecord.termination_evidence_required.is_(True),
                 AttemptRecord.state.in_((
                     "RUNNING", "RETRYABLE", "SUCCEEDED", "FAILED", "CANCELLED",
                 )),
