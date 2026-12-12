@@ -2330,6 +2330,45 @@ class WorkflowRepository:
                 ),
             }
 
+    @staticmethod
+    def _mark_capacity_reservation_reconciliation_required_in_session(
+            session, reservation, attempt, now, reason,
+            decision_field="reconciliation_reason"):
+        """Atomically quarantine a reservation and append its transition event."""
+        if reservation.state != "RESERVED":
+            return False
+        lease_matches = (
+            attempt is not None
+            and attempt.lease_token_hash is not None
+            and hmac.compare_digest(
+                reservation.lease_token_hash, attempt.lease_token_hash
+            )
+            and reservation.lease_expires_at == attempt.lease_expires_at
+        )
+        decision = dict(reservation.decision_json or {})
+        decision[decision_field] = reason
+        decision["reservation_lease_matches_attempt"] = lease_matches
+        reservation.decision_json = decision
+        reservation.state = "RECONCILE_REQUIRED"
+        reservation.released_at = None
+        reservation.updated_at = now
+        _record_event(
+            session,
+            reservation.job_id,
+            reservation.workflow_id,
+            "ATTEMPT_CAPACITY_RECONCILIATION_REQUIRED",
+            stage_id=reservation.stage_id,
+            attempt_id=reservation.attempt_id,
+            payload={
+                "reservation_id": reservation.id,
+                "pool_id": reservation.pool_id,
+                "cpu_units": reservation.cpu_units,
+                "lease_identity_matches": lease_matches,
+                "reason": reason,
+            },
+        )
+        return True
+
     def mark_expired_capacity_reservations_for_reconciliation(self, limit=100):
         """Quarantine expired reservations without freeing their CPU capacity."""
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
@@ -2398,37 +2437,15 @@ class WorkflowRepository:
                 ).scalar_one_or_none()
                 if reservation is None:
                     continue
-                identity_matches = (
-                    attempt is not None
-                    and attempt.lease_token_hash is not None
-                    and hmac.compare_digest(
-                        reservation.lease_token_hash, attempt.lease_token_hash
-                    )
-                )
-                reservation.state = "RECONCILE_REQUIRED"
-                reservation.released_at = None
-                reservation.updated_at = now
-                decision = dict(reservation.decision_json or {})
-                decision["release_reason"] = (
-                    "lease_expired_pending_process_reconciliation"
-                )
-                decision["reservation_lease_matches_attempt"] = identity_matches
-                reservation.decision_json = decision
-                _record_event(
+                if self._mark_capacity_reservation_reconciliation_required_in_session(
                     session,
-                    reservation.job_id,
-                    reservation.workflow_id,
-                    "ATTEMPT_CAPACITY_RECONCILIATION_REQUIRED",
-                    stage_id=reservation.stage_id,
-                    attempt_id=reservation.attempt_id,
-                    payload={
-                        "reservation_id": reservation.id,
-                        "pool_id": reservation.pool_id,
-                        "cpu_units": reservation.cpu_units,
-                        "lease_identity_matches": identity_matches,
-                    },
-                )
-                marked += 1
+                    reservation,
+                    attempt,
+                    now,
+                    "lease_expired_pending_process_reconciliation",
+                    decision_field="release_reason",
+                ):
+                    marked += 1
         return marked
 
     def reconcile_capacity_reservation(
@@ -6152,17 +6169,13 @@ class WorkflowRepository:
         if terminal_job:
             evidence_pending = evidence_required and not receipt_applied and not manual_evidence
             if evidence_pending and manual_reservation.state == "RESERVED":
-                lease_matches = (
-                    manual_reservation.lease_token_hash == attempt.lease_token_hash
-                    and manual_reservation.lease_expires_at == attempt.lease_expires_at
+                self._mark_capacity_reservation_reconciliation_required_in_session(
+                    session,
+                    manual_reservation,
+                    attempt,
+                    now,
+                    "TERMINAL_JOB_AWAITING_TERMINATION_EVIDENCE",
                 )
-                decision["reservation_lease_matches_attempt"] = lease_matches
-                decision["reconciliation_reason"] = (
-                    "TERMINAL_JOB_AWAITING_TERMINATION_EVIDENCE"
-                )
-                manual_reservation.decision_json = decision
-                manual_reservation.state = "RECONCILE_REQUIRED"
-                manual_reservation.updated_at = now
 
             if stage.status in (
                     StageState.PROCESSING.value,
@@ -6235,17 +6248,13 @@ class WorkflowRepository:
 
         if evidence_pending:
             if manual_reservation.state == "RESERVED":
-                lease_matches = (
-                    manual_reservation.lease_token_hash == attempt.lease_token_hash
-                    and manual_reservation.lease_expires_at == attempt.lease_expires_at
+                self._mark_capacity_reservation_reconciliation_required_in_session(
+                    session,
+                    manual_reservation,
+                    attempt,
+                    now,
+                    "WORKER_TERMINATION_UNVERIFIED",
                 )
-                decision["reservation_lease_matches_attempt"] = lease_matches
-                decision["reconciliation_reason"] = (
-                    "WORKER_TERMINATION_UNVERIFIED"
-                )
-                manual_reservation.decision_json = decision
-                manual_reservation.state = "RECONCILE_REQUIRED"
-                manual_reservation.updated_at = now
             # The receipt gate applies only to capacity reservations whose
             # worker execution is managed by the cgroup supervisor. Attempts
             # without a reservation have no reserved capacity to release and
@@ -9911,19 +9920,13 @@ class WorkflowRepository:
                     or blocked_reservation_expiry > now
                 ):
                     continue
-                blocked_decision = dict(blocked_reservation.decision_json or {})
-                blocked_decision["reservation_lease_matches_attempt"] = (
-                    blocked_reservation.lease_token_hash
-                    == blocked_attempt.lease_token_hash
-                    and blocked_reservation.lease_expires_at
-                    == blocked_attempt.lease_expires_at
+                self._mark_capacity_reservation_reconciliation_required_in_session(
+                    session,
+                    blocked_reservation,
+                    blocked_attempt,
+                    now,
+                    "WORKER_TERMINATION_UNVERIFIED",
                 )
-                blocked_decision["reconciliation_reason"] = (
-                    "WORKER_TERMINATION_UNVERIFIED"
-                )
-                blocked_reservation.decision_json = blocked_decision
-                blocked_reservation.state = "RECONCILE_REQUIRED"
-                blocked_reservation.updated_at = now
 
             if cancel_only:
                 # When durable dispatch is disabled, still finish cancellation
@@ -9937,9 +9940,20 @@ class WorkflowRepository:
                     ).limit(limit)
                 ).all()
             else:
-                # Active Jobs get the full batch budget first. Terminal Jobs
-                # are processed from a separate remainder so a backlog of old
-                # cancelled/failed attempts cannot starve retryable work.
+                # Reserve a bounded share of each batch for cancellation so
+                # sustained active retries cannot starve lost-worker cleanup.
+                cancellation_budget = max(1, limit // 10)
+                cancellation_candidates = session.execute(
+                    candidate_query.where(
+                        JobRecord.state == JobState.CANCEL_REQUESTED.value
+                    ).order_by(
+                        AttemptRecord.lease_expires_at,
+                        AttemptRecord.id,
+                    ).limit(cancellation_budget)
+                ).all()
+                remaining_after_cancellations = max(
+                    0, limit - len(cancellation_candidates)
+                )
                 eligible_query = (
                     candidate_query
                     .outerjoin(
@@ -9964,13 +9978,16 @@ class WorkflowRepository:
                     eligible_query.order_by(
                         AttemptRecord.lease_expires_at,
                         AttemptRecord.id,
-                    ).limit(limit)
+                    ).limit(remaining_after_cancellations)
                 ).all()
-                remaining_limit = max(0, limit - len(eligible_candidates))
+                remaining_limit = max(
+                    0, remaining_after_cancellations - len(eligible_candidates)
+                )
                 terminal_candidates = (
                     session.execute(
                         candidate_query.where(
-                            terminal_job_sql
+                            terminal_job_sql,
+                            JobRecord.state != JobState.CANCEL_REQUESTED.value,
                         ).order_by(
                             AttemptRecord.lease_expires_at,
                             AttemptRecord.id,
@@ -9978,7 +9995,9 @@ class WorkflowRepository:
                     ).all()
                     if remaining_limit else []
                 )
-                candidates = eligible_candidates + terminal_candidates
+                candidates = (
+                    cancellation_candidates + eligible_candidates + terminal_candidates
+                )
 
             for attempt_id, stage_id in candidates:
                 stage = session.execute(
