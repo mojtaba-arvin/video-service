@@ -8,6 +8,7 @@ from unittest.mock import patch
 if importlib.util.find_spec("celery"):
     from video_streaming import settings
     from video_streaming.workflows import tasks
+    from video_streaming.workflows import tracing
     from video_streaming.ffmpeg.tasks.upload_file import (
         _cleanup_local_scratch_file,
         _publish_leased_file,
@@ -15,6 +16,7 @@ if importlib.util.find_spec("celery"):
 else:
     settings = None
     tasks = None
+    tracing = None
     _cleanup_local_scratch_file = None
     _publish_leased_file = None
 
@@ -218,7 +220,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             args=("job", "root", "workflow", "1", "a" * 64)
         )
 
-    def test_capacity_deferred_node_is_requeued_with_bounded_delay(self):
+    def test_capacity_deferred_node_commits_durable_retry_intent_without_broker_countdown(self):
         class Repository:
             def get_execution_plan(self, job_id):
                 return {
@@ -234,12 +236,13 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             def record_capacity_admission_outcome(
                     self, job_id, stage_key, reason_codes,
                     retryable, max_deferrals, expected_stage_version,
-                    dry_run=False):
+                    dry_run=False, retry_after_seconds=15, admission_window_marker=None):
                 if not hasattr(self, "capacity_outcomes"):
                     self.capacity_outcomes = []
                 self.capacity_outcomes.append((
                     job_id, stage_key, tuple(reason_codes), retryable,
                     max_deferrals, expected_stage_version, dry_run,
+                    retry_after_seconds,
                 ))
                 return True
 
@@ -271,16 +274,12 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
         self.assertEqual(
             repository.capacity_outcomes,
             [
-                ("job", "root-stage", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",), True, 20, 4, True),
-                ("job", "root-stage", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",), True, 20, 4, False),
+                ("job", "root-stage", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",), True, 20, 4, False, 15),
             ],
         )
-        publish.assert_called_once_with(
-            args=("job", "root", "workflow", "1", "a" * 64),
-            countdown=15,
-        )
+        publish.assert_not_called()
 
-    def test_failed_capacity_retry_publish_does_not_charge_deferral_budget(self):
+    def test_capacity_retry_database_failure_requeues_late_acked_delivery(self):
         from celery.exceptions import Reject
 
         class Repository:
@@ -298,11 +297,12 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             def record_capacity_admission_outcome(
                     self, job_id, stage_key, reason_codes,
                     retryable, max_deferrals, expected_stage_version,
-                    dry_run=False):
-                if not hasattr(self, "capacity_outcomes"):
-                    self.capacity_outcomes = []
-                self.capacity_outcomes.append((dry_run, stage_key))
-                return True
+                    dry_run=False, retry_after_seconds=15, admission_window_marker=None):
+                self.arguments = (
+                    job_id, stage_key, tuple(reason_codes), retryable,
+                    max_deferrals, expected_stage_version, retry_after_seconds,
+                )
+                raise RuntimeError("database unavailable")
 
         class Executor:
             def execute(self, job_id, node_id):
@@ -321,15 +321,54 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             tasks, "get_workflow_repository", return_value=repository
         ), patch.object(
             tasks, "_build_executor", return_value=Executor()
-        ), patch.object(
-            tasks.execute_node, "apply_async", side_effect=RuntimeError("broker unavailable")
-        ):
-            with self.assertRaises(Reject):
+        ), patch.object(tasks.execute_node, "apply_async") as publish:
+            with self.assertRaises(Reject) as rejected:
                 tasks.execute_node.run(
                     "job", "root", "workflow", "1", "a" * 64
                 )
+        self.assertTrue(rejected.exception.requeue)
+        publish.assert_not_called()
+        self.assertEqual(
+            repository.arguments,
+            (
+                "job", "root-stage", ("GLOBAL_CPU_CAPACITY_EXHAUSTED",),
+                True, 20, 4, 15,
+            ),
+        )
 
-        self.assertEqual(repository.capacity_outcomes, [(True, "root-stage")])
+    def test_capacity_retry_reconciler_span_name_is_allowlisted(self):
+        self.assertIn(
+            "workflow.reconcile_capacity_deferred_stages",
+            tracing._ALLOWED_SPAN_NAMES,
+        )
+
+    def test_capacity_deferred_reconciler_is_feature_gated_and_bounded(self):
+        class Repository:
+            def reconcile_capacity_deferred_stages(
+                    self, limit, publish_loss_grace_seconds):
+                self.arguments = (limit, publish_loss_grace_seconds)
+                return {"reconciled": 2, "candidates": 3}
+
+        repository = Repository()
+        with patch.object(
+            settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", False
+        ), patch.object(
+            tasks, "get_workflow_repository", return_value=repository
+        ):
+            self.assertEqual(
+                tasks.reconcile_capacity_deferred_workflow_stages.run(),
+                {"status": "disabled", "reconciled": 0, "candidates": 0},
+            )
+        with patch.object(
+            settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", True
+        ), patch.object(
+            tasks, "get_workflow_repository", return_value=repository
+        ):
+            self.assertEqual(
+                tasks.reconcile_capacity_deferred_workflow_stages.run(),
+                {"status": "reconciled", "reconciled": 2, "candidates": 3},
+            )
+        self.assertEqual(repository.arguments, (100, 60))
 
     def test_expired_lease_recovery_sweep_runs_cancel_only_when_dispatch_is_off(self):
         class Repository:
