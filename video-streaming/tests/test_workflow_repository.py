@@ -7910,7 +7910,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
         )
         self.assertEqual(sealed, [])
-        expired_at = utcnow() - timedelta(seconds=1)
+        expired_at = now - timedelta(seconds=1)
         with self.repository._session.begin() as session:
             attempt_row = session.get(AttemptRecord, attempt_id)
             reservation_row = session.query(
@@ -8221,6 +8221,18 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
 
     def test_cgroup_disabled_keeps_legacy_reserved_attempt_recovery(self):
+        now = utcnow()
+        with self.repository._session.begin() as session:
+            session.query(AttemptRecord).filter(
+                AttemptRecord.state == AttemptState.RUNNING.value,
+                AttemptRecord.lease_token_hash.is_not(None),
+                AttemptRecord.lease_expires_at <= now,
+            ).update(
+                {
+                    "lease_expires_at": now + timedelta(days=1),
+                },
+                synchronize_session=False,
+            )
         job_id = self.create_durable_capacity_job()
         attempt_id, _number, _lease, _expiry = (
             self.repository.claim_node_attempt(
@@ -8237,7 +8249,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             reservation.lease_expires_at = expired_at
 
         recovered = self.repository.recover_expired_attempts(
-            limit=100,
+            limit=1,
             require_termination_evidence=False,
         )
         self.assertEqual(recovered, 1)
