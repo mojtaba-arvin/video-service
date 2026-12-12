@@ -265,8 +265,12 @@ def reconcile_orphaned_attempt_cgroups(
                 attempt.lease_token_hash or reservation.lease_token_hash,
                 seal_scope,
             )
-            if not fenced_lease_hash:
-                mark_scan_failed(attempt.id, "attempt_lease_or_owner_changed")
+            if fenced_lease_hash is None:
+                # The candidate became stale (for example, its lease renewed)
+                # before the row lock was acquired; do not quarantine it.
+                continue
+            if fenced_lease_hash is False:
+                mark_scan_failed(attempt.id, "attempt_lease_identity_mismatch")
                 failed += 1
                 continue
             kill_sent = False
