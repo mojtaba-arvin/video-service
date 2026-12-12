@@ -993,6 +993,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     reservation.decision_json.get("reconciliation_reason"),
                 ),
                 (
+                    ("lease_expired_capacity_quarantined", None),
                     (
                         "lease_expired_pending_process_reconciliation",
                         None,
@@ -1908,7 +1909,6 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     attempt_id=attempt_id
                 ).one_or_none()
             )
-            stage.operation = "video.hls.package"
             lease_hash = attempt.lease_token_hash
             expired_at = utcnow() - timedelta(seconds=1)
             attempt.lease_expires_at = expired_at
