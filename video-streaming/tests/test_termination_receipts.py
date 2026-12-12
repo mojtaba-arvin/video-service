@@ -210,9 +210,6 @@ class TerminationReceiptTests(unittest.TestCase):
             def mark_supervisor_scan_failed(self, attempt_id, reason, now=None):
                 self.scan_failures.append((attempt_id, reason))
                 return True
-            
-            def mark_supervisor_scope_cleanup_complete(self, attempt_id, now=None):
-                return True
 
             def mark_supervisor_scope_cleanup_complete(self, attempt_id, now=None):
                 return True
@@ -366,6 +363,9 @@ class TerminationReceiptTests(unittest.TestCase):
 
             def mark_supervisor_scan_failed(self, attempt_id, reason, now=None):
                 self.scan_failures.append((attempt_id, reason))
+                return True
+
+            def mark_supervisor_scope_cleanup_complete(self, attempt_id, now=None):
                 return True
 
             def record_supervisor_termination_receipt(self, envelope, public_keys):
