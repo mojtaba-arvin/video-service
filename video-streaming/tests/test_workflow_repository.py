@@ -8648,6 +8648,30 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertEqual(terminal_attempt.state, AttemptState.CANCELLED.value)
             self.assertEqual(eligible_attempt.state, AttemptState.RUNNING.value)
 
+    def test_older_active_attempt_is_not_starved_by_new_terminal_work(self):
+        now = utcnow()
+        active = self.create_reserved_attempt(
+            "active-older-worker", now - timedelta(minutes=8),
+            termination_evidence_required=False,
+        )
+        terminal = self.create_reserved_attempt(
+            "terminal-newer-worker", now - timedelta(minutes=5),
+            termination_evidence_required=False,
+        )
+        with self.repository._session.begin() as session:
+            terminal_job = session.get(JobRecord, terminal[0])
+            terminal_job.state = JobState.FAILED.value
+
+        recovered = self.repository.recover_expired_attempts(
+            now=now, limit=1
+        )
+        self.assertEqual(recovered, 1)
+        with self.repository._session() as session:
+            active_attempt = session.get(AttemptRecord, active[1])
+            terminal_attempt = session.get(AttemptRecord, terminal[1])
+            self.assertEqual(active_attempt.state, AttemptState.RETRYABLE.value)
+            self.assertEqual(terminal_attempt.state, AttemptState.RUNNING.value)
+
     def test_cgroup_disabled_keeps_legacy_reserved_attempt_recovery(self):
         now = utcnow()
         with self.repository._session.begin() as session:
