@@ -8624,7 +8624,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 active_states.count(AttemptState.RUNNING.value), 1
             )
 
-    def test_terminal_jobs_do_not_consume_active_recovery_batch_limit(self):
+    def test_terminal_jobs_receive_a_reserved_recovery_batch_slot(self):
         now = utcnow()
         terminal = self.create_reserved_attempt(
             "terminal-recovery-worker", now - timedelta(minutes=6),
@@ -8645,8 +8645,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with self.repository._session() as session:
             terminal_attempt = session.get(AttemptRecord, terminal[1])
             eligible_attempt = session.get(AttemptRecord, eligible[1])
-            self.assertEqual(terminal_attempt.state, AttemptState.RUNNING.value)
-            self.assertEqual(eligible_attempt.state, AttemptState.RETRYABLE.value)
+            self.assertEqual(terminal_attempt.state, AttemptState.RETRYABLE.value)
+            self.assertEqual(eligible_attempt.state, AttemptState.RUNNING.value)
 
     def test_cgroup_disabled_keeps_legacy_reserved_attempt_recovery(self):
         now = utcnow()

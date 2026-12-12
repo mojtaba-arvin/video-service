@@ -10106,6 +10106,30 @@ class WorkflowRepository:
                 remaining_after_cancellations = max(
                     0, limit - len(cancellation_candidates)
                 )
+                # Terminal Jobs no longer dispatch new work, but their expired
+                # sibling Attempts still need cleanup. Reserve a bounded share
+                # before active recovery so a full active batch cannot starve
+                # terminal cleanup indefinitely. If no terminal rows exist,
+                # the unused share flows back to eligible active Attempts.
+                terminal_budget = min(
+                    max(1, limit // 10),
+                    remaining_after_cancellations,
+                )
+                terminal_candidates = (
+                    session.execute(
+                        candidate_query.where(
+                            terminal_job_sql,
+                            JobRecord.state != JobState.CANCEL_REQUESTED.value,
+                        ).order_by(
+                            AttemptRecord.lease_expires_at,
+                            AttemptRecord.id,
+                        ).limit(terminal_budget)
+                    ).all()
+                    if terminal_budget else []
+                )
+                remaining_limit = max(
+                    0, remaining_after_cancellations - len(terminal_candidates)
+                )
                 eligible_query = (
                     candidate_query
                     .outerjoin(
@@ -10130,25 +10154,10 @@ class WorkflowRepository:
                     eligible_query.order_by(
                         AttemptRecord.lease_expires_at,
                         AttemptRecord.id,
-                    ).limit(remaining_after_cancellations)
+                    ).limit(remaining_limit)
                 ).all()
-                remaining_limit = max(
-                    0, remaining_after_cancellations - len(eligible_candidates)
-                )
-                terminal_candidates = (
-                    session.execute(
-                        candidate_query.where(
-                            terminal_job_sql,
-                            JobRecord.state != JobState.CANCEL_REQUESTED.value,
-                        ).order_by(
-                            AttemptRecord.lease_expires_at,
-                            AttemptRecord.id,
-                        ).limit(remaining_limit)
-                    ).all()
-                    if remaining_limit else []
-                )
                 candidates = (
-                    cancellation_candidates + eligible_candidates + terminal_candidates
+                    cancellation_candidates + terminal_candidates + eligible_candidates
                 )
 
             for attempt_id, stage_id in candidates:
