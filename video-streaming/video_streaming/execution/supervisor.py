@@ -119,6 +119,20 @@ def reconcile_orphaned_attempt_cgroups(
             stored_receipt_exists,
         ),
     )
+    reservation_cleanup_candidates = and_(
+        CapacityReservationRecord.attempt_id.is_not(None),
+        CapacityReservationRecord.lease_owner == worker_id,
+        CapacityReservationRecord.state == "EXPIRED",
+        CapacityReservationRecord.decision_json[
+            "supervisor_scope_cleanup_pending"
+        ].as_boolean().is_(True),
+        or_(
+            CapacityReservationRecord.supervisor_scan_attempted_at.is_(None),
+            CapacityReservationRecord.supervisor_scan_attempted_at
+            <= now - timedelta(seconds=60),
+        ),
+        stored_receipt_exists,
+    )
     unreserved_candidates = and_(
         CapacityReservationRecord.attempt_id.is_(None),
         AttemptRecord.lease_owner == worker_id,
@@ -145,7 +159,7 @@ def reconcile_orphaned_attempt_cgroups(
                     AttemptRecord.state != "RUNNING",
                     AttemptRecord.lease_expires_at <= now,
                 ),
-                or_(reservation_candidates, unreserved_candidates),
+                or_(reservation_candidates, reservation_cleanup_candidates, unreserved_candidates),
             )
             .order_by(
                 CapacityReservationRecord.supervisor_scan_attempted_at.asc().nulls_first(),
@@ -166,6 +180,17 @@ def reconcile_orphaned_attempt_cgroups(
         except Exception:
             pass
 
+    def mark_cleanup_complete(attempt_id, reservation):
+        if reservation is None:
+            return
+        callback = getattr(repository, "mark_supervisor_scope_cleanup_complete", None)
+        if callback is None:
+            return
+        try:
+            callback(attempt_id, now=now)
+        except Exception:
+            mark_scan_failed(attempt_id, "scope_cleanup_completion_persist_failed")
+
     # Stored receipts do not need a live cgroup path or the current key ring:
     # signature verification happened before their append-only DB commit.
     for attempt, stage, workflow, reservation in candidates:
@@ -181,14 +206,34 @@ def reconcile_orphaned_attempt_cgroups(
                 receipts += 1
                 if root and os.path.isdir(root):
                     scope_path = os.path.join(root, "attempt-" + attempt.id)
-                    if os.path.isdir(scope_path):
-                        events_path = os.path.join(scope_path, "cgroup.events")
-                        if _read_cgroup_events(events_path).get("populated") == 0:
+                    try:
+                        scope_stat = os.stat(scope_path)
+                    except FileNotFoundError:
+                        mark_cleanup_complete(attempt.id, reservation)
+                    except OSError:
+                        mark_scan_failed(attempt.id, "scope_cleanup_lookup_failed")
+                        failed += 1
+                    else:
+                        if not stat_module.S_ISDIR(scope_stat.st_mode):
+                            mark_scan_failed(attempt.id, "scope_cleanup_path_not_directory")
+                            failed += 1
+                        else:
                             try:
-                                os.rmdir(scope_path)
+                                populated = _read_cgroup_events(
+                                    os.path.join(scope_path, "cgroup.events")
+                                ).get("populated")
                             except OSError:
-                                # Stored evidence is already applied; the
-                                # sealed directory can be cleaned separately.
+                                populated = None
+                            if populated == 0:
+                                try:
+                                    os.rmdir(scope_path)
+                                except OSError:
+                                    mark_scan_failed(attempt.id, "scope_cleanup_pending")
+                                    failed += 1
+                                else:
+                                    mark_cleanup_complete(attempt.id, reservation)
+                            else:
+                                mark_scan_failed(attempt.id, "scope_cleanup_not_empty")
                                 failed += 1
             else:
                 mark_scan_failed(attempt.id, "stored_receipt_not_reconciled")
@@ -372,9 +417,13 @@ def reconcile_orphaned_attempt_cgroups(
                     try:
                         os.rmdir(scope_path)
                     except OSError:
-                        # The receipt is durable and pids.max=0 keeps the
-                        # scope sealed; leave directory cleanup for a sweep.
+                        mark_scan_failed(attempt.id, "scope_cleanup_pending")
                         failed += 1
+                    else:
+                        mark_cleanup_complete(attempt.id, reservation)
+                else:
+                    mark_scan_failed(attempt.id, "scope_cleanup_not_empty")
+                    failed += 1
         except Exception:
             # Never release capacity based on a partial or unpersisted receipt.
             mark_scan_failed(attempt.id, "scope_scan_exception")
