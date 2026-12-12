@@ -224,17 +224,6 @@ def reconcile_orphaned_attempt_cgroups(
             )
             .limit(limit)
         ).all()
-        candidate_ids = list({
-            row[0].id for row in candidates + durable_scope_candidates
-        })
-        scope_rows = (
-            session.execute(
-                select(AttemptScopeOwnershipRecord).where(
-                    AttemptScopeOwnershipRecord.attempt_id.in_(candidate_ids)
-                )
-            ).scalars().all()
-            if candidate_ids else []
-        )
     scope_by_attempt_id = {
         row[0].id: row[4]
         for row in durable_scope_candidates
