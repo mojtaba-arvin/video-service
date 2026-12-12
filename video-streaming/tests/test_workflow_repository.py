@@ -2695,6 +2695,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
         old_id, old_number, old_token, expiry = self.repository.claim_attempt(
             job_id, "p0", lease_owner="worker-old", lease_ttl_seconds=30
         )
+        self.add_capacity_reservation_for_attempt(
+            job_id, "p0", old_id, old_token, "worker-old", expiry
+        )
         recovery_time = expiry + timedelta(seconds=1)
 
         with patch(
