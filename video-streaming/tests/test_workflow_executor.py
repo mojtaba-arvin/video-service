@@ -1870,6 +1870,11 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 session, stage_row, attempt_row, utcnow()
             )
         self.assertTrue(recovered)
+        replay_after_lease_clear = self.repository.record_supervisor_termination_receipt(
+            envelope, {"worker-key": public_key}
+        )
+        self.assertTrue(replay_after_lease_clear["replayed"])
+        self.assertEqual(replay_after_lease_clear["reservation_state"], "EXPIRED")
         with self.repository._session() as session:
             reservation = session.query(CapacityReservationRecord).filter_by(
                 attempt_id=attempt_id
