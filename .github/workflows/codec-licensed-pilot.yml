@@ -63,13 +63,13 @@ jobs:
           make -j2
           sudo make install
           sudo ldconfig
-          mkdir -p "$RUNNER_TEMP/codec-pilot"
-          ffmpeg -version > "$RUNNER_TEMP/codec-pilot/ffmpeg-build.txt"
-          ffmpeg -buildconf >> "$RUNNER_TEMP/codec-pilot/ffmpeg-build.txt"
+          mkdir -p "$RUNNER_TEMP/codec-build-info"
+          ffmpeg -version > "$RUNNER_TEMP/codec-build-info/ffmpeg-build.txt"
+          ffmpeg -buildconf >> "$RUNNER_TEMP/codec-build-info/ffmpeg-build.txt"
           ffmpeg -encoders | grep -E 'libx264|libx265|libsvtav1'
           ffmpeg -filters | grep libvmaf
           pkg-config --modversion x264 x265 SvtAv1Enc libvmaf \
-            > "$RUNNER_TEMP/codec-pilot/codec-library-versions.txt"
+            > "$RUNNER_TEMP/codec-build-info/codec-library-versions.txt"
       - name: Install benchmark dependency
         run: python -m pip install --disable-pip-version-check psutil==5.9.8
       - name: Acquire and verify the CC BY 3.0 source
@@ -79,9 +79,10 @@ jobs:
             --output benchmarks/corpus/sintel-trailer-1080p.ogv
           echo '771882048f062ab5668d34a2f1383a9d59b3bd87ee9247e5da6dd2d68f1f3236  benchmarks/corpus/sintel-trailer-1080p.ogv' \
             | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/codec-source-info"
           ffprobe -v error -show_entries format=duration,size -of json \
             benchmarks/corpus/sintel-trailer-1080p.ogv \
-            > "$RUNNER_TEMP/codec-pilot/source-probe.json"
+            > "$RUNNER_TEMP/codec-source-info/source-probe.json"
       - name: Validate rights manifest
         run: |
           python video-streaming/tools/validate_codec_corpus_manifest.py \
@@ -99,10 +100,18 @@ jobs:
       - name: Assemble redacted reproducibility evidence
         if: always()
         run: |
+          mkdir -p "$RUNNER_TEMP/codec-pilot"
           cp benchmarks/corpus/sintel-trailer-1080p.manifest.json \
             "$RUNNER_TEMP/codec-pilot/corpus-manifest.json"
-          cp "$RUNNER_TEMP/codec-pilot/source-probe.json" \
-            "$RUNNER_TEMP/codec-pilot/source-probe.json" 2>/dev/null || true
+          if [ -f "$RUNNER_TEMP/codec-build-info/ffmpeg-build.txt" ]; then
+            cp "$RUNNER_TEMP/codec-build-info/ffmpeg-build.txt" "$RUNNER_TEMP/codec-pilot/"
+          fi
+          if [ -f "$RUNNER_TEMP/codec-build-info/codec-library-versions.txt" ]; then
+            cp "$RUNNER_TEMP/codec-build-info/codec-library-versions.txt" "$RUNNER_TEMP/codec-pilot/"
+          fi
+          if [ -f "$RUNNER_TEMP/codec-source-info/source-probe.json" ]; then
+            cp "$RUNNER_TEMP/codec-source-info/source-probe.json" "$RUNNER_TEMP/codec-pilot/"
+          fi
           find "$RUNNER_TEMP/codec-pilot" -maxdepth 1 -type f ! -name SHA256SUMS \
             -print0 | sort -z | xargs -0 -r sha256sum \
             > "$RUNNER_TEMP/codec-pilot/SHA256SUMS"
