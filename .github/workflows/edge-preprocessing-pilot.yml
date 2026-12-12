@@ -1,7 +1,13 @@
 name: Edge preprocessing pilot
+run-name: Edge preprocessing pilot / ${{ inputs.gateway_request_id || github.run_id }}
 
 on:
   workflow_dispatch:
+    inputs:
+      gateway_request_id:
+        description: Correlation ID injected by the central GitHub Actions Gateway
+        required: false
+        type: string
   push:
     branches:
       - develop
