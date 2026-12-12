@@ -6109,7 +6109,6 @@ class WorkflowRepository:
                 AttemptTerminationReceiptRecord.attempt_id == attempt.id
             ).with_for_update()
         ).scalar_one_or_none()
-        receipt_exists = receipt is not None
         decision = (
             dict(manual_reservation.decision_json or {})
             if manual_reservation is not None else {}

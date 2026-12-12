@@ -8386,6 +8386,35 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
 
 
+    def test_evidence_blocked_reservations_do_not_consume_recovery_limit(self):
+        now = utcnow()
+        blocked = self.create_reserved_attempt(
+            "evidence-blocked-worker", now - timedelta(minutes=5),
+            termination_evidence_required=True,
+        )
+        eligible = self.create_reserved_attempt(
+            "legacy-recovery-worker", now - timedelta(minutes=5),
+            termination_evidence_required=False,
+        )
+
+        recovered = self.repository.recover_expired_attempts(
+            now=now, limit=1, require_termination_evidence=True
+        )
+        self.assertEqual(recovered, 1)
+        with self.repository._session() as session:
+            blocked_attempt = session.get(AttemptRecord, blocked[1])
+            blocked_reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=blocked[1]
+            ).one()
+            eligible_attempt = session.get(AttemptRecord, eligible[1])
+            eligible_reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=eligible[1]
+            ).one()
+            self.assertEqual(blocked_attempt.state, AttemptState.RUNNING.value)
+            self.assertEqual(blocked_reservation.state, "RECONCILE_REQUIRED")
+            self.assertEqual(eligible_attempt.state, AttemptState.RETRYABLE.value)
+            self.assertEqual(eligible_reservation.state, "RECONCILE_REQUIRED")
+
     def test_cgroup_disabled_keeps_legacy_reserved_attempt_recovery(self):
         now = utcnow()
         with self.repository._session.begin() as session:
