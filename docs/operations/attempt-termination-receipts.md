@@ -11,7 +11,7 @@ When `ATTEMPT_CGROUP_V2_ENABLED=true`, the scheduler does not retry an Attempt w
 
 ## Worker-side receipt
 
-When `ATTEMPT_CGROUP_V2_ENABLED=true`, the worker creates one cgroup per Attempt and tracks each launched child. After the kernel reports the cgroup empty and child processes are reaped, the worker signs a receipt containing only:
+When `ATTEMPT_CGROUP_V2_ENABLED=true`, the worker creates one cgroup per Attempt and tracks each launched child. After the kernel reports the cgroup empty and child processes are reaped, the worker seals further admission by setting `pids.max=0`, verifies the scope remains empty, and then signs a receipt containing only:
 - Attempt/Job/Workflow/Stage identifiers;
 - SHA-256 of the lease token (never the token);
 - stable per-host worker identity;
