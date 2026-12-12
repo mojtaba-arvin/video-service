@@ -2,7 +2,7 @@
 
 - **Status:** Active product plan
 - **Baseline:** `dc93324abc8f8ee6e70489764c06f1ab1ddbc20a` (merged PR #173)
-- **Last reviewed:** 2026-11-25
+- **Last reviewed:** 2026-12-12
 - **Parent backlog:** [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54)
 - **Planning rule:** Sequence by dependency and risk; execute independent workstreams in parallel.
 
@@ -178,7 +178,7 @@ Next execution order:
 5. **#80 — implement deterministic CPU admission and tenant fairness** after quota provisioning/audit and resource metrics are operational; defer GPU/Spot policies.
 6. **#75/#82 — prepare licensed benchmark corpus and CDN telemetry correlation in parallel**, with privacy/retention controls.
 7. **#76 — implement MCP only after shared authorization, quota and audit contracts are complete.**
-8. **#84 — design incremental ingestion/output after artifact identity, resumability and backpressure contracts stabilize.**
+8. **#301 — measure the merged incremental-ingestion path on an approved fixed corpus and across multiple workers.** The foundation (#84, PR #300) and downstream Stage activation (#302, PR #344) are merged; performance benefit and production rollout remain unproven.
 Issue #74 is closed: the required Python 3.12 migration CI, migration-chain checks and full VOD compatibility lanes passed. The remaining exact production-image/staging rehearsal is tracked under #71, not as an open runtime-migration implementation issue.
 
 ## 7. Explicit no-go decisions for now
@@ -355,3 +355,11 @@ Cancellation remains intentionally incomplete. The existing revoke path sends Re
 The repository already implements `WorkflowRepository.cancel_attempt()` as a lease-fenced worker acknowledgement for one active Stage/Attempt. It transitions that Stage and Attempt to CANCELLED, clears the Attempt lease, records `STAGE_CANCELLED`, and may transition the owning Job/Workflow to CANCELLED. The durable executor supplies `is_cancelled`/`is_terminal` checks to operation handlers.
 
 This is not an external Job-level cancellation request. The gRPC `revoke_jobs` adapter still sets the Redis force-stop marker and sends a Celery revoke signal; it does not invoke a durable request operation, fan out cancellation to pending Stages, or suppress pending outbox dispatch. Do not duplicate or bypass the lease-fenced worker acknowledgement. The next implementation must define and test the transactional Job-level request, concurrent claim/cancel ordering, pending Stage/outbox suppression, active Attempt cooperative termination, terminal event/idempotency semantics, and legacy Celery compatibility. MCP cancel remains deferred until these are verified.
+
+
+## 19. Execution status refresh (2026-12-12)
+
+- **Incremental ingestion:** the durable chunk-ingestion foundation (#84, PR #300) and downstream Stage activation gated by provisional InputContracts (#302, PR #344) are merged. #301 remains open for legally approved fixed-corpus p50/p95 time-to-first-useful-output, final validation latency, resource use, and multi-worker backpressure evidence. No performance gain or production S3 semantics are claimed.
+- **Attempt termination and capacity recovery:** per-host termination receipts and capacity-deferred wake-up reconciliation are being integrated in draft PR #414. The candidate is not merged; exact-head CI and review must pass before merge. Keep durable dispatch and cgroup-v2 enforcement disabled until their separate rollout gates pass.
+- **External release acceptance:** deployed broker/worker recovery, live KMS/STS/IAM, monitoring/exporter and cgroup-v2 host acceptance remain tracked by #212, #214, #215, #238 and #369. Repository CI and AWS-free Docker acceptance do not substitute for these deployed checks.
+- **Branch lifecycle:** #409 tracks the 2026-12-12 inventory and exact-SHA dispositions. Closed PRs and stale refs are not treated as safe deletion candidates without dependency/evidence review and the required per-ref deletion confirmation.
