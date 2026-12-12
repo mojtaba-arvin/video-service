@@ -7809,8 +7809,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         self.assertIn("PROCESSING", repr(lock_statements[0][1]))
 
-if __name__ == "__main__":
-    unittest.main()
 
     def test_supervisor_termination_receipt_is_bound_to_attempt_lease(self):
         tenant = "termination-receipt-" + str(uuid4())
@@ -7856,9 +7854,44 @@ if __name__ == "__main__":
         envelope = sign_termination_receipt(
             payload, "test-supervisor-key", private_bytes
         )
-        result = self.repository.record_supervisor_termination_receipt(
-            envelope, {"test-supervisor-key": public_bytes}
+        lock_tables = []
+        tracked_tables = (
+            StageRecord,
+            AttemptRecord,
+            JobRecord,
+            CapacityReservationRecord,
+            AttemptTerminationReceiptRecord,
         )
+
+        def capture_locks(_conn, _cursor, statement, _parameters, _context, _many):
+            normalized = statement.upper()
+            if "FOR UPDATE" not in normalized:
+                return
+            for model in tracked_tables:
+                if model.__tablename__.upper() in normalized:
+                    lock_tables.append(model.__tablename__)
+                    break
+
+        event.listen(
+            self.repository.engine, "before_cursor_execute", capture_locks
+        )
+        try:
+            result = self.repository.record_supervisor_termination_receipt(
+                envelope, {"test-supervisor-key": public_bytes}
+            )
+        finally:
+            event.remove(
+                self.repository.engine, "before_cursor_execute", capture_locks
+            )
+        expected_lock_order = [
+            StageRecord.__tablename__,
+            AttemptRecord.__tablename__,
+            JobRecord.__tablename__,
+            CapacityReservationRecord.__tablename__,
+            AttemptTerminationReceiptRecord.__tablename__,
+        ]
+        lock_positions = [lock_tables.index(table) for table in expected_lock_order]
+        self.assertEqual(lock_positions, sorted(lock_positions))
         self.assertFalse(result["replayed"])
         self.assertEqual(result["attempt_id"], attempt_id)
         replay = self.repository.record_supervisor_termination_receipt(
@@ -7871,3 +7904,6 @@ if __name__ == "__main__":
             ).one()
             self.assertEqual(receipt.receipt_sha256, result["receipt_sha256"])
             self.assertEqual(receipt.lease_identity_sha256, payload["lease_identity_sha256"])
+
+if __name__ == "__main__":
+    unittest.main()
