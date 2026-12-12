@@ -2021,27 +2021,48 @@ class WorkflowRepository:
 
     def reconcile_recorded_supervisor_termination_receipt(self, attempt_id):
         """Re-apply an already authenticated receipt when an Attempt lease expires."""
-        now = utcnow()
         with self._session.begin() as session:
-            attempt_row = session.execute(
-                select(AttemptRecord, StageRecord, WorkflowRecord)
-                .join(StageRecord, StageRecord.id == AttemptRecord.stage_id)
-                .join(WorkflowRecord, WorkflowRecord.id == StageRecord.workflow_id)
-                .where(AttemptRecord.id == attempt_id)
-                .with_for_update(of=AttemptRecord)
-            ).one_or_none()
-            if attempt_row is None:
+            stage_id = session.execute(
+                select(AttemptRecord.stage_id).where(
+                    AttemptRecord.id == attempt_id
+                )
+            ).scalar_one_or_none()
+            if stage_id is None:
                 return None
-            attempt, stage, workflow = attempt_row
+            stage = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if stage is None:
+                return None
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                return None
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            if workflow is None:
+                return None
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == workflow.job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                return None
             reservation = session.execute(
-                select(CapacityReservationRecord)
-                .where(CapacityReservationRecord.attempt_id == attempt.id)
-                .with_for_update()
+                select(CapacityReservationRecord).where(
+                    CapacityReservationRecord.attempt_id == attempt.id
+                ).with_for_update()
             ).scalar_one_or_none()
             receipt = session.execute(
-                select(AttemptTerminationReceiptRecord)
-                .where(AttemptTerminationReceiptRecord.attempt_id == attempt.id)
-                .with_for_update()
+                select(AttemptTerminationReceiptRecord).where(
+                    AttemptTerminationReceiptRecord.attempt_id == attempt.id
+                ).with_for_update()
             ).scalar_one_or_none()
             if receipt is None:
                 return None
@@ -2060,6 +2081,7 @@ class WorkflowRepository:
                     "reservation_state": None,
                     "receipt_sha256": receipt.receipt_sha256,
                 }
+            now = utcnow()
             reconciled = self._apply_supervisor_termination_receipt(
                 session, attempt, reservation, receipt, now
             )
