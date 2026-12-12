@@ -6824,7 +6824,7 @@ class WorkflowRepository:
         )
         evidence_hash = decision.get("termination_evidence_sha256")
         scope_registration_required = _operation_requires_termination_evidence(
-            stage.operation, cgroup_enabled=True
+            stage.operation
         )
         evidence_required = bool(
             scope_record is not None
