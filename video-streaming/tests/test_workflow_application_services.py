@@ -30,9 +30,10 @@ class SubmitJobServiceTests(unittest.TestCase):
             metadata={"result_details": {"total_outputs": 1}},
         )
 
+    @patch("video_streaming.workflows.application.authorize_tenant_storage_plan")
     @patch("video_streaming.workflows.application.require_scope")
     def test_existing_idempotent_job_is_returned_without_creating_another(
-        self, require_scope
+        self, require_scope, authorize_storage
     ):
         self.repository.find_idempotent_job.return_value = "job-existing"
 
@@ -42,6 +43,23 @@ class SubmitJobServiceTests(unittest.TestCase):
         self.assertFalse(result.created)
         require_scope.assert_called_once_with(self.principal, "video.jobs:create")
         self.repository.create_job.assert_not_called()
+        authorize_storage.assert_not_called()
+
+    @patch("video_streaming.workflows.application.authorize_tenant_storage_plan")
+    @patch("video_streaming.workflows.application.require_scope")
+    def test_new_job_is_authorized_against_storage_before_persistence(
+        self, require_scope, authorize_storage
+    ):
+        self.repository.find_idempotent_job.return_value = None
+        self.repository.create_job.return_value = ("job-new", True)
+
+        result = SubmitJobService(self.repository).execute(self.command)
+
+        self.assertEqual(result.job_id, "job-new")
+        authorize_storage.assert_called_once_with(
+            self.principal, self.command.execution_plan
+        )
+        self.repository.create_job.assert_called_once()
 
     @patch("video_streaming.workflows.application.require_scope")
     def test_new_job_is_persisted_with_dispatch_and_security_options(

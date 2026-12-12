@@ -60,6 +60,14 @@ The legacy Python 3.9 job is a backward-compatibility check, not a security-supp
 - Use target-local task-v1 only for its fixed `inspect`, `test`, and `build` tasks with read-only permissions. Never use task-v1 for privileged mutations.
 - Preserve repository-owned instructions and customizations during Bootstrap adoption. Shared capabilities arrive through reviewed PRs; never overwrite local policy or claim runtime activation without live evidence.
 
-## Public Agent Skills
+<!-- github-repository-bootstrap:skill-catalog:start -->
+## Bootstrap Agent Skills
 
-Bootstrap Agent Skills are discovered from `.agents/skills/README.md`. Load only Skills whose explicit triggers match the current task. Repository-local instructions, security requirements, privacy rules, and stronger governance always take precedence.
+The public Bootstrap Agent Skills catalog is at `.agents/skills/README.md`. Load only Skills whose explicit triggers match the current task. This catalog is additive guidance: repository-local instructions, security requirements, privacy rules, and stronger governance always take precedence. Shared Bootstrap updates arrive through reviewed pull requests; never overwrite local customizations.
+<!-- github-repository-bootstrap:skill-catalog:end -->
+
+<!-- github-agent-gateway:required-operation-routing:start -->
+## Required operation routing
+
+Follow the complete, canonical Gateway routing and privacy contract in [`.github/agent-capabilities.md`](.github/agent-capabilities.md). Resolve and qualify the Gateway Skill only through the installed consumer config and immutable lock before any privileged operation. Ordinary supported collaboration may use the connected GitHub integration; privileged operations must use the exact registered Gateway capability. Never bypass protections, disclose private target data to a public Inbox, or substitute raw API/CLI mutations.
+<!-- github-agent-gateway:required-operation-routing:end -->

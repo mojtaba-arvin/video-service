@@ -231,10 +231,11 @@ class VideoOperationServiceTests(unittest.TestCase):
                 "bad-quality", self.owner, quality_names=["900p"],
             )
 
-    def test_idempotent_replay_returns_original_job_without_second_dispatch(self):
+    def test_idempotent_replay_returns_original_job_after_storage_policy_change(self):
         first = self.service.probe_video(
             "input-bucket", "source/video.mp4", "same-key", self.owner
         )
+        self.storage_policy_patch.new["tenant-mcp"]["input"] = []
         second = self.service.probe_video(
             "input-bucket", "source/video.mp4", "same-key", self.owner
         )
@@ -242,6 +243,14 @@ class VideoOperationServiceTests(unittest.TestCase):
         self.assertTrue(first["created"])
         self.assertFalse(second["created"])
         self.assertEqual(len(self.repository.commands), 1)
+
+    def test_new_submission_still_checks_current_storage_policy(self):
+        self.storage_policy_patch.new["tenant-mcp"]["input"] = []
+        with self.assertRaises(AuthorizationError):
+            self.service.probe_video(
+                "input-bucket", "source/video.mp4", "new-policy-key", self.owner
+            )
+        self.assertEqual(self.repository.commands, [])
 
     def test_idempotency_keys_are_scoped_to_verified_tenant_identity(self):
         first = self.service.probe_video(
