@@ -1759,6 +1759,9 @@ class WorkflowRepository:
             "termination_receipt_key_id": receipt.key_id,
             "termination_receipt_outcome": receipt.outcome,
             "termination_receipt_boot_id": receipt.boot_id,
+            # Persist cleanup intent in the same transaction as the receipt and
+            # capacity release so a supervisor crash cannot strand the cgroup.
+            "supervisor_scope_cleanup_pending": True,
         })
         reservation.decision_json = decision
         _record_event(
@@ -2003,6 +2006,79 @@ class WorkflowRepository:
                     "pool_id": reservation.pool_id,
                     "cpu_units": reservation.cpu_units,
                     "reason": "local_cgroup_scope_not_found",
+                },
+            )
+            return True
+
+    def mark_supervisor_scope_cleanup_complete(self, attempt_id, now=None):
+        """Clear durable cgroup cleanup intent after the host removed its scope."""
+        now = now or utcnow()
+        with self._session.begin() as session:
+            stage_id = session.execute(
+                select(AttemptRecord.stage_id).where(
+                    AttemptRecord.id == attempt_id
+                )
+            ).scalar_one_or_none()
+            if stage_id is None:
+                return False
+            stage = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if stage is None:
+                return False
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                return False
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            if workflow is None:
+                return False
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == workflow.job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                return False
+            reservation = session.execute(
+                select(CapacityReservationRecord).where(
+                    CapacityReservationRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            receipt = session.execute(
+                select(AttemptTerminationReceiptRecord.id).where(
+                    AttemptTerminationReceiptRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if (
+                reservation is None
+                or reservation.state != "EXPIRED"
+                or receipt is None
+            ):
+                return False
+            decision = dict(reservation.decision_json or {})
+            if decision.get("supervisor_scope_cleanup_pending") is not True:
+                return False
+            decision["supervisor_scope_cleanup_pending"] = False
+            decision["supervisor_scope_cleanup_completed_at"] = now.isoformat()
+            reservation.decision_json = decision
+            reservation.updated_at = now
+            _record_event(
+                session,
+                workflow.job_id,
+                workflow.id,
+                "ATTEMPT_SCOPE_CLEANUP_COMPLETED",
+                stage_id=stage.id,
+                attempt_id=attempt.id,
+                payload={
+                    "reservation_id": reservation.id,
+                    "termination_receipt_id": receipt,
                 },
             )
             return True
