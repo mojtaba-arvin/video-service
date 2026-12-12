@@ -1998,7 +1998,12 @@ class WorkflowRepository:
                     "RESERVED", "RECONCILE_REQUIRED"):
                 return False
             decision = dict(reservation.decision_json or {})
-            if decision.get("supervisor_scope_missing"):
+            existing_receipt = session.execute(
+                select(AttemptTerminationReceiptRecord.id).where(
+                    AttemptTerminationReceiptRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if decision.get("supervisor_scope_missing") and existing_receipt is None:
                 return False
             now = now or utcnow()
             retry_after = now + timedelta(seconds=60)
