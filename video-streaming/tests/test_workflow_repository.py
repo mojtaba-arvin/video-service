@@ -7448,8 +7448,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
         job_id = self.create_durable_capacity_job()
         stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
         before_lock = utcnow()
-        after_lock = before_lock + timedelta(minutes=3)
-        lock_state = {"stage_locked": False}
+        between_locks = before_lock + timedelta(minutes=1)
+        after_job_lock = before_lock + timedelta(minutes=3)
+        lock_state = {"stage_locked": False, "job_locked": False}
         original_find_stage = self.repository._find_stage
 
         def find_stage_after_lock(*args, **kwargs):
@@ -7457,23 +7458,41 @@ class WorkflowRepositoryTests(unittest.TestCase):
             lock_state["stage_locked"] = True
             return result
 
-        def clock_after_locks():
-            return after_lock if lock_state["stage_locked"] else before_lock
+        def after_job_row_lock(
+                _conn, _cursor, statement, _parameters, _context, _many):
+            normalized = statement.upper()
+            if "FOR UPDATE" in normalized and "WORKFLOW_JOBS" in normalized:
+                lock_state["job_locked"] = True
 
-        with patch.object(
-            self.repository, "_find_stage", side_effect=find_stage_after_lock
-        ), patch(
-            "video_streaming.workflows.repository.utcnow",
-            side_effect=clock_after_locks,
-        ):
-            self.repository.record_capacity_admission_outcome(
-                job_id,
-                "capacity-stage",
-                ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
-                retryable=True,
-                expected_stage_version=stage["version"],
-                admission_window_marker="{}:0".format(stage["version"]),
-                retry_after_seconds=30,
+        def clock_after_locks():
+            if lock_state["job_locked"]:
+                return after_job_lock
+            if lock_state["stage_locked"]:
+                return between_locks
+            return before_lock
+
+        event.listen(
+            self.repository.engine, "after_cursor_execute", after_job_row_lock
+        )
+        try:
+            with patch.object(
+                self.repository, "_find_stage", side_effect=find_stage_after_lock
+            ), patch(
+                "video_streaming.workflows.repository.utcnow",
+                side_effect=clock_after_locks,
+            ):
+                self.repository.record_capacity_admission_outcome(
+                    job_id,
+                    "capacity-stage",
+                    ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
+                    retryable=True,
+                    expected_stage_version=stage["version"],
+                    admission_window_marker="{}:0".format(stage["version"]),
+                    retry_after_seconds=30,
+                )
+        finally:
+            event.remove(
+                self.repository.engine, "after_cursor_execute", after_job_row_lock
             )
 
         persisted = self.repository.get_stage_snapshot(
@@ -7481,7 +7500,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         self.assertEqual(
             persisted["capacity_retry_not_before"],
-            (after_lock + timedelta(seconds=30)).isoformat(),
+            (after_job_lock + timedelta(seconds=30)).isoformat(),
         )
 
     def test_reconciler_excludes_terminal_jobs_before_candidate_limit(self):
