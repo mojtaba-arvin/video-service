@@ -875,6 +875,98 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 "supervisor confirmed worker process termination",
             )
 
+    def test_expired_worker_recovery_expires_capacity_reservation(self):
+        tenant = "capacity-expiry-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        other_tenant = "capacity-expiry-other-" + str(uuid4())
+        other_job = self._create_tenant_job(other_tenant)
+        self._seed_capacity(
+            [tenant, other_tenant], pool_cpu=1, tenant_attempts=1, tenant_cpu=1
+        )
+        attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
+            job_id, "check", lease_owner="worker-lost"
+        )
+        expired_at = utcnow() - timedelta(seconds=1)
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            attempt.lease_expires_at = expired_at
+            attempt.lease_token_hash = "f" * 64
+            reservation.lease_expires_at = expired_at
+
+        self.repository._recover_expired_attempt_for_stage(job_id, "check")
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(reservation.state, "RECONCILE_REQUIRED")
+            self.assertIsNone(reservation.released_at)
+            self.assertFalse(
+                reservation.decision_json["reservation_lease_matches_attempt"]
+            )
+            attempt = session.get(AttemptRecord, attempt_id)
+            self.assertEqual(attempt.state, "RUNNING")
+            self.assertIsNotNone(attempt.lease_token_hash)
+
+        blocked = self.executor(
+            lambda _node, _context: {"validation_report": dict(VALID)}
+        ).execute(other_job, "check")
+        self.assertEqual(blocked["status"], "capacity_deferred")
+        self.assertIn("GLOBAL_CPU_CAPACITY_EXHAUSTED", blocked["reason_codes"])
+
+        operator = RequestPrincipal(
+            issuer="https://issuer.example",
+            subject="capacity-recovery-operator",
+            tenant_id="platform",
+            scopes=frozenset(["video.capacity.admin"]),
+            roles=frozenset(["operator"]),
+            authentication_method="test",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        reconciled = self.repository.reconcile_capacity_reservation(
+            attempt_id,
+            operator,
+            "cgroup-exit-record:{}:worker-process-confirmed-dead".format(attempt_id),
+            "supervisor confirmed worker process termination",
+        )
+        self.assertEqual(reconciled["state"], "EXPIRED")
+        self.assertTrue(
+            self.repository._recover_expired_attempt_for_stage(job_id, "check")
+        )
+        with self.repository._session() as session:
+            recovered_attempt = session.get(AttemptRecord, attempt_id)
+            self.assertEqual(recovered_attempt.state, "RETRYABLE")
+            self.assertIsNone(recovered_attempt.lease_token_hash)
+        resumed = self.executor(
+            lambda _node, _context: {"validation_report": dict(VALID)}
+        ).execute(other_job, "check")
+        self.assertEqual(resumed["status"], "completed")
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(reservation.state, "EXPIRED")
+            self.assertIsNotNone(reservation.released_at)
+            self.assertIn(
+                "termination_evidence_sha256", reservation.decision_json
+            )
+            event = session.query(WorkflowEventRecord).filter_by(
+                attempt_id=attempt_id,
+                event_type="ATTEMPT_CAPACITY_RECONCILED",
+            ).one()
+            self.assertEqual(
+                event.payload_json["operator_issuer"], operator.issuer
+            )
+            self.assertEqual(
+                event.payload_json["operator_subject"], operator.subject
+            )
+            self.assertEqual(
+                event.payload_json["reason"],
+                "supervisor confirmed worker process termination",
+            )
+
     def test_flag_independent_capacity_sweep_quarantines_without_releasing(self):
         tenant = "capacity-sweep-" + str(uuid4())
         other_tenant = "capacity-sweep-other-" + str(uuid4())
