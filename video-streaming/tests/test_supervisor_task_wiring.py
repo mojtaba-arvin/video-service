@@ -11,6 +11,9 @@ class SupervisorTaskWiringTests(unittest.TestCase):
         settings = (ROOT / "video-streaming/video_streaming/settings.py").read_text()
         tasks = (ROOT / "video-streaming/video_streaming/workflows/tasks.py").read_text()
         circus = (ROOT / ".docker-compose/video-streaming/circus/circus.ini").read_text()
+        supervisor_daemon = (
+            ROOT / "video-streaming/video_streaming/execution/supervisor_daemon.py"
+        ).read_text()
 
         self.assertIn('"recover-expired-workflow-attempts"', settings)
         self.assertIn('"task": "video_streaming.workflows.recover_expired_attempts"', settings)
@@ -19,13 +22,14 @@ class SupervisorTaskWiringTests(unittest.TestCase):
         self.assertIn('default=False, cast=bool', settings)
 
         self.assertIn('name="video_streaming.workflows.recover_expired_attempts"', tasks)
-        self.assertIn('if settings.ATTEMPT_CGROUP_V2_ENABLED:', tasks)
-        self.assertIn('reconcile_orphaned_attempt_cgroups(', tasks)
-        self.assertIn('"supervisor_termination": supervisor_result', tasks)
+        self.assertNotIn('reconcile_orphaned_attempt_cgroups(', tasks)
+        self.assertNotIn('"supervisor_termination": supervisor_result', tasks)
+        self.assertIn('reconcile_orphaned_attempt_cgroups(', supervisor_daemon)
+        self.assertIn('def run_forever(', supervisor_daemon)
 
-        self.assertIn('[watcher:celery-beat]', circus)
-        self.assertIn('celery', circus)
-        self.assertIn('beat', circus)
+        beat_section = circus.split("[watcher:celery-beat]", 1)[1].split("[env]", 1)[0]
+        self.assertRegex(beat_section, r"(?m)^cmd\\s*=.*celery\\s*$")
+        self.assertRegex(beat_section, r"(?m)^args\\s*=.*\\sbeat\\s+-l\\s+info\\s*$")
 
 
 if __name__ == "__main__":
