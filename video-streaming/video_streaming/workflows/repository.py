@@ -1765,14 +1765,14 @@ class WorkflowRepository:
                 )
             ).scalar_one_or_none()
             if stage_id is None:
-                return False
+                return None
             stage = session.execute(
                 select(StageRecord).where(
                     StageRecord.id == stage_id
                 ).with_for_update()
             ).scalar_one_or_none()
             if stage is None:
-                return False
+                return None
             attempt = session.execute(
                 select(AttemptRecord).where(
                     AttemptRecord.id == attempt_id,
@@ -1780,17 +1780,17 @@ class WorkflowRepository:
                 ).with_for_update()
             ).scalar_one_or_none()
             if attempt is None:
-                return False
+                return None
             workflow = session.get(WorkflowRecord, stage.workflow_id)
             if workflow is None:
-                return False
+                return None
             job = session.execute(
                 select(JobRecord).where(
                     JobRecord.id == workflow.job_id
                 ).with_for_update()
             ).scalar_one_or_none()
             if job is None:
-                return False
+                return None
             reservation = session.execute(
                 select(CapacityReservationRecord).where(
                     CapacityReservationRecord.attempt_id == attempt.id
@@ -1802,21 +1802,21 @@ class WorkflowRepository:
                 or reservation.lease_owner != worker_id
                 or reservation.lease_expires_at is None
             ):
-                return False
+                return None
             now = utcnow()
             reservation_expiry = reservation.lease_expires_at
             if reservation_expiry.tzinfo is None or reservation_expiry.utcoffset() is None:
                 reservation_expiry = reservation_expiry.replace(tzinfo=timezone.utc)
             if reservation_expiry > now:
-                return False
+                return None
             attempt_expiry = attempt.lease_expires_at
             if attempt.state == AttemptState.RUNNING.value:
                 if attempt_expiry is None:
-                    return False
+                    return None
                 if attempt_expiry.tzinfo is None or attempt_expiry.utcoffset() is None:
                     attempt_expiry = attempt_expiry.replace(tzinfo=timezone.utc)
                 if attempt_expiry > now:
-                    return False
+                    return None
             stored_lease_hashes = [
                 value for value in (
                     attempt.lease_token_hash, reservation.lease_token_hash
@@ -1854,7 +1854,7 @@ class WorkflowRepository:
                 ).with_for_update()
             ).scalar_one_or_none()
             if existing_receipt is not None:
-                return False
+                return None
             # Keep the database lease lock held until the cgroup rejects new
             # admissions. A concurrent heartbeat cannot renew the Attempt
             # between the expiry check and this OS-level fence.
