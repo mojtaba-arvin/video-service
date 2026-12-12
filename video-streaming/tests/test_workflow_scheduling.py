@@ -539,6 +539,16 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(summary["p95_latency_seconds"], 30)
         self.assertFalse(summary["cost_coverage_complete"])
 
+    def test_weighted_percentile_uses_exact_integer_rank_for_large_counts(self):
+        from video_streaming.workflows.scheduling import _weighted_nearest_rank
+
+        self.assertEqual(
+            _weighted_nearest_rank(
+                [(10, 2 ** 52), (20, 2 ** 52 + 1)],
+                0.50,
+            ),
+            20,
+        )
 
 if __name__ == "__main__":
     unittest.main()

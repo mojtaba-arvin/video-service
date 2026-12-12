@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from video_streaming.workflows.media_handlers import build_media_handlers
+from video_streaming.workflows.errors import PermanentOperationError
 
 
 class _Context:
@@ -219,8 +220,8 @@ class DurableMediaHandlerTests(unittest.TestCase):
             def fragmented_mp4(self):
                 return None
 
-            def auto_generate_representations(self, **_kwargs):
-                return None
+            def representations(self, *representations):
+                self.reps = list(representations)
 
             def output(self, output_path, run_command=False):
                 with open(output_path, "wb") as target:
@@ -245,9 +246,13 @@ class DurableMediaHandlerTests(unittest.TestCase):
                     entries.append((path, relative, os.path.getsize(path)))
             return sorted(entries, key=lambda item: item[1] == manifest_name)
 
+        class _Format:
+            def multiply(self):
+                return 2
+
         class _FormatFactory:
             def get_format_class(self, *_args, **_kwargs):
-                return object()
+                return _Format()
 
         class _Validation:
             def require_valid(self):
@@ -256,7 +261,24 @@ class DurableMediaHandlerTests(unittest.TestCase):
             def as_dict(self):
                 return {"valid": True, "errors": []}
 
-        handlers = build_media_handlers(store)
+        probe_calls = []
+
+        def managed_probe(path, **kwargs):
+            probe_calls.append((path, kwargs))
+            return {
+                "streams": [
+                    {
+                        "codec_type": "video",
+                        "width": 1920,
+                        "height": 1080,
+                        "bit_rate": "4000000",
+                    },
+                    {"codec_type": "audio", "bit_rate": "128000"},
+                ],
+                "format": {"bit_rate": "4128000"},
+            }
+
+        handlers = build_media_handlers(store, media_probe=managed_probe)
         for protocol in ("hls", "dash"):
             with self.subTest(protocol=protocol), \
                  patch("video_streaming.workflows.media_handlers.ffmpeg_streaming.input",
@@ -307,6 +329,15 @@ class DurableMediaHandlerTests(unittest.TestCase):
                     ".m3u8" if protocol == "hls" else ".mpd"
                 ) for item in manifest["files"]
             ))
+        self.assertEqual(len(probe_calls), 2)
+        self.assertTrue(all(
+            isinstance(call[1]["ffprobe_bin_path"], str)
+            and call[1]["ffprobe_bin_path"]
+            and call[1]["timeout_seconds"] > 0
+            and callable(call[1]["should_cancel"])
+            and callable(call[1]["on_usage"])
+            for call in probe_calls
+        ))
 
     def test_watermark_process_publishes_video_artifact_without_celery(self):
         store = _ArtifactStore()
@@ -373,6 +404,24 @@ class DurableMediaHandlerTests(unittest.TestCase):
         self.assertEqual(result["artifacts"][0]["logical_name"], "watermark.video")
         self.assertEqual(result["validation_report"]["width"], 1920)
         self.assertEqual(result["metrics"]["output_bytes"], len(b"watermarked-mp4"))
+
+    def test_package_handler_rejects_direct_plan_over_rendition_limit(self):
+        store = _ArtifactStore()
+        context = _context_with_manifest(store)
+        handlers = build_media_handlers(store)
+
+        with self.assertRaisesRegex(
+                PermanentOperationError, "at most 127 total renditions"):
+            handlers["video.hls.package"](
+                {"parameters": {
+                    "protocol": "hls",
+                    "quality_names": ["360p"] * 128,
+                    "custom_qualities": [],
+                }},
+                context,
+            )
+
+        self.assertEqual(context.heartbeat_calls, 0)
 
     def test_thumbnail_rejects_missing_manifest_dependency(self):
         store = _ArtifactStore()

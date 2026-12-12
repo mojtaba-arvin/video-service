@@ -29,6 +29,7 @@ from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.errors import PermanentOperationError
 from video_streaming.workflows.repository import (
     AttemptRecord,
+    AttemptScopeOwnershipRecord,
     CapacityPoolAuditRecord,
     CapacityPoolRecord,
     CapacityReservationRecord,
@@ -217,7 +218,8 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             )
 
     def _create_tenant_job(
-            self, tenant_id, resource_profile="control", enqueue_dispatch=False):
+            self, tenant_id, resource_profile="control", enqueue_dispatch=False,
+            operation="video.input.check"):
         job_id = str(uuid4())
         principal = RequestPrincipal(
             issuer="https://issuer.example",
@@ -234,7 +236,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "workflow_version": "1",
             "job_id": job_id,
             "nodes": [node(
-                "check", "video.input.check", resource_profile=resource_profile
+                "check", operation, resource_profile=resource_profile
             )],
         }
         self.repository.create_job(
@@ -271,20 +273,27 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         tenant = "capacity-deferral-bound-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
         stage_version = self.repository.get_stage_snapshot(job_id, "check")["version"]
+        first_deferral_at = utcnow()
         self.assertTrue(self.repository.record_capacity_admission_outcome(
             job_id, "check", ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
             retryable=True, max_deferrals=2,
             expected_stage_version=stage_version,
+            now=first_deferral_at,
         ))
+        # A new capacity refusal is a new budget unit only after the previous
+        # persisted eligibility time has elapsed. Redeliveries inside that
+        # window are idempotent and reuse the same durable wake-up.
         self.assertTrue(self.repository.record_capacity_admission_outcome(
             job_id, "check", ["POOL_CPU_CAPACITY_EXHAUSTED"],
             retryable=True, max_deferrals=2,
             expected_stage_version=stage_version,
+            now=first_deferral_at + timedelta(seconds=16),
         ))
         self.assertFalse(self.repository.record_capacity_admission_outcome(
             job_id, "check", ["GLOBAL_CPU_CAPACITY_EXHAUSTED"],
             retryable=True, max_deferrals=2,
             expected_stage_version=stage_version,
+            now=first_deferral_at + timedelta(seconds=32),
         ))
         with self.repository._session() as session:
             job = session.get(JobRecord, job_id)
@@ -772,6 +781,98 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             ).one()
             self.assertEqual(active.cpu_units, 1)
 
+    def test_expired_worker_recovery_quarantines_capacity_without_receipt(self):
+        tenant = "capacity-expiry-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant, operation="video.hls.package")
+        other_tenant = "capacity-expiry-other-" + str(uuid4())
+        other_job = self._create_tenant_job(other_tenant)
+        self._seed_capacity(
+            [tenant, other_tenant], pool_cpu=1, tenant_attempts=1, tenant_cpu=1
+        )
+        with mock.patch(
+            "video_streaming.settings.ATTEMPT_CGROUP_V2_ENABLED", True
+        ):
+            attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
+                job_id, "check", lease_owner="worker-lost"
+            )
+        expired_at = utcnow() - timedelta(seconds=1)
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            attempt.lease_expires_at = expired_at
+            attempt.lease_token_hash = "f" * 64
+            reservation.lease_expires_at = expired_at
+
+        self.repository._recover_expired_attempt_for_stage(job_id, "check")
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(reservation.state, "RECONCILE_REQUIRED")
+            self.assertIsNone(reservation.released_at)
+            self.assertFalse(
+                reservation.decision_json["reservation_lease_matches_attempt"]
+            )
+            attempt = session.get(AttemptRecord, attempt_id)
+            # The expired lease is not proof that the worker process stopped.
+            # Keep the Attempt non-terminal until an authenticated receipt exists.
+            self.assertEqual(attempt.state, "RUNNING")
+            # Keep the lease identity hash until authenticated termination
+            # evidence binds the receipt to this exact Attempt lease.
+            self.assertEqual(attempt.lease_token_hash, "f" * 64)
+
+        blocked = self.executor(
+            lambda _node, _context: {"validation_report": dict(VALID)}
+        ).execute(other_job, "check")
+        self.assertEqual(blocked["status"], "capacity_deferred")
+        self.assertIn("GLOBAL_CPU_CAPACITY_EXHAUSTED", blocked["reason_codes"])
+
+        operator = RequestPrincipal(
+            issuer="https://issuer.example",
+            subject="capacity-recovery-operator",
+            tenant_id="platform",
+            scopes=frozenset(["video.capacity.admin"]),
+            roles=frozenset(["operator"]),
+            authentication_method="test",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        reconciled = self.repository.reconcile_capacity_reservation(
+            attempt_id,
+            operator,
+            "cgroup-exit-record:{}:worker-process-confirmed-dead".format(attempt_id),
+            "supervisor confirmed worker process termination",
+        )
+        self.assertEqual(reconciled["state"], "EXPIRED")
+        resumed = self.executor(
+            lambda _node, _context: {"validation_report": dict(VALID)}
+        ).execute(other_job, "check")
+        self.assertEqual(resumed["status"], "completed")
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(reservation.state, "EXPIRED")
+            self.assertIsNotNone(reservation.released_at)
+            self.assertIn(
+                "termination_evidence_sha256", reservation.decision_json
+            )
+            event = session.query(WorkflowEventRecord).filter_by(
+                attempt_id=attempt_id,
+                event_type="ATTEMPT_CAPACITY_RECONCILED",
+            ).one()
+            self.assertEqual(
+                event.payload_json["operator_issuer"], operator.issuer
+            )
+            self.assertEqual(
+                event.payload_json["operator_subject"], operator.subject
+            )
+            self.assertEqual(
+                event.payload_json["reason"],
+                "supervisor confirmed worker process termination",
+            )
+
     def test_expired_worker_recovery_expires_capacity_reservation(self):
         tenant = "capacity-expiry-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
@@ -804,6 +905,8 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 reservation.decision_json["reservation_lease_matches_attempt"]
             )
             attempt = session.get(AttemptRecord, attempt_id)
+            # This operation did not require cgroup evidence at admission, so
+            # legacy recovery makes it retryable while capacity stays quarantined.
             self.assertEqual(attempt.state, "RETRYABLE")
             self.assertIsNone(attempt.lease_token_hash)
 
@@ -829,6 +932,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "supervisor confirmed worker process termination",
         )
         self.assertEqual(reconciled["state"], "EXPIRED")
+        with self.repository._session() as session:
+            recovered_attempt = session.get(AttemptRecord, attempt_id)
+            self.assertEqual(recovered_attempt.state, "RETRYABLE")
+            self.assertIsNone(recovered_attempt.lease_token_hash)
         resumed = self.executor(
             lambda _node, _context: {"validation_report": dict(VALID)}
         ).execute(other_job, "check")
@@ -926,11 +1033,14 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         if not os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"):
             self.skipTest("row-lock concurrency acceptance requires PostgreSQL")
         tenant = "capacity-sweep-race-" + str(uuid4())
-        job_id = self._create_tenant_job(tenant)
+        job_id = self._create_tenant_job(tenant, operation="video.hls.package")
         self._seed_capacity([tenant], pool_cpu=1, tenant_attempts=1, tenant_cpu=1)
-        attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
-            job_id, "check", lease_owner="worker-expired-during-sweep-race"
-        )
+        with mock.patch(
+            "video_streaming.settings.ATTEMPT_CGROUP_V2_ENABLED", True
+        ):
+            attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
+                job_id, "check", lease_owner="worker-expired-during-sweep-race"
+            )
         expired_at = utcnow() - timedelta(seconds=1)
         with self.repository._session.begin() as session:
             attempt = session.get(AttemptRecord, attempt_id)
@@ -960,7 +1070,11 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             sweep_result = sweep_future.result(timeout=15)
             recovery_result = recovery_future.result(timeout=15)
 
-        self.assertGreaterEqual(sweep_result + recovery_result, 1)
+        # Either serialized path may quarantine the reservation first:
+        # the sweep counts an explicit reservation transition, while recovery
+        # returns False when termination evidence is absent even though it
+        # marks the reservation RECONCILE_REQUIRED. Assert the durable safety
+        # invariant rather than either method's implementation-specific count.
         with self.repository._session() as session:
             reservation = session.query(CapacityReservationRecord).filter_by(
                 attempt_id=attempt_id
@@ -968,7 +1082,22 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             attempt = session.get(AttemptRecord, attempt_id)
             self.assertEqual(reservation.state, "RECONCILE_REQUIRED")
             self.assertIsNone(reservation.released_at)
-            self.assertIn(attempt.state, ("RUNNING", "RETRYABLE"))
+            self.assertIn(
+                (
+                    reservation.decision_json.get("release_reason"),
+                    reservation.decision_json.get("reconciliation_reason"),
+                ),
+                (
+                    (
+                        "lease_expired_pending_process_reconciliation",
+                        None,
+                    ),
+                    (None, "WORKER_TERMINATION_UNVERIFIED"),
+                ),
+            )
+            self.assertEqual(attempt.state, "RUNNING")
+        self.assertGreaterEqual(sweep_result, 0)
+        self.assertGreaterEqual(recovery_result, 0)
 
     def test_job_cancellation_releases_capacity_reservation(self):
         tenant = "capacity-cancel-" + str(uuid4())
@@ -1626,8 +1755,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 }
 
         @contextmanager
-        def fake_scope(attempt_id):
+        def fake_scope(attempt_id, receipt_context=None, receipt_sink=None, **_kwargs):
             observed["scope_attempt_id"] = attempt_id
+            observed["receipt_context"] = receipt_context
+            observed["receipt_sink"] = receipt_sink
             observed["active"] = True
             try:
                 yield FakeCgroup()
@@ -1660,8 +1791,225 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "stages"
         ][0]["attempts"][-1]
         self.assertEqual(observed["scope_attempt_id"], attempt["id"])
+        self.assertEqual(observed["receipt_context"]["job_id"], self.job_id)
+        self.assertEqual(observed["receipt_context"]["worker_id"], "worker-1")
+        self.assertEqual(
+            len(observed["receipt_context"]["lease_identity_sha256"]), 64
+        )
+        self.assertTrue(callable(observed["receipt_sink"]))
         self.assertEqual(attempt["cpu_seconds"], 2.5)
         self.assertEqual(attempt["peak_memory_bytes"], 4096)
+
+    def test_unverified_cgroup_cleanup_quarantines_attempt_without_retry(self):
+        from video_streaming.execution import cgroup_v2
+        from video_streaming.workflows import executor as executor_module
+
+        class FakeCgroup:
+            def usage(self):
+                return {
+                    "cpu": {"usage_usec": 250000},
+                    "memory_peak_bytes": 4096,
+                }
+
+        @contextmanager
+        def failing_scope(
+                attempt_id, receipt_context=None, receipt_sink=None,
+                scope_register=None, scope_mark_cleanup_pending=None,
+                **_kwargs):
+            registered = scope_register({
+                "scope_id": "attempt-" + attempt_id,
+                "scope_device": 1,
+                "scope_inode": 2,
+                "boot_id": "boot-test",
+            })
+            if registered is not True:
+                raise AssertionError("scope was not registered before execution")
+            try:
+                yield FakeCgroup()
+            finally:
+                scope_mark_cleanup_pending("CgroupV2CleanupError")
+            raise cgroup_v2.CgroupV2CleanupError(
+                "synthetic termination evidence failure"
+            )
+
+        contracts = dict(executor_module.OPERATION_CONTRACTS)
+        contracts["video.input.check"] = replace(
+            contracts["video.input.check"],
+            cancellation="process_group_termination",
+        )
+        with mock.patch(
+                "video_streaming.workflows.repository._operation_requires_termination_evidence",
+                return_value=True):
+            with mock.patch.object(
+                    executor_module, "OPERATION_CONTRACTS", contracts):
+                with mock.patch.object(
+                        executor_module, "attempt_cgroup_scope", failing_scope):
+                    with mock.patch.object(
+                            self.repository, "fail_attempt",
+                            wraps=self.repository.fail_attempt) as fail_attempt:
+                        result = self.executor(
+                            lambda _node, _context: {"validation_report": dict(VALID)}
+                        ).execute(self.job_id, "check")
+
+        self.assertEqual(result["status"], "termination_unverified")
+        fail_attempt.assert_not_called()
+        snapshot = self.repository.get_job_snapshot(self.job_id)
+        attempt = snapshot["stages"][0]["attempts"][-1]
+        self.assertEqual(attempt["status"], AttemptState.RUNNING.value)
+        with self.repository._session() as session:
+            stored_attempt = session.get(AttemptRecord, attempt["id"])
+            self.assertIsNotNone(stored_attempt.lease_token_hash)
+        self.assertEqual(
+            attempt["error_code"], "WORKER_TERMINATION_UNVERIFIED"
+        )
+        with self.repository._session() as session:
+            events = session.execute(
+                select(WorkflowEventRecord).where(
+                    WorkflowEventRecord.job_id == self.job_id,
+                    WorkflowEventRecord.event_type
+                    == "ATTEMPT_TERMINATION_UNVERIFIED",
+                )
+            ).scalars().all()
+        self.assertEqual(len(events), 1)
+
+    def test_durable_scope_ownership_survives_attempt_lease_recovery(self):
+        snapshot = self.repository.get_job_snapshot(self.job_id)
+        stage_id = self.repository.get_stage_snapshot(
+            self.job_id, "check"
+        )["id"]
+        workflow_id = snapshot["workflow"]["id"]
+        attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
+            self.job_id, "check", lease_owner="worker-1"
+        )
+        lease_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        receipt_context = {
+            "job_id": self.job_id,
+            "workflow_id": workflow_id,
+            "stage_id": stage_id,
+            "lease_identity_sha256": lease_hash,
+            "worker_id": "worker-1",
+        }
+        with mock.patch(
+                "video_streaming.workflows.repository._operation_requires_termination_evidence",
+                return_value=True):
+            self.assertTrue(self.repository.register_attempt_scope(
+                attempt_id,
+                receipt_context,
+                {
+                    "scope_id": "attempt-" + attempt_id,
+                    "scope_device": 1,
+                    "scope_inode": 2,
+                    "boot_id": "boot-test",
+                },
+            ))
+
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.state = AttemptState.RETRYABLE.value
+            attempt.lease_owner = None
+            attempt.lease_token_hash = None
+            attempt.lease_expires_at = None
+            attempt.heartbeat_at = None
+
+        sealed = []
+        with mock.patch(
+                "video_streaming.workflows.repository._operation_requires_termination_evidence",
+                return_value=True):
+            fenced_hash = self.repository.fence_supervisor_scope_for_termination(
+                attempt_id,
+                "worker-1",
+                lease_hash,
+                lambda: sealed.append(True),
+            )
+        self.assertEqual(fenced_hash, lease_hash)
+        self.assertEqual(sealed, [True])
+        with self.repository._session() as session:
+            scope = session.execute(
+                select(AttemptScopeOwnershipRecord).where(
+                    AttemptScopeOwnershipRecord.attempt_id == attempt_id
+                )
+            ).scalar_one()
+        self.assertEqual(scope.worker_id, "worker-1")
+        self.assertEqual(scope.lease_identity_sha256, lease_hash)
+        self.assertEqual(scope.state, "TERMINATION_PENDING")
+
+    def test_fenced_unreserved_scope_cannot_be_renewed_after_clock_step(self):
+        snapshot = self.repository.get_job_snapshot(self.job_id)
+        stage_id = self.repository.get_stage_snapshot(
+            self.job_id, "check"
+        )["id"]
+        workflow_id = snapshot["workflow"]["id"]
+        attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
+            self.job_id, "check", lease_owner="worker-1"
+        )
+        lease_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        receipt_context = {
+            "job_id": self.job_id,
+            "workflow_id": workflow_id,
+            "stage_id": stage_id,
+            "lease_identity_sha256": lease_hash,
+            "worker_id": "worker-1",
+        }
+        with mock.patch(
+                "video_streaming.workflows.repository._operation_requires_termination_evidence",
+                return_value=True):
+            self.repository.register_attempt_scope(
+                attempt_id,
+                receipt_context,
+                {
+                    "scope_id": "attempt-" + attempt_id,
+                    "scope_device": 1,
+                    "scope_inode": 3,
+                    "boot_id": "boot-clock-test",
+                },
+            )
+        expired_at = utcnow() - timedelta(seconds=1)
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.lease_expires_at = expired_at
+        with mock.patch(
+                "video_streaming.workflows.repository._operation_requires_termination_evidence",
+                return_value=True):
+            self.assertEqual(
+                self.repository.fence_supervisor_scope_for_termination(
+                    attempt_id,
+                    "worker-1",
+                    lease_hash,
+                    lambda: None,
+                ),
+                lease_hash,
+            )
+
+        # The renewing host's clock moves backwards, so the legacy expiry
+        # comparison alone would accept this heartbeat.
+        with mock.patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=expired_at - timedelta(minutes=1)):
+            with self.assertRaises(AttemptLeaseLost):
+                self.repository.renew_attempt_lease(
+                    self.job_id, "check", attempt_id, token
+                )
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            stored_expiry = attempt.lease_expires_at
+            if stored_expiry.tzinfo is None:
+                stored_expiry = stored_expiry.replace(tzinfo=timezone.utc)
+            self.assertEqual(stored_expiry, expired_at)
+
+    def test_legacy_unreserved_scan_failure_persists_fairness_cooldown(self):
+        attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
+            self.job_id, "check", lease_owner="worker-legacy"
+        )
+        now = utcnow()
+        self.assertTrue(self.repository.mark_supervisor_scan_failed(
+            attempt_id, "scope_lookup_failed", now=now
+        ))
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            stored_scan_time = attempt.supervisor_scan_attempted_at
+            if stored_scan_time.tzinfo is None:
+                stored_scan_time = stored_scan_time.replace(tzinfo=timezone.utc)
+            self.assertEqual(stored_scan_time, now)
 
     def test_cgroup_counter_read_failure_does_not_change_handler_outcome(self):
         from video_streaming.workflows import executor as executor_module
@@ -1671,7 +2019,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 raise OSError("synthetic counter read failure")
 
         @contextmanager
-        def fake_scope(_attempt_id):
+        def fake_scope(_attempt_id, receipt_context=None, receipt_sink=None, **_kwargs):
             yield BrokenCgroup()
 
         contracts = dict(executor_module.OPERATION_CONTRACTS)
@@ -1713,7 +2061,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 }
 
         @contextmanager
-        def fake_scope(_attempt_id):
+        def fake_scope(_attempt_id, receipt_context=None, receipt_sink=None, **_kwargs):
             yield FakeCgroup()
 
         contracts = dict(executor_module.OPERATION_CONTRACTS)
@@ -1746,6 +2094,273 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 worker_id="worker-1",
             )
 
+
+    def test_late_supervisor_receipt_releases_quarantined_reservation_and_replays(self):
+        tenant = "capacity-late-receipt-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        self._seed_capacity([tenant], pool_cpu=2, tenant_attempts=2, tenant_cpu=2)
+        attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
+            job_id, "check", lease_owner="receipt-worker", cpu_units=1
+        )
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            stage = session.query(StageRecord).filter_by(
+                id=attempt.stage_id
+            ).one()
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            lease_hash = reservation.lease_token_hash
+            worker_id = reservation.lease_owner
+            # The worker lease is expired, but no receipt has proved that the
+            # process stopped. Keep the Attempt lease identity and quarantine
+            # the reservation until the supervisor evidence is authenticated.
+            expired_at = utcnow() - timedelta(seconds=1)
+            attempt.lease_expires_at = expired_at
+            attempt.heartbeat_at = expired_at
+            reservation.lease_expires_at = expired_at
+            # This receipt lifecycle test models a cgroup-backed reservation;
+            # operation-contract classification is covered independently.
+            reservation.termination_evidence_required = True
+            reservation.state = "RECONCILE_REQUIRED"
+            reservation.released_at = None
+
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import (
+            Encoding, PrivateFormat, PublicFormat, NoEncryption,
+        )
+        from video_streaming.execution.termination_receipts import sign_termination_receipt
+
+        private_key = Ed25519PrivateKey.generate()
+        private_seed = private_key.private_bytes(
+            Encoding.Raw, PrivateFormat.Raw, NoEncryption()
+        )
+        payload = {
+            "schema_version": 1,
+            "attempt_id": attempt_id,
+            "job_id": job_id,
+            "workflow_id": workflow.id,
+            "stage_id": stage.id,
+            "lease_identity_sha256": lease_hash,
+            "worker_id": worker_id,
+            "scope_id": "attempt-" + attempt_id,
+            "scope_device": 1,
+            "scope_inode": 2,
+            "boot_id": str(uuid4()),
+            "monotonic_ns": 123456789,
+            "observed_at": utcnow().isoformat(),
+            "outcome": "CGROUP_KILL",
+            "process_exit_codes": [-9],
+        }
+        envelope = sign_termination_receipt(
+            payload, "worker-key", private_seed
+        )
+        scope_fenced = []
+        fenced_hash = self.repository.fence_supervisor_scope_for_termination(
+            attempt_id,
+            "receipt-worker",
+            lease_hash,
+            lambda: scope_fenced.append(True),
+        )
+        self.assertEqual(fenced_hash, lease_hash)
+        self.assertEqual(scope_fenced, [True])
+        public_key = private_key.public_key().public_bytes(
+            Encoding.Raw, PublicFormat.Raw
+        )
+        first = self.repository.record_supervisor_termination_receipt(
+            envelope, {"worker-key": public_key}
+        )
+        self.assertEqual(first["reservation_state"], "EXPIRED")
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertTrue(
+                reservation.decision_json["supervisor_scope_cleanup_pending"]
+            )
+        with self.repository._session.begin() as session:
+            stage_row = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage.id
+                ).with_for_update()
+            ).scalar_one()
+            attempt_row = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id
+                ).with_for_update()
+            ).scalar_one()
+            self.assertTrue(
+                self.repository._recover_expired_attempt_in_session(
+                    session, stage_row, attempt_row, utcnow()
+                )
+            )
+        # Replay after recovery has cleared the Attempt lease identity.
+        replay = self.repository.record_supervisor_termination_receipt(
+            envelope, {"worker-key": public_key}
+        )
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["reservation_state"], "EXPIRED")
+        self.assertTrue(
+            self.repository.mark_supervisor_scope_cleanup_complete(attempt_id)
+        )
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
+            self.assertIsNone(attempt.lease_token_hash)
+            self.assertEqual(reservation.state, "EXPIRED")
+
+    def test_identical_receipt_replays_after_recovery_without_capacity_reservation(self):
+        tenant = "capacity-free-receipt-" + str(uuid4())
+        job_id = self._create_tenant_job(
+            tenant, operation="video.hls.package"
+        )
+        with mock.patch(
+            "video_streaming.settings.ATTEMPT_CGROUP_V2_ENABLED", True
+        ):
+            attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
+                job_id, "check", lease_owner="receipt-worker", cpu_units=1
+            )
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            stage = session.query(StageRecord).filter_by(
+                id=attempt.stage_id
+            ).one()
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            self.assertIsNone(
+                session.query(CapacityReservationRecord).filter_by(
+                    attempt_id=attempt_id
+                ).one_or_none()
+            )
+            lease_hash = attempt.lease_token_hash
+
+        receipt_context = {
+            "job_id": job_id,
+            "workflow_id": workflow.id,
+            "stage_id": stage.id,
+            "lease_identity_sha256": lease_hash,
+            "worker_id": "receipt-worker",
+        }
+        scope_identity = {
+            "scope_id": "attempt-" + attempt_id,
+            "scope_device": 1,
+            "scope_inode": 2,
+            "boot_id": "boot-test-registered-scope",
+        }
+        with mock.patch(
+                "video_streaming.settings.ATTEMPT_CGROUP_V2_ENABLED", True
+        ):
+            self.assertTrue(self.repository.register_attempt_scope(
+                attempt_id, receipt_context, scope_identity
+            ))
+        expired_at = utcnow() - timedelta(seconds=1)
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.lease_expires_at = expired_at
+            attempt.heartbeat_at = expired_at
+        self.assertTrue(
+            self.repository.mark_supervisor_scope_missing(
+                attempt_id, now=expired_at
+            )
+        )
+        with self.repository._session() as session:
+            scope = session.query(AttemptScopeOwnershipRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(scope.state, "MISSING")
+
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import (
+            Encoding, PrivateFormat, PublicFormat, NoEncryption,
+        )
+        from video_streaming.execution.termination_receipts import sign_termination_receipt
+
+        private_key = Ed25519PrivateKey.generate()
+        private_seed = private_key.private_bytes(
+            Encoding.Raw, PrivateFormat.Raw, NoEncryption()
+        )
+        payload = {
+            "schema_version": 1,
+            "attempt_id": attempt_id,
+            "job_id": job_id,
+            "workflow_id": workflow.id,
+            "stage_id": stage.id,
+            "lease_identity_sha256": lease_hash,
+            "worker_id": "receipt-worker",
+            "scope_id": "attempt-" + attempt_id,
+            "scope_device": scope_identity["scope_device"],
+            "scope_inode": scope_identity["scope_inode"],
+            "boot_id": scope_identity["boot_id"],
+            "monotonic_ns": 123456789,
+            "observed_at": utcnow().isoformat(),
+            "outcome": "CGROUP_KILL",
+            "process_exit_codes": [-9],
+        }
+        envelope = sign_termination_receipt(
+            payload, "worker-key", private_seed
+        )
+        public_key = private_key.public_key().public_bytes(
+            Encoding.Raw, PublicFormat.Raw
+        )
+        with self.repository._session.begin() as session:
+            stage_row = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage.id
+                ).with_for_update()
+            ).scalar_one()
+            attempt_row = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id
+                ).with_for_update()
+            ).scalar_one()
+            self.assertFalse(
+                self.repository._recover_expired_attempt_in_session(
+                    session, stage_row, attempt_row, utcnow()
+                )
+            )
+        first = self.repository.record_supervisor_termination_receipt(
+            envelope, {"worker-key": public_key}
+        )
+        self.assertIsNone(first["reservation_state"])
+        self.assertFalse(first["replayed"])
+        self.assertTrue(
+            self.repository.mark_supervisor_scope_cleanup_complete(
+                attempt_id, now=utcnow()
+            )
+        )
+        with self.repository._session.begin() as session:
+            stage_row = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage.id
+                ).with_for_update()
+            ).scalar_one()
+            attempt_row = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id
+                ).with_for_update()
+            ).scalar_one()
+            self.assertTrue(
+                self.repository._recover_expired_attempt_in_session(
+                    session, stage_row, attempt_row, utcnow()
+                )
+            )
+        replay = self.repository.record_supervisor_termination_receipt(
+            envelope, {"worker-key": public_key}
+        )
+        self.assertTrue(replay["replayed"])
+        self.assertIsNone(replay["reservation_state"])
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
+            self.assertIsNone(attempt.lease_token_hash)
+            self.assertIsNone(
+                session.query(CapacityReservationRecord).filter_by(
+                    attempt_id=attempt_id
+                ).one_or_none()
+            )
 
 if __name__ == "__main__":
     unittest.main()

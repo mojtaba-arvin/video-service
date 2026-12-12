@@ -87,6 +87,26 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
         ("0018_cdn_delivery_telemetry.py", "cdn_delivery_events", "retained CDN delivery evidence"),
         ("0019_workflow_capacity_reservations.py", "workflow_capacity_reservations", "capacity reservations"),
         ("0020_ingestion_revision.py", "workflow_workflows", "auto-dispatch disabled"),
+        (
+            "0022_capacity_deferred_wakeup_reconciliation.py",
+            "workflow_stages",
+            "capacity wake-up recovery state exists",
+        ),
+        (
+            "0023_attempt_term_receipts.py",
+            "workflow_attempt_termination_receipts",
+            "authenticated Attempt termination receipts",
+        ),
+        (
+            "0024_attempt_scope_ownership.py",
+            "workflow_attempt_scope_ownership",
+            "durable Attempt scope ownership",
+        ),
+        (
+            "0025_attempt_supervisor_scan.py",
+            "workflow_attempts",
+            "unreserved Attempt supervisor scan history",
+        ),
     )
 
     def test_ingestion_revision_upgrade_retains_rolling_deploy_defaults(self):
@@ -121,7 +141,17 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, message):
                         migration.downgrade()
                 self.assertTrue(operations.connection.statements)
-                self.assertIn(table, operations.connection.statements[0])
+                if filename == "0023_attempt_term_receipts.py":
+                    self.assertIn(
+                        "LOCK TABLE workflow_capacity_reservations",
+                        operations.connection.statements[0],
+                    )
+                    self.assertIn(
+                        "LOCK TABLE workflow_attempt_termination_receipts",
+                        operations.connection.statements[1],
+                    )
+                else:
+                    self.assertIn(table, operations.connection.statements[0])
                 if filename == "0019_workflow_capacity_reservations.py":
                     self.assertIn(
                         "LOCK TABLE workflow_capacity_reservations",
@@ -153,6 +183,49 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
         self.assertEqual(len(operations.calls), 1)
         self.assertEqual(operations.calls[0][0], "execute")
         self.assertIn("LOCK TABLE", operations.calls[0][1][0])
+
+    def test_supervisor_scan_history_also_blocks_downgrade(self):
+        class ScanHistoryConnection:
+            def __init__(self):
+                self.statements = []
+
+            def execute(self, statement):
+                sql = str(statement)
+                self.statements.append(sql)
+                if "FROM workflow_attempt_termination_receipts" in sql:
+                    return _ScalarResult(0)
+                return _ScalarResult(1)
+
+        class ScanHistoryOperations(_Operations):
+            def __init__(self):
+                self.connection = ScanHistoryConnection()
+                self.calls = []
+
+        migration = _load_migration("0023_attempt_term_receipts.py")
+        operations = ScanHistoryOperations()
+        with patch.object(migration, "op", operations):
+            with self.assertRaisesRegex(
+                    RuntimeError, "supervisor missing-scope scan history"):
+                migration.downgrade()
+
+        self.assertEqual(len(operations.connection.statements), 4)
+        self.assertIn(
+            "LOCK TABLE workflow_capacity_reservations",
+            operations.connection.statements[0],
+        )
+        self.assertIn(
+            "LOCK TABLE workflow_attempt_termination_receipts",
+            operations.connection.statements[1],
+        )
+        self.assertIn(
+            "FROM workflow_attempt_termination_receipts",
+            operations.connection.statements[2],
+        )
+        self.assertIn(
+            "supervisor_scan_attempted_at",
+            operations.connection.statements[3],
+        )
+        self.assertEqual(operations.calls, [])
 
     def test_empty_state_preserves_normal_downgrade_path(self):
         for filename, table, _ in self.CASES:

@@ -58,7 +58,11 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
 
                 # The guard must fail before any destructive DDL. Removing the
                 # sentinel then exercises the real PostgreSQL downgrade path.
-                connection.execute(text(cleanup))
+                cleanup_statements = (
+                    cleanup if isinstance(cleanup, (list, tuple)) else [cleanup]
+                )
+                for statement in cleanup_statements:
+                    connection.execute(text(statement))
                 migration.downgrade()
 
             self.assertTrue(connection.execute(text(postcondition)).scalar())
@@ -225,6 +229,231 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 "retained CDN delivery evidence",
                 "DELETE FROM cdn_delivery_events",
                 "SELECT to_regclass('pg_temp.cdn_delivery_events') IS NULL",
+            ),
+            (
+                "0022_capacity_deferred_wakeup_reconciliation.py",
+                [
+                    """CREATE TEMP TABLE workflow_stages (
+                        id varchar(36),
+                        status varchar(24),
+                        capacity_retry_not_before timestamptz,
+                        capacity_retry_scan_after timestamptz,
+                        capacity_wakeup_dead_at timestamptz,
+                        capacity_wakeup_sequence integer,
+                        capacity_deferral_stage_version integer,
+                        capacity_retry_reason_codes jsonb,
+                        capacity_deferral_count integer
+                    )""",
+                    "CREATE INDEX ix_workflow_stages_capacity_retry_due "
+                    "ON workflow_stages(capacity_retry_not_before, status, id) "
+                    "WHERE capacity_retry_not_before IS NOT NULL",
+                    "CREATE INDEX ix_workflow_stages_capacity_retry_scan "
+                    "ON workflow_stages(status, capacity_retry_not_before, "
+                    "capacity_retry_scan_after, capacity_wakeup_dead_at)",
+                ],
+                "INSERT INTO workflow_stages "
+                "(id, status, capacity_wakeup_dead_at) "
+                "VALUES ('stage-1', 'RETRY_WAIT', CURRENT_TIMESTAMP)",
+                "capacity wake-up recovery state exists",
+                "DELETE FROM workflow_stages",
+                "SELECT to_regclass('pg_temp.workflow_stages') IS NOT NULL "
+                "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
+                "attrelid = to_regclass('pg_temp.workflow_stages') "
+                "AND attname IN ('capacity_retry_not_before', "
+                "'capacity_retry_scan_after', 'capacity_wakeup_dead_at', "
+                "'capacity_wakeup_sequence', 'capacity_deferral_stage_version', "
+                "'capacity_retry_reason_codes', 'capacity_deferral_count') "
+                "AND NOT attisdropped)",
+            ),
+            (
+                "0025_attempt_supervisor_scan.py",
+                [
+                    """CREATE TEMP TABLE workflow_attempts (
+                        id varchar(36) PRIMARY KEY,
+                        lease_owner varchar(255),
+                        state varchar(24),
+                        lease_expires_at timestamptz,
+                        supervisor_scan_attempted_at timestamptz
+                    )""",
+                    "CREATE INDEX ix_workflow_attempts_supervisor_scan "
+                    "ON workflow_attempts(lease_owner, state, lease_expires_at, "
+                    "supervisor_scan_attempted_at)",
+                ],
+                "INSERT INTO workflow_attempts "
+                "(id, lease_owner, state, supervisor_scan_attempted_at) "
+                "VALUES ('attempt-1', 'worker-a', 'FAILED', CURRENT_TIMESTAMP)",
+                "unreserved Attempt supervisor scan history",
+                "DELETE FROM workflow_attempts",
+                "SELECT to_regclass('pg_temp.workflow_attempts') IS NOT NULL "
+                "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
+                "attrelid = to_regclass('pg_temp.workflow_attempts') "
+                "AND attname = 'supervisor_scan_attempted_at' AND NOT attisdropped)",
+            ),
+            (
+                "0024_attempt_scope_ownership.py",
+                [
+                    """CREATE TEMP TABLE workflow_attempt_scope_ownership (
+                        id varchar(36) PRIMARY KEY,
+                        worker_id varchar(255),
+                        state varchar(24),
+                        scan_retry_after timestamptz,
+                        scan_attempted_at timestamptz
+                    )""",
+                    "CREATE INDEX ix_workflow_attempt_scope_ownership_scan "
+                    "ON workflow_attempt_scope_ownership(worker_id, state, "
+                    "scan_retry_after, scan_attempted_at)",
+                ],
+                "INSERT INTO workflow_attempt_scope_ownership "
+                "(id, worker_id, state) VALUES ('scope-1', 'worker-a', 'CLEANUP_PENDING')",
+                "durable Attempt scope ownership",
+                "DELETE FROM workflow_attempt_scope_ownership",
+                "SELECT to_regclass('pg_temp.workflow_attempt_scope_ownership') IS NULL",
+            ),
+            (
+                "0023_attempt_term_receipts.py",
+                [
+                    """CREATE TEMP TABLE workflow_capacity_reservations (
+                        id varchar(36),
+                        state varchar(24),
+                        lease_expires_at timestamptz,
+                        termination_evidence_required boolean NOT NULL DEFAULT false,
+                        supervisor_scan_attempted_at timestamptz
+                    )""",
+                    "CREATE INDEX ix_workflow_capacity_reservations_supervisor_scan "
+                    "ON workflow_capacity_reservations(termination_evidence_required, state, "
+                    "lease_expires_at, supervisor_scan_attempted_at)",
+                    """CREATE TEMP TABLE workflow_attempt_termination_receipts (
+                        id varchar(36) PRIMARY KEY,
+                        attempt_id varchar(36),
+                        job_id varchar(36),
+                        created_at timestamptz,
+                        receipt_sha256 varchar(64),
+                        CONSTRAINT uq_workflow_attempt_termination_receipt_attempt
+                        UNIQUE (attempt_id),
+                        CONSTRAINT uq_workflow_attempt_termination_receipt_hash
+                        UNIQUE (receipt_sha256)
+                    )""",
+                    "CREATE INDEX ix_workflow_attempt_termination_receipts_job_time "
+                    "ON workflow_attempt_termination_receipts(job_id, created_at)",
+                    """CREATE FUNCTION pg_temp.workflow_reject_attempt_termination_receipt_mutation()
+                        RETURNS trigger LANGUAGE plpgsql AS
+                        'BEGIN RAISE EXCEPTION ''append-only termination receipts''; END;'""",
+                    """CREATE TRIGGER workflow_attempt_termination_receipts_append_only
+                        BEFORE UPDATE OR DELETE ON workflow_attempt_termination_receipts
+                        FOR EACH ROW EXECUTE FUNCTION
+                        pg_temp.workflow_reject_attempt_termination_receipt_mutation()""",
+                ],
+                "INSERT INTO workflow_attempt_termination_receipts "
+                "(id, attempt_id, job_id, created_at, receipt_sha256) "
+                "VALUES ('receipt-1', 'attempt-1', 'job-1', CURRENT_TIMESTAMP, "
+                "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')",
+                "authenticated Attempt termination receipts",
+                [
+                    "ALTER TABLE workflow_attempt_termination_receipts "
+                    "DISABLE TRIGGER workflow_attempt_termination_receipts_append_only",
+                    "DELETE FROM workflow_attempt_termination_receipts",
+                    "ALTER TABLE workflow_attempt_termination_receipts "
+                    "ENABLE TRIGGER workflow_attempt_termination_receipts_append_only",
+                ],
+                "SELECT to_regclass('pg_temp.workflow_attempt_termination_receipts') IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
+                "attrelid = to_regclass('pg_temp.workflow_capacity_reservations') "
+                "AND attname IN ('supervisor_scan_attempted_at', "
+                "'termination_evidence_required') AND NOT attisdropped) "
+                "AND to_regprocedure('pg_temp.workflow_reject_attempt_termination_receipt_mutation()') IS NULL",
+            ),
+            (
+                "0023_attempt_term_receipts.py",
+                [
+                    """CREATE TEMP TABLE workflow_capacity_reservations (
+                        id varchar(36),
+                        state varchar(24),
+                        lease_expires_at timestamptz,
+                        termination_evidence_required boolean NOT NULL DEFAULT false,
+                        supervisor_scan_attempted_at timestamptz
+                    )""",
+                    "CREATE INDEX ix_workflow_capacity_reservations_supervisor_scan "
+                    "ON workflow_capacity_reservations(termination_evidence_required, state, "
+                    "lease_expires_at, supervisor_scan_attempted_at)",
+                    """CREATE TEMP TABLE workflow_attempt_termination_receipts (
+                        id varchar(36) PRIMARY KEY,
+                        attempt_id varchar(36),
+                        job_id varchar(36),
+                        created_at timestamptz,
+                        receipt_sha256 varchar(64),
+                        CONSTRAINT uq_workflow_attempt_termination_receipt_attempt
+                        UNIQUE (attempt_id),
+                        CONSTRAINT uq_workflow_attempt_termination_receipt_hash
+                        UNIQUE (receipt_sha256)
+                    )""",
+                    "CREATE INDEX ix_workflow_attempt_termination_receipts_job_time "
+                    "ON workflow_attempt_termination_receipts(job_id, created_at)",
+                    """CREATE FUNCTION pg_temp.workflow_reject_attempt_termination_receipt_mutation()
+                        RETURNS trigger LANGUAGE plpgsql AS
+                        'BEGIN RAISE EXCEPTION ''append-only termination receipts''; END;'""",
+                    """CREATE TRIGGER workflow_attempt_termination_receipts_append_only
+                        BEFORE UPDATE OR DELETE ON workflow_attempt_termination_receipts
+                        FOR EACH ROW EXECUTE FUNCTION
+                        pg_temp.workflow_reject_attempt_termination_receipt_mutation()""",
+                ],
+                "INSERT INTO workflow_capacity_reservations "
+                "(id, state, lease_expires_at, termination_evidence_required, supervisor_scan_attempted_at) "
+                "VALUES ('reservation-1', 'RECONCILE_REQUIRED', CURRENT_TIMESTAMP, "
+                "false, CURRENT_TIMESTAMP)",
+                "supervisor missing-scope scan history",
+                "DELETE FROM workflow_capacity_reservations",
+                "SELECT to_regclass('pg_temp.workflow_attempt_termination_receipts') IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
+                "attrelid = to_regclass('pg_temp.workflow_capacity_reservations') "
+                "AND attname IN ('supervisor_scan_attempted_at', "
+                "'termination_evidence_required') AND NOT attisdropped) "
+                "AND to_regprocedure('pg_temp.workflow_reject_attempt_termination_receipt_mutation()') IS NULL",
+            ),
+            (
+                "0023_attempt_term_receipts.py",
+                [
+                    """CREATE TEMP TABLE workflow_capacity_reservations (
+                        id varchar(36),
+                        state varchar(24),
+                        lease_expires_at timestamptz,
+                        termination_evidence_required boolean NOT NULL DEFAULT false,
+                        supervisor_scan_attempted_at timestamptz
+                    )""",
+                    "CREATE INDEX ix_workflow_capacity_reservations_supervisor_scan "
+                    "ON workflow_capacity_reservations(termination_evidence_required, state, "
+                    "lease_expires_at, supervisor_scan_attempted_at)",
+                    """CREATE TEMP TABLE workflow_attempt_termination_receipts (
+                        id varchar(36) PRIMARY KEY,
+                        attempt_id varchar(36),
+                        job_id varchar(36),
+                        created_at timestamptz,
+                        receipt_sha256 varchar(64),
+                        CONSTRAINT uq_workflow_attempt_termination_receipt_attempt
+                        UNIQUE (attempt_id),
+                        CONSTRAINT uq_workflow_attempt_termination_receipt_hash
+                        UNIQUE (receipt_sha256)
+                    )""",
+                    "CREATE INDEX ix_workflow_attempt_termination_receipts_job_time "
+                    "ON workflow_attempt_termination_receipts(job_id, created_at)",
+                    """CREATE FUNCTION pg_temp.workflow_reject_attempt_termination_receipt_mutation()
+                        RETURNS trigger LANGUAGE plpgsql AS
+                        'BEGIN RAISE EXCEPTION ''append-only termination receipts''; END;'""",
+                    """CREATE TRIGGER workflow_attempt_termination_receipts_append_only
+                        BEFORE UPDATE OR DELETE ON workflow_attempt_termination_receipts
+                        FOR EACH ROW EXECUTE FUNCTION
+                        pg_temp.workflow_reject_attempt_termination_receipt_mutation()""",
+                ],
+                "INSERT INTO workflow_capacity_reservations "
+                "(id, state, lease_expires_at, termination_evidence_required) "
+                "VALUES ('reservation-1', 'RECONCILE_REQUIRED', CURRENT_TIMESTAMP, true)",
+                "cgroup termination evidence is required",
+                "DELETE FROM workflow_capacity_reservations",
+                "SELECT to_regclass('pg_temp.workflow_attempt_termination_receipts') IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
+                "attrelid = to_regclass('pg_temp.workflow_capacity_reservations') "
+                "AND attname IN ('supervisor_scan_attempted_at', "
+                "'termination_evidence_required') AND NOT attisdropped) "
+                "AND to_regprocedure('pg_temp.workflow_reject_attempt_termination_receipt_mutation()') IS NULL",
             ),
         )
         for case in cases:

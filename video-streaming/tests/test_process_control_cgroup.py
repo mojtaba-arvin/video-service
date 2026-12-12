@@ -3,9 +3,12 @@ import subprocess
 import sys
 import unittest
 
+from video_streaming.execution.cgroup_v2 import CgroupV2CleanupError
 from video_streaming.execution.process_control import (
+    ProcessTreeTerminationError,
     run_cancellable_process,
     run_streaming_process,
+    terminate_process_tree,
 )
 
 
@@ -15,11 +18,11 @@ class FakeAttemptCgroup:
         self.terminated = False
         self.usage_calls = 0
 
-    def spawn(self, command, stdin, stdout, stderr):
+    def spawn(self, command, stdin, stdout, stderr, env=None):
         self.spawn_calls += 1
         process = subprocess.Popen(
             command, stdin=stdin, stdout=stdout, stderr=stderr,
-            start_new_session=True, bufsize=0,
+            env=env, start_new_session=True, bufsize=0,
         )
         process._video_service_process_group = True
         process._video_service_cgroup = self
@@ -38,7 +41,35 @@ class FakeAttemptCgroup:
         return True
 
 
+class FailingSealCgroup(FakeAttemptCgroup):
+    def spawn(self, command, stdin, stdout, stderr, env=None):
+        process = super().spawn(command, stdin, stdout, stderr, env=env)
+        self.process = process
+        return process
+
+    def terminate(self):
+        self.terminated = True
+        self.process.kill()
+        raise CgroupV2CleanupError("admission seal failed after cgroup.kill")
+
+
 class CgroupProcessSupervisorTests(unittest.TestCase):
+    def test_launcher_is_reaped_when_cgroup_seal_fails_after_kill(self):
+        cgroup = FailingSealCgroup()
+        process = cgroup.spawn(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+        with self.assertRaises(ProcessTreeTerminationError):
+            terminate_process_tree(process, grace_period=0.5)
+
+        self.assertTrue(cgroup.terminated)
+        self.assertIsNotNone(process.poll())
+        process.communicate()
+
     def test_cancellable_runner_launches_inside_attempt_cgroup(self):
         cgroup = FakeAttemptCgroup()
         samples = []

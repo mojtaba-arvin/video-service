@@ -259,6 +259,10 @@ ATTEMPT_CGROUP_V2_ENABLED = env_config.get(
     "ATTEMPT_CGROUP_V2_ENABLED", default=False, cast=bool)
 ATTEMPT_CGROUP_V2_ROOT = env_config.get(
     "ATTEMPT_CGROUP_V2_ROOT", default="", cast=str)
+# Stable identity shared by the worker and supervisor on one host. It must
+# differ between hosts because cgroup roots are local, not fleet-global.
+ATTEMPT_CGROUP_V2_WORKER_ID = env_config.get(
+    "ATTEMPT_CGROUP_V2_WORKER_ID", default="", cast=str)
 ATTEMPT_CGROUP_V2_CPU_MAX = env_config.get(
     "ATTEMPT_CGROUP_V2_CPU_MAX", default="100000 100000", cast=str)
 ATTEMPT_CGROUP_V2_MEMORY_MAX_BYTES = env_config.get(
@@ -277,13 +281,28 @@ if ATTEMPT_CGROUP_V2_ENABLED:
         raise ValueError(
             "ATTEMPT_CGROUP_V2_ROOT is required when cgroup v2 is enabled"
         )
+    worker_identity = ATTEMPT_CGROUP_V2_WORKER_ID.strip()
+    if (
+            not worker_identity
+            or len(worker_identity) > 255
+            or any(
+                not ((char.isascii() and char.isalnum()) or char in "._:-")
+                for char in worker_identity
+            )
+            or not worker_identity[0].isascii()
+            or not worker_identity[0].isalnum()):
+        raise ValueError(
+            "ATTEMPT_CGROUP_V2_WORKER_ID must be a stable, safe per-host "
+            "identity when cgroup v2 is enabled"
+        )
+    ATTEMPT_CGROUP_V2_WORKER_ID = worker_identity
     if ATTEMPT_CGROUP_V2_MEMORY_MAX_BYTES <= 0:
         raise ValueError("ATTEMPT_CGROUP_V2_MEMORY_MAX_BYTES must be positive")
     if ATTEMPT_CGROUP_V2_PIDS_MAX <= 0:
         raise ValueError("ATTEMPT_CGROUP_V2_PIDS_MAX must be positive")
-    if ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS <= 0:
+    if not 0 < ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS <= 300:
         raise ValueError(
-            "ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS must be positive"
+            "ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS must be between 0 and 300"
         )
 
 # Maximum wall time for one thumbnail render command.
@@ -541,6 +560,11 @@ if WORKFLOW_DURABLE_DISPATCH_ENABLED:
     }
     CELERY_BEAT_SCHEDULE["reconcile-expired-durable-workflows"] = {
         "task": "video_streaming.workflows.reconcile_expired_attempts",
+        "schedule": 15.0,
+        "options": {"expires": 14},
+    }
+    CELERY_BEAT_SCHEDULE["reconcile-capacity-deferred-workflow-stages"] = {
+        "task": "video_streaming.workflows.reconcile_capacity_deferred_stages",
         "schedule": 15.0,
         "options": {"expires": 14},
     }

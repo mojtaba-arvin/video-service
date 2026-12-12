@@ -145,13 +145,35 @@ def terminate_process_tree(process, grace_period=1.0):
     """
     cgroup = getattr(process, "_video_service_cgroup", None)
     if cgroup is not None:
-        cgroup.terminate()
-        if not cgroup.wait_empty(max(grace_period, 0.05)):
+        termination_error = None
+        try:
+            cgroup.terminate()
+        except Exception as exc:
+            # terminate() may report a failed admission seal after cgroup.kill
+            # was accepted. Still wait for the scope and reap the launcher;
+            # preserve the error so callers cannot issue a receipt or release
+            # capacity based on an unverified termination.
+            termination_error = exc
+        try:
+            empty = cgroup.wait_empty(max(grace_period, 0.05))
+        except Exception as exc:
+            empty = False
+            if termination_error is None:
+                termination_error = exc
+        try:
+            if process.poll() is None:
+                process.wait(timeout=grace_period)
+        except subprocess.TimeoutExpired as exc:
+            if termination_error is None:
+                termination_error = exc
+        if termination_error is not None:
+            raise ProcessTreeTerminationError(
+                "Attempt cgroup termination could not be fully verified"
+            ) from termination_error
+        if not empty:
             raise ProcessTreeTerminationError(
                 "Attempt cgroup remained populated after forced termination"
             )
-        if process.poll() is None:
-            process.wait(timeout=grace_period)
         return
     if getattr(process, "_video_service_process_group", False):
         _terminate_process_group(process, grace_period)
@@ -222,15 +244,20 @@ def _start_managed_process(command, stdin, stdout, stderr, attempt_cgroup=None):
             current_attempt_cgroup,
         )
         attempt_cgroup = current_attempt_cgroup()
+    # The Ed25519 signing seed belongs only to the worker/supervisor trust
+    # boundary. Never inherit it into FFmpeg/FFprobe or any child process.
+    child_env = os.environ.copy()
+    child_env.pop("ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64", None)
     if attempt_cgroup is not None:
         return attempt_cgroup.spawn(
-            command, stdin=stdin, stdout=stdout, stderr=stderr
+            command, stdin=stdin, stdout=stdout, stderr=stderr, env=child_env
         )
     process = subprocess.Popen(
         command,
         stdin=stdin,
         stdout=stdout,
         stderr=stderr,
+        env=child_env,
         start_new_session=True,
         bufsize=0,
     )
