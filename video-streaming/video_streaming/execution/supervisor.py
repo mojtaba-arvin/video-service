@@ -54,6 +54,14 @@ def _scope_boot_matches(scope):
         return False
 
 
+def _timestamp(value):
+    if value is None:
+        return 0
+    if value.tzinfo is None or value.utcoffset() is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.timestamp()
+
+
 def _wait_for_empty(scope_path, timeout_seconds):
     events_path = os.path.join(scope_path, "cgroup.events")
     deadline = time.monotonic() + timeout_seconds
@@ -255,8 +263,8 @@ def reconcile_orphaned_attempt_cgroups(
             scope.registered_at if scope is not None else attempt.started_at
         )
         return (
-            scan_time.timestamp() if scan_time is not None else 0,
-            created_at.timestamp() if created_at is not None else 0,
+            _timestamp(scan_time),
+            _timestamp(created_at),
             attempt.id,
         )
 
