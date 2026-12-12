@@ -262,6 +262,29 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 "AND NOT attisdropped)",
             ),
             (
+                "0025_attempt_supervisor_scan.py",
+                [
+                    """CREATE TEMP TABLE workflow_attempts (
+                        id varchar(36) PRIMARY KEY,
+                        lease_owner varchar(255),
+                        state varchar(24),
+                        lease_expires_at timestamptz,
+                        supervisor_scan_attempted_at timestamptz
+                    )""",
+                    "CREATE INDEX ix_workflow_attempts_supervisor_scan "
+                    "ON workflow_attempts(lease_owner, state, lease_expires_at, "
+                    "supervisor_scan_attempted_at)",
+                ],
+                "INSERT INTO workflow_attempts "
+                "(id, lease_owner, state, supervisor_scan_attempted_at) "
+                "VALUES ('attempt-1', 'worker-a', 'FAILED', CURRENT_TIMESTAMP)",
+                "unreserved Attempt supervisor scan history",
+                "DELETE FROM workflow_attempts",
+                "SELECT NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
+                "attrelid = to_regclass('pg_temp.workflow_attempts') "
+                "AND attname = 'supervisor_scan_attempted_at' AND NOT attisdropped)",
+            ),
+            (
                 "0024_attempt_scope_ownership.py",
                 [
                     """CREATE TEMP TABLE workflow_attempt_scope_ownership (

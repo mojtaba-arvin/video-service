@@ -1927,6 +1927,75 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         self.assertEqual(scope.lease_identity_sha256, lease_hash)
         self.assertEqual(scope.state, "TERMINATION_PENDING")
 
+    def test_fenced_unreserved_scope_cannot_be_renewed_after_clock_step(self):
+        snapshot = self.repository.get_job_snapshot(self.job_id)
+        stage_id = snapshot["stages"][0]["id"]
+        workflow_id = snapshot["workflow"]["id"]
+        attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
+            self.job_id, "check", lease_owner="worker-1"
+        )
+        lease_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        with self.repository._session.begin() as session:
+            stage = session.execute(
+                select(StageRecord).where(StageRecord.id == stage_id)
+            ).scalar_one()
+            stage.operation = "video.hls.package"
+        receipt_context = {
+            "job_id": self.job_id,
+            "workflow_id": workflow_id,
+            "stage_id": stage_id,
+            "lease_identity_sha256": lease_hash,
+            "worker_id": "worker-1",
+        }
+        self.repository.register_attempt_scope(
+            attempt_id,
+            receipt_context,
+            {
+                "scope_id": "attempt-" + attempt_id,
+                "scope_device": 1,
+                "scope_inode": 3,
+                "boot_id": "boot-clock-test",
+            },
+        )
+        expired_at = utcnow() - timedelta(seconds=1)
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.lease_expires_at = expired_at
+        self.assertEqual(
+            self.repository.fence_supervisor_scope_for_termination(
+                attempt_id,
+                "worker-1",
+                lease_hash,
+                lambda: None,
+            ),
+            lease_hash,
+        )
+
+        # The renewing host's clock moves backwards, so the legacy expiry
+        # comparison alone would accept this heartbeat.
+        with mock.patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=expired_at - timedelta(minutes=1)):
+            with self.assertRaises(AttemptLeaseLost):
+                self.repository.renew_attempt_lease(
+                    self.job_id, "check", attempt_id, token
+                )
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            self.assertEqual(attempt.lease_expires_at, expired_at)
+
+    def test_legacy_unreserved_scan_failure_persists_fairness_cooldown(self):
+        attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
+            self.job_id, "check", lease_owner="worker-legacy"
+        )
+        now = utcnow()
+        self.assertTrue(self.repository.mark_supervisor_scan_failed(
+            attempt_id, "scope_lookup_failed", now=now
+        ))
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            self.assertEqual(attempt.supervisor_scan_attempted_at, now)
+
     def test_cgroup_counter_read_failure_does_not_change_handler_outcome(self):
         from video_streaming.workflows import executor as executor_module
 

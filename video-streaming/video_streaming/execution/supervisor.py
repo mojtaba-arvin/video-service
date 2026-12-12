@@ -143,6 +143,11 @@ def reconcile_orphaned_attempt_cgroups(
         CapacityReservationRecord.attempt_id.is_(None),
         AttemptRecord.lease_owner == worker_id,
         AttemptRecord.lease_expires_at <= now,
+        or_(
+            AttemptRecord.supervisor_scan_attempted_at.is_(None),
+            AttemptRecord.supervisor_scan_attempted_at
+            <= now - timedelta(seconds=60),
+        ),
         StageRecord.operation.in_(evidence_operations),
     )
     with repository._session() as session:
@@ -171,6 +176,7 @@ def reconcile_orphaned_attempt_cgroups(
                 ).exists(),
             )
             .order_by(
+                AttemptRecord.supervisor_scan_attempted_at.asc().nulls_first(),
                 CapacityReservationRecord.supervisor_scan_attempted_at.asc().nulls_first(),
                 AttemptRecord.lease_expires_at,
                 AttemptRecord.id,

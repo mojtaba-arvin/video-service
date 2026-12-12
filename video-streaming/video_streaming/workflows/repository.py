@@ -1001,6 +1001,11 @@ class AttemptRecord(Base):
         ),
         Index("ix_workflow_attempts_state_started", "state", "started_at"),
         Index("ix_workflow_attempts_lease_expiry", "state", "lease_expires_at"),
+        Index(
+            "ix_workflow_attempts_supervisor_scan",
+            "lease_owner", "state", "lease_expires_at",
+            "supervisor_scan_attempted_at",
+        ),
     )
 
     id = Column(String(36), primary_key=True)
@@ -1016,6 +1021,7 @@ class AttemptRecord(Base):
     lease_token_hash = Column(String(64), nullable=True)
     lease_expires_at = Column(DateTime(timezone=True), nullable=True)
     heartbeat_at = Column(DateTime(timezone=True), nullable=True)
+    supervisor_scan_attempted_at = Column(DateTime(timezone=True), nullable=True)
     started_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     finished_at = Column(DateTime(timezone=True), nullable=True)
     duration_ms = Column(BigInteger, nullable=True)
@@ -1880,10 +1886,14 @@ class WorkflowRepository:
         inode = scope_identity["scope_inode"]
         if (
             not isinstance(worker_id, str) or not worker_id.strip()
-            or not isinstance(lease_hash, str) or len(lease_hash) != 64
+            or len(worker_id) > 255
+            or not isinstance(lease_hash, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", lease_hash)
             or not isinstance(scope_id, str)
+            or len(scope_id) > 255
             or scope_id != "attempt-" + str(attempt_id)
             or not isinstance(boot_id, str) or not boot_id.strip()
+            or len(boot_id) > 64
             or any(
                 isinstance(value, bool) or not isinstance(value, int) or value <= 0
                 for value in (device, inode)
@@ -1973,9 +1983,9 @@ class WorkflowRepository:
                     existing.scope_id, existing.scope_device, existing.scope_inode,
                     existing.boot_id,
                 )
-                if current != identity or existing.state == "CLEANED":
+                if current != identity or existing.state != "REGISTERED":
                     raise InvalidStateTransition(
-                        "Attempt already owns a different or completed cgroup scope"
+                        "Attempt already owns a different, fenced, or completed cgroup scope"
                     )
                 return True
             session.add(AttemptScopeOwnershipRecord(
@@ -2603,7 +2613,12 @@ class WorkflowRepository:
                     AttemptScopeOwnershipRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
-            if scope is None and (
+            legacy_unreserved = (
+                scope is None
+                and reservation is None
+                and attempt.lease_owner is not None
+            )
+            if scope is None and not legacy_unreserved and (
                 reservation is None or not reservation.termination_evidence_required
             ):
                 return False
@@ -2827,6 +2842,8 @@ class WorkflowRepository:
                 scope.scan_retry_after = retry_after
                 scope.last_error_code = reason
                 scope.updated_at = now
+            elif legacy_unreserved:
+                attempt.supervisor_scan_attempted_at = now
             if reservation is not None and reservation.termination_evidence_required:
                 existing_receipt = session.execute(
                     select(AttemptTerminationReceiptRecord.id).where(
@@ -9054,13 +9071,30 @@ class WorkflowRepository:
             ).scalar_one_or_none()
             if attempt is None:
                 raise AttemptLeaseLost("Attempt lease is no longer valid")
-            # Capture time only after both row locks are held. A transaction
-            # may have waited past expiry while acquiring either lock.
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                raise AttemptLeaseLost("Attempt Job is no longer available")
+            # Lock order is Stage -> Attempt -> Job -> Reservation -> Scope.
+            # A supervisor fence therefore cannot race a renewal, even when
+            # the renewing worker's wall clock has stepped backwards.
             now = utcnow()
             self._assert_attempt_lease(attempt, lease_token, now=now)
             attempt.heartbeat_at = now
             attempt.lease_expires_at = now + timedelta(seconds=ttl)
             self._renew_capacity_reservation_in_session(session, attempt, now)
+            scope = session.execute(
+                select(AttemptScopeOwnershipRecord).where(
+                    AttemptScopeOwnershipRecord.attempt_id == attempt.id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if scope is not None and scope.state != "REGISTERED":
+                raise AttemptLeaseLost(
+                    "Attempt scope has been fenced or requires supervisor reconciliation"
+                )
             return attempt.lease_expires_at
 
     def claim_publication_attempt(
