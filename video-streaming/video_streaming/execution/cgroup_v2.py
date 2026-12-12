@@ -8,6 +8,7 @@ import os
 import subprocess
 import time
 import uuid
+from datetime import datetime, timezone
 
 
 class CgroupV2Unavailable(RuntimeError):
@@ -105,12 +106,15 @@ class AttemptCgroupV2:
             os.rmdir(self.path)
             raise
         self._closed = False
+        self._sealed = False
+        self._processes = []
+        self._termination_requested = False
 
     def spawn(self, command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
               stderr=subprocess.PIPE, env=None):
         """Create the target directly inside this cgroup with atomic PID admission."""
-        if self._closed:
-            raise RuntimeError("attempt cgroup is closed")
+        if self._closed or self._sealed:
+            raise CgroupV2CleanupError("attempt cgroup is sealed for termination")
         if not command or not isinstance(command, (list, tuple)):
             raise ValueError("command must be a non-empty argument sequence")
         if not os.path.isfile(self.helper_path) or not os.access(
@@ -120,10 +124,14 @@ class AttemptCgroupV2:
             )
 
         cgroup_fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        child_env = dict(os.environ if env is None else env)
+        # The worker signs termination receipts; media binaries process
+        # untrusted inputs and must never inherit the receipt-signing seed.
+        child_env.pop("ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64", None)
         try:
             process = subprocess.Popen(
                 [self.helper_path, str(cgroup_fd), "--"] + list(command),
-                stdin=stdin, stdout=stdout, stderr=stderr, env=env,
+                stdin=stdin, stdout=stdout, stderr=stderr, env=child_env,
                 pass_fds=(cgroup_fd,), start_new_session=True, bufsize=0,
             )
         finally:
@@ -131,6 +139,7 @@ class AttemptCgroupV2:
 
         process._video_service_process_group = True
         process._video_service_cgroup = self
+        self._processes.append(process)
         return process
 
     def usage(self):
@@ -151,10 +160,27 @@ class AttemptCgroupV2:
         with open(os.path.join(self.path, "pids.current"), "r") as stream:
             return int(stream.read().strip())
 
+    def seal(self):
+        """Prevent any new process from entering this Attempt cgroup."""
+        if self._closed:
+            raise CgroupV2CleanupError("Attempt cgroup is already closed")
+        if self._sealed:
+            return
+        pids_max_path = os.path.join(self.path, "pids.max")
+        _write(pids_max_path, 0)
+        with open(pids_max_path, "r", encoding="ascii") as stream:
+            if stream.read().strip() != "0":
+                raise CgroupV2CleanupError(
+                    "kernel did not seal Attempt cgroup with pids.max=0"
+                )
+        self._sealed = True
+
     def terminate(self):
-        """Kill every process in this Attempt cgroup (including descendants)."""
+        """Seal and kill every process in this Attempt cgroup."""
         if not self._closed:
+            self.seal()
             _write(os.path.join(self.path, "cgroup.kill"), 1)
+            self._termination_requested = True
 
     def wait_empty(self, timeout_seconds):
         if timeout_seconds <= 0:
@@ -168,10 +194,65 @@ class AttemptCgroupV2:
             time.sleep(min(0.05, max(0, deadline - time.monotonic())))
         return False
 
+    def termination_receipt_payload(self, context):
+        """Seal the scope and build claims only after the kernel reports it empty."""
+        if self._closed:
+            raise CgroupV2CleanupError(
+                "termination receipt requires a still-present cgroup"
+            )
+        self.seal()
+        if not self.wait_empty(0.05):
+            raise CgroupV2CleanupError(
+                "termination receipt requires an empty, sealed cgroup"
+            )
+        required = {
+            "job_id", "workflow_id", "stage_id",
+            "lease_identity_sha256", "worker_id",
+        }
+        if not isinstance(context, dict) or set(context) != required:
+            raise ValueError("termination receipt context is incomplete")
+        stat = os.stat(self.path)
+        with open(
+                "/proc/sys/kernel/random/boot_id", "r", encoding="ascii") as stream:
+            boot_id = stream.read().strip()
+        exit_codes = []
+        for process in self._processes:
+            code = process.poll()
+            if code is None:
+                raise CgroupV2CleanupError(
+                    "supervised process has not been reaped; refusing receipt"
+                )
+            exit_codes.append(int(code))
+        if len(exit_codes) > 256:
+            raise CgroupV2CleanupError(
+                "Attempt spawned too many processes for a bounded receipt"
+            )
+        return {
+            "schema_version": 1,
+            "attempt_id": self.attempt_id,
+            "job_id": context["job_id"],
+            "workflow_id": context["workflow_id"],
+            "stage_id": context["stage_id"],
+            "lease_identity_sha256": context["lease_identity_sha256"],
+            "worker_id": context["worker_id"],
+            "scope_id": os.path.basename(self.path),
+            "scope_device": int(stat.st_dev),
+            "scope_inode": int(stat.st_ino),
+            "boot_id": boot_id,
+            "monotonic_ns": time.monotonic_ns(),
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "outcome": (
+                "CGROUP_KILL" if self._termination_requested
+                else "NATURAL_EXIT"
+            ),
+            "process_exit_codes": exit_codes,
+        }
+
     def cleanup(self, timeout_seconds=5.0):
-        """Remove only after the kernel confirms the entire cgroup is empty."""
+        """Remove only after sealing and confirming the entire cgroup is empty."""
         if self._closed:
             return
+        self.seal()
         if not self.wait_empty(timeout_seconds):
             raise CgroupV2CleanupError(
                 "attempt cgroup is still populated; refusing to remove it"
