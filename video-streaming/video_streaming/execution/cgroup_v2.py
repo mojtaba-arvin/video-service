@@ -106,14 +106,15 @@ class AttemptCgroupV2:
             os.rmdir(self.path)
             raise
         self._closed = False
+        self._sealed = False
         self._processes = []
         self._termination_requested = False
 
     def spawn(self, command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
               stderr=subprocess.PIPE, env=None):
         """Create the target directly inside this cgroup with atomic PID admission."""
-        if self._closed:
-            raise RuntimeError("attempt cgroup is closed")
+        if self._closed or self._sealed:
+            raise CgroupV2CleanupError("attempt cgroup is sealed for termination")
         if not command or not isinstance(command, (list, tuple)):
             raise ValueError("command must be a non-empty argument sequence")
         if not os.path.isfile(self.helper_path) or not os.access(
