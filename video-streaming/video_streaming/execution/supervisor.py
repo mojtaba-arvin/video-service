@@ -10,7 +10,7 @@ import json
 import math
 import os
 import time
-from datetime import timezone
+from datetime import timedelta, timezone
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -114,11 +114,24 @@ def reconcile_orphaned_attempt_cgroups(
                 CapacityReservationRecord.state.in_(("RESERVED", "RECONCILE_REQUIRED")),
                 CapacityReservationRecord.lease_expires_at <= now,
                 or_(
+                    AttemptRecord.lease_expires_at.is_(None),
+                    AttemptRecord.lease_expires_at <= now,
+                ),
+                or_(
                     CapacityReservationRecord.supervisor_scan_attempted_at.is_(None),
+                    CapacityReservationRecord.supervisor_scan_attempted_at
+                    <= now - timedelta(seconds=60),
+                    stored_receipt_exists,
+                ),
+                or_(
+                    CapacityReservationRecord.decision_json[
+                        "supervisor_scope_missing"
+                    ].as_boolean().is_not(True),
                     stored_receipt_exists,
                 ),
             )
             .order_by(
+                CapacityReservationRecord.supervisor_scan_attempted_at.asc().nulls_first(),
                 CapacityReservationRecord.lease_expires_at,
                 AttemptRecord.id,
             )
@@ -162,10 +175,18 @@ def reconcile_orphaned_attempt_cgroups(
             "failed": failed,
         }
 
+    def mark_scan_failed(attempt_id, reason):
+        try:
+            repository.mark_supervisor_scan_failed(attempt_id, reason)
+        except Exception:
+            pass
+
     if not (
             isinstance(key_id, str) and key_id.strip()
             and isinstance(private_key_b64, str) and private_key_b64
             and isinstance(public_keys_json, str) and public_keys_json):
+        for attempt, _stage, _workflow, _reservation in new_candidates:
+            mark_scan_failed(attempt.id, "signing_configuration_missing")
         return {
             "status": "disabled",
             "scanned": len(candidates),
@@ -195,6 +216,8 @@ def reconcile_orphaned_attempt_cgroups(
         if derived_public_key != trusted_keys[key_id]:
             raise ValueError("receipt signing seed does not match trusted public key")
     except (TypeError, ValueError, json.JSONDecodeError):
+        for attempt, _stage, _workflow, _reservation in new_candidates:
+            mark_scan_failed(attempt.id, "invalid_signing_configuration")
         return {
             "status": "invalid_key_configuration",
             "scanned": len(candidates),
@@ -203,6 +226,8 @@ def reconcile_orphaned_attempt_cgroups(
         }
 
     if not root or not os.path.isdir(root):
+        for attempt, _stage, _workflow, _reservation in new_candidates:
+            mark_scan_failed(attempt.id, "delegated_cgroup_root_unavailable")
         return {
             "status": "unavailable",
             "scanned": len(candidates),
@@ -215,29 +240,50 @@ def reconcile_orphaned_attempt_cgroups(
             os.path.join(root, "attempt-" + attempt.id)
         )
         if not scope_path.startswith(root + os.sep):
+            mark_scan_failed(attempt.id, "scope_path_outside_delegated_root")
+            failed += 1
             continue
         if not os.path.isdir(scope_path):
             try:
                 repository.mark_supervisor_scope_missing(attempt.id, now=now)
             except Exception:
+                mark_scan_failed(attempt.id, "missing_scope_marker_failed")
                 failed += 1
             continue
         try:
+            def seal_scope():
+                pids_max_path = os.path.join(scope_path, "pids.max")
+                with open(pids_max_path, "w", encoding="ascii") as stream:
+                    stream.write("0")
+                with open(pids_max_path, "r", encoding="ascii") as stream:
+                    if stream.read().strip() != "0":
+                        raise RuntimeError("Attempt cgroup did not accept pids.max=0")
+
+            if not repository.fence_supervisor_scope_for_termination(
+                    attempt.id, worker_id, reservation.lease_token_hash,
+                    seal_scope):
+                mark_scan_failed(attempt.id, "attempt_lease_or_owner_changed")
+                failed += 1
+                continue
             kill_sent = False
             events_path = os.path.join(scope_path, "cgroup.events")
             kill_path = os.path.join(scope_path, "cgroup.kill")
-            # Empty the exact Attempt scope before creating a new receipt.
+            # pids.max=0 is committed under the expired Attempt row lock before
+            # cgroup.kill, so no worker can admit a late child after the receipt.
             if _read_cgroup_events(events_path).get("populated") != 0:
                 if not os.path.isfile(kill_path):
+                    mark_scan_failed(attempt.id, "cgroup_kill_unavailable")
                     failed += 1
                     continue
                 with open(kill_path, "w", encoding="ascii") as stream:
                     stream.write("1")
                 kill_sent = True
                 if not _wait_for_empty(scope_path, cleanup_timeout_seconds):
+                    mark_scan_failed(attempt.id, "cgroup_kill_timeout")
                     failed += 1
                     continue
             if _read_cgroup_events(events_path).get("populated") != 0:
+                mark_scan_failed(attempt.id, "scope_still_populated")
                 failed += 1
                 continue
             stat = os.stat(scope_path)
@@ -272,6 +318,7 @@ def reconcile_orphaned_attempt_cgroups(
             receipts += 1
         except Exception:
             # Never release capacity based on a partial or unpersisted receipt.
+            mark_scan_failed(attempt.id, "scope_scan_exception")
             failed += 1
     return {
         "status": "reconciled",
