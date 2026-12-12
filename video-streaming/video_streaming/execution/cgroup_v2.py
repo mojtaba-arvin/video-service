@@ -159,60 +159,27 @@ class AttemptCgroupV2:
         with open(os.path.join(self.path, "pids.current"), "r") as stream:
             return int(stream.read().strip())
 
+    def seal(self):
+        """Prevent any new process from entering this Attempt cgroup."""
+        if self._closed:
+            raise CgroupV2CleanupError("Attempt cgroup is already closed")
+        if self._sealed:
+            return
+        pids_max_path = os.path.join(self.path, "pids.max")
+        _write(pids_max_path, 0)
+        with open(pids_max_path, "r", encoding="ascii") as stream:
+            if stream.read().strip() != "0":
+                raise CgroupV2CleanupError(
+                    "kernel did not seal Attempt cgroup with pids.max=0"
+                )
+        self._sealed = True
+
     def terminate(self):
-        """Kill every process in this Attempt cgroup (including descendants)."""
+        """Seal and kill every process in this Attempt cgroup."""
         if not self._closed:
+            self.seal()
             _write(os.path.join(self.path, "cgroup.kill"), 1)
             self._termination_requested = True
-
-    def termination_receipt_payload(self, context):
-        """Build signed-receipt claims after the kernel reports the cgroup empty."""
-        if self._closed or not self.wait_empty(0.05):
-            raise CgroupV2CleanupError(
-                "termination receipt requires an empty, still-present cgroup"
-            )
-        required = {
-            "job_id", "workflow_id", "stage_id",
-            "lease_identity_sha256", "worker_id",
-        }
-        if not isinstance(context, dict) or set(context) != required:
-            raise ValueError("termination receipt context is incomplete")
-        stat = os.stat(self.path)
-        boot_path = "/proc/sys/kernel/random/boot_id"
-        with open(boot_path, "r") as stream:
-            boot_id = stream.read().strip()
-        exit_codes = []
-        for process in self._processes:
-            code = process.poll()
-            if code is None:
-                raise CgroupV2CleanupError(
-                    "supervised process has not been reaped; refusing receipt"
-                )
-            exit_codes.append(int(code))
-        if len(exit_codes) > 256:
-            raise CgroupV2CleanupError(
-                "Attempt spawned too many processes for a bounded receipt"
-            )
-        return {
-            "schema_version": 1,
-            "attempt_id": self.attempt_id,
-            "job_id": context["job_id"],
-            "workflow_id": context["workflow_id"],
-            "stage_id": context["stage_id"],
-            "lease_identity_sha256": context["lease_identity_sha256"],
-            "worker_id": context["worker_id"],
-            "scope_id": os.path.basename(self.path),
-            "scope_device": int(stat.st_dev),
-            "scope_inode": int(stat.st_ino),
-            "boot_id": boot_id,
-            "monotonic_ns": time.monotonic_ns(),
-            "observed_at": datetime.now(timezone.utc).isoformat(),
-            "outcome": (
-                "CGROUP_KILL" if self._termination_requested
-                else "NATURAL_EXIT"
-            ),
-            "process_exit_codes": exit_codes,
-        }
 
     def wait_empty(self, timeout_seconds):
         if timeout_seconds <= 0:
@@ -227,10 +194,15 @@ class AttemptCgroupV2:
         return False
 
     def termination_receipt_payload(self, context):
-        """Build signed receipt claims after the kernel reports the cgroup empty."""
-        if self._closed or not self.wait_empty(0.05):
+        """Seal the scope and build claims only after the kernel reports it empty."""
+        if self._closed:
             raise CgroupV2CleanupError(
-                "termination receipt requires an empty, still-present cgroup"
+                "termination receipt requires a still-present cgroup"
+            )
+        self.seal()
+        if not self.wait_empty(0.05):
+            raise CgroupV2CleanupError(
+                "termination receipt requires an empty, sealed cgroup"
             )
         required = {
             "job_id", "workflow_id", "stage_id",
@@ -276,9 +248,10 @@ class AttemptCgroupV2:
         }
 
     def cleanup(self, timeout_seconds=5.0):
-        """Remove only after the kernel confirms the entire cgroup is empty."""
+        """Remove only after sealing and confirming the entire cgroup is empty."""
         if self._closed:
             return
+        self.seal()
         if not self.wait_empty(timeout_seconds):
             raise CgroupV2CleanupError(
                 "attempt cgroup is still populated; refusing to remove it"
