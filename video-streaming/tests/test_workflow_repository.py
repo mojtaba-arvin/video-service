@@ -363,6 +363,48 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ))
         return job_id, attempt_id, lease_token, tenant, pool_id
 
+    def add_capacity_reservation_for_attempt(
+            self, job_id, stage_key, attempt_id, lease_token, worker_id,
+            expires_at, state="RESERVED", decision_json=None):
+        snapshot = self.repository.get_job_snapshot(job_id)
+        stage = self.repository.get_stage_snapshot(job_id, stage_key)
+        now = utcnow()
+        pool_id = "attempt-capacity-pool-" + str(uuid4())
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self.repository._session.begin() as session:
+            job = session.get(JobRecord, job_id)
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.lease_expires_at = expires_at
+            session.add(CapacityPoolRecord(
+                pool_id=pool_id,
+                pool_kind="CPU",
+                cpu_capacity_units=100,
+                enabled=True,
+                policy_version=1,
+                created_at=now,
+                updated_at=now,
+            ))
+            session.add(CapacityReservationRecord(
+                id=str(uuid4()),
+                job_id=job_id,
+                workflow_id=snapshot["workflow"]["id"],
+                stage_id=stage["id"],
+                attempt_id=attempt_id,
+                tenant_id=job.tenant_id,
+                pool_id=pool_id,
+                cpu_units=1,
+                policy_version=1,
+                lease_owner=worker_id,
+                lease_token_hash=lease_hash,
+                lease_expires_at=expires_at,
+                state=state,
+                released_at=None,
+                decision_json=decision_json or {"reason_codes": ["test"]},
+                created_at=now,
+                updated_at=now,
+            ))
+        return pool_id
+
     def _create_due_capacity_deferral(self, job_id, due_at):
         stage = self.repository.get_stage_snapshot(job_id, "capacity-stage")
         self.assertTrue(self.repository.record_capacity_admission_outcome(
