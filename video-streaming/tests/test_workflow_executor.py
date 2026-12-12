@@ -1887,6 +1887,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
             self.assertIsNone(attempt.lease_token_hash)
             self.assertEqual(reservation.state, "EXPIRED")
+
     def test_identical_receipt_replays_after_recovery_without_capacity_reservation(self):
         tenant = "capacity-free-receipt-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)

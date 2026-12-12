@@ -307,11 +307,12 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                         id varchar(36),
                         state varchar(24),
                         lease_expires_at timestamptz,
+                        termination_evidence_required boolean NOT NULL DEFAULT false,
                         supervisor_scan_attempted_at timestamptz
                     )""",
                     "CREATE INDEX ix_workflow_capacity_reservations_supervisor_scan "
-                    "ON workflow_capacity_reservations(state, lease_expires_at, "
-                    "supervisor_scan_attempted_at)",
+                    "ON workflow_capacity_reservations(termination_evidence_required, state, "
+                    "lease_expires_at, supervisor_scan_attempted_at)",
                     """CREATE TEMP TABLE workflow_attempt_termination_receipts (
                         id varchar(36) PRIMARY KEY,
                         attempt_id varchar(36),
