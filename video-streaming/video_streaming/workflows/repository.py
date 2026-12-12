@@ -10841,7 +10841,7 @@ class WorkflowRepository:
                 remaining_after_cancellations = max(
                     0, limit - len(cancellation_candidates)
                 )
-                eligible_query = (
+                evidence_eligible_query = (
                     candidate_query
                     .outerjoin(
                         CapacityReservationRecord,
@@ -10852,7 +10852,6 @@ class WorkflowRepository:
                         AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id,
                     )
                     .where(
-                        JobRecord.state.notin_(terminal_job_states),
                         or_(
                             CapacityReservationRecord.attempt_id.is_(None),
                             CapacityReservationRecord.termination_evidence_required.is_(False),
@@ -10861,16 +10860,20 @@ class WorkflowRepository:
                         ),
                     )
                 )
+                terminal_eligible_query = evidence_eligible_query.where(
+                    terminal_job_sql,
+                    JobRecord.state != JobState.CANCEL_REQUESTED.value,
+                )
+                eligible_query = evidence_eligible_query.where(
+                    JobRecord.state.notin_(terminal_job_states)
+                )
                 if remaining_after_cancellations == 1:
                     # A fixed terminal reservation would take the only slot on
                     # every sweep. Compare the oldest eligible terminal and
                     # active lease instead, so an older active Attempt is not
                     # starved by newer terminal work (and vice versa).
                     terminal_candidate = session.execute(
-                        candidate_query.where(
-                            terminal_job_sql,
-                            JobRecord.state != JobState.CANCEL_REQUESTED.value,
-                        ).order_by(
+                        terminal_eligible_query.order_by(
                             AttemptRecord.lease_expires_at,
                             AttemptRecord.id,
                         ).limit(1)
@@ -10899,10 +10902,7 @@ class WorkflowRepository:
                     )
                     terminal_candidates = (
                         session.execute(
-                            candidate_query.where(
-                                terminal_job_sql,
-                                JobRecord.state != JobState.CANCEL_REQUESTED.value,
-                            ).order_by(
+                            terminal_eligible_query.order_by(
                                 AttemptRecord.lease_expires_at,
                                 AttemptRecord.id,
                             ).limit(terminal_budget)
