@@ -10860,7 +10860,7 @@ class WorkflowRepository:
                         ),
                     )
                 )
-                terminal_eligible_query = evidence_eligible_query.where(
+                terminal_eligible_query = candidate_query.where(
                     terminal_job_sql,
                     JobRecord.state != JobState.CANCEL_REQUESTED.value,
                 )
