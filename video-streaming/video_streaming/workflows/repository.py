@@ -9656,6 +9656,77 @@ class WorkflowRepository:
                     JobState.FAILED.value,
                     JobState.FINISHED.value,
                 ))
+                # Quarantine expired reservations that lack evidence in a
+                # separate bounded pass. They do not consume the eligible
+                # recovery batch and therefore cannot starve receipt-backed work.
+                blocked_query = (
+                    select(AttemptRecord.id, AttemptRecord.stage_id)
+                    .join(
+                        StageRecord,
+                        AttemptRecord.stage_id == StageRecord.id,
+                    )
+                    .join(
+                        WorkflowRecord,
+                        StageRecord.workflow_id == WorkflowRecord.id,
+                    )
+                    .join(
+                        JobRecord,
+                        WorkflowRecord.job_id == JobRecord.id,
+                    )
+                    .join(
+                        CapacityReservationRecord,
+                        CapacityReservationRecord.attempt_id == AttemptRecord.id,
+                    )
+                    .outerjoin(
+                        AttemptTerminationReceiptRecord,
+                        AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id,
+                    )
+                    .where(
+                        AttemptRecord.state == AttemptState.RUNNING.value,
+                        AttemptRecord.lease_token_hash.is_not(None),
+                        AttemptRecord.lease_expires_at <= now,
+                        CapacityReservationRecord.state == "RESERVED",
+                        CapacityReservationRecord.lease_expires_at <= now,
+                        AttemptTerminationReceiptRecord.attempt_id.is_(None),
+                        JobRecord.state.notin_((
+                            JobState.CANCEL_REQUESTED.value,
+                            JobState.CANCELLED.value,
+                            JobState.FAILED.value,
+                            JobState.FINISHED.value,
+                        )),
+                    )
+                    .order_by(
+                        AttemptRecord.lease_expires_at,
+                        AttemptRecord.id,
+                    )
+                    .limit(limit)
+                )
+                for blocked_attempt_id, blocked_stage_id in session.execute(
+                        blocked_query).all():
+                    blocked_stage = session.execute(
+                        select(StageRecord).where(
+                            StageRecord.id == blocked_stage_id
+                        ).with_for_update(skip_locked=True)
+                    ).scalar_one_or_none()
+                    if blocked_stage is None:
+                        continue
+                    blocked_attempt = session.execute(
+                        select(AttemptRecord).where(
+                            AttemptRecord.id == blocked_attempt_id
+                        ).with_for_update().execution_options(
+                            populate_existing=True
+                        )
+                    ).scalar_one_or_none()
+                    if blocked_attempt is None:
+                        continue
+                    if self._recover_expired_attempt_in_session(
+                            session,
+                            blocked_stage,
+                            blocked_attempt,
+                            now,
+                            pricing,
+                            require_termination_evidence=True):
+                        recovered += 1
                 candidate_query = (
                     candidate_query
                     .outerjoin(
@@ -9681,12 +9752,16 @@ class WorkflowRepository:
                 candidate_query = candidate_query.where(
                     JobRecord.state == JobState.CANCEL_REQUESTED.value
                 )
-            candidates = session.execute(
-                candidate_query.order_by(
-                    AttemptRecord.lease_expires_at,
-                    AttemptRecord.id,
-                ).limit(limit)
-            ).all()
+            remaining_limit = max(0, limit - recovered)
+            candidates = (
+                session.execute(
+                    candidate_query.order_by(
+                        AttemptRecord.lease_expires_at,
+                        AttemptRecord.id,
+                    ).limit(remaining_limit)
+                ).all()
+                if remaining_limit else []
+            )
 
             for attempt_id, stage_id in candidates:
                 stage = session.execute(
