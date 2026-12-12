@@ -349,6 +349,8 @@ Cancellation remains intentionally incomplete. The existing revoke path sends Re
 
 **Merged:** PR #199, squash commit `9ebf8b495b5759e78cf5144651c756688a702136` (2026-11-26). The FFprobe media probe now returns container `format.bit_rate` when available; a regression test covers bitrate and duration. Quality gates and Dependency Review passed. This fixes a missing measurement field only. A legally approved representative corpus, repeated matched-quality runs, pinned hardware/toolchain and reconciled provider billing remain necessary before drawing codec or cost conclusions.
 
+**Licensed pilot merged:** PR #420, merge commit `d4e17782f25d47569fd3b8357af8f8bfd1d06ded`. The controlled CC BY 3.0 Sintel manifest and checksum-verified workflow are merged. Post-merge workflow run `48980825924` is in progress; FFmpeg build has started after successful dependency and libvmaf setup. No benchmark result, production default change, GPU claim or cost-saving conclusion is available yet. Broader corpus and GPU acceptance remain in #262.
+
 
 ## 18. Durable cancellation design boundary (Issue #76)
 
@@ -360,6 +362,7 @@ This is not an external Job-level cancellation request. The gRPC `revoke_jobs` a
 ## 19. Execution status refresh (2026-12-12)
 
 - **Incremental ingestion:** the durable chunk-ingestion foundation (#84, PR #300) and downstream Stage activation gated by provisional InputContracts (#302, PR #344) are merged. #301 remains open for legally approved fixed-corpus p50/p95 time-to-first-useful-output, final validation latency, resource use, and multi-worker backpressure evidence. No performance gain or production S3 semantics are claimed.
-- **Attempt termination and capacity recovery:** per-host termination receipts and capacity-deferred wake-up reconciliation are being integrated in draft PR #414. The candidate is not merged; exact-head CI and review must pass before merge. Keep durable dispatch and cgroup-v2 enforcement disabled until their separate rollout gates pass.
+- **Attempt termination and capacity recovery:** per-host termination receipts and capacity-deferred wake-up reconciliation are consolidated in clean PR #422. It is not merged; Python 3.9/3.12 regression checks pass, while PostgreSQL and AWS-free Docker acceptance are still running. Exact-head review and all required checks must pass before merge. Keep durable dispatch and cgroup-v2 enforcement disabled until their separate rollout gates pass.
+- **Codec pilot:** PR #420 is merged; post-merge workflow #48980825924 is building the pinned FFmpeg toolchain before acquiring the CC BY 3.0 Sintel source and running three matched-VMAF repetitions. No result is available yet; #262 remains open for broader corpus/GPU acceptance.
 - **External release acceptance:** deployed broker/worker recovery, live KMS/STS/IAM, monitoring/exporter and cgroup-v2 host acceptance remain tracked by #212, #214, #215, #238 and #369. Repository CI and AWS-free Docker acceptance do not substitute for these deployed checks.
-- **Branch lifecycle:** #409 tracks the 2026-12-12 inventory and exact-SHA dispositions. Closed PRs and stale refs are not treated as safe deletion candidates without dependency/evidence review and the required per-ref deletion confirmation.
+- **Branch lifecycle:** #409 tracks the current 72-ref inventory and exact-SHA dispositions. PR #420 merged; PR #422 is the remaining open implementation PR. Superseded PRs #419, #394, #414, #346, #373 and #421 are closed; their refs are retained pending the required per-ref deletion confirmation.
