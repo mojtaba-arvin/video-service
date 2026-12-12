@@ -8058,44 +8058,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
         worker_id = "supervisor-scan-fairness-" + str(uuid4())
         now = utcnow()
-        with self.repository._session.begin() as session:
-            session.query(CapacityReservationRecord).filter(
-                CapacityReservationRecord.lease_owner == worker_id,
-                CapacityReservationRecord.state.in_(
-                    ("RESERVED", "RECONCILE_REQUIRED")
-                ),
-            ).update(
-                {
-                    "supervisor_scan_attempted_at": now,
-                },
-                synchronize_session=False,
-            )
-
-        first_job = self.create_durable_capacity_job()
-        first_attempt, _number, _first_lease, _expiry = (
-            self.repository.claim_node_attempt(
-                first_job, "capacity-stage", worker_id
-            )
-        )
-        second_job = self.create_durable_capacity_job()
-        second_attempt, _number, _second_lease, _expiry = (
-            self.repository.claim_node_attempt(
-                second_job, "capacity-stage", worker_id
-            )
-        )
         first_expiry = now - timedelta(minutes=5)
         second_expiry = now - timedelta(minutes=4)
-        with self.repository._session.begin() as session:
-            for attempt_id, expiry in (
-                (first_attempt, first_expiry),
-                (second_attempt, second_expiry),
-            ):
-                attempt = session.get(AttemptRecord, attempt_id)
-                reservation = session.query(
-                    CapacityReservationRecord
-                ).filter_by(attempt_id=attempt_id).one()
-                attempt.lease_expires_at = expiry
-                reservation.lease_expires_at = expiry
+        _first_job, first_attempt, _first_token, _tenant1, _pool1 = (
+            self.create_reserved_attempt(worker_id, first_expiry)
+        )
+        _second_job, second_attempt, _second_token, _tenant2, _pool2 = (
+            self.create_reserved_attempt(worker_id, second_expiry)
+        )
 
         private_key = Ed25519PrivateKey.generate()
         private_bytes = private_key.private_bytes(
