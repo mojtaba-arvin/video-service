@@ -10643,7 +10643,11 @@ class WorkflowRepository:
                 {"lock_id": 0x56535245},
             )
             candidate_query = (
-                select(AttemptRecord.id, AttemptRecord.stage_id)
+                select(
+                    AttemptRecord.id,
+                    AttemptRecord.stage_id,
+                    AttemptRecord.lease_expires_at,
+                )
                 .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
                 .join(WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id)
                 .join(JobRecord, WorkflowRecord.job_id == JobRecord.id)
@@ -10837,30 +10841,6 @@ class WorkflowRepository:
                 remaining_after_cancellations = max(
                     0, limit - len(cancellation_candidates)
                 )
-                # Terminal Jobs no longer dispatch new work, but their expired
-                # sibling Attempts still need cleanup. Reserve a bounded share
-                # before active recovery so a full active batch cannot starve
-                # terminal cleanup indefinitely. If no terminal rows exist,
-                # the unused share flows back to eligible active Attempts.
-                terminal_budget = min(
-                    max(1, limit // 10),
-                    remaining_after_cancellations,
-                )
-                terminal_candidates = (
-                    session.execute(
-                        candidate_query.where(
-                            terminal_job_sql,
-                            JobRecord.state != JobState.CANCEL_REQUESTED.value,
-                        ).order_by(
-                            AttemptRecord.lease_expires_at,
-                            AttemptRecord.id,
-                        ).limit(terminal_budget)
-                    ).all()
-                    if terminal_budget else []
-                )
-                remaining_limit = max(
-                    0, remaining_after_cancellations - len(terminal_candidates)
-                )
                 eligible_query = (
                     candidate_query
                     .outerjoin(
@@ -10881,17 +10861,68 @@ class WorkflowRepository:
                         ),
                     )
                 )
-                eligible_candidates = session.execute(
-                    eligible_query.order_by(
-                        AttemptRecord.lease_expires_at,
-                        AttemptRecord.id,
-                    ).limit(remaining_limit)
-                ).all()
-                candidates = (
-                    cancellation_candidates + terminal_candidates + eligible_candidates
-                )
+                if remaining_after_cancellations == 1:
+                    # A fixed terminal reservation would take the only slot on
+                    # every sweep. Compare the oldest eligible terminal and
+                    # active lease instead, so an older active Attempt is not
+                    # starved by newer terminal work (and vice versa).
+                    terminal_candidate = session.execute(
+                        candidate_query.where(
+                            terminal_job_sql,
+                            JobRecord.state != JobState.CANCEL_REQUESTED.value,
+                        ).order_by(
+                            AttemptRecord.lease_expires_at,
+                            AttemptRecord.id,
+                        ).limit(1)
+                    ).first()
+                    active_candidate = session.execute(
+                        eligible_query.order_by(
+                            AttemptRecord.lease_expires_at,
+                            AttemptRecord.id,
+                        ).limit(1)
+                    ).first()
+                    candidate_pool = [
+                        candidate for candidate in (
+                            terminal_candidate, active_candidate
+                        ) if candidate is not None
+                    ]
+                    candidate_pool.sort(key=lambda candidate: (
+                        candidate[2], candidate[0]
+                    ))
+                    candidates = cancellation_candidates + candidate_pool[:1]
+                else:
+                    # For larger batches reserve a bounded terminal share; the
+                    # remainder stays available to eligible active recovery.
+                    terminal_budget = min(
+                        max(1, limit // 10),
+                        remaining_after_cancellations,
+                    )
+                    terminal_candidates = (
+                        session.execute(
+                            candidate_query.where(
+                                terminal_job_sql,
+                                JobRecord.state != JobState.CANCEL_REQUESTED.value,
+                            ).order_by(
+                                AttemptRecord.lease_expires_at,
+                                AttemptRecord.id,
+                            ).limit(terminal_budget)
+                        ).all()
+                        if terminal_budget else []
+                    )
+                    remaining_limit = max(
+                        0, remaining_after_cancellations - len(terminal_candidates)
+                    )
+                    eligible_candidates = session.execute(
+                        eligible_query.order_by(
+                            AttemptRecord.lease_expires_at,
+                            AttemptRecord.id,
+                        ).limit(remaining_limit)
+                    ).all()
+                    candidates = (
+                        cancellation_candidates + terminal_candidates + eligible_candidates
+                    )
 
-            for attempt_id, stage_id in candidates:
+            for attempt_id, stage_id, _lease_expires_at in candidates:
                 stage = session.execute(
                     select(StageRecord).where(
                         StageRecord.id == stage_id
