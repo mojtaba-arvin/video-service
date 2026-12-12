@@ -184,36 +184,24 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
         stage_key = plan_node["stage_key"]
         retryable_capacity = outcome["status"] == "capacity_deferred"
         if retryable_capacity:
-            should_retry = repository.record_capacity_admission_outcome(
-                job_id,
-                stage_key,
-                outcome["reason_codes"],
-                retryable=True,
-                max_deferrals=20,
-                expected_stage_version=outcome.get("stage_version"),
-                dry_run=True,
-            )
-            if should_retry is None:
-                return {"status": "stale_capacity_outcome", "node_id": node_id}
-            if should_retry:
-                try:
-                    execute_node.apply_async(
-                        args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
-                        countdown=outcome["retry_after_seconds"],
-                        **_trace_headers_kwargs()
-                    )
-                except Exception as exc:
-                    # Do not charge a deferral until the replacement message
-                    # has been accepted by the broker.
-                    raise Reject(requeue=True) from exc
-            committed = repository.record_capacity_admission_outcome(
-                job_id,
-                stage_key,
-                outcome["reason_codes"],
-                retryable=True,
-                max_deferrals=20,
-                expected_stage_version=outcome.get("stage_version"),
-            )
+            try:
+                committed = repository.record_capacity_admission_outcome(
+                    job_id,
+                    stage_key,
+                    outcome["reason_codes"],
+                    retryable=True,
+                    max_deferrals=20,
+                    expected_stage_version=outcome.get("stage_version"),
+                    admission_window_marker=outcome.get(
+                        "admission_window_marker"
+                    ),
+                    retry_after_seconds=outcome["retry_after_seconds"],
+                )
+            except Exception as exc:
+                # The durable Stage intent and delayed Outbox row are committed
+                # together. On a database failure keep this late-acked delivery
+                # available for redelivery; no broker-only countdown is used.
+                raise Reject(requeue=True) from exc
             if committed is None:
                 return {"status": "stale_capacity_outcome", "node_id": node_id}
             if not committed:
@@ -359,6 +347,24 @@ def recover_expired_workflow_attempts():
         "recovered": recovered,
         "capacity_reservations_quarantined": quarantined,
     }
+
+
+@celery_app.task(
+    name="video_streaming.workflows.reconcile_capacity_deferred_stages",
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+@traced_task("workflow.reconcile_capacity_deferred_stages")
+def reconcile_capacity_deferred_workflow_stages():
+    """Recreate due capacity wake-ups after broker acceptance/loss."""
+    if not settings.WORKFLOW_DURABLE_DISPATCH_ENABLED:
+        return {"status": "disabled", "reconciled": 0, "candidates": 0}
+    repository = get_workflow_repository()
+    result = repository.reconcile_capacity_deferred_stages(
+        limit=100,
+        publish_loss_grace_seconds=60,
+    )
+    return {"status": "reconciled", **result}
 
 
 @celery_app.task(
