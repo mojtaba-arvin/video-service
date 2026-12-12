@@ -2583,26 +2583,17 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with patch(
                 "video_streaming.workflows.repository.utcnow",
                 return_value=recovery_time):
-            self.assertEqual(
-                self.repository.recover_expired_attempts(now=recovery_time),
-                0,
-            )
-            with self.repository._session() as session:
-                still_running = session.get(AttemptRecord, old_id)
-                self.assertEqual(still_running.state, AttemptState.RUNNING.value)
-                self.assertIsNotNone(still_running.lease_token_hash)
-            with self.assertRaises(StageAlreadyRunning):
-                self.repository.claim_attempt(
-                    job_id, "p0", lease_owner="worker-new", lease_ttl_seconds=60
-                )
-            self.record_test_termination_receipt(
-                job_id, "p0", old_id, old_token, "worker-old",
-                observed_at=recovery_time,
-            )
+            # This legacy Attempt has no capacity reservation requiring a
+            # termination receipt. Lease expiry makes it retryable, while the
+            # old token remains fenced from every subsequent write.
             self.assertEqual(
                 self.repository.recover_expired_attempts(now=recovery_time),
                 1,
             )
+            with self.repository._session() as session:
+                recovered = session.get(AttemptRecord, old_id)
+                self.assertEqual(recovered.state, AttemptState.RETRYABLE.value)
+                self.assertIsNone(recovered.lease_token_hash)
             new_id, new_number, new_token, _ = self.repository.claim_attempt(
                 job_id, "p0", lease_owner="worker-new", lease_ttl_seconds=60
             )
