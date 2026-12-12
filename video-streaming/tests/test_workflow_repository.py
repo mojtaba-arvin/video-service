@@ -8134,5 +8134,45 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertEqual(receipt.outcome, "SUPERVISOR_RESTART")
 
 
+
+    def test_expired_attempt_without_capacity_reservation_keeps_legacy_recovery(self):
+        job_id = self.create_durable_capacity_job()
+        attempt_id, _attempt_number, _lease_token, _lease_expiry = (
+            self.repository.claim_node_attempt(
+                job_id, "capacity-stage", "legacy-worker"
+            )
+        )
+        expired_at = utcnow() - timedelta(seconds=1)
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.lease_expires_at = expired_at
+            reservation = session.query(
+                CapacityReservationRecord
+            ).filter_by(attempt_id=attempt_id).one()
+            session.delete(reservation)
+
+        recovered = self.repository.recover_expired_attempts(limit=100)
+        self.assertEqual(recovered, 1)
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            stage = session.execute(
+                select(StageRecord).join(
+                    WorkflowRecord,
+                    WorkflowRecord.id == StageRecord.workflow_id,
+                ).where(
+                    WorkflowRecord.job_id == job_id,
+                    StageRecord.stage_key == "capacity-stage",
+                )
+            ).scalar_one()
+            self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
+            self.assertIsNone(attempt.lease_token_hash)
+            self.assertEqual(stage.status, StageState.RETRY_WAIT.value)
+            self.assertIsNone(
+                session.query(CapacityReservationRecord).filter_by(
+                    attempt_id=attempt_id
+                ).one_or_none()
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
