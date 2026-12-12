@@ -2253,9 +2253,12 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "scope_inode": 2,
             "boot_id": "boot-test-registered-scope",
         }
-        self.assertTrue(self.repository.register_attempt_scope(
-            attempt_id, receipt_context, scope_identity
-        ))
+        with mock.patch(
+                "video_streaming.settings.ATTEMPT_CGROUP_V2_ENABLED", True
+        ):
+            self.assertTrue(self.repository.register_attempt_scope(
+                attempt_id, receipt_context, scope_identity
+            ))
         self.assertTrue(
             self.repository.mark_supervisor_scope_missing(
                 attempt_id, now=expired_at
