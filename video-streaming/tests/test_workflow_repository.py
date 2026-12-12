@@ -7907,20 +7907,13 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
 
     def test_supervisor_termination_receipt_is_bound_to_attempt_lease(self):
-        tenant = "termination-receipt-" + str(uuid4())
-        owner = self.make_owner_principal(
-            tenant=tenant, scopes=["video.jobs:create"]
+        now = utcnow()
+        live_expiry = now + timedelta(seconds=30)
+        job_id, attempt_id, lease_token, _tenant, _pool = (
+            self.create_reserved_attempt("receipt-worker", live_expiry)
         )
-        job_id = self.create_owned_job(
-            ["receipt"], owner, execution_backend="durable_vod_v1"
-        )
-        stage = self.repository.get_stage_snapshot(job_id, "receipt")
+        stage = self.repository.get_stage_snapshot(job_id, "active")
         snapshot = self.repository.get_job_snapshot(job_id)
-        attempt_id, _number, lease_token, _expiry = (
-            self.repository.claim_node_attempt(
-                job_id, "receipt", "receipt-worker"
-            )
-        )
         private_key = Ed25519PrivateKey.generate()
         private_bytes = private_key.private_bytes(
             Encoding.Raw, PrivateFormat.Raw, NoEncryption()
@@ -7943,7 +7936,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             "scope_inode": 2,
             "boot_id": str(uuid4()),
             "monotonic_ns": 123456789,
-            "observed_at": utcnow().isoformat(),
+            "observed_at": now.isoformat(),
             "outcome": "CGROUP_KILL",
             "process_exit_codes": [-9],
         }
