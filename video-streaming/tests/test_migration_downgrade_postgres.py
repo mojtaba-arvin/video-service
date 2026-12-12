@@ -226,6 +226,41 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 "DELETE FROM cdn_delivery_events",
                 "SELECT to_regclass('pg_temp.cdn_delivery_events') IS NULL",
             ),
+            (
+                "0022_capacity_deferred_wakeup_reconciliation.py",
+                [
+                    """CREATE TEMP TABLE workflow_stages (
+                        id varchar(36),
+                        status varchar(24),
+                        capacity_retry_not_before timestamptz,
+                        capacity_retry_scan_after timestamptz,
+                        capacity_wakeup_dead_at timestamptz,
+                        capacity_wakeup_sequence integer,
+                        capacity_deferral_stage_version integer,
+                        capacity_retry_reason_codes jsonb,
+                        capacity_deferral_count integer
+                    )""",
+                    "CREATE INDEX ix_workflow_stages_capacity_retry_due "
+                    "ON workflow_stages(capacity_retry_not_before, status, id) "
+                    "WHERE capacity_retry_not_before IS NOT NULL",
+                    "CREATE INDEX ix_workflow_stages_capacity_retry_scan "
+                    "ON workflow_stages(status, capacity_retry_not_before, "
+                    "capacity_retry_scan_after, capacity_wakeup_dead_at)",
+                ],
+                "INSERT INTO workflow_stages "
+                "(id, status, capacity_wakeup_dead_at) "
+                "VALUES ('stage-1', 'RETRY_WAIT', CURRENT_TIMESTAMP)",
+                "capacity wake-up recovery state exists",
+                "DELETE FROM workflow_stages",
+                "SELECT to_regclass('pg_temp.workflow_stages') IS NOT NULL "
+                "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
+                "attrelid = to_regclass('pg_temp.workflow_stages') "
+                "AND attname IN ('capacity_retry_not_before', "
+                "'capacity_retry_scan_after', 'capacity_wakeup_dead_at', "
+                "'capacity_wakeup_sequence', 'capacity_deferral_stage_version', "
+                "'capacity_retry_reason_codes', 'capacity_deferral_count') "
+                "AND NOT attisdropped)",
+            ),
         )
         for case in cases:
             with self.subTest(migration=case[0]):
