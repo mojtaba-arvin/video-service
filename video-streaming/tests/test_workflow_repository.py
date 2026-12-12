@@ -319,12 +319,34 @@ class WorkflowRepositoryTests(unittest.TestCase):
         owner = self.make_owner_principal(
             tenant=tenant, scopes=["video.jobs:create"]
         )
-        job_id = self.create_owned_job(["active"], owner)
-        attempt_id, _number, lease_token, _lease_expiry = (
-            self.repository.claim_attempt(
-                job_id, "active", lease_owner=worker_id, lease_ttl_seconds=30
+        with self.repository._session.begin() as session:
+            enabled_pool_ids = session.query(CapacityPoolRecord.pool_id).filter(
+                CapacityPoolRecord.pool_kind == "CPU",
+                CapacityPoolRecord.enabled.is_(True),
+            ).all()
+            if enabled_pool_ids:
+                session.query(CapacityPoolRecord).filter(
+                    CapacityPoolRecord.pool_id.in_([row[0] for row in enabled_pool_ids])
+                ).update(
+                    {CapacityPoolRecord.enabled: False},
+                    synchronize_session=False,
+                )
+        try:
+            job_id = self.create_owned_job(["active"], owner)
+            attempt_id, _number, lease_token, _lease_expiry = (
+                self.repository.claim_attempt(
+                    job_id, "active", lease_owner=worker_id, lease_ttl_seconds=30
+                )
             )
-        )
+        finally:
+            if enabled_pool_ids:
+                with self.repository._session.begin() as session:
+                    session.query(CapacityPoolRecord).filter(
+                        CapacityPoolRecord.pool_id.in_([row[0] for row in enabled_pool_ids])
+                    ).update(
+                        {CapacityPoolRecord.enabled: True},
+                        synchronize_session=False,
+                    )
         snapshot = self.repository.get_job_snapshot(job_id)
         stage = self.repository.get_stage_snapshot(job_id, "active")
         now = utcnow()
@@ -390,7 +412,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 workflow_id=snapshot["workflow"]["id"],
                 stage_id=stage["id"],
                 attempt_id=attempt_id,
-                tenant_id=job.tenant_id,
+                tenant_id=job.owner_tenant_id,
                 pool_id=pool_id,
                 cpu_units=1,
                 policy_version=1,
@@ -2783,6 +2805,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
         stage_key = first_node["stage_key"]
         attempt_id, _, lease_token, expiry = self.repository.claim_node_attempt(
             job_id, stage_key, lease_owner="worker-before-crash"
+        )
+        self.add_capacity_reservation_for_attempt(
+            job_id, stage_key, attempt_id, lease_token,
+            "worker-before-crash", expiry,
         )
         recovery_time = expiry + timedelta(seconds=1)
 
@@ -8236,18 +8262,40 @@ class WorkflowRepositoryTests(unittest.TestCase):
         owner = self.make_owner_principal(
             tenant=tenant, scopes=["video.jobs:create"]
         )
-        unreserved_job = self.create_owned_job(["active"], owner)
-        unreserved_attempt, _number, _lease_token, _lease_expiry = (
-            self.repository.claim_attempt(
-                unreserved_job,
-                "active",
-                lease_owner="legacy-worker",
-                lease_ttl_seconds=30,
-            )
-        )
         with self.repository._session.begin() as session:
-            unreserved_row = session.get(AttemptRecord, unreserved_attempt)
-            unreserved_row.lease_expires_at = unreserved_expiry
+            enabled_pool_ids = session.query(CapacityPoolRecord.pool_id).filter(
+                CapacityPoolRecord.pool_kind == "CPU",
+                CapacityPoolRecord.enabled.is_(True),
+            ).all()
+            if enabled_pool_ids:
+                session.query(CapacityPoolRecord).filter(
+                    CapacityPoolRecord.pool_id.in_([row[0] for row in enabled_pool_ids])
+                ).update(
+                    {CapacityPoolRecord.enabled: False},
+                    synchronize_session=False,
+                )
+        try:
+            unreserved_job = self.create_owned_job(["active"], owner)
+            unreserved_attempt, _number, _lease_token, _lease_expiry = (
+                self.repository.claim_attempt(
+                    unreserved_job,
+                    "active",
+                    lease_owner="legacy-worker",
+                    lease_ttl_seconds=30,
+                )
+            )
+            with self.repository._session.begin() as session:
+                unreserved_row = session.get(AttemptRecord, unreserved_attempt)
+                unreserved_row.lease_expires_at = unreserved_expiry
+        finally:
+            if enabled_pool_ids:
+                with self.repository._session.begin() as session:
+                    session.query(CapacityPoolRecord).filter(
+                        CapacityPoolRecord.pool_id.in_([row[0] for row in enabled_pool_ids])
+                    ).update(
+                        {CapacityPoolRecord.enabled: True},
+                        synchronize_session=False,
+                    )
 
         # The older blocked Attempt would fill limit=1 if evidence eligibility
         # were applied only after candidate selection.

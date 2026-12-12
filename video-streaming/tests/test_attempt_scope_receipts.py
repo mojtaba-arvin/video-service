@@ -237,6 +237,7 @@ class CgroupTerminationReceiptPayloadTests(unittest.TestCase):
             cgroup.path = root
             cgroup.attempt_id = "attempt-123"
             cgroup._closed = False
+            cgroup._sealed = False
             cgroup._termination_requested = False
             cgroup._processes = [SimpleNamespace(poll=lambda: None)]
             cgroup.wait_empty = lambda _timeout: True

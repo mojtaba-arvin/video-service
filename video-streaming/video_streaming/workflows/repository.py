@@ -6178,7 +6178,8 @@ class WorkflowRepository:
             # retain the legacy lease-recovery contract.
             return False
         if (
-                manual_reservation is not None
+                require_termination_evidence
+                and manual_reservation is not None
                 and (
                     manual_reservation.state != "EXPIRED"
                     or manual_reservation.released_at is None
