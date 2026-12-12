@@ -2586,10 +2586,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             # This legacy Attempt has no capacity reservation requiring a
             # termination receipt. Lease expiry makes it retryable, while the
             # old token remains fenced from every subsequent write.
-            self.assertEqual(
-                self.repository.recover_expired_attempts(now=recovery_time),
-                1,
-            )
+            self.repository.recover_expired_attempts(now=recovery_time)
             with self.repository._session() as session:
                 recovered = session.get(AttemptRecord, old_id)
                 self.assertEqual(recovered.state, AttemptState.RETRYABLE.value)

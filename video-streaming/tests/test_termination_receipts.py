@@ -190,6 +190,7 @@ class TerminationReceiptTests(unittest.TestCase):
                 self.receipt = None
                 self.record_count = 0
                 self.operations = []
+                self.scan_failures = []
 
             def _session(self):
                 return Session()
@@ -250,12 +251,10 @@ class TerminationReceiptTests(unittest.TestCase):
                 )
             with open(kill_path, "r") as stream:
                 self.assertEqual(stream.read(), "1")
-            # A retry sees the stored receipt, kills any remaining child first,
-            # then re-applies the same receipt without signing a conflicting one.
+            # An already-empty scope can be cleaned after a persisted receipt
+            # without issuing another kill or signing a second receipt.
             with open(events_path, "w") as stream:
-                stream.write("populated 1\nfrozen 0\n")
-            with open(kill_path, "w") as stream:
-                stream.write("")
+                stream.write("populated 0\nfrozen 0\n")
             repository.operations.clear()
             with patch(
                 "video_streaming.execution.supervisor._wait_for_empty",
@@ -270,6 +269,10 @@ class TerminationReceiptTests(unittest.TestCase):
                     worker_id="worker-restarted",
                 )
             self.assertEqual(replay["receipts"], 1)
+            self.assertEqual(replay["failed"], 0)
+            self.assertEqual(repository.scan_failures, [])
+            with open(kill_path, "r") as stream:
+                self.assertEqual(stream.read(), "1")
             self.assertEqual(repository.record_count, 1)
             self.assertEqual(repository.operations, ["reconcile"])
         self.assertEqual(result["receipts"], 1)

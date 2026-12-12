@@ -104,7 +104,13 @@ def main(argv=None):
     if args.once:
         result = run_once(limit=args.limit)
         print(json.dumps(result, sort_keys=True))
-        return 0 if result.get("status") in ("disabled", "reconciled") else 2
+        return 0 if (
+            result.get("status") == "disabled"
+            or (
+                result.get("status") == "reconciled"
+                and int(result.get("failed", 0) or 0) == 0
+            )
+        ) else 2
     run_forever(
         interval_seconds=args.interval_seconds,
         limit=args.limit,
