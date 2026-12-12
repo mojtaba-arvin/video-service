@@ -1780,9 +1780,6 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_late_supervisor_receipt_releases_quarantined_reservation_and_replays(self):
         tenant = "capacity-late-receipt-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
@@ -1813,7 +1810,7 @@ if __name__ == "__main__":
 
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import (
-            Encoding, PrivateFormat, NoEncryption,
+            Encoding, PrivateFormat, PublicFormat, NoEncryption,
         )
         from video_streaming.execution.termination_receipts import sign_termination_receipt
 
@@ -1853,6 +1850,21 @@ if __name__ == "__main__":
         )
         self.assertTrue(replay["replayed"])
         self.assertEqual(replay["reservation_state"], "EXPIRED")
+        with self.repository._session.begin() as session:
+            stage_row = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage.id
+                ).with_for_update()
+            ).scalar_one()
+            attempt_row = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id
+                ).with_for_update()
+            ).scalar_one()
+            recovered = self.repository._recover_expired_attempt_in_session(
+                session, stage_row, attempt_row, utcnow()
+            )
+        self.assertTrue(recovered)
         with self.repository._session() as session:
             reservation = session.query(CapacityReservationRecord).filter_by(
                 attempt_id=attempt_id
@@ -1861,3 +1873,6 @@ if __name__ == "__main__":
             attempt = session.get(AttemptRecord, attempt_id)
             self.assertEqual(attempt.state, "RETRYABLE")
             self.assertIsNone(attempt.lease_token_hash)
+
+if __name__ == "__main__":
+    unittest.main()
