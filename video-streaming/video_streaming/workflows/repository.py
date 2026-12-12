@@ -9585,8 +9585,10 @@ class WorkflowRepository:
         transition or retry-outbox emission. Lease expiry alone never proves
         the old process tree has stopped.
 
-        Candidate discovery is unlocked. Mutations lock Stage then Attempt,
-        matching claim/heartbeat/completion order and allowing safe pollers.
+        Candidate discovery is unlocked and filters receipt/manual-evidence
+        eligibility before applying the batch limit, so quarantined Attempts
+        cannot starve independent recoverable work. Mutations lock Stage then
+        Attempt, matching claim/heartbeat/completion order and allowing pollers.
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 1000:
             raise ValueError("limit must be between 1 and 1000")
@@ -9605,15 +9607,52 @@ class WorkflowRepository:
                 text("SELECT pg_advisory_xact_lock(:lock_id)"),
                 {"lock_id": 0x56535245},
             )
+            evidence_hash = CapacityReservationRecord.decision_json[
+                "termination_evidence_sha256"
+            ].as_string()
+            reconciled_issuer = CapacityReservationRecord.decision_json[
+                "reconciled_by_issuer"
+            ].as_string()
+            reconciled_subject = CapacityReservationRecord.decision_json[
+                "reconciled_by_subject"
+            ].as_string()
+            manual_evidence_sql = and_(
+                CapacityReservationRecord.state == "EXPIRED",
+                CapacityReservationRecord.released_at.is_not(None),
+                func.length(evidence_hash) == 64,
+                evidence_hash.op("~")(r"^[0-9a-f]{64}$"),
+                func.length(reconciled_issuer) > 0,
+                func.length(reconciled_subject) > 0,
+            )
+            terminal_job_sql = JobRecord.state.in_((
+                JobState.CANCEL_REQUESTED.value,
+                JobState.CANCELLED.value,
+                JobState.FAILED.value,
+                JobState.FINISHED.value,
+            ))
             candidate_query = (
                 select(AttemptRecord.id, AttemptRecord.stage_id)
                 .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
                 .join(WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id)
                 .join(JobRecord, WorkflowRecord.job_id == JobRecord.id)
+                .outerjoin(
+                    CapacityReservationRecord,
+                    CapacityReservationRecord.attempt_id == AttemptRecord.id,
+                )
+                .outerjoin(
+                    AttemptTerminationReceiptRecord,
+                    AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id,
+                )
                 .where(
                     AttemptRecord.state == AttemptState.RUNNING.value,
                     AttemptRecord.lease_token_hash.is_not(None),
                     AttemptRecord.lease_expires_at <= now,
+                    or_(
+                        terminal_job_sql,
+                        CapacityReservationRecord.attempt_id.is_(None),
+                        AttemptTerminationReceiptRecord.attempt_id.is_not(None),
+                        manual_evidence_sql,
+                    ),
                 )
             )
             if cancel_only:
