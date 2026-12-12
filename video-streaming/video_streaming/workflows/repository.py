@@ -1824,16 +1824,30 @@ class WorkflowRepository:
                     CapacityReservationRecord.attempt_id == attempt.id
                 ).with_for_update()
             ).scalar_one_or_none()
-            if (
-                reservation is None
-                or not reservation.termination_evidence_required
-                or reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
-                or reservation.lease_owner != worker_id
-                or reservation.lease_expires_at is None
-            ):
-                return None
+            if reservation is None:
+                # Attempts admitted without a CPU-pool reservation still own a
+                # host-scoped cgroup. Their cleanup must not be coupled to a
+                # CapacityReservation row that cannot exist in this mode.
+                if (
+                    not _operation_requires_termination_evidence(
+                        stage.operation, cgroup_enabled=True
+                    )
+                    or attempt.lease_owner != worker_id
+                    or attempt.lease_token_hash is None
+                    or attempt.lease_expires_at is None
+                ):
+                    return None
+                reservation_expiry = attempt.lease_expires_at
+            else:
+                if (
+                    not reservation.termination_evidence_required
+                    or reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
+                    or reservation.lease_owner != worker_id
+                    or reservation.lease_expires_at is None
+                ):
+                    return None
+                reservation_expiry = reservation.lease_expires_at
             now = utcnow()
-            reservation_expiry = reservation.lease_expires_at
             if reservation_expiry.tzinfo is None or reservation_expiry.utcoffset() is None:
                 reservation_expiry = reservation_expiry.replace(tzinfo=timezone.utc)
             if reservation_expiry > now:
@@ -1846,19 +1860,23 @@ class WorkflowRepository:
                     attempt_expiry = attempt_expiry.replace(tzinfo=timezone.utc)
                 if attempt_expiry > now:
                     return None
+            reservation_lease_hash = (
+                reservation.lease_token_hash if reservation is not None else None
+            )
+            reservation_lease_owner = (
+                reservation.lease_owner if reservation is not None else None
+            )
             stored_lease_hashes = [
                 value for value in (
-                    attempt.lease_token_hash, reservation.lease_token_hash
+                    attempt.lease_token_hash, reservation_lease_hash
                 ) if value is not None
             ]
             stored_lease_owners = [
                 value for value in (
-                    attempt.lease_owner, reservation.lease_owner
+                    attempt.lease_owner, reservation_lease_owner
                 ) if value is not None
             ]
-            stored_lease_hash = (
-                attempt.lease_token_hash or reservation.lease_token_hash
-            )
+            stored_lease_hash = attempt.lease_token_hash or reservation_lease_hash
             if (
                 not isinstance(lease_identity_sha256, str)
                 or not stored_lease_hashes
@@ -1888,11 +1906,12 @@ class WorkflowRepository:
             # admissions. A concurrent heartbeat cannot renew the Attempt
             # between the expiry check and this OS-level fence.
             seal_scope()
-            decision = dict(reservation.decision_json or {})
-            decision["supervisor_scope_fenced_at"] = now.isoformat()
-            decision["supervisor_scope_fenced_worker_id"] = worker_id
-            reservation.decision_json = decision
-            reservation.supervisor_scan_attempted_at = now
+            if reservation is not None:
+                decision = dict(reservation.decision_json or {})
+                decision["supervisor_scope_fenced_at"] = now.isoformat()
+                decision["supervisor_scope_fenced_worker_id"] = worker_id
+                reservation.decision_json = decision
+                reservation.supervisor_scan_attempted_at = now
             _record_event(
                 session,
                 workflow.job_id,
@@ -1903,6 +1922,8 @@ class WorkflowRepository:
                 payload={
                     "worker_id": worker_id,
                     "lease_identity_sha256": lease_identity_sha256,
+                    "capacity_reserved": reservation is not None,
+                    "reservation_id": reservation.id if reservation is not None else None,
                 },
             )
             return stored_lease_hash
