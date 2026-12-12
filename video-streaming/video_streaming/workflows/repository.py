@@ -9590,10 +9590,12 @@ class WorkflowRepository:
         there is no reserved capacity to release. Terminal Job cancellation
         may clear an Attempt lease while keeping unresolved capacity quarantined.
 
-        Candidate discovery is unlocked and filters receipt/manual-evidence
-        eligibility before applying the batch limit, so quarantined Attempts
-        cannot starve independent recoverable work. Mutations lock Stage then
-        Attempt, matching claim/heartbeat/completion order and allowing pollers.
+        When cgroup evidence is required, candidate discovery filters
+        receipt/manual-evidence eligibility before applying the batch limit,
+        so quarantined Attempts cannot starve independent recoverable work.
+        With cgroup mode disabled, the legacy lease-recovery query is retained.
+        Mutations lock Stage then Attempt, matching claim/heartbeat/completion
+        order and allowing pollers.
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 1000:
             raise ValueError("limit must be between 1 and 1000")
