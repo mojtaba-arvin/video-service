@@ -7,7 +7,15 @@ An expired worker lease is not proof that its FFmpeg/FFprobe process tree stoppe
 1. An authenticated, append-only Ed25519 Attempt termination receipt whose lease identity matches the reservation; or
 2. Explicit operator-attested termination evidence recorded through the existing capacity reconciliation API.
 
-When `ATTEMPT_CGROUP_V2_ENABLED=true`, the scheduler does not retry an Attempt with a cgroup-backed capacity reservation or release its reserved capacity without evidence. Terminal Job cancellation may mark the Attempt cancelled, but it still leaves the reservation quarantined. Attempts without a capacity reservation retain the legacy lease-recovery behavior because no reserved capacity is being released. When cgroup mode is disabled, all Attempts retain the legacy lease-recovery behavior.
+When `ATTEMPT_CGROUP_V2_ENABLED=true`, every registered cgroup-backed Attempt
+is gated by its durable scope owner, whether or not a capacity reservation
+exists. A replacement Attempt cannot start and the old Attempt cannot finalize
+until the scope is `CLEANED` or locally confirmed `MISSING`. A reserved
+Attempt still requires an authenticated receipt or operator attestation before
+capacity can be released; an unresolved reservation remains
+`RECONCILE_REQUIRED`. Non-cgroup and pre-migration Attempts without a durable
+scope retain legacy lease-recovery behavior. When cgroup mode is disabled, all
+Attempts retain the legacy lease-recovery behavior.
 
 ## Worker-side receipt
 
@@ -19,7 +27,13 @@ When `ATTEMPT_CGROUP_V2_ENABLED=true`, the worker creates one cgroup per Attempt
 - kernel boot id and monotonic timestamp;
 - UTC observation time, termination outcome and bounded process exit codes.
 
-The receipt is verified against the trusted public-key ring before the append-only database insert. The database row has one-receipt-per-Attempt and receipt-hash uniqueness constraints plus UPDATE/DELETE rejection. If signing or persistence fails, the worker preserves the empty cgroup directory for the host supervisor; it does not silently clean up evidence.
+Before entering the handler body, the worker commits an `AttemptScopeOwnershipRecord`
+with the exact scope ID, device/inode, boot ID, worker identity and lease-token
+digest. Registration failure prevents subprocess admission. The record survives
+Attempt lease-field clearing and capacity-reservation transitions; the raw lease
+token and signing key are never stored in it.
+
+The receipt is verified against the trusted public-key ring before the append-only database insert. The database row has one-receipt-per-Attempt and receipt-hash uniqueness constraints plus UPDATE/DELETE rejection. If signing or persistence fails, the worker preserves the cgroup directory for the host supervisor; it does not silently clean up evidence.
 
 ## Per-host supervisor
 
@@ -38,9 +52,9 @@ Required host configuration:
 - `ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64`
 - `ATTEMPT_TERMINATION_RECEIPT_PUBLIC_KEYS_JSON`
 
-The worker uses the stable host identity as the Attempt lease owner when cgroup mode is enabled. The supervisor query filters reservations by that identity before inspecting local cgroup paths. A supervisor on host A therefore cannot mark host B's cgroup as missing. Do not reuse a host identity across machines or point the supervisor at a shared/non-local cgroup root.
+The worker uses the stable host identity as the Attempt lease owner when cgroup mode is enabled. The supervisor query filters durable scope owners and legacy reservations by that identity before inspecting local cgroup paths. A supervisor on host A therefore cannot mark host B's cgroup as missing. Do not reuse a host identity across machines or point the supervisor at a shared/non-local cgroup root.
 
-The supervisor first re-applies already-verified stored receipts (which do not require the current signing key or a live cgroup path). For new receipts it verifies the key pair, then revalidates the expired lease while holding Stage → Attempt → Job → Reservation row locks. While those locks are held it seals the exact Attempt cgroup by writing `pids.max=0`, preventing late process admission; it then writes `cgroup.kill` if populated, waits for `populated 0`, signs the observed scope identity, and persists the receipt. Transient scan failures persist a last-attempt timestamp and become eligible again after a 60-second cooldown; never-scanned scopes are selected first so a failed oldest scope cannot monopolize a bounded batch. A missing cgroup directory is marked permanently missing and remains quarantined for operator reconciliation. Missing scopes, missing keys, invalid signatures, timeout, or database failure leave capacity quarantined.
+The supervisor first re-applies already-verified stored receipts (which do not require the current signing key or a live cgroup path). For new receipts it revalidates the durable owner and expired lease while holding Stage → Attempt → Job → Reservation → Scope row locks. While those locks are held it seals the exact Attempt cgroup by writing `pids.max=0`, preventing late process admission; it then writes `cgroup.kill` if populated, waits for `populated 0`, signs the observed scope identity, and persists the receipt. Transient scan failures persist a last-attempt timestamp on the scope owner (or the legacy Attempt/reservation row) and become eligible again after a 60-second cooldown. Never-scanned scopes are selected first, and the merged scan batch is bounded and fairly ordered so a failed oldest scope cannot monopolize it. A missing cgroup directory is marked `MISSING`; this is not a fabricated receipt. A capacity reservation remains quarantined for operator reconciliation without authenticated evidence. Missing scopes, missing keys, invalid signatures, timeout, or database failure leave reserved capacity quarantined.
 
 ## Key rotation
 

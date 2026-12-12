@@ -3,9 +3,15 @@
 ## Purpose
 
 A cgroup being empty is not, by itself, durable evidence that a specific worker
-lease and Attempt scope were terminated. A supervisor receipt binds the kernel
-scope observation to the exact Attempt, Job, Stage, worker, and SHA-256 digest
-of the lease token. The raw lease token is never serialized.
+lease and Attempt scope were terminated. Before the first media subprocess is
+admitted, the worker persists an `AttemptScopeOwnershipRecord` containing the
+Attempt/Job/Workflow/Stage identity, stable worker identity, lease-token digest,
+scope ID, device/inode, boot ID and lifecycle state. This record is independent
+of mutable Attempt lease fields and capacity reservations, so recovery cannot
+erase the supervisor's only lookup key. The raw lease token is never serialized.
+
+A supervisor receipt binds the kernel scope observation to that durable owner
+and the exact Attempt, Job, Stage, worker, and SHA-256 digest of the lease token.
 
 ## Receipt trust boundary
 
@@ -19,10 +25,10 @@ contains:
 - UTC observation time, termination outcome, and bounded process exit codes
 
 The repository accepts only a valid signature from the configured public-key
-ring and verifies that the payload identifiers, worker, and lease digest match
-the still-persisted Attempt lease. A unique constraint allows one receipt per
-Attempt; exact replay is idempotent and a conflicting receipt is rejected.
-Receipt rows and their database trigger are append-only.
+ring and verifies the payload against the durable scope owner, reservation, and
+any still-present Attempt lease identity. Receipt replay remains idempotent;
+conflicting receipts are rejected. Receipt rows and their database trigger are
+append-only.
 
 ## Worker configuration
 
@@ -51,8 +57,10 @@ operator reconciliation.
 Host-local cgroup inspection runs in the standalone
 `video_streaming.execution.supervisor_daemon` process on each worker host,
 using that host's delegated cgroup root and stable worker identity. It scans
-expired reservations for that host and can reconcile RUNNING as well as terminal
-Attempts. For an existing Attempt cgroup it checks the kernel population
+durable Attempt-scope ownership records for that host independently of mutable
+Attempt lease fields and capacity reservations, while retaining a legacy scan
+for pre-migration reservation/Attempt records. It can reconcile RUNNING as well
+as terminal Attempts. For an existing Attempt cgroup it checks the kernel population
 counter, writes `cgroup.kill` when descendants remain, and waits for an empty
 scope before recording a receipt. The outcome is `CGROUP_KILL` when the daemon
 sent the kill and `SUPERVISOR_RESTART` when it found the scope already empty.
@@ -70,6 +78,22 @@ The periodic `recover_expired_workflow_attempts` Celery task is database-only:
 it quarantines expired capacity and runs the independent Attempt recovery path.
 It does not inspect or wait for host-local cgroups, so a slow supervisor cannot
 delay cancellation or database recovery.
+
+## Durable scope lifecycle
+
+The scope record moves through `REGISTERED`, `TERMINATION_PENDING`,
+`CLEANUP_PENDING`, `RECEIPT_PERSISTED`, `MISSING` or `CLEANED`.
+Registration is fail-closed: if the exact scope identity cannot be committed,
+the worker removes the empty cgroup and does not enter the handler body. Heartbeat
+renewal is allowed only while the scope remains `REGISTERED`; after the
+supervisor fences it, a clock step cannot renew the Attempt lease.
+
+Attempt recovery, retry admission and capacity release are gated by this
+durable state. A scope with a pending receipt or cleanup cannot be finalized or
+replaced. The worker marks it `CLEANED` only after a verified receipt is
+persisted and the exact directory is removed. The supervisor independently
+retries receipt persistence and directory cleanup. A locally confirmed missing
+scope is marked `MISSING`; it is not represented as a signed receipt.
 
 A missing cgroup directory (including after a host reboot), unreadable
 cgroup state, missing signing keys, failed kill, or incomplete evidence is not
@@ -101,14 +125,17 @@ persisted, verified supervisor receipt or explicit operator-attested
 termination evidence before it clears the old lease, transitions the Stage to
 retry state, or emits a retry outbox event. Without either form of evidence,
 the Attempt remains RUNNING with its expired lease retained and the capacity
-reservation remains `RECONCILE_REQUIRED`. Attempts without a capacity
-reservation have no reserved capacity to release and retain the legacy lease
-recovery behavior.
+reservation remains `RECONCILE_REQUIRED`. Cgroup-backed Attempts without a capacity reservation still require their
+durable scope to reach `CLEANED` or `MISSING` before retry/finalization;
+they have no capacity reservation to release, but a replacement process must
+not overlap an unresolved old cgroup. Only pre-migration or non-cgroup Attempts
+without a durable scope retain legacy lease recovery behavior.
 
-A terminal or cancellation-requested Job is different: recovery may finalize
-the expired Attempt as `CANCELLED` and clear its lease without a receipt, but
-it retains the unresolved capacity reservation in `RECONCILE_REQUIRED`; it
-does not release that capacity without termination evidence. An identical,
+For a scope-tracked Attempt, even terminal Job cancellation waits until the
+scope is `CLEANED` or locally confirmed `MISSING` before recovery clears
+the Attempt lease. If a capacity reservation exists and no authenticated receipt
+or operator attestation is available, the reservation remains
+`RECONCILE_REQUIRED` and is not released. An identical,
 previously authenticated receipt may be replayed and reconciled even if the
 current signing configuration is missing or invalid. Missing configuration
 blocks creation of new receipts, not replay of stored evidence.
