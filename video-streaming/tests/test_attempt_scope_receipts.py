@@ -54,6 +54,14 @@ class AttemptScopeReceiptTests(unittest.TestCase):
                 self.waits += 1
                 return True
 
+            def scope_identity(self):
+                return {
+                    "scope_id": "attempt-" + self.kwargs["attempt_id"],
+                    "scope_device": 1,
+                    "scope_inode": 2,
+                    "boot_id": str(uuid4()),
+                }
+
             def termination_receipt_payload(self, context):
                 return {
                     "schema_version": 1,
@@ -77,6 +85,31 @@ class AttemptScopeReceiptTests(unittest.TestCase):
                 self.cleaned = True
 
         return FakeCgroup
+
+    def test_scope_registration_failure_prevents_handler_admission(self):
+        FakeCgroup = self.make_fake_cgroup()
+        instances = []
+
+        def factory(attempt_id, **kwargs):
+            instance = FakeCgroup(attempt_id, **kwargs)
+            instances.append(instance)
+            return instance
+
+        entered = []
+        with patch.object(settings, "ATTEMPT_CGROUP_V2_ENABLED", True), patch(
+            "video_streaming.execution.attempt_scope.AttemptCgroupV2",
+            side_effect=factory,
+        ):
+            with self.assertRaisesRegex(
+                    RuntimeError, "ownership registration was rejected"):
+                with attempt_cgroup_scope(
+                        "attempt-registration-failure",
+                        receipt_context=self.context,
+                        scope_register=lambda _identity: False):
+                    entered.append(True)
+
+        self.assertEqual(entered, [])
+        self.assertTrue(instances[0].cleaned)
 
     def test_scope_cleans_only_after_signed_receipt_is_persisted(self):
         envelopes = []

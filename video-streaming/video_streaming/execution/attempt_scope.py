@@ -25,7 +25,10 @@ def current_attempt_cgroup():
 
 
 @contextmanager
-def attempt_cgroup_scope(attempt_id, receipt_context=None, receipt_sink=None):
+def attempt_cgroup_scope(
+        attempt_id, receipt_context=None, receipt_sink=None,
+        scope_register=None, scope_mark_cleanup_pending=None,
+        scope_mark_cleanup_complete=None):
     """Own one cgroup and retain it until termination evidence is durable.
 
     The feature is opt-in. When a receipt context is supplied, cleanup is
@@ -50,6 +53,22 @@ def attempt_cgroup_scope(attempt_id, receipt_context=None, receipt_sink=None):
         helper_path=settings.ATTEMPT_CGROUP_V2_EXECUTABLE,
         attempt_id=attempt_id,
     )
+    if receipt_context is not None and callable(scope_register):
+        try:
+            registered = scope_register(cgroup.scope_identity())
+            if registered is False:
+                raise RuntimeError("Attempt scope ownership registration was rejected")
+        except Exception:
+            try:
+                cgroup.cleanup(
+                    timeout_seconds=settings.ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS
+                )
+            except Exception as cleanup_error:
+                raise CgroupV2CleanupError(
+                    "unregistered Attempt cgroup could not be removed"
+                ) from cleanup_error
+            raise
+
     token = _CURRENT_ATTEMPT_CGROUP.set(cgroup)
     try:
         yield cgroup
@@ -103,9 +122,28 @@ def attempt_cgroup_scope(attempt_id, receipt_context=None, receipt_sink=None):
                     "Attempt termination evidence is not durable; "
                     "cgroup cleanup is pending supervisor reconciliation"
                 )
-            if receipt_persisted:
-                cgroup.cleanup(
-                    timeout_seconds=settings.ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS
-                )
+            cgroup.cleanup(
+                timeout_seconds=settings.ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS
+            )
+            if callable(scope_mark_cleanup_complete):
+                completed = scope_mark_cleanup_complete()
+                if completed is False:
+                    raise CgroupV2CleanupError(
+                        "Attempt scope cleanup completion was not persisted"
+                    )
+        except Exception as exc:
+            if callable(scope_mark_cleanup_pending):
+                try:
+                    scope_mark_cleanup_pending(type(exc).__name__)
+                except Exception as state_error:
+                    logger.warning(
+                        "attempt scope pending-state persistence failed (%s)",
+                        type(state_error).__name__,
+                    )
+            if isinstance(exc, CgroupV2CleanupError):
+                raise
+            raise CgroupV2CleanupError(
+                "Attempt cgroup termination or cleanup could not be verified"
+            ) from exc
         finally:
             _CURRENT_ATTEMPT_CGROUP.reset(token)

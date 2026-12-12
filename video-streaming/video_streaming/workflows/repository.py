@@ -1859,14 +1859,460 @@ class WorkflowRepository:
         )
         return True
 
+    def register_attempt_scope(self, attempt_id, receipt_context, scope_identity):
+        """Persist the exact host cgroup identity before admitting any child."""
+        required_context = {
+            "job_id", "workflow_id", "stage_id",
+            "lease_identity_sha256", "worker_id",
+        }
+        required_scope = {
+            "scope_id", "scope_device", "scope_inode", "boot_id",
+        }
+        if not isinstance(receipt_context, dict) or set(receipt_context) != required_context:
+            raise ValueError("Attempt scope ownership context is incomplete")
+        if not isinstance(scope_identity, dict) or set(scope_identity) != required_scope:
+            raise ValueError("Attempt scope identity is incomplete")
+        worker_id = receipt_context["worker_id"]
+        lease_hash = receipt_context["lease_identity_sha256"]
+        scope_id = scope_identity["scope_id"]
+        boot_id = scope_identity["boot_id"]
+        device = scope_identity["scope_device"]
+        inode = scope_identity["scope_inode"]
+        if (
+            not isinstance(worker_id, str) or not worker_id.strip()
+            or not isinstance(lease_hash, str) or len(lease_hash) != 64
+            or not isinstance(scope_id, str)
+            or scope_id != "attempt-" + str(attempt_id)
+            or not isinstance(boot_id, str) or not boot_id.strip()
+            or any(
+                isinstance(value, bool) or not isinstance(value, int) or value <= 0
+                for value in (device, inode)
+            )
+        ):
+            raise ValueError("Attempt scope ownership identity is invalid")
+        now = utcnow()
+        with self._session.begin() as session:
+            stage = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == receipt_context["stage_id"],
+                    StageRecord.workflow_id == receipt_context["workflow_id"],
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if stage is None:
+                raise InvalidStateTransition("Attempt scope Stage was not found")
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                raise InvalidStateTransition("Attempt scope owner was not found")
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            if (
+                workflow is None
+                or workflow.id != receipt_context["workflow_id"]
+                or workflow.job_id != receipt_context["job_id"]
+            ):
+                raise InvalidStateTransition("Attempt scope Workflow identity does not match")
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == workflow.job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                raise InvalidStateTransition("Attempt scope Job was not found")
+            reservation = session.execute(
+                select(CapacityReservationRecord).where(
+                    CapacityReservationRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            stored_hash = attempt.lease_token_hash or (
+                reservation.lease_token_hash if reservation is not None else None
+            )
+            stored_owner = attempt.lease_owner or (
+                reservation.lease_owner if reservation is not None else None
+            )
+            expiry = attempt.lease_expires_at or (
+                reservation.lease_expires_at if reservation is not None else None
+            )
+            if (
+                attempt.state != AttemptState.RUNNING.value
+                or stored_hash is None
+                or stored_owner != worker_id
+                or not hmac.compare_digest(stored_hash, lease_hash)
+                or expiry is None
+            ):
+                raise AttemptLeaseLost("Attempt scope lease identity is no longer current")
+            if expiry.tzinfo is None or expiry.utcoffset() is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if expiry <= now:
+                raise AttemptLeaseLost("Attempt scope lease expired before registration")
+            if reservation is not None and (
+                not reservation.termination_evidence_required
+                or reservation.state != "RESERVED"
+                or reservation.lease_owner != worker_id
+                or not hmac.compare_digest(reservation.lease_token_hash, lease_hash)
+            ):
+                raise InvalidStateTransition(
+                    "capacity reservation does not require this Attempt scope evidence"
+                )
+            existing = session.execute(
+                select(AttemptScopeOwnershipRecord).where(
+                    AttemptScopeOwnershipRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            identity = (
+                stage.id, workflow.id, workflow.job_id, worker_id, lease_hash,
+                scope_id, device, inode, boot_id,
+            )
+            if existing is not None:
+                current = (
+                    existing.stage_id, existing.workflow_id, existing.job_id,
+                    existing.worker_id, existing.lease_identity_sha256,
+                    existing.scope_id, existing.scope_device, existing.scope_inode,
+                    existing.boot_id,
+                )
+                if current != identity or existing.state == "CLEANED":
+                    raise InvalidStateTransition(
+                        "Attempt already owns a different or completed cgroup scope"
+                    )
+                return True
+            session.add(AttemptScopeOwnershipRecord(
+                id=new_id(),
+                attempt_id=attempt_id,
+                stage_id=stage.id,
+                workflow_id=workflow.id,
+                job_id=workflow.job_id,
+                worker_id=worker_id,
+                lease_identity_sha256=lease_hash,
+                scope_id=scope_id,
+                scope_device=device,
+                scope_inode=inode,
+                boot_id=boot_id,
+                state="REGISTERED",
+                registered_at=now,
+                updated_at=now,
+            ))
+            _record_event(
+                session,
+                workflow.job_id,
+                workflow.id,
+                "ATTEMPT_SCOPE_REGISTERED",
+                stage_id=stage.id,
+                attempt_id=attempt.id,
+                payload={
+                    "worker_id": worker_id,
+                    "scope_id": scope_id,
+                    "scope_device": device,
+                    "scope_inode": inode,
+                    "boot_id": boot_id,
+                },
+            )
+            return True
+
+    def mark_attempt_scope_cleanup_pending(self, attempt_id, reason=None, now=None):
+        """Retain durable ownership when worker-side receipt or cleanup fails."""
+        now = now or utcnow()
+        with self._session.begin() as session:
+            stage_id = session.execute(
+                select(AttemptRecord.stage_id).where(
+                    AttemptRecord.id == attempt_id
+                )
+            ).scalar_one_or_none()
+            if stage_id is None:
+                return False
+            stage = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if stage is None:
+                return False
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                return False
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            if workflow is None:
+                return False
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == workflow.job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                return False
+            reservation = session.execute(
+                select(CapacityReservationRecord).where(
+                    CapacityReservationRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            scope = session.execute(
+                select(AttemptScopeOwnershipRecord).where(
+                    AttemptScopeOwnershipRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if scope is None or scope.state == "CLEANED":
+                return False
+            receipt = session.execute(
+                select(AttemptTerminationReceiptRecord.id).where(
+                    AttemptTerminationReceiptRecord.attempt_id == attempt_id
+                )
+            ).scalar_one_or_none()
+            scope.state = "RECEIPT_PERSISTED" if receipt is not None else "CLEANUP_PENDING"
+            scope.last_error_code = re.sub(
+                r"[^A-Za-z0-9_.-]", "_", str(reason or "cleanup_pending")
+            )[:128]
+            scope.scan_retry_after = None
+            scope.updated_at = now
+            _record_event(
+                session,
+                workflow.job_id,
+                workflow.id,
+                "ATTEMPT_SCOPE_CLEANUP_PENDING",
+                stage_id=stage.id,
+                attempt_id=attempt.id,
+                payload={
+                    "reservation_id": reservation.id if reservation is not None else None,
+                    "scope_id": scope.scope_id,
+                    "receipt_persisted": receipt is not None,
+                    "reason": scope.last_error_code,
+                },
+            )
+            return True
+
+    def register_attempt_scope(self, attempt_id, receipt_context, scope_identity):
+        """Persist the exact host cgroup identity before admitting any child."""
+        required_context = {
+            "job_id", "workflow_id", "stage_id",
+            "lease_identity_sha256", "worker_id",
+        }
+        required_scope = {
+            "scope_id", "scope_device", "scope_inode", "boot_id",
+        }
+        if not isinstance(receipt_context, dict) or set(receipt_context) != required_context:
+            raise ValueError("Attempt scope ownership context is incomplete")
+        if not isinstance(scope_identity, dict) or set(scope_identity) != required_scope:
+            raise ValueError("Attempt scope identity is incomplete")
+        worker_id = receipt_context["worker_id"]
+        lease_hash = receipt_context["lease_identity_sha256"]
+        scope_id = scope_identity["scope_id"]
+        boot_id = scope_identity["boot_id"]
+        device = scope_identity["scope_device"]
+        inode = scope_identity["scope_inode"]
+        if (
+            not isinstance(worker_id, str) or not worker_id.strip()
+            or not isinstance(lease_hash, str) or len(lease_hash) != 64
+            or not isinstance(scope_id, str)
+            or scope_id != "attempt-" + str(attempt_id)
+            or not isinstance(boot_id, str) or not boot_id.strip()
+            or any(
+                isinstance(value, bool) or not isinstance(value, int) or value <= 0
+                for value in (device, inode)
+            )
+        ):
+            raise ValueError("Attempt scope ownership identity is invalid")
+        now = utcnow()
+        with self._session.begin() as session:
+            stage = self._find_stage(
+                session, receipt_context["job_id"],
+                receipt_context["stage_id"], lock=True
+            )
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                raise InvalidStateTransition("Attempt scope owner was not found")
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            if workflow is None:
+                raise InvalidStateTransition("Attempt scope Workflow was not found")
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == workflow.job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                raise InvalidStateTransition("Attempt scope Job was not found")
+            reservation = session.execute(
+                select(CapacityReservationRecord).where(
+                    CapacityReservationRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            stored_hash = attempt.lease_token_hash or (
+                reservation.lease_token_hash if reservation is not None else None
+            )
+            stored_owner = attempt.lease_owner or (
+                reservation.lease_owner if reservation is not None else None
+            )
+            expiry = attempt.lease_expires_at or (
+                reservation.lease_expires_at if reservation is not None else None
+            )
+            if (
+                attempt.state != AttemptState.RUNNING.value
+                or stored_hash is None
+                or stored_owner != worker_id
+                or not hmac.compare_digest(stored_hash, lease_hash)
+                or expiry is None
+            ):
+                raise AttemptLeaseLost("Attempt scope lease identity is no longer current")
+            if expiry.tzinfo is None or expiry.utcoffset() is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if expiry <= now:
+                raise AttemptLeaseLost("Attempt scope lease expired before registration")
+            if reservation is not None and (
+                not reservation.termination_evidence_required
+                or reservation.state != "RESERVED"
+                or reservation.lease_owner != worker_id
+                or not hmac.compare_digest(reservation.lease_token_hash, lease_hash)
+            ):
+                raise InvalidStateTransition(
+                    "capacity reservation does not require this Attempt scope evidence"
+                )
+            if not _operation_requires_termination_evidence(
+                    stage.operation, cgroup_enabled=True):
+                raise InvalidStateTransition(
+                    "Stage operation does not require cgroup termination evidence"
+                )
+            existing = session.execute(
+                select(AttemptScopeOwnershipRecord).where(
+                    AttemptScopeOwnershipRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            identity = (
+                stage.id, workflow.id, workflow.job_id, worker_id, lease_hash,
+                scope_id, device, inode, boot_id,
+            )
+            if existing is not None:
+                current = (
+                    existing.stage_id, existing.workflow_id, existing.job_id,
+                    existing.worker_id, existing.lease_identity_sha256,
+                    existing.scope_id, existing.scope_device, existing.scope_inode,
+                    existing.boot_id,
+                )
+                if current != identity or existing.state == "CLEANED":
+                    raise InvalidStateTransition(
+                        "Attempt already owns a different or completed cgroup scope"
+                    )
+                return True
+            session.add(AttemptScopeOwnershipRecord(
+                id=new_id(),
+                attempt_id=attempt_id,
+                stage_id=stage.id,
+                workflow_id=workflow.id,
+                job_id=workflow.job_id,
+                worker_id=worker_id,
+                lease_identity_sha256=lease_hash,
+                scope_id=scope_id,
+                scope_device=device,
+                scope_inode=inode,
+                boot_id=boot_id,
+                state="REGISTERED",
+                registered_at=now,
+                updated_at=now,
+            ))
+            _record_event(
+                session,
+                workflow.job_id,
+                workflow.id,
+                "ATTEMPT_SCOPE_REGISTERED",
+                stage_id=stage.id,
+                attempt_id=attempt.id,
+                payload={
+                    "worker_id": worker_id,
+                    "scope_id": scope_id,
+                    "scope_device": device,
+                    "scope_inode": inode,
+                    "boot_id": boot_id,
+                },
+            )
+            return True
+
+    def mark_attempt_scope_cleanup_pending(self, attempt_id, reason=None, now=None):
+        """Retain durable ownership when worker-side receipt or cleanup fails."""
+        now = now or utcnow()
+        with self._session.begin() as session:
+            stage_id = session.execute(
+                select(AttemptRecord.stage_id).where(
+                    AttemptRecord.id == attempt_id
+                )
+            ).scalar_one_or_none()
+            if stage_id is None:
+                return False
+            stage = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if stage is None:
+                return False
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                return False
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            if workflow is None:
+                return False
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == workflow.job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                return False
+            reservation = session.execute(
+                select(CapacityReservationRecord).where(
+                    CapacityReservationRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            scope = session.execute(
+                select(AttemptScopeOwnershipRecord).where(
+                    AttemptScopeOwnershipRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if scope is None or scope.state == "CLEANED":
+                return False
+            receipt = session.execute(
+                select(AttemptTerminationReceiptRecord.id).where(
+                    AttemptTerminationReceiptRecord.attempt_id == attempt_id
+                )
+            ).scalar_one_or_none()
+            scope.state = "RECEIPT_PERSISTED" if receipt is not None else "CLEANUP_PENDING"
+            scope.last_error_code = re.sub(
+                r"[^A-Za-z0-9_.-]", "_", str(reason or "cleanup_pending")
+            )[:128]
+            scope.scan_retry_after = None
+            scope.updated_at = now
+            _record_event(
+                session,
+                workflow.job_id,
+                workflow.id,
+                "ATTEMPT_SCOPE_CLEANUP_PENDING",
+                stage_id=stage.id,
+                attempt_id=attempt.id,
+                payload={
+                    "reservation_id": reservation.id if reservation is not None else None,
+                    "scope_id": scope.scope_id,
+                    "receipt_persisted": receipt is not None,
+                    "reason": scope.last_error_code,
+                },
+            )
+            return True
+
     def fence_supervisor_scope_for_termination(
             self, attempt_id, worker_id, lease_identity_sha256, seal_scope):
-        """Fence new cgroup admissions while the expired Attempt lease is locked.
-
-        The callback must make the Attempt cgroup reject new processes (for
-        cgroup v2 this sets pids.max to zero). It runs while Stage, Attempt,
-        Job and Reservation rows are locked in the repository-wide order.
-        """
+        """Fence the exact registered scope even after Attempt lease recovery."""
         with self._session.begin() as session:
             stage_id = session.execute(
                 select(AttemptRecord.stage_id).where(
@@ -1905,10 +2351,116 @@ class WorkflowRepository:
                     CapacityReservationRecord.attempt_id == attempt.id
                 ).with_for_update()
             ).scalar_one_or_none()
+            scope = session.execute(
+                select(AttemptScopeOwnershipRecord).where(
+                    AttemptScopeOwnershipRecord.attempt_id == attempt.id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if (
+                not isinstance(lease_identity_sha256, str)
+                or len(lease_identity_sha256) != 64
+            ):
+                return False
+            if scope is not None:
+                if (
+                    scope.state in ("CLEANED", "MISSING")
+                    or scope.worker_id != worker_id
+                    or not hmac.compare_digest(
+                        scope.lease_identity_sha256, lease_identity_sha256
+                    )
+                ):
+                    return False
+                if reservation is not None and (
+                    not reservation.termination_evidence_required
+                    or reservation.state not in (
+                        "RESERVED", "RECONCILE_REQUIRED", "EXPIRED"
+                    )
+                    or reservation.lease_owner != worker_id
+                ):
+                    return None
+                if reservation is None and not _operation_requires_termination_evidence(
+                        stage.operation, cgroup_enabled=True):
+                    return None
+                expiry = (
+                    reservation.lease_expires_at if reservation is not None
+                    else attempt.lease_expires_at
+                )
+                if attempt.state == AttemptState.RUNNING.value:
+                    if expiry is None:
+                        return None
+                    if expiry.tzinfo is None or expiry.utcoffset() is None:
+                        expiry = expiry.replace(tzinfo=timezone.utc)
+                    if expiry > utcnow():
+                        return None
+                elif expiry is not None:
+                    if expiry.tzinfo is None or expiry.utcoffset() is None:
+                        expiry = expiry.replace(tzinfo=timezone.utc)
+                    if expiry > utcnow():
+                        return None
+                if attempt.state not in (
+                    AttemptState.RUNNING.value,
+                    AttemptState.RETRYABLE.value,
+                    AttemptState.SUCCEEDED.value,
+                    AttemptState.FAILED.value,
+                    AttemptState.CANCELLED.value,
+                ):
+                    return False
+                if any(
+                    value is not None and (
+                        not hmac.compare_digest(value, scope.lease_identity_sha256)
+                    )
+                    for value in (
+                        attempt.lease_token_hash,
+                        reservation.lease_token_hash if reservation is not None else None,
+                    )
+                ):
+                    return False
+                if any(
+                    value is not None and value != scope.worker_id
+                    for value in (
+                        attempt.lease_owner,
+                        reservation.lease_owner if reservation is not None else None,
+                    )
+                ):
+                    return False
+                existing_receipt = session.execute(
+                    select(AttemptTerminationReceiptRecord.id).where(
+                        AttemptTerminationReceiptRecord.attempt_id == attempt.id
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                if existing_receipt is not None:
+                    return None
+                seal_scope()
+                scope.state = "TERMINATION_PENDING"
+                scope.scan_attempted_at = utcnow()
+                scope.scan_retry_after = None
+                scope.updated_at = utcnow()
+                if reservation is not None:
+                    decision = dict(reservation.decision_json or {})
+                    decision["supervisor_scope_fenced_at"] = utcnow().isoformat()
+                    decision["supervisor_scope_fenced_worker_id"] = worker_id
+                    reservation.decision_json = decision
+                    reservation.supervisor_scan_attempted_at = utcnow()
+                _record_event(
+                    session,
+                    workflow.job_id,
+                    workflow.id,
+                    "ATTEMPT_SCOPE_FENCED_FOR_TERMINATION",
+                    stage_id=stage.id,
+                    attempt_id=attempt.id,
+                    payload={
+                        "worker_id": worker_id,
+                        "lease_identity_sha256": scope.lease_identity_sha256,
+                        "scope_id": scope.scope_id,
+                        "capacity_reserved": reservation is not None,
+                        "reservation_id": reservation.id if reservation is not None else None,
+                    },
+                )
+                return scope.lease_identity_sha256
+
+            # Backward compatibility for scopes created before ownership records
+            # were introduced. New worker executions must register before spawn.
             if reservation is None:
-                # Attempts admitted without a CPU-pool reservation still own a
-                # host-scoped cgroup. Their cleanup must not be coupled to a
-                # CapacityReservation row that cannot exist in this mode.
                 if (
                     not _operation_requires_termination_evidence(
                         stage.operation, cgroup_enabled=True
@@ -1983,9 +2535,6 @@ class WorkflowRepository:
             ).scalar_one_or_none()
             if existing_receipt is not None:
                 return None
-            # Keep the database lease lock held until the cgroup rejects new
-            # admissions. A concurrent heartbeat cannot renew the Attempt
-            # between the expiry check and this OS-level fence.
             seal_scope()
             if reservation is not None:
                 decision = dict(reservation.decision_json or {})
@@ -2010,7 +2559,7 @@ class WorkflowRepository:
             return stored_lease_hash
 
     def mark_supervisor_scope_missing(self, attempt_id, now=None):
-        """Permanently quarantine an expired reservation with no local cgroup."""
+        """Quarantine a missing host scope without relying on mutable lease rows."""
         with self._session.begin() as session:
             stage_id = session.execute(
                 select(AttemptRecord.stage_id).where(
@@ -2049,35 +2598,56 @@ class WorkflowRepository:
                     CapacityReservationRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
-            if reservation is None or not reservation.termination_evidence_required:
-                return False
-            decision = dict(reservation.decision_json or {})
-            cleanup_pending = (
-                reservation.state == "EXPIRED"
-                and decision.get("supervisor_scope_cleanup_pending") is True
-            )
-            if (
-                reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
-                and not cleanup_pending
+            scope = session.execute(
+                select(AttemptScopeOwnershipRecord).where(
+                    AttemptScopeOwnershipRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if scope is None and (
+                reservation is None or not reservation.termination_evidence_required
             ):
                 return False
             now = now or utcnow()
-            lease_expiry = reservation.lease_expires_at
-            if lease_expiry is None:
+            if scope is not None and scope.state == "CLEANED":
                 return False
-            if lease_expiry.tzinfo is None or lease_expiry.utcoffset() is None:
-                lease_expiry = lease_expiry.replace(tzinfo=timezone.utc)
-            if lease_expiry > now:
-                return False
-            if decision.get("supervisor_scope_missing"):
-                return False
-            if not cleanup_pending:
-                reservation.state = "RECONCILE_REQUIRED"
-            reservation.supervisor_scan_attempted_at = now
-            reservation.updated_at = now
-            decision["supervisor_scope_missing"] = True
-            decision["supervisor_scope_missing_at"] = now.isoformat()
-            reservation.decision_json = decision
+            cleanup_pending = False
+            decision = {}
+            if reservation is not None:
+                if not reservation.termination_evidence_required:
+                    return False
+                lease_expiry = reservation.lease_expires_at
+                if lease_expiry is None:
+                    return False
+                if lease_expiry.tzinfo is None or lease_expiry.utcoffset() is None:
+                    lease_expiry = lease_expiry.replace(tzinfo=timezone.utc)
+                if lease_expiry > now:
+                    return False
+                decision = dict(reservation.decision_json or {})
+                cleanup_pending = (
+                    reservation.state == "EXPIRED"
+                    and decision.get("supervisor_scope_cleanup_pending") is True
+                )
+                if (
+                    reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
+                    and not cleanup_pending
+                ):
+                    return False
+                if decision.get("supervisor_scope_missing"):
+                    return False
+                if not cleanup_pending:
+                    reservation.state = "RECONCILE_REQUIRED"
+                    reservation.released_at = None
+                reservation.supervisor_scan_attempted_at = now
+                reservation.updated_at = now
+                decision["supervisor_scope_missing"] = True
+                decision["supervisor_scope_missing_at"] = now.isoformat()
+                reservation.decision_json = decision
+            if scope is not None:
+                scope.state = "MISSING"
+                scope.scan_attempted_at = now
+                scope.scan_retry_after = now + timedelta(seconds=60)
+                scope.last_error_code = "local_cgroup_scope_not_found"
+                scope.updated_at = now
             _record_event(
                 session,
                 workflow.job_id,
@@ -2086,16 +2656,17 @@ class WorkflowRepository:
                 stage_id=stage.id,
                 attempt_id=attempt.id,
                 payload={
-                    "reservation_id": reservation.id,
-                    "pool_id": reservation.pool_id,
-                    "cpu_units": reservation.cpu_units,
+                    "reservation_id": reservation.id if reservation is not None else None,
+                    "scope_id": scope.scope_id if scope is not None else None,
+                    "pool_id": reservation.pool_id if reservation is not None else None,
+                    "cpu_units": reservation.cpu_units if reservation is not None else None,
                     "reason": "local_cgroup_scope_not_found",
                 },
             )
             return True
 
     def mark_supervisor_scope_cleanup_complete(self, attempt_id, now=None):
-        """Clear durable cgroup cleanup intent after the host removed its scope."""
+        """Mark the durable scope clean only after its exact directory is removed."""
         now = now or utcnow()
         with self._session.begin() as session:
             stage_id = session.execute(
@@ -2135,24 +2706,41 @@ class WorkflowRepository:
                     CapacityReservationRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
+            scope = session.execute(
+                select(AttemptScopeOwnershipRecord).where(
+                    AttemptScopeOwnershipRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
             receipt = session.execute(
                 select(AttemptTerminationReceiptRecord.id).where(
                     AttemptTerminationReceiptRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
-            if (
+            if receipt is None:
+                return False
+            if scope is None and (
                 reservation is None
                 or reservation.state != "EXPIRED"
-                or receipt is None
+                or not (reservation.decision_json or {}).get(
+                    "supervisor_scope_cleanup_pending"
+                )
             ):
                 return False
-            decision = dict(reservation.decision_json or {})
-            if decision.get("supervisor_scope_cleanup_pending") is not True:
-                return False
-            decision["supervisor_scope_cleanup_pending"] = False
-            decision["supervisor_scope_cleanup_completed_at"] = now.isoformat()
-            reservation.decision_json = decision
-            reservation.updated_at = now
+            if scope is not None:
+                if scope.state == "CLEANED":
+                    return True
+                scope.state = "CLEANED"
+                scope.cleanup_completed_at = now
+                scope.updated_at = now
+                scope.last_error_code = None
+                scope.scan_retry_after = None
+            if reservation is not None:
+                decision = dict(reservation.decision_json or {})
+                if decision.get("supervisor_scope_cleanup_pending") is True:
+                    decision["supervisor_scope_cleanup_pending"] = False
+                    decision["supervisor_scope_cleanup_completed_at"] = now.isoformat()
+                    reservation.decision_json = decision
+                    reservation.updated_at = now
             _record_event(
                 session,
                 workflow.job_id,
@@ -2161,14 +2749,15 @@ class WorkflowRepository:
                 stage_id=stage.id,
                 attempt_id=attempt.id,
                 payload={
-                    "reservation_id": reservation.id,
+                    "reservation_id": reservation.id if reservation is not None else None,
                     "termination_receipt_id": receipt,
+                    "scope_id": scope.scope_id if scope is not None else None,
                 },
             )
             return True
 
     def mark_supervisor_scan_failed(self, attempt_id, reason, now=None):
-        """Persist a retry cooldown after a transient host-local scan failure."""
+        """Persist a fair retry cooldown for both reserved and unreserved scopes."""
         with self._session.begin() as session:
             stage_id = session.execute(
                 select(AttemptRecord.stage_id).where(
@@ -2207,34 +2796,53 @@ class WorkflowRepository:
                     CapacityReservationRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
-            if reservation is None or not reservation.termination_evidence_required:
-                return False
-            decision = dict(reservation.decision_json or {})
-            cleanup_pending = (
-                reservation.state == "EXPIRED"
-                and decision.get("supervisor_scope_cleanup_pending") is True
-            )
-            if (
-                reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
-                and not cleanup_pending
-            ):
-                return False
-            existing_receipt = session.execute(
-                select(AttemptTerminationReceiptRecord.id).where(
-                    AttemptTerminationReceiptRecord.attempt_id == attempt_id
+            scope = session.execute(
+                select(AttemptScopeOwnershipRecord).where(
+                    AttemptScopeOwnershipRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
-            if decision.get("supervisor_scope_missing") and existing_receipt is None:
+            if scope is None and (
+                reservation is None or not reservation.termination_evidence_required
+            ):
                 return False
+            decision = dict(reservation.decision_json or {}) if reservation else {}
+            cleanup_pending = (
+                reservation is not None
+                and reservation.state == "EXPIRED"
+                and decision.get("supervisor_scope_cleanup_pending") is True
+            )
+            if reservation is not None and reservation.termination_evidence_required:
+                if (
+                    reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
+                    and not cleanup_pending
+                ):
+                    return False
             now = now or utcnow()
             retry_after = now + timedelta(seconds=60)
-            reason = str(reason or "scan_failed")[:128]
-            reservation.state = "RECONCILE_REQUIRED"
-            reservation.supervisor_scan_attempted_at = now
-            reservation.updated_at = now
-            decision["supervisor_scan_last_error"] = reason
-            decision["supervisor_scan_retry_after"] = retry_after.isoformat()
-            reservation.decision_json = decision
+            reason = re.sub(
+                r"[^A-Za-z0-9_.-]", "_", str(reason or "scan_failed")
+            )[:128]
+            if scope is not None and scope.state != "CLEANED":
+                scope.scan_attempted_at = now
+                scope.scan_retry_after = retry_after
+                scope.last_error_code = reason
+                scope.updated_at = now
+            if reservation is not None and reservation.termination_evidence_required:
+                existing_receipt = session.execute(
+                    select(AttemptTerminationReceiptRecord.id).where(
+                        AttemptTerminationReceiptRecord.attempt_id == attempt_id
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                if decision.get("supervisor_scope_missing") and existing_receipt is None:
+                    return False
+                if reservation.state == "RESERVED":
+                    reservation.state = "RECONCILE_REQUIRED"
+                    reservation.released_at = None
+                reservation.supervisor_scan_attempted_at = now
+                reservation.updated_at = now
+                decision["supervisor_scan_last_error"] = reason
+                decision["supervisor_scan_retry_after"] = retry_after.isoformat()
+                reservation.decision_json = decision
             _record_event(
                 session,
                 workflow.job_id,
@@ -2243,7 +2851,8 @@ class WorkflowRepository:
                 stage_id=stage.id,
                 attempt_id=attempt.id,
                 payload={
-                    "reservation_id": reservation.id,
+                    "reservation_id": reservation.id if reservation is not None else None,
+                    "scope_id": scope.scope_id if scope is not None else None,
                     "reason": reason,
                     "retry_after": retry_after.isoformat(),
                 },
@@ -2396,6 +3005,11 @@ class WorkflowRepository:
                 .where(CapacityReservationRecord.attempt_id == attempt.id)
                 .with_for_update()
             ).scalar_one_or_none()
+            scope = session.execute(
+                select(AttemptScopeOwnershipRecord)
+                .where(AttemptScopeOwnershipRecord.attempt_id == attempt.id)
+                .with_for_update()
+            ).scalar_one_or_none()
             if reservation is not None and not reservation.termination_evidence_required:
                 raise InvalidStateTransition(
                     "this Attempt's operation contract does not require cgroup termination evidence"
@@ -2418,6 +3032,9 @@ class WorkflowRepository:
                     # Exact signed replay remains idempotent after recovery has
                     # cleared the Attempt and reservation lease identities.
                     reconciled = False
+                    if scope is not None and scope.state != "CLEANED":
+                        scope.state = "RECEIPT_PERSISTED"
+                        scope.updated_at = now
                     if reservation is not None and reservation.state in (
                             "RESERVED", "RECONCILE_REQUIRED"):
                         reconciled = self._apply_supervisor_termination_receipt(
@@ -2438,11 +3055,28 @@ class WorkflowRepository:
             stored_lease_hash = (
                 attempt.lease_token_hash
                 or (reservation.lease_token_hash if reservation is not None else None)
+                or (scope.lease_identity_sha256 if scope is not None else None)
             )
             stored_lease_owner = (
                 attempt.lease_owner
                 or (reservation.lease_owner if reservation is not None else None)
+                or (scope.worker_id if scope is not None else None)
             )
+            if scope is not None and (
+                scope.worker_id != payload["worker_id"]
+                or not hmac.compare_digest(
+                    scope.lease_identity_sha256,
+                    payload["lease_identity_sha256"],
+                )
+                or scope.scope_id != payload["scope_id"]
+                or scope.scope_device != payload["scope_device"]
+                or scope.scope_inode != payload["scope_inode"]
+                or scope.boot_id != payload["boot_id"]
+                or scope.state == "CLEANED"
+            ):
+                raise InvalidStateTransition(
+                    "termination receipt does not match registered Attempt scope ownership"
+                )
             if (
                 stored_lease_hash is None
                 or not hmac.compare_digest(
@@ -2486,6 +3120,11 @@ class WorkflowRepository:
                 created_at=now,
             )
             session.add(receipt)
+            if scope is not None:
+                scope.state = "RECEIPT_PERSISTED"
+                scope.updated_at = now
+                scope.last_error_code = None
+                scope.scan_retry_after = None
             _record_event(
                 session,
                 workflow.job_id,

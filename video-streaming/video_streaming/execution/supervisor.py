@@ -25,6 +25,7 @@ from video_streaming.workflows.operation_contracts import OPERATION_CONTRACTS
 from video_streaming.workflows.repository import (
     AttemptRecord,
     AttemptTerminationReceiptRecord,
+    AttemptScopeOwnershipRecord,
     CapacityReservationRecord,
     StageRecord,
     WorkflowRecord,
@@ -39,6 +40,11 @@ def _read_cgroup_events(path):
             key, value = line.split(None, 1)
             values[key] = int(value.strip())
     return values
+
+
+def _read_boot_id():
+    with open("/proc/sys/kernel/random/boot_id", "r", encoding="ascii") as stream:
+        return stream.read().strip()
 
 
 def _wait_for_empty(scope_path, timeout_seconds):
@@ -160,6 +166,9 @@ def reconcile_orphaned_attempt_cgroups(
                     AttemptRecord.lease_expires_at <= now,
                 ),
                 or_(reservation_candidates, reservation_cleanup_candidates, unreserved_candidates),
+                ~select(AttemptScopeOwnershipRecord.id).where(
+                    AttemptScopeOwnershipRecord.attempt_id == AttemptRecord.id
+                ).exists(),
             )
             .order_by(
                 CapacityReservationRecord.supervisor_scan_attempted_at.asc().nulls_first(),
@@ -168,6 +177,67 @@ def reconcile_orphaned_attempt_cgroups(
             )
             .limit(limit)
         ).all()
+        durable_scope_candidates = session.execute(
+            select(
+                AttemptRecord, StageRecord, WorkflowRecord,
+                CapacityReservationRecord, AttemptScopeOwnershipRecord,
+            )
+            .join(StageRecord, StageRecord.id == AttemptRecord.stage_id)
+            .join(WorkflowRecord, WorkflowRecord.id == StageRecord.workflow_id)
+            .outerjoin(
+                CapacityReservationRecord,
+                CapacityReservationRecord.attempt_id == AttemptRecord.id,
+            )
+            .join(
+                AttemptScopeOwnershipRecord,
+                AttemptScopeOwnershipRecord.attempt_id == AttemptRecord.id,
+            )
+            .where(
+                AttemptScopeOwnershipRecord.worker_id == worker_id,
+                AttemptScopeOwnershipRecord.state.in_((
+                    "REGISTERED", "TERMINATION_PENDING",
+                    "RECEIPT_PERSISTED", "CLEANUP_PENDING",
+                )),
+                or_(
+                    AttemptScopeOwnershipRecord.scan_retry_after.is_(None),
+                    AttemptScopeOwnershipRecord.scan_retry_after <= now,
+                ),
+                AttemptRecord.state.in_((
+                    "RUNNING", "RETRYABLE", "SUCCEEDED", "FAILED", "CANCELLED",
+                )),
+                or_(
+                    AttemptRecord.state != "RUNNING",
+                    AttemptRecord.lease_expires_at.is_(None),
+                    AttemptRecord.lease_expires_at <= now,
+                ),
+            )
+            .order_by(
+                AttemptScopeOwnershipRecord.scan_retry_after.asc().nulls_first(),
+                AttemptScopeOwnershipRecord.registered_at,
+                AttemptRecord.id,
+            )
+            .limit(limit)
+        ).all()
+        candidate_ids = list({
+            row[0].id for row in candidates + durable_scope_candidates
+        })
+        scope_rows = (
+            session.execute(
+                select(AttemptScopeOwnershipRecord).where(
+                    AttemptScopeOwnershipRecord.attempt_id.in_(candidate_ids)
+                )
+            ).scalars().all()
+            if candidate_ids else []
+        )
+    scope_by_attempt_id = {
+        row[0].id: row[4]
+        for row in durable_scope_candidates
+        if len(row) > 4
+    }
+    candidate_map = {row[0].id: row[:4] for row in candidates}
+    for row in durable_scope_candidates:
+        candidate_map[row[0].id] = row[:4]
+    candidates = list(candidate_map.values())
 
     receipts = 0
     failed = 0
@@ -182,7 +252,7 @@ def reconcile_orphaned_attempt_cgroups(
 
     def mark_cleanup_complete(attempt_id, reservation):
         nonlocal failed
-        if reservation is None:
+        if reservation is None and attempt_id not in scope_by_attempt_id:
             return True
         callback = getattr(repository, "mark_supervisor_scope_cleanup_complete", None)
         if callback is None:
@@ -204,6 +274,7 @@ def reconcile_orphaned_attempt_cgroups(
     # Stored receipts do not need a live cgroup path or the current key ring:
     # signature verification happened before their append-only DB commit.
     for attempt, stage, workflow, reservation in candidates:
+        scope = scope_by_attempt_id.get(attempt.id)
         try:
             existing = repository.reconcile_recorded_supervisor_termination_receipt(
                 attempt.id
@@ -215,7 +286,14 @@ def reconcile_orphaned_attempt_cgroups(
                     "EXPIRED", "RELEASED", None):
                 receipts += 1
                 if root and os.path.isdir(root):
-                    scope_path = os.path.join(root, "attempt-" + attempt.id)
+                    scope_path = os.path.realpath(os.path.join(
+                        root, scope.scope_id if scope is not None
+                        else "attempt-" + attempt.id
+                    ))
+                    if not scope_path.startswith(root + os.sep):
+                        mark_scan_failed(attempt.id, "scope_cleanup_path_outside_root")
+                        failed += 1
+                        continue
                     try:
                         scope_stat = os.stat(scope_path)
                     except FileNotFoundError:
@@ -226,6 +304,17 @@ def reconcile_orphaned_attempt_cgroups(
                     else:
                         if not stat_module.S_ISDIR(scope_stat.st_mode):
                             mark_scan_failed(attempt.id, "scope_cleanup_path_not_directory")
+                            failed += 1
+                        elif scope is not None and (
+                            int(scope_stat.st_dev) != scope.scope_device
+                            or int(scope_stat.st_ino) != scope.scope_inode
+                        ):
+                            mark_scan_failed(attempt.id, "scope_cleanup_identity_mismatch")
+                            failed += 1
+                        elif scope is not None and (
+                            _read_boot_id() != scope.boot_id
+                        ):
+                            mark_scan_failed(attempt.id, "scope_cleanup_boot_identity_mismatch")
                             failed += 1
                         else:
                             try:
@@ -317,8 +406,12 @@ def reconcile_orphaned_attempt_cgroups(
         }
 
     for attempt, stage, workflow, reservation in new_candidates:
+        scope = scope_by_attempt_id.get(attempt.id)
         scope_path = os.path.realpath(
-            os.path.join(root, "attempt-" + attempt.id)
+            os.path.join(
+                root, scope.scope_id if scope is not None
+                else "attempt-" + attempt.id
+            )
         )
         if not scope_path.startswith(root + os.sep):
             mark_scan_failed(attempt.id, "scope_path_outside_delegated_root")
@@ -334,9 +427,8 @@ def reconcile_orphaned_attempt_cgroups(
             if not os.path.isdir(root) or os.path.realpath(delegated_root) != root:
                 mark_scan_failed(attempt.id, "delegated_cgroup_root_unavailable")
                 failed += 1
-            elif reservation is None:
-                # No capacity reservation exists to quarantine. Keep this
-                # host-scoped Attempt eligible for a later bounded scan.
+            elif reservation is None and scope is None:
+                # Legacy unreserved Attempts have no durable scope owner.
                 mark_scan_failed(attempt.id, "unreserved_scope_missing")
                 failed += 1
             else:
@@ -356,8 +448,38 @@ def reconcile_orphaned_attempt_cgroups(
             mark_scan_failed(attempt.id, "scope_path_not_directory")
             failed += 1
             continue
+        if scope is not None:
+            try:
+                with open(
+                        "/proc/sys/kernel/random/boot_id",
+                        "r", encoding="ascii") as stream:
+                    current_boot_id = stream.read().strip()
+            except OSError:
+                mark_scan_failed(attempt.id, "scope_boot_identity_unavailable")
+                failed += 1
+                continue
+            if (
+                int(scope_stat.st_dev) != scope.scope_device
+                or int(scope_stat.st_ino) != scope.scope_inode
+                or current_boot_id != scope.boot_id
+            ):
+                mark_scan_failed(attempt.id, "scope_identity_mismatch")
+                failed += 1
+                continue
         try:
             def seal_scope():
+                if scope is not None:
+                    current_stat = os.stat(scope_path)
+                    if (
+                        int(current_stat.st_dev) != scope.scope_device
+                        or int(current_stat.st_ino) != scope.scope_inode
+                    ):
+                        raise RuntimeError("registered Attempt cgroup inode changed")
+                    with open(
+                            "/proc/sys/kernel/random/boot_id",
+                            "r", encoding="ascii") as boot_stream:
+                        if boot_stream.read().strip() != scope.boot_id:
+                            raise RuntimeError("registered Attempt cgroup boot identity changed")
                 pids_max_path = os.path.join(scope_path, "pids.max")
                 with open(pids_max_path, "w", encoding="ascii") as stream:
                     stream.write("0")
@@ -368,8 +490,11 @@ def reconcile_orphaned_attempt_cgroups(
             fenced_lease_hash = repository.fence_supervisor_scope_for_termination(
                 attempt.id,
                 worker_id,
-                attempt.lease_token_hash or (
-                    reservation.lease_token_hash if reservation is not None else None
+                (
+                    scope.lease_identity_sha256 if scope is not None
+                    else attempt.lease_token_hash or (
+                        reservation.lease_token_hash if reservation is not None else None
+                    )
                 ),
                 seal_scope,
             )
@@ -413,10 +538,10 @@ def reconcile_orphaned_attempt_cgroups(
                 "stage_id": stage.id,
                 "lease_identity_sha256": fenced_lease_hash,
                 "worker_id": worker_id,
-                "scope_id": os.path.basename(scope_path),
-                "scope_device": int(stat.st_dev),
-                "scope_inode": int(stat.st_ino),
-                "boot_id": boot_id,
+                "scope_id": scope.scope_id if scope is not None else os.path.basename(scope_path),
+                "scope_device": scope.scope_device if scope is not None else int(stat.st_dev),
+                "scope_inode": scope.scope_inode if scope is not None else int(stat.st_ino),
+                "boot_id": scope.boot_id if scope is not None else boot_id,
                 "monotonic_ns": time.monotonic_ns(),
                 "observed_at": utcnow().astimezone(timezone.utc).isoformat(),
                 "outcome": "CGROUP_KILL" if kill_sent else "SUPERVISOR_RESTART",

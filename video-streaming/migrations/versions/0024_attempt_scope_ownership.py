@@ -61,10 +61,6 @@ def upgrade():
             "worker_id", "boot_id", "scope_id",
             name="uq_workflow_attempt_scope_ownership_name",
         ),
-        sa.UniqueConstraint(
-            "worker_id", "boot_id", "scope_device", "scope_inode",
-            name="uq_workflow_attempt_scope_ownership_inode",
-        ),
         sa.CheckConstraint(
             "length(lease_identity_sha256) = 64",
             name="ck_workflow_attempt_scope_ownership_lease_hash",

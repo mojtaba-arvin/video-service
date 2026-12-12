@@ -288,11 +288,29 @@ class WorkflowNodeExecutor:
                 ).hexdigest(),
                 "worker_id": self.worker_id,
             }
+            def register_scope(identity):
+                return self.repository.register_attempt_scope(
+                    attempt_id, receipt_context, identity
+                )
+
+            def mark_scope_cleanup_pending(reason):
+                return self.repository.mark_attempt_scope_cleanup_pending(
+                    attempt_id, reason=reason
+                )
+
+            def mark_scope_cleanup_complete():
+                return self.repository.mark_supervisor_scope_cleanup_complete(
+                    attempt_id
+                )
+
             scope = (
                 attempt_cgroup_scope(
                     attempt_id,
                     receipt_context=receipt_context,
                     receipt_sink=persist_termination_receipt,
+                    scope_register=register_scope,
+                    scope_mark_cleanup_pending=mark_scope_cleanup_pending,
+                    scope_mark_cleanup_complete=mark_scope_cleanup_complete,
                 )
                 if self._uses_cgroup(operation) else nullcontext(None)
             )

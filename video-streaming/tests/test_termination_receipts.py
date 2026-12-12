@@ -698,7 +698,8 @@ class TerminationReceiptTests(unittest.TestCase):
             worker_id="worker-host-a",
         )
         compiled = repository.session.statement.compile()
-        self.assertIn("lease_owner", str(compiled))
+        self.assertIn("worker_id", str(compiled))
+        self.assertIn("workflow_attempt_scope_ownership", str(compiled))
         self.assertIn("worker-host-a", compiled.params.values())
         self.assertEqual(result["scanned"], 0)
 

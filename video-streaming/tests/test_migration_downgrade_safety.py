@@ -97,6 +97,11 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
             "workflow_attempt_termination_receipts",
             "authenticated Attempt termination receipts",
         ),
+        (
+            "0024_attempt_scope_ownership.py",
+            "workflow_attempt_scope_ownership",
+            "durable Attempt scope ownership",
+        ),
     )
 
     def test_ingestion_revision_upgrade_retains_rolling_deploy_defaults(self):

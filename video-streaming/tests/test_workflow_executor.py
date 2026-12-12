@@ -29,6 +29,7 @@ from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.errors import PermanentOperationError
 from video_streaming.workflows.repository import (
     AttemptRecord,
+    AttemptScopeOwnershipRecord,
     CapacityPoolAuditRecord,
     CapacityPoolRecord,
     CapacityReservationRecord,
@@ -1811,8 +1812,22 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 }
 
         @contextmanager
-        def failing_scope(_attempt_id, receipt_context=None, receipt_sink=None):
-            yield FakeCgroup()
+        def failing_scope(
+                attempt_id, receipt_context=None, receipt_sink=None,
+                scope_register=None, scope_mark_cleanup_pending=None,
+                **_kwargs):
+            registered = scope_register({
+                "scope_id": "attempt-" + attempt_id,
+                "scope_device": 1,
+                "scope_inode": 2,
+                "boot_id": "boot-test",
+            })
+            if registered is not True:
+                raise AssertionError("scope was not registered before execution")
+            try:
+                yield FakeCgroup()
+            finally:
+                scope_mark_cleanup_pending("CgroupV2CleanupError")
             raise cgroup_v2.CgroupV2CleanupError(
                 "synthetic termination evidence failure"
             )
@@ -1853,6 +1868,64 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 )
             ).scalars().all()
         self.assertEqual(len(events), 1)
+
+    def test_durable_scope_ownership_survives_attempt_lease_recovery(self):
+        snapshot = self.repository.get_job_snapshot(self.job_id)
+        stage_id = snapshot["stages"][0]["id"]
+        workflow_id = snapshot["workflow"]["id"]
+        attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
+            self.job_id, "check", lease_owner="worker-1"
+        )
+        lease_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        with self.repository._session.begin() as session:
+            stage = session.execute(
+                select(StageRecord).where(StageRecord.id == stage_id)
+            ).scalar_one()
+            stage.operation = "video.hls.package"
+        receipt_context = {
+            "job_id": self.job_id,
+            "workflow_id": workflow_id,
+            "stage_id": stage_id,
+            "lease_identity_sha256": lease_hash,
+            "worker_id": "worker-1",
+        }
+        self.assertTrue(self.repository.register_attempt_scope(
+            attempt_id,
+            receipt_context,
+            {
+                "scope_id": "attempt-" + attempt_id,
+                "scope_device": 1,
+                "scope_inode": 2,
+                "boot_id": "boot-test",
+            },
+        ))
+
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.state = AttemptState.RETRYABLE.value
+            attempt.lease_owner = None
+            attempt.lease_token_hash = None
+            attempt.lease_expires_at = None
+            attempt.heartbeat_at = None
+
+        sealed = []
+        fenced_hash = self.repository.fence_supervisor_scope_for_termination(
+            attempt_id,
+            "worker-1",
+            lease_hash,
+            lambda: sealed.append(True),
+        )
+        self.assertEqual(fenced_hash, lease_hash)
+        self.assertEqual(sealed, [True])
+        with self.repository._session() as session:
+            scope = session.execute(
+                select(AttemptScopeOwnershipRecord).where(
+                    AttemptScopeOwnershipRecord.attempt_id == attempt_id
+                )
+            ).scalar_one()
+        self.assertEqual(scope.worker_id, "worker-1")
+        self.assertEqual(scope.lease_identity_sha256, lease_hash)
+        self.assertEqual(scope.state, "TERMINATION_PENDING")
 
     def test_cgroup_counter_read_failure_does_not_change_handler_outcome(self):
         from video_streaming.workflows import executor as executor_module

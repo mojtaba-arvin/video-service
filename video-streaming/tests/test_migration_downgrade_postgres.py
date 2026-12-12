@@ -262,6 +262,26 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 "AND NOT attisdropped)",
             ),
             (
+                "0024_attempt_scope_ownership.py",
+                [
+                    """CREATE TEMP TABLE workflow_attempt_scope_ownership (
+                        id varchar(36) PRIMARY KEY,
+                        worker_id varchar(255),
+                        state varchar(24),
+                        scan_retry_after timestamptz,
+                        scan_attempted_at timestamptz
+                    )""",
+                    "CREATE INDEX ix_workflow_attempt_scope_ownership_scan "
+                    "ON workflow_attempt_scope_ownership(worker_id, state, "
+                    "scan_retry_after, scan_attempted_at)",
+                ],
+                "INSERT INTO workflow_attempt_scope_ownership "
+                "(id, worker_id, state) VALUES ('scope-1', 'worker-a', 'CLEANUP_PENDING')",
+                "durable Attempt scope ownership",
+                "DELETE FROM workflow_attempt_scope_ownership",
+                "SELECT to_regclass('pg_temp.workflow_attempt_scope_ownership') IS NULL",
+            ),
+            (
                 "0023_attempt_term_receipts.py",
                 [
                     """CREATE TEMP TABLE workflow_capacity_reservations (
