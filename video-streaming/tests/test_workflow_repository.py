@@ -7992,7 +7992,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             reconcile_orphaned_attempt_cgroups,
         )
 
-        worker_id = "supervisor-scan-fairness-host"
+        worker_id = "supervisor-scan-fairness-" + str(uuid4())
         now = utcnow()
         with self.repository._session.begin() as session:
             session.query(CapacityReservationRecord).filter(
