@@ -6822,6 +6822,11 @@ class WorkflowRepository:
             ).all()
 
         reconciled = 0
+        skipped = {}
+
+        def record_skip(reason):
+            skipped[reason] = skipped.get(reason, 0) + 1
+
         for candidate in candidates:
             stage_id, workflow_id, job_id, candidate_version, candidate_deferrals = candidate
             prefix = "workflow.capacity_retry:{}:{}:{}:{}:".format(
@@ -6857,6 +6862,7 @@ class WorkflowRepository:
                     .with_for_update()
                 ).scalar_one_or_none()
                 if stage is None:
+                    record_skip("stage_missing")
                     continue
                 job = session.execute(
                     select(JobRecord)
@@ -6869,6 +6875,7 @@ class WorkflowRepository:
                     .with_for_update()
                 ).scalar_one_or_none()
                 if job is None or workflow is None:
+                    record_skip("job_or_workflow_missing")
                     continue
 
                 now = now_override or utcnow()
@@ -6903,6 +6910,7 @@ class WorkflowRepository:
                         or retry_not_before > now
                         or stage.capacity_wakeup_dead_at is not None
                         or (scan_after is not None and scan_after > now)):
+                    record_skip("stale_candidate")
                     continue
 
                 def defer_scan():
@@ -6921,10 +6929,12 @@ class WorkflowRepository:
                 ).scalar_one_or_none()
                 if running_attempt is not None:
                     defer_scan()
+                    record_skip("running_attempt")
                     continue
                 if not self._stage_input_contract_satisfied(
                         session, job_id, stage):
                     defer_scan()
+                    record_skip("input_contract")
                     continue
                 dependency_statuses = session.execute(
                     select(StageRecord.status)
@@ -6942,6 +6952,7 @@ class WorkflowRepository:
                         status != StageState.FINISHED.value
                         for status in dependency_statuses):
                     defer_scan()
+                    record_skip("dependencies")
                     continue
 
                 # Re-read without acquiring a new Outbox lock after Stage. The
@@ -6980,10 +6991,12 @@ class WorkflowRepository:
                                 "operator_action": "replay_dead_outbox",
                             },
                         )
+                        record_skip("dead_outbox")
                         continue
                     if latest_outbox.state in (
                             "PENDING", "PROCESSING", "CANCELLED"):
                         defer_scan()
+                        record_skip("in_flight_outbox")
                         continue
                     if latest_outbox.state == "PUBLISHED":
                         published_at = latest_outbox.published_at
@@ -7004,6 +7017,7 @@ class WorkflowRepository:
                                 )
                             )
                             stage.updated_at = now
+                            record_skip("published_within_grace")
                             continue
 
                 next_sequence = int(stage.capacity_wakeup_sequence or 0) + 1
@@ -7027,7 +7041,13 @@ class WorkflowRepository:
                 )
                 if outbox_id is not None:
                     reconciled += 1
-        return {"reconciled": reconciled, "candidates": len(candidates)}
+                else:
+                    record_skip("dispatch_not_enabled")
+        return {
+            "reconciled": reconciled,
+            "candidates": len(candidates),
+            "skipped": skipped,
+        }
 
     def get_ready_node_ids(self, job_id, now=None):
         """Return only nodes whose dependencies are FINISHED and stage is claimable.
