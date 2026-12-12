@@ -1940,9 +1940,6 @@ class WorkflowRepository:
                     CapacityReservationRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
-            # Lease validity must use a fresh timestamp after all blocking row
-            # locks; a lock wait must not admit work with an expired lease.
-            now = utcnow()
             stored_hash = attempt.lease_token_hash or (
                 reservation.lease_token_hash if reservation is not None else None
             )
@@ -1962,8 +1959,6 @@ class WorkflowRepository:
                 raise AttemptLeaseLost("Attempt scope lease identity is no longer current")
             if expiry.tzinfo is None or expiry.utcoffset() is None:
                 expiry = expiry.replace(tzinfo=timezone.utc)
-            if expiry <= now:
-                raise AttemptLeaseLost("Attempt scope lease expired before registration")
             if reservation is not None and (
                 not reservation.termination_evidence_required
                 or reservation.state != "RESERVED"
@@ -1983,6 +1978,11 @@ class WorkflowRepository:
                     AttemptScopeOwnershipRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
+            # Lease validity must use a fresh timestamp after every blocking
+            # row lock, including the optional scope-ownership row.
+            now = utcnow()
+            if expiry <= now:
+                raise AttemptLeaseLost("Attempt scope lease expired before registration")
             identity = (
                 stage.id, workflow.id, workflow.job_id, worker_id, lease_hash,
                 scope_id, device, inode, boot_id,
