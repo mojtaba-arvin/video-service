@@ -2578,6 +2578,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
         attempt_id, _, lease_token, expiry = self.repository.claim_node_attempt(
             job_id, stage_key, lease_owner="worker-before-crash"
         )
+        self.add_capacity_reservation_for_attempt(
+            job_id, stage_key, attempt_id, lease_token,
+            "worker-before-crash", expiry,
+        )
         recovery_time = expiry + timedelta(seconds=1)
 
         with patch(
