@@ -7918,14 +7918,13 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ).filter_by(attempt_id=attempt_id).one()
             attempt_row.lease_expires_at = expired_at
             reservation_row.lease_expires_at = expired_at
-        self.assertTrue(
-            self.repository.fence_supervisor_scope_for_termination(
-                attempt_id,
-                "receipt-worker",
-                payload["lease_identity_sha256"],
-                lambda: sealed.append("sealed"),
-            )
+        fenced_lease_hash = self.repository.fence_supervisor_scope_for_termination(
+            attempt_id,
+            "receipt-worker",
+            payload["lease_identity_sha256"],
+            lambda: sealed.append("sealed"),
         )
+        self.assertEqual(fenced_lease_hash, payload["lease_identity_sha256"])
         self.assertEqual(sealed, ["sealed"])
         lock_tables = []
         tracked_tables = (
