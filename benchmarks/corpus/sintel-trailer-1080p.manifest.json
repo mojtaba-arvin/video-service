@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "corpus_id": "sintel-trailer-cc-by-3-pilot",
+  "purpose": "codec_benchmark",
+  "approved_for_ci": true,
+  "approved_by": "Blender Foundation (rights holder; CC BY 3.0 public license grant)",
+  "approval_reference": "https://durian.blender.org/sharing/",
+  "sources": [
+    {
+      "source_id": "sintel-trailer-1080p",
+      "asset_type": "video",
+      "source_uri": "https://upload.wikimedia.org/wikipedia/commons/0/06/Sintel_trailer-1080p.ogv",
+      "sha256": "771882048f062ab5668d34a2f1383a9d59b3bd87ee9247e5da6dd2d68f1f3236",
+      "license_spdx_id": "CC-BY-3.0",
+      "license_url": "https://creativecommons.org/licenses/by/3.0/",
+      "rights_holder": "Blender Foundation / Durian Open Movie project",
+      "attribution": "© copyright Blender Foundation | www.sintel.org",
+      "acquired_at": "2026-12-12",
+      "ci_use_allowed": true,
+      "redistribution_allowed": true,
+      "derivatives_allowed": true,
+      "approved_by": "Blender Foundation (rights holder; CC BY 3.0 public license grant)",
+      "approval_reference": "https://commons.wikimedia.org/wiki/File:Sintel_trailer-1080p.ogv",
+      "duration_seconds": 52,
+      "local_path": "sintel-trailer-1080p.ogv",
+      "content_class": "animation"
+    }
+  ]
+}
