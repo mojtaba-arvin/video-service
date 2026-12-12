@@ -95,12 +95,15 @@ manual reconciliation path.
 
 ## Retry and cancellation gating
 
-For an active Job, an expired lease is not sufficient to start a replacement
-Attempt. Recovery requires either a persisted, verified supervisor receipt or
-explicit operator-attested termination evidence before it clears the old lease,
-transitions the Stage to retry state, or emits a retry outbox event. Without
-either form of evidence, the Attempt remains RUNNING with its expired lease
-retained and any capacity reservation remains `RECONCILE_REQUIRED`.
+For an active Job with a cgroup-backed capacity reservation, an expired lease
+is not sufficient to start a replacement Attempt. Recovery requires either a
+persisted, verified supervisor receipt or explicit operator-attested
+termination evidence before it clears the old lease, transitions the Stage to
+retry state, or emits a retry outbox event. Without either form of evidence,
+the Attempt remains RUNNING with its expired lease retained and the capacity
+reservation remains `RECONCILE_REQUIRED`. Attempts without a capacity
+reservation have no reserved capacity to release and retain the legacy lease
+recovery behavior.
 
 A terminal or cancellation-requested Job is different: recovery may finalize
 the expired Attempt as `CANCELLED` and clear its lease without a receipt, but
