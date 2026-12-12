@@ -210,6 +210,12 @@ class TerminationReceiptTests(unittest.TestCase):
             def mark_supervisor_scan_failed(self, attempt_id, reason, now=None):
                 self.scan_failures.append((attempt_id, reason))
                 return True
+            
+            def mark_supervisor_scope_cleanup_complete(self, attempt_id, now=None):
+                return True
+
+            def mark_supervisor_scope_cleanup_complete(self, attempt_id, now=None):
+                return True
 
             def record_supervisor_termination_receipt(self, envelope, public_keys):
                 self.record_count += 1
@@ -635,6 +641,9 @@ class TerminationReceiptTests(unittest.TestCase):
             def reconcile_recorded_supervisor_termination_receipt(self, attempt_id):
                 self.reconciled.append(attempt_id)
                 return {"reservation_state": "EXPIRED"}
+
+            def mark_supervisor_scope_cleanup_complete(self, attempt_id, now=None):
+                return True
 
             def record_supervisor_termination_receipt(self, envelope, public_keys):
                 raise AssertionError("an already-persisted receipt must not be re-recorded")

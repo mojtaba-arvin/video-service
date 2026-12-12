@@ -167,51 +167,77 @@ def downgrade():
             "cannot downgrade while cgroup termination evidence is required"
         )
 
-    schema = bind.dialect.default_schema_name
-    preparer = bind.dialect.identifier_preparer
-    if schema:
-        quoted_schema = preparer.quote_schema(schema)
-        receipt_table = "{}.{}".format(
-            quoted_schema,
-            preparer.quote("workflow_attempt_termination_receipts"),
+    dialect = getattr(bind, "dialect", None)
+    receipt_schema = None
+    capacity_schema = None
+    function_schema = None
+    if dialect is not None and dialect.name == "postgresql":
+        receipt_schema = bind.execute(sa.text(
+            "SELECT namespace.nspname "
+            "FROM pg_class AS relation "
+            "JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace "
+            "WHERE relation.oid = to_regclass("
+            "'workflow_attempt_termination_receipts')"
+        )).scalar_one_or_none()
+        capacity_schema = bind.execute(sa.text(
+            "SELECT namespace.nspname "
+            "FROM pg_class AS relation "
+            "JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace "
+            "WHERE relation.oid = to_regclass('workflow_capacity_reservations')"
+        )).scalar_one_or_none()
+        function_schema = bind.execute(sa.text(
+            "SELECT namespace.nspname "
+            "FROM pg_proc AS procedure "
+            "JOIN pg_namespace AS namespace ON namespace.oid = procedure.pronamespace "
+            "WHERE procedure.oid = to_regprocedure("
+            "'workflow_reject_attempt_termination_receipt_mutation()')"
+        )).scalar_one_or_none()
+    if dialect is not None:
+        preparer = dialect.identifier_preparer
+        receipt_table = (
+            "{}.{}".format(
+                preparer.quote_schema(receipt_schema),
+                preparer.quote("workflow_attempt_termination_receipts"),
+            )
+            if receipt_schema else preparer.quote("workflow_attempt_termination_receipts")
         )
-        receipt_function = "{}.{}".format(
-            quoted_schema,
-            preparer.quote("workflow_reject_attempt_termination_receipt_mutation"),
+        receipt_function = (
+            "{}.{}".format(
+                preparer.quote_schema(function_schema),
+                preparer.quote("workflow_reject_attempt_termination_receipt_mutation"),
+            )
+            if function_schema else preparer.quote(
+                "workflow_reject_attempt_termination_receipt_mutation"
+            )
         )
     else:
-        receipt_table = preparer.quote("workflow_attempt_termination_receipts")
-        receipt_function = preparer.quote(
-            "workflow_reject_attempt_termination_receipt_mutation"
-        )
+        receipt_table = "workflow_attempt_termination_receipts"
+        receipt_function = "workflow_reject_attempt_termination_receipt_mutation"
     op.execute(
         "DROP TRIGGER IF EXISTS workflow_attempt_termination_receipts_append_only "
         "ON {}".format(receipt_table)
     )
-    op.execute(
-        "DROP FUNCTION IF EXISTS {}()".format(receipt_function)
-    )
+    op.execute("DROP FUNCTION IF EXISTS {}()".format(receipt_function))
+    receipt_ddl = {"schema": receipt_schema} if receipt_schema else {}
+    capacity_ddl = {"schema": capacity_schema} if capacity_schema else {}
     op.drop_index(
         "ix_workflow_attempt_termination_receipts_job_time",
         table_name="workflow_attempt_termination_receipts",
-        schema=schema,
+        **receipt_ddl
     )
-    op.drop_table(
-        "workflow_attempt_termination_receipts",
-        schema=schema,
-    )
+    op.drop_table("workflow_attempt_termination_receipts", **receipt_ddl)
     op.drop_index(
         "ix_workflow_capacity_reservations_supervisor_scan",
         table_name="workflow_capacity_reservations",
-        schema=schema,
+        **capacity_ddl
     )
     op.drop_column(
         "workflow_capacity_reservations",
         "supervisor_scan_attempted_at",
-        schema=schema,
+        **capacity_ddl
     )
     op.drop_column(
         "workflow_capacity_reservations",
         "termination_evidence_required",
-        schema=schema,
+        **capacity_ddl
     )
