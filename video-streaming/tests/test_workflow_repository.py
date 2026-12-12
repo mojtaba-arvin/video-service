@@ -35,7 +35,8 @@ from video_streaming.workflows.domain import (
 from video_streaming.workflows.repository import (
     WorkflowRepository, WorkflowRecord, JobRecord, AttemptRecord,
     ArtifactRecord, WorkflowEventRecord, StageRecord, OutboxRecord, CapacityPoolRecord,
-    StageDependencyRecord, TenantJobQuotaPolicyRecord, TenantJobQuotaAuditRecord, CapacityReservationRecord,
+    StageDependencyRecord, TenantJobQuotaPolicyRecord, TenantJobQuotaAuditRecord,
+    TenantCapacityPolicyRecord, CapacityReservationRecord,
     CreativeSceneRecord, CreativeAssetRecord,
     CreativeProjectRevisionReferenceRecord,
     CreativeAssetProvenanceRecord, CreativeAssetProvenanceParentRecord,
@@ -364,6 +365,13 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 created_at=now,
                 updated_at=now,
             ))
+            session.add(TenantCapacityPolicyRecord(
+                tenant_id=tenant,
+                max_active_attempts=100,
+                max_cpu_units=100,
+                policy_version=1,
+                updated_at=now,
+            ))
             session.add(CapacityReservationRecord(
                 id=str(uuid4()),
                 job_id=job_id,
@@ -404,6 +412,13 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 enabled=True,
                 policy_version=1,
                 created_at=now,
+                updated_at=now,
+            ))
+            session.add(TenantCapacityPolicyRecord(
+                tenant_id=job.owner_tenant_id,
+                max_active_attempts=100,
+                max_cpu_units=100,
+                policy_version=1,
                 updated_at=now,
             ))
             session.add(CapacityReservationRecord(
@@ -2717,7 +2732,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
     def test_expired_attempt_lease_waits_for_termination_evidence_and_fences_old_worker(self):
         from unittest.mock import patch
 
-        job_id = self.create_job("p0")
+        owner = self.make_owner_principal(
+            tenant="termination-evidence-" + str(uuid4())
+        )
+        job_id = self.create_owned_job(["p0"], owner)
         old_id, old_number, old_token, expiry = self.repository.claim_attempt(
             job_id, "p0", lease_owner="worker-old", lease_ttl_seconds=30
         )
@@ -2793,12 +2811,16 @@ class WorkflowRepositoryTests(unittest.TestCase):
             "initial_delay_seconds": 60,
             "max_delay_seconds": 60,
         }
+        owner = self.make_owner_principal(
+            tenant="termination-evidence-retry-" + str(uuid4())
+        )
         self.repository.create_job(
             job_id=job_id,
             idempotency_key="idem-recovery-{}".format(uuid4()),
             request_hash="c" * 64,
             workflow_name="video.vod",
             execution_plan=plan,
+            owner_principal=owner,
             execution_backend="durable_vod_v1",
             enqueue_dispatch=True,
         )
@@ -5356,8 +5378,12 @@ class WorkflowRepositoryTests(unittest.TestCase):
     def test_expired_lease_sweep_does_not_retry_without_termination_evidence(self):
         from unittest.mock import patch
 
-        job_ids = [self.create_job("p0"), self.create_job("p0")]
-        expiries = []
+        owners = [
+            self.make_owner_principal(tenant="lease-sweep-" + str(uuid4()))
+            for _ in range(2)
+        ]
+        job_ids = [self.create_owned_job(["p0"], owner) for owner in owners]
+        attempts = []
         fixed_now = datetime(2000, 1, 1, tzinfo=timezone.utc)
         with patch(
                 "video_streaming.workflows.repository.utcnow",
@@ -5369,15 +5395,17 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     lease_owner="worker-{}".format(index),
                     lease_ttl_seconds=30,
                 )
-                self.add_capacity_reservation_for_attempt(
-                    job_id,
-                    "p0",
-                    attempt_id,
-                    token,
-                    "worker-{}".format(index),
-                    expiry,
-                )
-                expiries.append(expiry)
+                attempts.append((job_id, attempt_id, token, expiry, index))
+        for job_id, attempt_id, token, expiry, index in attempts:
+            self.add_capacity_reservation_for_attempt(
+                job_id,
+                "p0",
+                attempt_id,
+                token,
+                "worker-{}".format(index),
+                expiry,
+            )
+        expiries = [item[3] for item in attempts]
 
         recovery_time = max(expiries) + timedelta(seconds=1)
         for _ in range(3):

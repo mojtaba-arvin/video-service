@@ -6123,6 +6123,7 @@ class WorkflowRepository:
                 self._release_capacity_reservation_in_session(
                     session, attempt, now=now, expired=True,
                     reason="worker_lease_expired_terminal_job",
+                    require_termination_evidence=require_termination_evidence,
                 )
             self._clear_attempt_lease(attempt)
             attempt.error_code = "JOB_TERMINAL"
@@ -6243,6 +6244,7 @@ class WorkflowRepository:
         self._apply_attempt_accounting(attempt, metrics, pricing)
         self._release_capacity_reservation_in_session(
             session, attempt, now=now, expired=True, reason="worker_lease_expired",
+            require_termination_evidence=require_termination_evidence,
         )
         self._clear_attempt_lease(attempt)
         attempt.error_code = "WORKER_LEASE_EXPIRED"
@@ -6548,7 +6550,8 @@ class WorkflowRepository:
     @staticmethod
     def _release_capacity_reservation_in_session(
             session, attempt, lease_token=None, lease_token_hash=None,
-            now=None, expired=False, reason="attempt_terminal"):
+            now=None, expired=False, reason="attempt_terminal",
+            require_termination_evidence=True):
         reservation = session.execute(
             select(CapacityReservationRecord)
             .where(
@@ -6572,7 +6575,10 @@ class WorkflowRepository:
                     reservation.lease_token_hash, attempt.lease_token_hash
                 )
             )
-            next_state = "RECONCILE_REQUIRED"
+            next_state = (
+                "RECONCILE_REQUIRED"
+                if require_termination_evidence else "EXPIRED"
+            )
         else:
             lease_expires_at = reservation.lease_expires_at
             if lease_expires_at.tzinfo is None or lease_expires_at.utcoffset() is None:
@@ -6598,14 +6604,16 @@ class WorkflowRepository:
                 raise AttemptLeaseLost("Capacity reservation lease is no longer valid")
             next_state = "RELEASED"
         reservation.state = next_state
-        reservation.released_at = None if expired else now
+        reservation.released_at = (
+            None if expired and require_termination_evidence else now
+        )
         reservation.updated_at = now
         decision = dict(reservation.decision_json or {})
         decision["release_reason"] = (
             "lease_expired_pending_process_reconciliation"
-            if expired else reason[:128]
+            if expired and require_termination_evidence else reason[:128]
         )
-        if expired:
+        if expired and require_termination_evidence:
             decision["reservation_lease_matches_attempt"] = lease_identity_matches
         reservation.decision_json = decision
         return True
