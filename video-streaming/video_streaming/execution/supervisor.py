@@ -115,7 +115,6 @@ def reconcile_orphaned_attempt_cgroups(
                 CapacityReservationRecord.lease_expires_at <= now,
                 or_(
                     AttemptRecord.state != "RUNNING",
-                    AttemptRecord.lease_expires_at.is_(None),
                     AttemptRecord.lease_expires_at <= now,
                 ),
                 or_(
