@@ -1,0 +1,207 @@
+# Copy this workflow to .github/workflows/agent-task.yml in a target repository.
+# Pin gateway_ref in .github/agent-gateway.json to a reviewed immutable gateway commit.
+run-name: Agent task / ${{ inputs.gateway_request_id }}${{ github.event.issue.number && format('issue-{0}', github.event.issue.number) }}
+name: Agent task
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      gateway_request_id:
+        description: "Correlation ID injected by the central Gateway"
+        type: string
+        required: true
+      gateway_source_issue_number:
+        description: "Gateway Issue Inbox source Issue number"
+        type: string
+        required: true
+      gateway_requester_id:
+        description: "Authenticated Gateway requester numeric actor ID"
+        type: string
+        required: true
+      gateway_requester_login:
+        description: "Authenticated Gateway requester login"
+        type: string
+        required: true
+      task_body:
+        description: "Exact agent-task:v1 payload from the Gateway request"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-task-${{ github.repository }}-${{ inputs.gateway_request_id || github.event.issue.number || github.run_id }}-${{ inputs.gateway_request_id || github.event.comment.id || github.event.issue.id || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Authenticate and validate task
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (
+        (github.event.issue.pull_request == null && !startsWith(github.event.issue.body || '', 'gateway-request:v1') && github.event_name == 'issues' && github.event.action == 'opened' && contains(github.event.issue.body, 'agent-task:v1')) ||
+        (github.event.issue.pull_request == null && !startsWith(github.event.issue.body || '', 'gateway-request:v1') && github.event_name == 'issue_comment' && github.event.action == 'created' && contains(github.event.comment.body, 'agent-task:v1')) ||
+        (github.event_name == 'workflow_dispatch' && github.actor == 'mojtaba-repository-automation[bot]')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      task_type: ${{ steps.validate.outputs.task_type }}
+      task_ref: ${{ steps.validate.outputs.task_ref }}
+      request_id: ${{ steps.validate.outputs.request_id }}
+    steps:
+      - name: Read protected policy and full default-branch history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          path: policy
+          persist-credentials: false
+
+      - name: Resolve immutable gateway revision from Gateway component config
+        id: gateway
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, re, os
+          from pathlib import Path
+          gateway_config = json.loads(Path("policy/.github/agent-gateway.json").read_text(encoding="utf-8"))
+          ref = gateway_config.get("gateway_ref")
+          if not isinstance(ref, str) or not re.fullmatch(r"[0-9a-f]{40}", ref):
+              raise SystemExit("gateway_ref must be a reviewed immutable 40-character commit SHA")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"ref={ref}\n")
+          PY
+
+      - name: Checkout the pinned public gateway
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: mojtaba-arvin/github-agent-gateway
+          ref: ${{ steps.gateway.outputs.ref }}
+          path: gateway-src
+          persist-credentials: false
+
+      - name: Verify central Gateway dispatch provenance
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GATEWAY_REQUEST_ID: ${{ inputs.gateway_request_id }}
+          GATEWAY_SOURCE_ISSUE_NUMBER: ${{ inputs.gateway_source_issue_number }}
+          GATEWAY_REQUESTER_ID: ${{ inputs.gateway_requester_id }}
+          GATEWAY_REQUESTER_LOGIN: ${{ inputs.gateway_requester_login }}
+          TASK_BODY: ${{ inputs.task_body }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, re, urllib.request
+          request_id = os.environ["GATEWAY_REQUEST_ID"]
+          source_number = os.environ["GATEWAY_SOURCE_ISSUE_NUMBER"]
+          actor_id = os.environ["GATEWAY_REQUESTER_ID"]
+          actor_login = os.environ["GATEWAY_REQUESTER_LOGIN"]
+          task_body = os.environ["TASK_BODY"]
+          if os.environ["GITHUB_ACTOR"] != "mojtaba-repository-automation[bot]":
+              raise SystemExit("workflow_dispatch is restricted to the central Gateway App")
+          if not source_number.isdigit() or int(source_number) <= 0:
+              raise SystemExit("invalid Gateway source Issue number")
+          if not actor_id.isdigit() or int(actor_id) <= 0 or not re.fullmatch(r"[A-Za-z0-9-]+", actor_login):
+              raise SystemExit("invalid authenticated Gateway requester identity")
+          url = f"https://api.github.com/repos/mojtaba-arvin/github-agent-gateway/issues/{source_number}"
+          req = urllib.request.Request(url, headers={"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"agent-native-task-gateway-verifier"})
+          with urllib.request.urlopen(req, timeout=15) as response:
+              issue = json.load(response)
+          if issue.get("pull_request"):
+              raise SystemExit("Gateway source must be an Issue, not a pull request")
+          author = issue.get("user") or {}
+          if str(author.get("id")) != actor_id or author.get("login") != actor_login:
+              raise SystemExit("Gateway requester identity does not match the source Issue author")
+          body = issue.get("body") or ""
+          lines = body.splitlines()
+          if not lines or lines[0].strip() != "gateway-request:v1":
+              raise SystemExit("Gateway source Issue is not a gateway-request:v1 request")
+          payload = json.loads("\n".join(lines[1:]))
+          params = payload.get("params") or {}
+          if payload.get("request_id") != request_id or payload.get("operation") != "workflow.dispatch":
+              raise SystemExit("Gateway source Issue does not match this dispatched request")
+          if (payload.get("target") or {}).get("repository") != os.environ["GITHUB_REPOSITORY"]:
+              raise SystemExit("Gateway request target repository mismatch")
+          if params.get("workflow") != "agent-task.yml" or params.get("ref") != os.environ["GITHUB_REF_NAME"]:
+              raise SystemExit("Gateway request workflow or ref mismatch")
+          if params.get("request_id_input") != "gateway_request_id":
+              raise SystemExit("Gateway request correlation input mismatch")
+          if params.get("source_issue_number_input") != "gateway_source_issue_number" or params.get("actor_id_input") != "gateway_requester_id" or params.get("actor_login_input") != "gateway_requester_login":
+              raise SystemExit("Gateway authenticated context selectors mismatch")
+          if (params.get("inputs") or {}).get("task_body") != task_body:
+              raise SystemExit("Dispatched task body does not match the Gateway source Issue")
+          print("Verified Gateway Issue, request ID, target, task payload, and authenticated requester.")
+          PY
+
+      - name: Authenticate actor, validate task, and require a merged source commit
+        id: validate
+        env:
+          GATEWAY_TASK_BODY_JSON: ${{ github.event_name == 'workflow_dispatch' && toJSON(inputs.task_body) || toJSON(github.event.comment.body || github.event.issue.body) }}
+          GATEWAY_ACTOR_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.gateway_requester_id || github.actor_id }}
+          GATEWAY_POLICY_PATH: policy/.github/agent-policy.json
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$(PYTHONPATH=gateway-src python -m gateway.cli)"
+          echo "$output"
+          task_ref="$(python -c 'import json,sys; print(json.loads(sys.argv[1])["ref"])' "$output")"
+          # A full SHA is not sufficient: only commits already merged into the
+          # protected default branch may execute repository-owned code.
+          auth_header="$(python -c 'import base64,os; print(base64.b64encode(("x-access-token:"+os.environ["GITHUB_TOKEN"]).encode()).decode())')"
+          git -C policy -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" fetch --no-tags origin "$task_ref"
+          unset auth_header GITHUB_TOKEN
+          git -C policy merge-base --is-ancestor "$task_ref" HEAD || {
+            echo "task ref is not an ancestor of the protected default branch" >&2
+            exit 1
+          }
+          python - "$output" <<'PY'
+          import json, os, sys
+          result = json.loads(sys.argv[1])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"task_type={result['task_type']}\n")
+              output.write(f"task_ref={result['ref']}\n")
+              output.write(f"request_id={result['request_id']}\n")
+          PY
+
+  execute:
+    name: Run repository-owned task script
+    needs: validate
+    if: needs.validate.result == 'success' && contains(fromJSON('["inspect","test","build"]'), needs.validate.outputs.task_type)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the validated merged target commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.validate.outputs.task_ref }}
+          persist-credentials: false
+
+      - name: Execute the fixed task-type script
+        env:
+          TASK_TYPE: ${{ needs.validate.outputs.task_type }}
+          TASK_REF: ${{ needs.validate.outputs.task_ref }}
+          REQUEST_ID: ${{ needs.validate.outputs.request_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          script=".github/agent-tasks/${TASK_TYPE}.sh"
+          test -f "$script" || { echo "Missing repository-owned task script: $script"; exit 1; }
+          echo "Executing ${TASK_TYPE} task ${REQUEST_ID} at ${TASK_REF}" >> "$GITHUB_STEP_SUMMARY"
+          bash "$script"

@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "policy_id": "engineering-baseline",
+  "policy_version": "1.1.0",
+  "issue_quality": {
+    "required_for_nontrivial_changes": [
+      "problem",
+      "context",
+      "expected_outcome",
+      "acceptance_criteria",
+      "constraints",
+      "validation_method"
+    ],
+    "trivial_change_exemption": true
+  },
+  "pull_request_quality": {
+    "required_for_nontrivial_changes": [
+      "problem_or_requirement",
+      "approach",
+      "changes",
+      "validation_evidence",
+      "risks_and_limitations"
+    ],
+    "issue_linking": "when_required_by_target_policy_or_material_scope"
+  },
+  "evidence": {
+    "preserve_requirement_to_pr_to_commit_traceability": true,
+    "ci_evidence_must_match_exact_head_sha": true,
+    "never_infer_external_acceptance_from_merge": true
+  },
+  "architecture": {
+    "record_material_boundary_decisions": true,
+    "decision_record_fields": [
+      "context",
+      "decision",
+      "alternatives",
+      "consequences",
+      "status"
+    ]
+  },
+  "provenance": {
+    "preserve_contributor_and_source_attribution": true,
+    "disclose_ai_assistance_when_required": true,
+    "forbid_fabricated_validation_or_authorship": true
+  },
+  "security_and_licensing": {
+    "exclude_secrets_by_default": true,
+    "exclude_personal_and_customer_data_by_default": true,
+    "require_rights_review_for_third_party_contributions": true,
+    "public_visibility_is_not_commercial_training_authorization": true
+  },
+  "dataset_readiness": {
+    "enabled": false,
+    "merge_gate": false,
+    "commercial_export_requires_explicit_authorization": true
+  },
+  "inheritance": {
+    "preserve_stronger_target_controls": true,
+    "conflicts_fail_closed": true,
+    "private_tooling_dependency": false
+  }
+}
