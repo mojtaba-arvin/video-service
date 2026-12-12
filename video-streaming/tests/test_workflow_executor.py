@@ -1882,11 +1882,6 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.job_id, "check", lease_owner="worker-1"
         )
         lease_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-        with self.repository._session.begin() as session:
-            stage = session.execute(
-                select(StageRecord).where(StageRecord.id == stage_id)
-            ).scalar_one()
-            stage.operation = "video.hls.package"
         receipt_context = {
             "job_id": self.job_id,
             "workflow_id": workflow_id,
@@ -1894,16 +1889,19 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "lease_identity_sha256": lease_hash,
             "worker_id": "worker-1",
         }
-        self.assertTrue(self.repository.register_attempt_scope(
-            attempt_id,
-            receipt_context,
-            {
-                "scope_id": "attempt-" + attempt_id,
-                "scope_device": 1,
-                "scope_inode": 2,
-                "boot_id": "boot-test",
-            },
-        ))
+        with mock.patch(
+                "video_streaming.workflows.repository._operation_requires_termination_evidence",
+                return_value=True):
+            self.assertTrue(self.repository.register_attempt_scope(
+                attempt_id,
+                receipt_context,
+                {
+                    "scope_id": "attempt-" + attempt_id,
+                    "scope_device": 1,
+                    "scope_inode": 2,
+                    "boot_id": "boot-test",
+                },
+            ))
 
         with self.repository._session.begin() as session:
             attempt = session.get(AttemptRecord, attempt_id)
@@ -1914,12 +1912,15 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             attempt.heartbeat_at = None
 
         sealed = []
-        fenced_hash = self.repository.fence_supervisor_scope_for_termination(
-            attempt_id,
-            "worker-1",
-            lease_hash,
-            lambda: sealed.append(True),
-        )
+        with mock.patch(
+                "video_streaming.workflows.repository._operation_requires_termination_evidence",
+                return_value=True):
+            fenced_hash = self.repository.fence_supervisor_scope_for_termination(
+                attempt_id,
+                "worker-1",
+                lease_hash,
+                lambda: sealed.append(True),
+            )
         self.assertEqual(fenced_hash, lease_hash)
         self.assertEqual(sealed, [True])
         with self.repository._session() as session:
@@ -1942,11 +1943,6 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.job_id, "check", lease_owner="worker-1"
         )
         lease_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-        with self.repository._session.begin() as session:
-            stage = session.execute(
-                select(StageRecord).where(StageRecord.id == stage_id)
-            ).scalar_one()
-            stage.operation = "video.hls.package"
         receipt_context = {
             "job_id": self.job_id,
             "workflow_id": workflow_id,
@@ -1954,29 +1950,35 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "lease_identity_sha256": lease_hash,
             "worker_id": "worker-1",
         }
-        self.repository.register_attempt_scope(
-            attempt_id,
-            receipt_context,
-            {
-                "scope_id": "attempt-" + attempt_id,
-                "scope_device": 1,
-                "scope_inode": 3,
-                "boot_id": "boot-clock-test",
-            },
-        )
+        with mock.patch(
+                "video_streaming.workflows.repository._operation_requires_termination_evidence",
+                return_value=True):
+            self.repository.register_attempt_scope(
+                attempt_id,
+                receipt_context,
+                {
+                    "scope_id": "attempt-" + attempt_id,
+                    "scope_device": 1,
+                    "scope_inode": 3,
+                    "boot_id": "boot-clock-test",
+                },
+            )
         expired_at = utcnow() - timedelta(seconds=1)
         with self.repository._session.begin() as session:
             attempt = session.get(AttemptRecord, attempt_id)
             attempt.lease_expires_at = expired_at
-        self.assertEqual(
-            self.repository.fence_supervisor_scope_for_termination(
-                attempt_id,
-                "worker-1",
+        with mock.patch(
+                "video_streaming.workflows.repository._operation_requires_termination_evidence",
+                return_value=True):
+            self.assertEqual(
+                self.repository.fence_supervisor_scope_for_termination(
+                    attempt_id,
+                    "worker-1",
+                    lease_hash,
+                    lambda: None,
+                ),
                 lease_hash,
-                lambda: None,
-            ),
-            lease_hash,
-        )
+            )
 
         # The renewing host's clock moves backwards, so the legacy expiry
         # comparison alone would accept this heartbeat.
@@ -2001,7 +2003,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         ))
         with self.repository._session() as session:
             attempt = session.get(AttemptRecord, attempt_id)
-            self.assertEqual(attempt.supervisor_scan_attempted_at, now.replace(tzinfo=None))
+            self.assertEqual(
+                attempt.supervisor_scan_attempted_at.replace(tzinfo=None),
+                now.replace(tzinfo=None),
+            )
 
     def test_cgroup_counter_read_failure_does_not_change_handler_outcome(self):
         from video_streaming.workflows import executor as executor_module
