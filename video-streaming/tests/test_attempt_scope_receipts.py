@@ -49,6 +49,7 @@ class AttemptScopeReceiptTests(unittest.TestCase):
                 self.kwargs = dict(kwargs, attempt_id=attempt_id)
                 self.cleaned = False
                 self.waits = 0
+                self.boot_id = str(uuid4())
 
             def wait_empty(self, timeout):
                 self.waits += 1
@@ -59,7 +60,7 @@ class AttemptScopeReceiptTests(unittest.TestCase):
                     "scope_id": "attempt-" + self.kwargs["attempt_id"],
                     "scope_device": 1,
                     "scope_inode": 2,
-                    "boot_id": str(uuid4()),
+                    "boot_id": self.boot_id,
                 }
 
             def termination_receipt_payload(self, context):
@@ -74,7 +75,7 @@ class AttemptScopeReceiptTests(unittest.TestCase):
                     "scope_id": "attempt-" + self.kwargs["attempt_id"],
                     "scope_device": 1,
                     "scope_inode": 2,
-                    "boot_id": str(uuid4()),
+                    "boot_id": self.boot_id,
                     "monotonic_ns": 123456,
                     "observed_at": datetime.now(timezone.utc).isoformat(),
                     "outcome": "NATURAL_EXIT",
@@ -134,7 +135,10 @@ class AttemptScopeReceiptTests(unittest.TestCase):
             with attempt_cgroup_scope(
                     attempt_id,
                     receipt_context=self.context,
-                    receipt_sink=envelopes.append,
+                    receipt_sink=lambda envelope: (
+                        self.assertFalse(instances[0].cleaned),
+                        envelopes.append(envelope),
+                    ),
                     scope_register=lambda _identity: True,
                     scope_mark_cleanup_complete=lambda: True):
                 pass
