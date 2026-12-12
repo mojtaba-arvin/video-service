@@ -1457,10 +1457,6 @@ class AttemptScopeOwnershipRecord(Base):
             "worker_id", "boot_id", "scope_id",
             name="uq_workflow_attempt_scope_ownership_name",
         ),
-        UniqueConstraint(
-            "worker_id", "boot_id", "scope_device", "scope_inode",
-            name="uq_workflow_attempt_scope_ownership_inode",
-        ),
         ForeignKeyConstraint(
             ["attempt_id", "stage_id"],
             ["workflow_attempts.id", "workflow_attempts.stage_id"],
@@ -1886,10 +1882,18 @@ class WorkflowRepository:
         inode = scope_identity["scope_inode"]
         if (
             not isinstance(worker_id, str) or not worker_id.strip()
-            or not isinstance(lease_hash, str) or len(lease_hash) != 64
+            or len(worker_id) > 255
+            or any(
+                not ((char.isascii() and char.isalnum()) or char in "._:-")
+                for char in worker_id
+            )
+            or not isinstance(lease_hash, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", lease_hash)
             or not isinstance(scope_id, str)
+            or len(scope_id) > 255
             or scope_id != "attempt-" + str(attempt_id)
             or not isinstance(boot_id, str) or not boot_id.strip()
+            or len(boot_id) > 64
             or any(
                 isinstance(value, bool) or not isinstance(value, int) or value <= 0
                 for value in (device, inode)
@@ -1988,9 +1992,9 @@ class WorkflowRepository:
                     existing.scope_id, existing.scope_device, existing.scope_inode,
                     existing.boot_id,
                 )
-                if current != identity or existing.state == "CLEANED":
+                if current != identity or existing.state != "REGISTERED":
                     raise InvalidStateTransition(
-                        "Attempt already owns a different or completed cgroup scope"
+                        "Attempt already owns a different, fenced, or completed cgroup scope"
                     )
                 return True
             session.add(AttemptScopeOwnershipRecord(
@@ -2072,7 +2076,7 @@ class WorkflowRepository:
                     AttemptScopeOwnershipRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
-            if scope is None or scope.state == "CLEANED":
+            if scope is None or scope.state in ("CLEANED", "MISSING"):
                 return False
             receipt = session.execute(
                 select(AttemptTerminationReceiptRecord.id).where(
@@ -2444,6 +2448,8 @@ class WorkflowRepository:
                 scope.scan_retry_after = now + timedelta(seconds=60)
                 scope.last_error_code = "local_cgroup_scope_not_found"
                 scope.updated_at = now
+            elif legacy_unreserved:
+                attempt.supervisor_scan_attempted_at = now
             _record_event(
                 session,
                 workflow.job_id,
@@ -10072,6 +10078,18 @@ class WorkflowRepository:
                 elif reservation.state != "RECONCILE_REQUIRED":
                     # A released reservation cannot be safely reacquired here.
                     return False
+            scope = session.execute(
+                select(AttemptScopeOwnershipRecord).where(
+                    AttemptScopeOwnershipRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if scope is not None and scope.state == "REGISTERED":
+                scope.state = "CLEANUP_PENDING"
+                scope.last_error_code = re.sub(
+                    r"[^A-Za-z0-9_.-]", "_", str(reason or "cleanup_failure")
+                )[:128]
+                scope.scan_retry_after = None
+                scope.updated_at = now
             attempt.error_code = "WORKER_TERMINATION_UNVERIFIED"
             attempt.error_message = (
                 "Attempt termination is unverified; supervisor reconciliation is required"

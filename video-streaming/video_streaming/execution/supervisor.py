@@ -47,6 +47,13 @@ def _read_boot_id():
         return stream.read().strip()
 
 
+def _scope_boot_matches(scope):
+    try:
+        return _read_boot_id() == scope.boot_id
+    except OSError:
+        return False
+
+
 def _wait_for_empty(scope_path, timeout_seconds):
     events_path = os.path.join(scope_path, "cgroup.events")
     deadline = time.monotonic() + timeout_seconds
@@ -307,7 +314,7 @@ def reconcile_orphaned_attempt_cgroups(
                             mark_scan_failed(attempt.id, "scope_cleanup_identity_mismatch")
                             failed += 1
                         elif scope is not None and (
-                            _read_boot_id() != scope.boot_id
+                            not _scope_boot_matches(scope)
                         ):
                             mark_scan_failed(attempt.id, "scope_cleanup_boot_identity_mismatch")
                             failed += 1
