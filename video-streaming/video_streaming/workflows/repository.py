@@ -5094,6 +5094,9 @@ class WorkflowRepository:
                 exhausted.lease_expires_at = None
                 exhausted.last_error = "lease_expired_retry_limit"
                 exhausted.updated_at = claim_now
+                self._mark_capacity_wakeup_dead_in_session(
+                    session, exhausted, claim_now
+                )
                 _record_event(
                     session,
                     exhausted.job_id,
@@ -5343,6 +5346,9 @@ class WorkflowRepository:
                     row.lease_expires_at = None
                     row.last_error = "lease_expired_retry_limit"
                     row.updated_at = claim_now
+                    self._mark_capacity_wakeup_dead_in_session(
+                        session, row, claim_now
+                    )
                     _record_event(
                         session,
                         row.job_id,
@@ -5643,6 +5649,41 @@ class WorkflowRepository:
             )
             return "CANCELLED"
 
+    @staticmethod
+    def _mark_capacity_wakeup_dead_in_session(session, row, now):
+        """Fence the matching Stage generation as soon as its wake-up dies."""
+        dedupe_key = getattr(row, "dedupe_key", None)
+        if not isinstance(dedupe_key, str) or not dedupe_key.startswith(
+                "workflow.capacity_retry:"):
+            return False
+        key_parts = dedupe_key.split(":")
+        if len(key_parts) != 6:
+            return False
+        try:
+            wakeup_version = int(key_parts[3])
+            wakeup_deferrals = int(key_parts[4])
+        except (TypeError, ValueError):
+            return False
+        stage = session.execute(
+            select(StageRecord)
+            .where(
+                StageRecord.id == key_parts[2],
+                StageRecord.workflow_id == row.workflow_id,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if (
+            stage is None
+            or stage.version != wakeup_version
+            or int(stage.capacity_deferral_count or 0) != wakeup_deferrals
+            or stage.capacity_deferral_stage_version != wakeup_version
+        ):
+            return False
+        if stage.capacity_wakeup_dead_at is None:
+            stage.capacity_wakeup_dead_at = now
+            stage.updated_at = now
+        return True
+
     def retry_outbox(
             self, outbox_id, lease_token, error_code,
             delay_seconds, max_attempts=20, now=None, return_status=False):
@@ -5686,6 +5727,8 @@ class WorkflowRepository:
             row.state = "DEAD" if row.attempts >= max_attempts else "PENDING"
             row.available_at = now + timedelta(seconds=float(delay_seconds))
             row.updated_at = now
+            if row.state == "DEAD":
+                self._mark_capacity_wakeup_dead_in_session(session, row, now)
             row.last_error = re.sub(
                 r"[^A-Za-z0-9_.-]", "_", str(error_code or "dispatch_error")
             )[:128]
@@ -6716,6 +6759,11 @@ class WorkflowRepository:
         if reservation.state != "RESERVED":
             raise AttemptLeaseLost(
                 "Capacity reservation is quarantined and cannot be renewed"
+            )
+        decision = dict(reservation.decision_json or {})
+        if decision.get("supervisor_scope_fenced_at") is not None:
+            raise AttemptLeaseLost(
+                "Attempt lease was fenced for supervisor termination"
             )
         if (
                 attempt.lease_token_hash is None

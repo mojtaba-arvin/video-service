@@ -8056,9 +8056,35 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     OutboxRecord.dedupe_key.like("workflow.capacity_retry:%"),
                 )
             ).scalar_one()
-            wakeup.state = "DEAD"
-            wakeup.attempts = 8
-            wakeup.last_error = "retry budget exhausted"
+            wakeup_id = wakeup.id
+            session.query(OutboxRecord).filter(
+                OutboxRecord.job_id == job_id,
+                OutboxRecord.id != wakeup_id,
+            ).update(
+                {"state": "PUBLISHED", "published_at": now},
+                synchronize_session=False,
+            )
+
+        claimed = self.repository.claim_outbox_batch(
+            owner="dead-wakeup-relay", limit=1, now=now
+        )
+        self.assertEqual([row["id"] for row in claimed], [wakeup_id])
+        self.assertEqual(
+            self.repository.retry_outbox(
+                wakeup_id,
+                claimed[0]["lease_token"],
+                "retry_budget_exhausted",
+                delay_seconds=0,
+                max_attempts=1,
+                now=now,
+                return_status=True,
+            ),
+            "DEAD",
+        )
+        immediately_dead = self.repository.get_stage_snapshot(
+            job_id, "capacity-stage"
+        )
+        self.assertIsNotNone(immediately_dead["capacity_wakeup_dead_at"])
 
         first = self.repository.reconcile_capacity_deferred_stages(
             limit=10, now=now
