@@ -853,6 +853,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 attempt_id=attempt_id
             ).one()
             self.assertEqual(reservation.state, "EXPIRED")
+            self.assertFalse(
+                reservation.decision_json["supervisor_scope_cleanup_pending"]
+            )
             self.assertIsNotNone(reservation.released_at)
             self.assertIn(
                 "termination_evidence_sha256", reservation.decision_json
@@ -1869,6 +1872,13 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             envelope, {"worker-key": public_key}
         )
         self.assertEqual(first["reservation_state"], "EXPIRED")
+        with self.repository._session() as session:
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertTrue(
+                reservation.decision_json["supervisor_scope_cleanup_pending"]
+            )
         with self.repository._session.begin() as session:
             stage_row = session.execute(
                 select(StageRecord).where(
@@ -1891,6 +1901,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         )
         self.assertTrue(replay["replayed"])
         self.assertEqual(replay["reservation_state"], "EXPIRED")
+        self.assertTrue(
+            self.repository.mark_supervisor_scope_cleanup_complete(attempt_id)
+        )
         with self.repository._session() as session:
             attempt = session.get(AttemptRecord, attempt_id)
             reservation = session.query(CapacityReservationRecord).filter_by(
