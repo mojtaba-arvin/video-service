@@ -7,7 +7,7 @@ go/no-go decisions are maintained in the
 [Product execution plan](../product/EXECUTION_PLAN.md). This roadmap remains
 the issue-level outcome index and current implementation status.
 
-## Strategic-goal alignment (2026-11-24)
+## Strategic-goal alignment (2026-12-12)
 
 The six ratings are engineering estimates on a 0–5 maturity scale based on
 merged code and verified CI evidence. They are not delivery percentages or
@@ -58,9 +58,9 @@ Do not delay an independently useful capability just because another outcome lan
 
 The canonical engineering work queue is tracked in
 [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54). Status
-below reflects evidence on `develop` as of 2026-11-24, including PR #159
-(Attempt-scoped cgroup lifecycle integration) and PR #160 (migration
-downgrade data-loss guards); open PR work is not counted as merged.
+below reflects evidence on `develop` as of 2026-12-12, including PR #300
+(incremental-ingestion foundation) and PR #160 (migration downgrade
+data-loss guards); open PR work is not counted as merged.
 
 | Priority | Outcome lane | Verified state | Next acceptance evidence |
 |---|---|---|---|
@@ -68,9 +68,9 @@ downgrade data-loss guards); open PR work is not counted as merged.
 | P0 | Configuration and repository hygiene | **Done** — settings regressions and safe environment template/ignore checks (PR #55/#56) | Confirm historic development broker credentials are no longer accepted by any shared service |
 | P0 | Thumbnail correctness | **Done** — actual FFmpeg render plus FFprobe checks before completion (PR #57/#59) | Add failure/cancellation coverage to the complete workflow |
 | P0 | HLS/DASH correctness and publication | **Done** — package graph validation, expected rendition checks, bounded metadata probing, storage readback and manifest-last publication (PR #62/#64) | Add adversarial tests for cleanup/partial failure as the package contract evolves |
-| P0 | Durable orchestration | **Plan contract, atomic immutable plan persistence, versioned creative definitions and durable dispatch foundation merged (PR #100/#104/#106/#151/#153)** — Job/Workflow/plan/version/fingerprint/Stage projections/event persist together; reusable creative DAG definitions have canonical fingerprints and Job instantiation; transactional outbox, durable node claims/leases, recovery, artifact handoff and feature-gated gRPC dispatch are merged. `WORKFLOW_DURABLE_DISPATCH_ENABLED` remains false pending live release gates | Verify deployed broker redelivery/worker-loss recovery, reconcile legacy Jobs and validate live KMS/STS/IAM; keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` until staged release gates pass |
+| P0 | Durable orchestration | **Foundation merged (PR #100/#104/#106/#151/#153)** — Job/Workflow/immutable plan/version/fingerprint/Stage projections/events, transactional outbox, durable node claims/leases, recovery and artifact handoff are in `develop`. Capacity-deferred wake-up reconciliation and per-host termination-receipt supervision are being integrated in draft PR #414; they are not merged. `WORKFLOW_DURABLE_DISPATCH_ENABLED` remains false | Complete exact-head CI/review for PR #414, then verify deployed broker redelivery/worker-loss recovery, reconcile legacy Jobs and validate live KMS/STS/IAM; keep the feature flag false until #212/#214/#215/#238 staging gates pass |
 | P0 | End-to-end VOD reliability | **Partial** — deterministic gRPC → Celery → FFmpeg → storage integration and Redis/Celery recovery tests are merged (PR #151/#157); deployed broker redelivery, live worker-loss topology and staging cutover acceptance remain unverified | Verify deployed broker redelivery and worker-loss recovery, including non-zero FFmpeg exit, retry, cancellation and watermark output |
-| P0 | FFmpeg execution isolation | **Partial — PR #87/#92/#95/#156/#159/#168/#171 merged** — Attempt-scoped CPU/memory limits and atomic PID admission via `clone3(CLONE_INTO_CGROUP)` are wired into durable media processing; real Linux CI verifies CPU, memory/OOM, PID rejection, descendants and cleanup. Policy remains disabled by default | Implement disk quota/high-water controls and verify delegated controllers/limits on the actual worker host; keep production policy disabled until operational acceptance |
+| P0 | FFmpeg execution isolation | **Partial — PR #87/#92/#95/#156/#159/#168/#171 merged** — Attempt-scoped CPU/memory limits and atomic PID admission via `clone3(CLONE_INTO_CGROUP)` are wired into durable media processing; real Linux CI verifies CPU, memory/OOM, PID rejection, descendants and cleanup. Supervisor termination receipts are in draft PR #414, not merged; cgroup policy remains disabled by default | Complete PR #414 review/CI, then finish deployed delegated-cgroup-v2 acceptance in #369, disk quota/high-water controls and rollback evidence; keep `ATTEMPT_CGROUP_V2_ENABLED=false` until operational acceptance |
 | P0 | Security boundary | **Code-level foundations merged** — OIDC gRPC authentication and Job/Project ownership/scope checks; DNS-pinned SSRF-resistant webhook transport; redacted sensitive logging; separate encrypted callback/signing secrets; HMAC-SHA256 signatures with stable Delivery IDs; bounded sender delivery history; atomic tenant quotas with audited operator provisioning and history (PR #85/#117/#122/#166/#170/#175/#178/#180); native Keycloak organization-claim parsing (PR #192) | Production Keycloak issuer/audience/JWKS, TLS and key-rotation evidence; least-privilege operator grant; active-tenant policy and legacy-Job ownership reconciliation before enabling quota enforcement; receiver-side atomic Delivery-ID deduplication and crash/concurrency proof in the receiving system; live KMS/STS/IAM and staging recovery evidence. Sender signatures and timestamp checks alone do not prevent replay. |
 | P0 | Runtime and image maintenance | **PR #154/#157/#160 merged** — Python 3.12.11 production image, full VOD + Redis/Celery recovery matrix on Python 3.9 and 3.12, and fail-closed downgrade guards for migrations 0006–0010. PR #160's complete required CI matrix passed | Run migration upgrade/downgrade rehearsal and full broker-backed VOD path inside the exact production image; define Python 3.9 retirement date and verify deployment rollback before retiring the compatibility lane |
 | P1 | QoE and delivery intelligence | **Foundation merged — PR #69/#96** — manifest-bound sessions, idempotent events, active-buffering reports and public gRPC cost-coverage fields; Issue #82 adds normalized CDN ingestion, durable correlation, authorized query/aggregation and bounded retention; provider-specific source export remains unselected | Connect a concrete CDN export only after deployment privacy/retention approval; verify live source coverage and measured end-to-end QoE |
@@ -82,7 +82,7 @@ downgrade data-loss guards); open PR work is not counted as merged.
 | P1 | JIT packaging | **Research only** — fMP4/CMAF is supported; request-time packaging is not | Prototype packaging of pre-encoded assets; compare storage savings, cold latency, cache behavior and player/DRM constraints (Issue #81) |
 | P1 | Playback/CDN correlation | **QoE base merged; CDN link open** | Add delivery telemetry adapter and query API with privacy constraints (Issue #82) |
 | P2 | Edge–cloud | **Research only** — no edge agent or scheduler exists | Prove benefit on one real workload before secure leases/routing (Issue #83) |
-| P1 | Incremental ingestion/output | **Not implemented** — baseline remains file-oriented VOD | Define chunk identity, checksums, provisional/final artifacts, backpressure and resume semantics (Issue #84) |
+| P1 | Incremental ingestion/output | **Foundation and downstream Stage activation merged (PR #300/#344)** — durable chunk identity/checksum/replay, provisional/final artifact states, bounded reorder/upload limits, cancellation cleanup, and transactional Stage activation gated by provisional InputContracts are implemented. No performance gain or production S3 semantics are claimed | Complete fixed-corpus time-to-first-useful-output/full-completion and multi-worker backpressure evidence in #301; retain whole-file VOD as the correctness baseline until measured results justify rollout |
 
 Priority is execution guidance, not a requirement to finish one lane before
 starting another. Independent research, test design and implementation can
@@ -162,3 +162,10 @@ See [Issue #74](https://github.com/mojtaba-arvin/video-service/issues/74)
 for compatibility evidence. Remaining acceptance: run migrations, broker-backed
 worker smoke tests, and the complete VOD path inside that exact Python 3.12
 image before retiring the legacy lane.
+
+
+## Execution refresh — 2026-12-12
+
+- Incremental-ingestion foundation and downstream Stage activation are merged in PR #300/#344. Issue #301 remains open for licensed fixed-corpus performance and multi-worker backpressure evidence; the implementation does not claim a performance improvement.
+- Capacity-deferred wake-up reconciliation and per-host Attempt termination supervision are being integrated in draft PR #414. Its current head is not yet accepted; exact-head CI and review must pass before merge.
+- Deployed cgroup-v2 acceptance remains separate in #369. Durable dispatch, cgroup-v2 enforcement and their related rollout flags remain disabled until #212, #214, #215, #238 and #369 are accepted.
