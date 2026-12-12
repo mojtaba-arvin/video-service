@@ -412,7 +412,11 @@
           "expr": "sum by (outcome) (increase(video_workflow_attempt_termination_receipts_total[15m]))",
           "legendFormat": "{{outcome}}"
         }
-      ]
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      }
     },
     {
       "id": 11,
@@ -429,7 +433,11 @@
           "expr": "increase(video_workflow_capacity_supervisor_reconciliations_total[15m])",
           "legendFormat": "reconciliations"
         }
-      ]
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      }
     }
   ],
   "refresh": "30s",
