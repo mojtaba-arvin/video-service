@@ -260,9 +260,13 @@ def reconcile_orphaned_attempt_cgroups(
                     if stream.read().strip() != "0":
                         raise RuntimeError("Attempt cgroup did not accept pids.max=0")
 
-            if not repository.fence_supervisor_scope_for_termination(
-                    attempt.id, worker_id, reservation.lease_token_hash,
-                    seal_scope):
+            fenced_lease_hash = repository.fence_supervisor_scope_for_termination(
+                attempt.id,
+                worker_id,
+                attempt.lease_token_hash or reservation.lease_token_hash,
+                seal_scope,
+            )
+            if not fenced_lease_hash:
                 mark_scan_failed(attempt.id, "attempt_lease_or_owner_changed")
                 failed += 1
                 continue
@@ -296,7 +300,7 @@ def reconcile_orphaned_attempt_cgroups(
                 "job_id": workflow.job_id,
                 "workflow_id": workflow.id,
                 "stage_id": stage.id,
-                "lease_identity_sha256": reservation.lease_token_hash,
+                "lease_identity_sha256": fenced_lease_hash,
                 "worker_id": worker_id,
                 "scope_id": os.path.basename(scope_path),
                 "scope_device": int(stat.st_dev),
