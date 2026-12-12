@@ -89,9 +89,9 @@ reservation transition and an audit event recording the receipt hash/key ID
 commit together.
 
 A missing, invalid, stale, cross-Attempt, cross-worker, or replay-conflicting
-receipt never releases capacity. This mechanism is specific to the Linux cgroup
-v2 supervisor; non-cgroup process control continues to use the established
-manual reconciliation path.
+receipt never releases capacity. This mechanism is specific to the Linux cgroup-v2 supervisor and applies only
+to cgroup-backed capacity reservations. Operations without a reservation
+retain the established lease-recovery behavior.
 
 ## Retry and cancellation gating
 
@@ -116,10 +116,13 @@ blocks creation of new receipts, not replay of stored evidence.
 Celery Beat runs the database-only recovery task every 15 seconds. The
 cgroup-v2 supervisor is separately opt-in
 (`ATTEMPT_CGROUP_V2_ENABLED` defaults to false) and runs as a per-host daemon.
-When it is disabled or evidence cannot be verified, capacity remains
-quarantined for the existing manual reconciliation path. With durable dispatch
-disabled, ordinary Jobs are not retried; terminal cancellation can still
-finalize while unresolved capacity remains quarantined.
+When cgroup mode is enabled, unverifiable evidence leaves reserved capacity
+quarantined for manual reconciliation. When cgroup mode is disabled, the
+database task retains legacy lease-based recovery; that mode does not prove
+process-tree termination and must not be treated as cgroup-backed evidence.
+With durable dispatch disabled, ordinary Jobs are not retried; terminal
+cancellation can still finalize while unresolved cgroup-managed capacity
+remains quarantined.
 ## Operational boundary
 
 This code does not establish that cgroup v2 is delegated on a production host,
