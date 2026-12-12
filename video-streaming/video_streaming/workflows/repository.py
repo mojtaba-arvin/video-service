@@ -1826,16 +1826,28 @@ class WorkflowRepository:
                     attempt_expiry = attempt_expiry.replace(tzinfo=timezone.utc)
                 if attempt_expiry > now:
                     return False
+            stored_lease_hashes = [
+                value for value in (
+                    attempt.lease_token_hash, reservation.lease_token_hash
+                ) if value is not None
+            ]
+            stored_lease_owners = [
+                value for value in (
+                    attempt.lease_owner, reservation.lease_owner
+                ) if value is not None
+            ]
             stored_lease_hash = (
                 attempt.lease_token_hash or reservation.lease_token_hash
             )
-            stored_lease_owner = attempt.lease_owner or reservation.lease_owner
             if (
-                stored_lease_hash is None
-                or not hmac.compare_digest(
-                    stored_lease_hash, lease_identity_sha256
+                not isinstance(lease_identity_sha256, str)
+                or not stored_lease_hashes
+                or any(
+                    not hmac.compare_digest(value, lease_identity_sha256)
+                    for value in stored_lease_hashes
                 )
-                or stored_lease_owner != worker_id
+                or not stored_lease_owners
+                or any(value != worker_id for value in stored_lease_owners)
                 or attempt.state not in (
                     AttemptState.RUNNING.value,
                     AttemptState.RETRYABLE.value,
@@ -1873,7 +1885,7 @@ class WorkflowRepository:
                     "lease_identity_sha256": lease_identity_sha256,
                 },
             )
-            return True
+            return stored_lease_hash
 
     def mark_supervisor_scope_missing(self, attempt_id, now=None):
         """Permanently quarantine an expired reservation with no local cgroup."""
