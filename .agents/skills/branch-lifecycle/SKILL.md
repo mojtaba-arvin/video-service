@@ -137,7 +137,7 @@ Decide whether it is active work needing a PR, reusable work needing a new PR, s
 - Delete a branch only when cleanup is explicitly authorized, the exact ref and expected SHA are verified, it is not the default/protected branch, no open PR or active workflow/checkpoint depends on it, and target policy permits deletion.
 - If evidence is unique, archive and verify it before deleting the branch.
 - Re-read the ref immediately before deletion. If the SHA changed, stop and re-evaluate.
-- Use an exact expected-SHA guard (expected_sha_guard=true where Gateway GH-005 is used). An expected-SHA guard may not be atomic in every execution surface; report its actual semantics.
+- Never describe an expected-SHA guard as atomic unless the exact live operation contract proves atomic compare-and-delete. Gateway GH-005 explicitly documents a non-atomic preflight SHA comparison because GitHub's delete-ref endpoint has no atomic compare-and-delete. Before a GH-005 deletion, obtain explicit operator confirmation for the exact repository, ref, expected SHA, and acknowledged race window. General cleanup authorization is not acknowledgement of this non-atomic limitation. If that confirmation, the exact live contract, or the expected SHA is unavailable or changes, stop and preserve the branch; never substitute raw REST/GraphQL/CLI deletion.
 - Re-read the exact ref after deletion and verify authoritative absence. A dispatch or preview is not proof of success.
 - Re-enumerate the full branch and open-PR inventories after cleanup and verify pagination completion.
 - Prefer GitHub's automatic deletion after a merged PR when configured; do not manually delete an unmerged or advanced branch.

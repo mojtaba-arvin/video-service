@@ -119,7 +119,7 @@ Treat evidence as a first-class deliverable. Inspect manifest, report, test inve
 6. Re-enumerate the full branch inventory and open PR inventory; verify the final result and pagination completion.
 7. Keep tags, merged PRs, Issues, and evidence records as the durable audit trail.
 
-An expected-SHA guard may not be atomic in every execution surface. Report the guard's actual semantics; do not claim atomicity unless the tool confirms it.
+Gateway GH-005 documents a non-atomic preflight SHA comparison: GitHub's delete-ref endpoint has no atomic compare-and-delete. Treat the expected SHA as a best-effort race check, never as an atomic lease. Before any GH-005 deletion, obtain explicit operator confirmation naming the exact repository, ref, expected SHA, and acknowledging the race window; broad branch-cleanup authorization does not imply this acknowledgement. If the exact live Gateway contract, expected SHA, or explicit acknowledgement is unavailable, stop and preserve the branch. Never claim atomicity or fall back to raw REST/GraphQL/CLI deletion.
 
 ## 8. Stop conditions
 
