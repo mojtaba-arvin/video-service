@@ -1839,9 +1839,11 @@ class WorkflowRepository:
             "termination_receipt_key_id": receipt.key_id,
             "termination_receipt_outcome": receipt.outcome,
             "termination_receipt_boot_id": receipt.boot_id,
-            # Persist cleanup intent in the same transaction as the receipt and
-            # capacity release so a supervisor crash cannot strand the cgroup.
-            "supervisor_scope_cleanup_pending": True,
+            # Keep an already-completed cleanup idempotent when expiry recovery
+            # reapplies the same persisted receipt.
+            "supervisor_scope_cleanup_pending": not bool(
+                decision.get("supervisor_scope_cleanup_completed_at")
+            ),
         })
         reservation.decision_json = decision
         _record_event(
@@ -6791,11 +6793,10 @@ class WorkflowRepository:
             ).with_for_update()
         ).scalar_one_or_none()
         scope_state = scope_record.state if scope_record is not None else None
-        # A registered scope remains evidence-gated even without a capacity
-        # reservation. Missing directory metadata is not proof of termination;
-        # only an authenticated persisted receipt can release its retry fence.
-        if scope_record is not None and scope_state not in (
-                "RECEIPT_PERSISTED", "CLEANED"):
+        # A receipt is not enough to recover while the supervisor still has
+        # cleanup work. A missing scope remains blocked until an operator
+        # attestation is recorded through the supported reconciliation path.
+        if scope_record is not None and scope_state != "CLEANED":
             return False
 
         workflow = session.get(WorkflowRecord, stage.workflow_id)
@@ -6823,8 +6824,12 @@ class WorkflowRepository:
             if manual_reservation is not None else {}
         )
         evidence_hash = decision.get("termination_evidence_sha256")
-        scope_registration_required = _operation_requires_termination_evidence(
-            stage.operation
+        # The reservation captures the admission-time policy. Do not
+        # reclassify an existing Attempt if the live cgroup setting changes.
+        scope_registration_required = (
+            manual_reservation.termination_evidence_required
+            if manual_reservation is not None
+            else _operation_requires_termination_evidence(stage.operation)
         )
         evidence_required = bool(
             scope_record is not None
@@ -6908,6 +6913,10 @@ class WorkflowRepository:
             and bool(decision.get("reconciled_by_subject"))
         )
         evidence_pending = evidence_required and not receipt_applied and not manual_evidence
+        if evidence_pending and manual_reservation is None:
+            # There is no durable reservation/attestation record to reconcile;
+            # leave the Attempt and Stage untouched rather than recovering it.
+            return False
 
         terminal_job = job is None or job.state in (
             JobState.CANCEL_REQUESTED.value,
@@ -6917,7 +6926,11 @@ class WorkflowRepository:
         )
         if terminal_job:
             evidence_pending = evidence_required and not receipt_applied and not manual_evidence
-            if evidence_pending and manual_reservation.state == "RESERVED":
+            if (
+                evidence_pending
+                and manual_reservation is not None
+                and manual_reservation.state == "RESERVED"
+            ):
                 self._mark_capacity_reservation_reconciliation_required_in_session(
                     session,
                     manual_reservation,
@@ -6996,7 +7009,10 @@ class WorkflowRepository:
             return True
 
         if evidence_pending:
-            if manual_reservation.state == "RESERVED":
+            if (
+                manual_reservation is not None
+                and manual_reservation.state == "RESERVED"
+            ):
                 self._mark_capacity_reservation_reconciliation_required_in_session(
                     session,
                     manual_reservation,
@@ -7004,10 +7020,9 @@ class WorkflowRepository:
                     now,
                     "WORKER_TERMINATION_UNVERIFIED",
                 )
-            # The receipt gate applies only to capacity reservations whose
-            # worker execution is managed by the cgroup supervisor. Attempts
-            # without a reservation have no reserved capacity to release and
-            # retain the legacy lease-recovery contract.
+            # Evidence-required Attempts remain fenced until their reservation
+            # or operator reconciliation record is available. Legacy Attempts
+            # without an evidence requirement continue through normal recovery.
             return False
         if stage.status in (
                 StageState.PROCESSING.value,
@@ -10841,8 +10856,21 @@ class WorkflowRepository:
                 remaining_after_cancellations = max(
                     0, limit - len(cancellation_candidates)
                 )
-                evidence_eligible_query = (
+                scope_eligible_query = (
                     candidate_query
+                    .outerjoin(
+                        AttemptScopeOwnershipRecord,
+                        AttemptScopeOwnershipRecord.attempt_id == AttemptRecord.id,
+                    )
+                    .where(
+                        or_(
+                            AttemptScopeOwnershipRecord.attempt_id.is_(None),
+                            AttemptScopeOwnershipRecord.state == "CLEANED",
+                        ),
+                    )
+                )
+                evidence_eligible_query = (
+                    scope_eligible_query
                     .outerjoin(
                         CapacityReservationRecord,
                         CapacityReservationRecord.attempt_id == AttemptRecord.id,
@@ -10860,14 +10888,14 @@ class WorkflowRepository:
                         ),
                     )
                 )
-                terminal_eligible_query = candidate_query.where(
+                terminal_eligible_query = scope_eligible_query.where(
                     terminal_job_sql,
                     JobRecord.state != JobState.CANCEL_REQUESTED.value,
                 )
                 eligible_query = evidence_eligible_query.where(
                     JobRecord.state.notin_(terminal_job_states)
                 )
-                if remaining_after_cancellations == 1:
+if remaining_after_cancellations == 1:
                     # A fixed terminal reservation would take the only slot on
                     # every sweep. Compare the oldest eligible terminal and
                     # active lease instead, so an older active Attempt is not

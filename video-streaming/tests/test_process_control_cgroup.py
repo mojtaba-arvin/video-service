@@ -67,7 +67,7 @@ class CgroupProcessSupervisorTests(unittest.TestCase):
             terminate_process_tree(process, grace_period=0.5)
 
         self.assertTrue(cgroup.terminated)
-        self.assertIsNotNone(process.poll())
+        self.assertIsNotNone(process.returncode)
         process.communicate()
 
     def test_cancellable_runner_launches_inside_attempt_cgroup(self):
