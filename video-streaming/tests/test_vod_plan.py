@@ -220,6 +220,49 @@ class VODPlanBuilderTests(unittest.TestCase):
             {"size": [640, 360], "bitrate": [500000, 96000, 600000]},
         ])
 
+    def test_package_rendition_limit_bounds_supervisor_receipt_process_count(self):
+        request = {
+            "video": {"bucket": "source", "key": "input.mp4"},
+            "playlists": [{
+                "bucket": "output",
+                "key": "master.m3u8",
+                "protocol": "hls",
+                "custom_qualities": [
+                    {"size": [1280, 720], "bitrate": [900000, 128000, 1000000]}
+                    for _ in range(127)
+                ],
+            }],
+        }
+        plan = build_vod_execution_plan("job-max-renditions", request)
+        package = next(
+            node for node in plan["nodes"]
+            if node["operation"] == "video.hls.package"
+        )
+        self.assertEqual(len(package["parameters"]["custom_qualities"]), 127)
+
+        request["playlists"][0]["custom_qualities"].append(
+            {"size": [640, 360], "bitrate": [500000, 96000, 600000]}
+        )
+        with self.assertRaisesRegex(VODPlanBuildError, "at most 127 total"):
+            build_vod_execution_plan("job-too-many-renditions", request)
+
+    def test_quality_names_and_custom_qualities_share_the_same_rendition_limit(self):
+        request = {
+            "video": {"bucket": "source", "key": "input.mp4"},
+            "playlists": [{
+                "bucket": "output",
+                "key": "master.m3u8",
+                "protocol": "hls",
+                "quality_names": ["360p", "720p"],
+                "custom_qualities": [
+                    {"size": [1280, 720], "bitrate": [900000, 128000, 1000000]}
+                    for _ in range(126)
+                ],
+            }],
+        }
+        with self.assertRaisesRegex(VODPlanBuildError, "at most 127 total"):
+            build_vod_execution_plan("job-mixed-renditions", request)
+
     def test_rejects_malformed_custom_quality_payloads(self):
         invalid_values = [
             "not-a-list",
