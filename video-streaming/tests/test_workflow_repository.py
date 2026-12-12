@@ -7978,5 +7978,147 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertEqual(receipt.receipt_sha256, result["receipt_sha256"])
             self.assertEqual(receipt.lease_identity_sha256, payload["lease_identity_sha256"])
 
+
+    def test_supervisor_failed_scan_does_not_starve_new_candidates(self):
+        import base64
+        import json
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from video_streaming.execution.supervisor import (
+            reconcile_orphaned_attempt_cgroups,
+        )
+
+        worker_id = "supervisor-scan-fairness-host"
+        now = utcnow()
+        with self.repository._session.begin() as session:
+            session.query(CapacityReservationRecord).filter(
+                CapacityReservationRecord.lease_owner == worker_id,
+                CapacityReservationRecord.state.in_(
+                    ("RESERVED", "RECONCILE_REQUIRED")
+                ),
+            ).update(
+                {
+                    "supervisor_scan_attempted_at": now,
+                },
+                synchronize_session=False,
+            )
+
+        first_job = self.create_durable_capacity_job()
+        first_attempt, _number, first_lease, _expiry = (
+            self.repository.claim_node_attempt(
+                first_job, "capacity-stage", worker_id
+            )
+        )
+        second_job = self.create_durable_capacity_job()
+        second_attempt, _number, second_lease, _expiry = (
+            self.repository.claim_node_attempt(
+                second_job, "capacity-stage", worker_id
+            )
+        )
+        first_expiry = now - timedelta(minutes=5)
+        second_expiry = now - timedelta(minutes=4)
+        with self.repository._session.begin() as session:
+            for attempt_id, expiry in (
+                (first_attempt, first_expiry),
+                (second_attempt, second_expiry),
+            ):
+                attempt = session.get(AttemptRecord, attempt_id)
+                reservation = session.query(
+                    CapacityReservationRecord
+                ).filter_by(attempt_id=attempt_id).one()
+                attempt.lease_expires_at = expiry
+                reservation.lease_expires_at = expiry
+
+        private_key = Ed25519PrivateKey.generate()
+        private_bytes = private_key.private_bytes(
+            serialization.Encoding.Raw,
+            serialization.PrivateFormat.Raw,
+            serialization.NoEncryption(),
+        )
+        public_bytes = private_key.public_key().public_bytes(
+            serialization.Encoding.Raw,
+            serialization.PublicFormat.Raw,
+        )
+        private_b64 = base64.b64encode(private_bytes).decode("ascii")
+        public_json = json.dumps({
+            "test-supervisor-key": base64.b64encode(public_bytes).decode("ascii")
+        })
+
+        with tempfile.TemporaryDirectory() as root:
+            for attempt_id, populated in (
+                (first_attempt, 1),
+                (second_attempt, 0),
+            ):
+                scope = Path(root) / ("attempt-" + attempt_id)
+                scope.mkdir()
+                (scope / "pids.max").write_text("64", encoding="ascii")
+                (scope / "cgroup.events").write_text(
+                    "populated {}\n".format(populated), encoding="ascii"
+                )
+            first_result = reconcile_orphaned_attempt_cgroups(
+                self.repository,
+                root,
+                "test-supervisor-key",
+                private_b64,
+                public_json,
+                worker_id=worker_id,
+                limit=1,
+            )
+            self.assertEqual(first_result["scanned"], 1)
+            self.assertEqual(first_result["failed"], 1)
+            self.assertEqual(
+                (Path(root) / ("attempt-" + first_attempt) / "pids.max").read_text(
+                    encoding="ascii"
+                ),
+                "0",
+            )
+
+            real_rmdir = os.rmdir
+
+            def remove_regular_test_files_then_directory(path):
+                for name in os.listdir(path):
+                    os.unlink(os.path.join(path, name))
+                real_rmdir(path)
+
+            with patch(
+                "video_streaming.execution.supervisor.os.rmdir",
+                side_effect=remove_regular_test_files_then_directory,
+            ):
+                second_result = reconcile_orphaned_attempt_cgroups(
+                    self.repository,
+                    root,
+                    "test-supervisor-key",
+                    private_b64,
+                    public_json,
+                    worker_id=worker_id,
+                    limit=1,
+                )
+            self.assertEqual(second_result["scanned"], 1)
+            self.assertEqual(second_result["receipts"], 1)
+            self.assertEqual(second_result["failed"], 0)
+            self.assertFalse(
+                (Path(root) / ("attempt-" + second_attempt)).exists()
+            )
+
+        with self.repository._session() as session:
+            first_reservation = session.query(
+                CapacityReservationRecord
+            ).filter_by(attempt_id=first_attempt).one()
+            second_reservation = session.query(
+                CapacityReservationRecord
+            ).filter_by(attempt_id=second_attempt).one()
+            self.assertEqual(first_reservation.state, "RECONCILE_REQUIRED")
+            self.assertIsNotNone(first_reservation.supervisor_scan_attempted_at)
+            self.assertEqual(second_reservation.state, "EXPIRED")
+            receipt = session.query(
+                AttemptTerminationReceiptRecord
+            ).filter_by(attempt_id=second_attempt).one()
+            self.assertEqual(receipt.outcome, "SUPERVISOR_RESTART")
+
+
 if __name__ == "__main__":
     unittest.main()
