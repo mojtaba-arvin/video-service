@@ -435,6 +435,95 @@ class TerminationReceiptTests(unittest.TestCase):
             {permission_attempt_id, valid_attempt_id},
         )
 
+    def test_unreserved_process_group_attempt_is_host_scoped_and_cleaned(self):
+        attempt = SimpleNamespace(
+            id=str(uuid4()),
+            state="FAILED",
+            lease_token_hash="c" * 64,
+            lease_owner="worker-unreserved",
+            lease_expires_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+        )
+        stage = SimpleNamespace(
+            id=str(uuid4()), operation="video.hls.package"
+        )
+        workflow = SimpleNamespace(id=str(uuid4()), job_id=str(uuid4()))
+
+        class Result:
+            def all(self):
+                return [(attempt, stage, workflow, None)]
+
+        class Session:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, statement):
+                return Result()
+
+        class Repository:
+            def __init__(self):
+                self.receipts = []
+                self.fences = []
+
+            def _session(self):
+                return Session()
+
+            def reconcile_recorded_supervisor_termination_receipt(self, attempt_id):
+                return None
+
+            def mark_supervisor_scan_failed(self, attempt_id, reason, now=None):
+                return True
+
+            def mark_supervisor_scope_missing(self, attempt_id, now=None):
+                raise AssertionError("unreserved Attempts have no reservation to quarantine")
+
+            def fence_supervisor_scope_for_termination(
+                    self, attempt_id, worker_id, lease_identity_sha256, seal_scope):
+                self.fences.append((attempt_id, worker_id, lease_identity_sha256))
+                seal_scope()
+                return lease_identity_sha256
+
+            def record_supervisor_termination_receipt(self, envelope, public_keys):
+                self.receipts.append(envelope)
+                return {"reservation_state": None}
+
+        repository = Repository()
+        with tempfile.TemporaryDirectory() as root:
+            scope = os.path.join(root, "attempt-" + attempt.id)
+            os.mkdir(scope)
+            with open(os.path.join(scope, "cgroup.events"), "w") as stream:
+                stream.write("populated 0\nfrozen 0\n")
+            with open(os.path.join(scope, "pids.max"), "w") as stream:
+                stream.write("64")
+            public_ring = json.dumps({
+                "worker-key": base64.b64encode(self.public_bytes).decode("ascii")
+            })
+            with patch("video_streaming.execution.supervisor.os.rmdir"):
+                result = reconcile_orphaned_attempt_cgroups(
+                    repository,
+                    root,
+                    "worker-key",
+                    base64.b64encode(self.private_bytes).decode("ascii"),
+                    public_ring,
+                    worker_id="worker-unreserved",
+                    limit=10,
+                )
+
+        self.assertEqual(result["receipts"], 1)
+        self.assertEqual(result["failed"], 0)
+        self.assertEqual(
+            repository.fences,
+            [(attempt.id, "worker-unreserved", "c" * 64)],
+        )
+        self.assertEqual(len(repository.receipts), 1)
+        verified = verify_termination_receipt(
+            repository.receipts[0],
+            {"worker-key": base64.b64decode(public_ring and json.loads(public_ring)["worker-key"])},
+        )
+        self.assertEqual(verified["payload"]["attempt_id"], attempt.id)
+
     def test_persisted_receipt_reconciles_after_worker_removed_cgroup(self):
         attempt = SimpleNamespace(id=str(uuid4()), state="FAILED")
         stage = SimpleNamespace(id=str(uuid4()))
