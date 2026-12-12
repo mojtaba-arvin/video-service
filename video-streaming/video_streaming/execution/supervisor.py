@@ -121,7 +121,6 @@ def reconcile_orphaned_attempt_cgroups(
                     CapacityReservationRecord.supervisor_scan_attempted_at.is_(None),
                     CapacityReservationRecord.supervisor_scan_attempted_at
                     <= now - timedelta(seconds=60),
-                    stored_receipt_exists,
                 ),
                 or_(
                     CapacityReservationRecord.decision_json[
@@ -142,6 +141,12 @@ def reconcile_orphaned_attempt_cgroups(
     failed = 0
     new_candidates = []
     root = os.path.realpath(delegated_root) if delegated_root else None
+
+    def mark_scan_failed(attempt_id, reason):
+        try:
+            repository.mark_supervisor_scan_failed(attempt_id, reason)
+        except Exception:
+            pass
 
     # Stored receipts do not need a live cgroup path or the current key ring:
     # signature verification happened before their append-only DB commit.
@@ -167,9 +172,13 @@ def reconcile_orphaned_attempt_cgroups(
                                 # Stored evidence is already applied; the
                                 # sealed directory can be cleaned separately.
                                 failed += 1
+            else:
+                mark_scan_failed(attempt.id, "stored_receipt_not_reconciled")
+                failed += 1
             # A stored receipt for a still-live lease is retained, but it does
             # not authorize release. The next expiry sweep re-applies it.
         except Exception:
+            mark_scan_failed(attempt.id, "stored_receipt_reconciliation_failed")
             failed += 1
 
     if not new_candidates:
@@ -179,12 +188,6 @@ def reconcile_orphaned_attempt_cgroups(
             "receipts": receipts,
             "failed": failed,
         }
-
-    def mark_scan_failed(attempt_id, reason):
-        try:
-            repository.mark_supervisor_scan_failed(attempt_id, reason)
-        except Exception:
-            pass
 
     if not (
             isinstance(key_id, str) and key_id.strip()
