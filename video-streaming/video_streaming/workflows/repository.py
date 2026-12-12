@@ -7027,7 +7027,6 @@ class WorkflowRepository:
                 )
                 if outbox_id is not None:
                     reconciled += 1
-                else:
         return {"reconciled": reconciled, "candidates": len(candidates)}
 
     def get_ready_node_ids(self, job_id, now=None):
