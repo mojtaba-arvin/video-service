@@ -33,6 +33,7 @@ from video_streaming.workflows.errors import (
     PermanentOperationError,
     RetryableOperationError,
 )
+from video_streaming.workflows.vod_plan import MAX_PACKAGE_RENDITIONS
 
 
 _VALIDATION = {"valid": True, "errors": []}
@@ -322,6 +323,12 @@ def build_media_handlers(
         custom_qualities = params.get("custom_qualities") or []
         if not isinstance(quality_names, list) or not isinstance(custom_qualities, list):
             raise PermanentOperationError("package quality configuration is invalid")
+        if len(quality_names) + len(custom_qualities) > MAX_PACKAGE_RENDITIONS:
+            raise PermanentOperationError(
+                "package supports at most {} total renditions".format(
+                    MAX_PACKAGE_RENDITIONS
+                )
+            )
         usage = ProcessUsageAccumulator()
         with tempfile.TemporaryDirectory(prefix="workflow-package-") as directory:
             package_directory = os.path.join(directory, "package")
