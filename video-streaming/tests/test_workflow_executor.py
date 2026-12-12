@@ -941,11 +941,14 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         if not os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql"):
             self.skipTest("row-lock concurrency acceptance requires PostgreSQL")
         tenant = "capacity-sweep-race-" + str(uuid4())
-        job_id = self._create_tenant_job(tenant)
+        job_id = self._create_tenant_job(tenant, operation="video.hls.package")
         self._seed_capacity([tenant], pool_cpu=1, tenant_attempts=1, tenant_cpu=1)
-        attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
-            job_id, "check", lease_owner="worker-expired-during-sweep-race"
-        )
+        with mock.patch(
+            "video_streaming.settings.ATTEMPT_CGROUP_V2_ENABLED", True
+        ):
+            attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
+                job_id, "check", lease_owner="worker-expired-during-sweep-race"
+            )
         expired_at = utcnow() - timedelta(seconds=1)
         with self.repository._session.begin() as session:
             attempt = session.get(AttemptRecord, attempt_id)
@@ -993,7 +996,6 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     reservation.decision_json.get("reconciliation_reason"),
                 ),
                 (
-                    ("lease_expired_capacity_quarantined", None),
                     (
                         "lease_expired_pending_process_reconciliation",
                         None,
@@ -1891,7 +1893,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
 
     def test_identical_receipt_replays_after_recovery_without_capacity_reservation(self):
         tenant = "capacity-free-receipt-" + str(uuid4())
-        job_id = self._create_tenant_job(tenant)
+        job_id = self._create_tenant_job(
+            tenant, operation="video.hls.package"
+        )
         with mock.patch(
             "video_streaming.settings.ATTEMPT_CGROUP_V2_ENABLED", True
         ):
