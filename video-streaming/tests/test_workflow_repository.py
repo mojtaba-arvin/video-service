@@ -913,10 +913,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.repository.mark_expired_capacity_reservations_for_reconciliation(
                 limit=1000
             )
-            self.assertEqual(
-                self.repository.recover_expired_attempts(now=now, limit=1000),
-                0,
-            )
+            # The shared PostgreSQL acceptance database may contain other
+            # expired Attempts with valid receipts. Assert this fixture's
+            # durable state below rather than a global batch count.
+            self.repository.recover_expired_attempts(now=now, limit=1000)
             with self.repository._session() as session:
                 attempt = session.get(AttemptRecord, attempt_id)
                 reservation = session.query(CapacityReservationRecord).filter_by(
@@ -7968,8 +7968,17 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertIsNone(eligible_stage["capacity_retry_scan_after"])
 
     def test_dead_capacity_wakeup_requires_audited_manual_replay(self):
-        job_id = self.create_durable_capacity_job()
         now = utcnow()
+        # Park unrelated due stages in the shared PostgreSQL acceptance DB;
+        # this test is about the DEAD wake-up created below only.
+        with self.repository._session.begin() as session:
+            session.query(StageRecord).filter(
+                StageRecord.capacity_retry_not_before.is_not(None)
+            ).update(
+                {"capacity_retry_scan_after": now + timedelta(days=1)},
+                synchronize_session=False,
+            )
+        job_id = self.create_durable_capacity_job()
         stage = self._create_due_capacity_deferral(
             job_id, now - timedelta(minutes=3)
         )
@@ -8459,7 +8468,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
     def test_evidence_blocked_reservations_do_not_consume_recovery_limit(self):
         now = utcnow()
         blocked = self.create_reserved_attempt(
-            "evidence-blocked-worker", now - timedelta(minutes=5),
+            "evidence-blocked-worker", now - timedelta(minutes=6),
             termination_evidence_required=True,
         )
         eligible = self.create_reserved_attempt(
@@ -8488,7 +8497,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
     def test_terminal_jobs_do_not_consume_active_recovery_batch_limit(self):
         now = utcnow()
         terminal = self.create_reserved_attempt(
-            "terminal-recovery-worker", now - timedelta(minutes=5),
+            "terminal-recovery-worker", now - timedelta(minutes=6),
             termination_evidence_required=False,
         )
         eligible = self.create_reserved_attempt(
