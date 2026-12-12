@@ -1759,6 +1759,120 @@ class WorkflowRepository:
         )
         return True
 
+    def fence_supervisor_scope_for_termination(
+            self, attempt_id, worker_id, lease_identity_sha256, seal_scope):
+        """Fence new cgroup admissions while the expired Attempt lease is locked.
+
+        The callback must make the Attempt cgroup reject new processes (for
+        cgroup v2 this sets pids.max to zero). It runs while Stage, Attempt,
+        Job and Reservation rows are locked in the repository-wide order.
+        """
+        with self._session.begin() as session:
+            stage_id = session.execute(
+                select(AttemptRecord.stage_id).where(
+                    AttemptRecord.id == attempt_id
+                )
+            ).scalar_one_or_none()
+            if stage_id is None:
+                return False
+            stage = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if stage is None:
+                return False
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                return False
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            if workflow is None:
+                return False
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == workflow.job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                return False
+            reservation = session.execute(
+                select(CapacityReservationRecord).where(
+                    CapacityReservationRecord.attempt_id == attempt.id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if (
+                reservation is None
+                or reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
+                or reservation.lease_owner != worker_id
+                or reservation.lease_expires_at is None
+            ):
+                return False
+            now = utcnow()
+            reservation_expiry = reservation.lease_expires_at
+            if reservation_expiry.tzinfo is None or reservation_expiry.utcoffset() is None:
+                reservation_expiry = reservation_expiry.replace(tzinfo=timezone.utc)
+            if reservation_expiry > now:
+                return False
+            attempt_expiry = attempt.lease_expires_at
+            if attempt_expiry is not None:
+                if attempt_expiry.tzinfo is None or attempt_expiry.utcoffset() is None:
+                    attempt_expiry = attempt_expiry.replace(tzinfo=timezone.utc)
+                if attempt_expiry > now:
+                    return False
+            stored_lease_hash = (
+                attempt.lease_token_hash or reservation.lease_token_hash
+            )
+            stored_lease_owner = attempt.lease_owner or reservation.lease_owner
+            if (
+                stored_lease_hash is None
+                or not hmac.compare_digest(
+                    stored_lease_hash, lease_identity_sha256
+                )
+                or stored_lease_owner != worker_id
+                or attempt.state not in (
+                    AttemptState.RUNNING.value,
+                    AttemptState.RETRYABLE.value,
+                    AttemptState.SUCCEEDED.value,
+                    AttemptState.FAILED.value,
+                    AttemptState.CANCELLED.value,
+                )
+            ):
+                return False
+            existing_receipt = session.execute(
+                select(AttemptTerminationReceiptRecord.id).where(
+                    AttemptTerminationReceiptRecord.attempt_id == attempt.id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if existing_receipt is not None:
+                return False
+            # Keep the database lease lock held until the cgroup rejects new
+            # admissions. A concurrent heartbeat cannot renew the Attempt
+            # between the expiry check and this OS-level fence.
+            seal_scope()
+            decision = dict(reservation.decision_json or {})
+            decision["supervisor_scope_fenced_at"] = now.isoformat()
+            decision["supervisor_scope_fenced_worker_id"] = worker_id
+            reservation.decision_json = decision
+            reservation.supervisor_scan_attempted_at = now
+            _record_event(
+                session,
+                workflow.job_id,
+                workflow.id,
+                "ATTEMPT_SCOPE_FENCED_FOR_TERMINATION",
+                stage_id=stage.id,
+                attempt_id=attempt.id,
+                payload={
+                    "worker_id": worker_id,
+                    "lease_identity_sha256": lease_identity_sha256,
+                },
+            )
+            return True
+
     def mark_supervisor_scope_missing(self, attempt_id, now=None):
         """Quarantine an expired reservation whose local cgroup evidence is absent.
 
