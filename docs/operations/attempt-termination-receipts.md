@@ -7,7 +7,7 @@ An expired worker lease is not proof that its FFmpeg/FFprobe process tree stoppe
 1. An authenticated, append-only Ed25519 Attempt termination receipt whose lease identity matches the reservation; or
 2. Explicit operator-attested termination evidence recorded through the existing capacity reconciliation API.
 
-For Attempts with a cgroup-backed capacity reservation, the scheduler does not retry the Attempt or release reserved capacity without evidence. Terminal Job cancellation may mark the Attempt cancelled, but it still leaves the reservation quarantined. Attempts without a capacity reservation retain the legacy lease-recovery behavior because no reserved capacity is being released.
+When `ATTEMPT_CGROUP_V2_ENABLED=true`, the scheduler does not retry an Attempt with a cgroup-backed capacity reservation or release its reserved capacity without evidence. Terminal Job cancellation may mark the Attempt cancelled, but it still leaves the reservation quarantined. Attempts without a capacity reservation retain the legacy lease-recovery behavior because no reserved capacity is being released. When cgroup mode is disabled, all Attempts retain the legacy lease-recovery behavior.
 
 ## Worker-side receipt
 
