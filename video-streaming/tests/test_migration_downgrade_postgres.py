@@ -58,7 +58,11 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
 
                 # The guard must fail before any destructive DDL. Removing the
                 # sentinel then exercises the real PostgreSQL downgrade path.
-                connection.execute(text(cleanup))
+                cleanup_statements = (
+                    cleanup if isinstance(cleanup, (list, tuple)) else [cleanup]
+                )
+                for statement in cleanup_statements:
+                    connection.execute(text(statement))
                 migration.downgrade()
 
             self.assertTrue(connection.execute(text(postcondition)).scalar())
@@ -344,7 +348,13 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 "VALUES ('receipt-1', 'attempt-1', 'job-1', CURRENT_TIMESTAMP, "
                 "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')",
                 "authenticated Attempt termination receipts",
-                "DELETE FROM workflow_attempt_termination_receipts",
+                [
+                    "ALTER TABLE workflow_attempt_termination_receipts "
+                    "DISABLE TRIGGER workflow_attempt_termination_receipts_append_only",
+                    "DELETE FROM workflow_attempt_termination_receipts",
+                    "ALTER TABLE workflow_attempt_termination_receipts "
+                    "ENABLE TRIGGER workflow_attempt_termination_receipts_append_only",
+                ],
                 "SELECT to_regclass('pg_temp.workflow_attempt_termination_receipts') IS NULL "
                 "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
                 "attrelid = to_regclass('pg_temp.workflow_capacity_reservations') "
