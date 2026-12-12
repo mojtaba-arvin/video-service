@@ -1873,19 +1873,90 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
             self.assertIsNone(attempt.lease_token_hash)
             self.assertEqual(reservation.state, "EXPIRED")
-        replay_after_lease_clear = self.repository.record_supervisor_termination_receipt(
+    def test_identical_receipt_replays_after_recovery_without_capacity_reservation(self):
+        tenant = "capacity-free-receipt-" + str(uuid4())
+        job_id = self._create_tenant_job(tenant)
+        with mock.patch(
+            "video_streaming.settings.ATTEMPT_CGROUP_V2_ENABLED", True
+        ):
+            attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
+                job_id, "check", lease_owner="receipt-worker", cpu_units=1
+            )
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            stage = session.query(StageRecord).filter_by(
+                id=attempt.stage_id
+            ).one()
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            self.assertIsNone(
+                session.query(CapacityReservationRecord).filter_by(
+                    attempt_id=attempt_id
+                ).one_or_none()
+            )
+            stage.operation = "video.hls.package"
+            lease_hash = attempt.lease_token_hash
+            expired_at = utcnow() - timedelta(seconds=1)
+            attempt.lease_expires_at = expired_at
+            attempt.heartbeat_at = expired_at
+
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import (
+            Encoding, PrivateFormat, PublicFormat, NoEncryption,
+        )
+        from video_streaming.execution.termination_receipts import sign_termination_receipt
+
+        private_key = Ed25519PrivateKey.generate()
+        private_seed = private_key.private_bytes(
+            Encoding.Raw, PrivateFormat.Raw, NoEncryption()
+        )
+        payload = {
+            "schema_version": 1,
+            "attempt_id": attempt_id,
+            "job_id": job_id,
+            "workflow_id": workflow.id,
+            "stage_id": stage.id,
+            "lease_identity_sha256": lease_hash,
+            "worker_id": "receipt-worker",
+            "scope_id": "attempt-" + attempt_id,
+            "scope_device": 1,
+            "scope_inode": 2,
+            "boot_id": str(uuid4()),
+            "monotonic_ns": 123456789,
+            "observed_at": utcnow().isoformat(),
+            "outcome": "CGROUP_KILL",
+            "process_exit_codes": [-9],
+        }
+        envelope = sign_termination_receipt(
+            payload, "worker-key", private_seed
+        )
+        public_key = private_key.public_key().public_bytes(
+            Encoding.Raw, PublicFormat.Raw
+        )
+        first = self.repository.record_supervisor_termination_receipt(
             envelope, {"worker-key": public_key}
         )
-        self.assertTrue(replay_after_lease_clear["replayed"])
-        self.assertEqual(replay_after_lease_clear["reservation_state"], "EXPIRED")
+        self.assertIsNone(first["reservation_state"])
+        self.assertFalse(first["replayed"])
+        self.assertGreaterEqual(
+            self.repository.recover_expired_attempts(
+                now=utcnow(), limit=1000
+            ),
+            1,
+        )
+        replay = self.repository.record_supervisor_termination_receipt(
+            envelope, {"worker-key": public_key}
+        )
+        self.assertTrue(replay["replayed"])
+        self.assertIsNone(replay["reservation_state"])
         with self.repository._session() as session:
-            reservation = session.query(CapacityReservationRecord).filter_by(
-                attempt_id=attempt_id
-            ).one()
-            self.assertEqual(reservation.state, "EXPIRED")
             attempt = session.get(AttemptRecord, attempt_id)
-            self.assertEqual(attempt.state, "RETRYABLE")
+            self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
             self.assertIsNone(attempt.lease_token_hash)
+            self.assertIsNone(
+                session.query(CapacityReservationRecord).filter_by(
+                    attempt_id=attempt_id
+                ).one_or_none()
+            )
 
 if __name__ == "__main__":
     unittest.main()
