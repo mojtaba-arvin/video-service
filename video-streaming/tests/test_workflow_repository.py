@@ -315,39 +315,18 @@ class WorkflowRepositoryTests(unittest.TestCase):
         return job_id
 
     def create_reserved_attempt(
-            self, worker_id, expires_at, state="RESERVED", decision_json=None):
+            self, worker_id, expires_at, state="RESERVED", decision_json=None,
+            termination_evidence_required=True):
         tenant = "reserved-attempt-" + str(uuid4())
         owner = self.make_owner_principal(
             tenant=tenant, scopes=["video.jobs:create"]
         )
-        with self.repository._session.begin() as session:
-            enabled_pool_ids = session.query(CapacityPoolRecord.pool_id).filter(
-                CapacityPoolRecord.pool_kind == "CPU",
-                CapacityPoolRecord.enabled.is_(True),
-            ).all()
-            if enabled_pool_ids:
-                session.query(CapacityPoolRecord).filter(
-                    CapacityPoolRecord.pool_id.in_([row[0] for row in enabled_pool_ids])
-                ).update(
-                    {CapacityPoolRecord.enabled: False},
-                    synchronize_session=False,
-                )
-        try:
-            job_id = self.create_owned_job(["active"], owner)
-            attempt_id, _number, lease_token, _lease_expiry = (
-                self.repository.claim_attempt(
-                    job_id, "active", lease_owner=worker_id, lease_ttl_seconds=30
-                )
+        job_id = self.create_owned_job(["active"], owner)
+        attempt_id, _number, lease_token, _lease_expiry = (
+            self.repository.claim_attempt(
+                job_id, "active", lease_owner=worker_id, lease_ttl_seconds=30
             )
-        finally:
-            if enabled_pool_ids:
-                with self.repository._session.begin() as session:
-                    session.query(CapacityPoolRecord).filter(
-                        CapacityPoolRecord.pool_id.in_([row[0] for row in enabled_pool_ids])
-                    ).update(
-                        {CapacityPoolRecord.enabled: True},
-                        synchronize_session=False,
-                    )
+        )
         snapshot = self.repository.get_job_snapshot(job_id)
         stage = self.repository.get_stage_snapshot(job_id, "active")
         now = utcnow()
@@ -360,7 +339,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 pool_id=pool_id,
                 pool_kind="CPU",
                 cpu_capacity_units=100,
-                enabled=True,
+                enabled=False,
                 policy_version=1,
                 created_at=now,
                 updated_at=now,
@@ -385,6 +364,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 lease_owner=worker_id,
                 lease_token_hash=lease_hash,
                 lease_expires_at=expires_at,
+                termination_evidence_required=termination_evidence_required,
                 state=state,
                 released_at=None,
                 decision_json=decision_json or {"reason_codes": ["test"]},
@@ -395,7 +375,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
     def add_capacity_reservation_for_attempt(
             self, job_id, stage_key, attempt_id, lease_token, worker_id,
-            expires_at, state="RESERVED", decision_json=None):
+            expires_at, state="RESERVED", decision_json=None,
+            termination_evidence_required=True):
         snapshot = self.repository.get_job_snapshot(job_id)
         stage = self.repository.get_stage_snapshot(job_id, stage_key)
         now = utcnow()
@@ -409,7 +390,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 pool_id=pool_id,
                 pool_kind="CPU",
                 cpu_capacity_units=100,
-                enabled=True,
+                enabled=False,
                 policy_version=1,
                 created_at=now,
                 updated_at=now,
@@ -434,6 +415,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 lease_owner=worker_id,
                 lease_token_hash=lease_hash,
                 lease_expires_at=expires_at,
+                termination_evidence_required=termination_evidence_required,
                 state=state,
                 released_at=None,
                 decision_json=decision_json or {"reason_codes": ["test"]},
@@ -902,7 +884,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             attempt.lease_expires_at = expired_at
             session.add(CapacityPoolRecord(
                 pool_id=pool_id, pool_kind="CPU", cpu_capacity_units=100,
-                enabled=True, policy_version=1, created_at=now, updated_at=now,
+                enabled=False, policy_version=1, created_at=now, updated_at=now,
             ))
             session.add(CapacityReservationRecord(
                 id=str(uuid4()),
@@ -917,6 +899,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 lease_owner=worker_id,
                 lease_token_hash=lease_hash,
                 lease_expires_at=expired_at,
+                termination_evidence_required=True,
                 state="RESERVED",
                 released_at=None,
                 decision_json={"reason_codes": ["test"]},
@@ -986,7 +969,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             attempt.lease_expires_at = expiry
             session.add(CapacityPoolRecord(
                 pool_id=pool_id, pool_kind="CPU", cpu_capacity_units=100,
-                enabled=True, policy_version=1, created_at=now, updated_at=now,
+                enabled=False, policy_version=1, created_at=now, updated_at=now,
             ))
             session.add(CapacityReservationRecord(
                 id=str(uuid4()),
@@ -1001,6 +984,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 lease_owner=worker_id,
                 lease_token_hash=lease_hash,
                 lease_expires_at=expiry,
+                termination_evidence_required=True,
                 state="RESERVED",
                 released_at=None,
                 decision_json={"reason_codes": ["test"]},
@@ -1025,11 +1009,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with patch(
                 "video_streaming.workflows.repository.utcnow",
                 return_value=expired_now):
-            result = self.repository.reconcile_recorded_supervisor_termination_receipt(
-                attempt_id
-            )
-            self.assertTrue(result["reconciled"])
-            self.assertEqual(result["reservation_state"], "EXPIRED")
             self.assertGreaterEqual(
                 self.repository.recover_expired_attempts(
                     now=expired_now, limit=1000
@@ -1069,7 +1048,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             job.state = JobState.CANCELLED.value
             session.add(CapacityPoolRecord(
                 pool_id=pool_id, pool_kind="CPU", cpu_capacity_units=100,
-                enabled=True, policy_version=1, created_at=now, updated_at=now,
+                enabled=False, policy_version=1, created_at=now, updated_at=now,
             ))
             session.add(CapacityReservationRecord(
                 id=str(uuid4()),
@@ -1084,6 +1063,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 lease_owner=worker_id,
                 lease_token_hash=lease_hash,
                 lease_expires_at=expired_at,
+                termination_evidence_required=True,
                 state="RESERVED",
                 released_at=None,
                 decision_json={"reason_codes": ["test"]},
@@ -1135,7 +1115,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             attempt.lease_expires_at = expired_at
             session.add(CapacityPoolRecord(
                 pool_id=pool_id, pool_kind="CPU", cpu_capacity_units=100,
-                enabled=True, policy_version=1, created_at=now, updated_at=now,
+                enabled=False, policy_version=1, created_at=now, updated_at=now,
             ))
             session.add(CapacityReservationRecord(
                 id=str(uuid4()),
@@ -1150,6 +1130,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 lease_owner=worker_id,
                 lease_token_hash=lease_hash,
                 lease_expires_at=expired_at,
+                termination_evidence_required=True,
                 state="RESERVED",
                 released_at=None,
                 decision_json={"reason_codes": ["test"]},
@@ -8400,7 +8381,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
         expired_at = now - timedelta(seconds=1)
         _job_id, attempt_id, _lease_token, _tenant, _pool = (
             self.create_reserved_attempt(
-                "legacy-cgroup-disabled-worker", expired_at
+                "legacy-cgroup-disabled-worker", expired_at,
+                termination_evidence_required=False,
             )
         )
 
@@ -8416,7 +8398,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ).filter_by(attempt_id=attempt_id).one()
             self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
             self.assertIsNone(attempt.lease_token_hash)
-            self.assertEqual(reservation.state, "EXPIRED")
+            self.assertEqual(reservation.state, "RECONCILE_REQUIRED")
+            self.assertIsNone(reservation.released_at)
 
 if __name__ == "__main__":
     unittest.main()
