@@ -926,6 +926,11 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 self.assertIsNotNone(attempt.lease_token_hash)
                 self.assertEqual(reservation.state, "RECONCILE_REQUIRED")
                 self.assertIsNone(reservation.released_at)
+                reconciliation_events = session.query(WorkflowEventRecord).filter_by(
+                    attempt_id=attempt_id,
+                    event_type="ATTEMPT_CAPACITY_RECONCILIATION_REQUIRED",
+                ).all()
+                self.assertEqual(len(reconciliation_events), 1)
 
             self.record_test_termination_receipt(
                 job_id, "active", attempt_id, lease_token, worker_id,
@@ -8493,6 +8498,43 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertEqual(blocked_reservation.state, "RECONCILE_REQUIRED")
             self.assertEqual(eligible_attempt.state, AttemptState.RETRYABLE.value)
             self.assertEqual(eligible_reservation.state, "RECONCILE_REQUIRED")
+
+    def test_expired_cancellations_receive_reserved_recovery_batch_slots(self):
+        now = utcnow()
+        cancellation = self.create_reserved_attempt(
+            "cancel-priority-worker", now - timedelta(minutes=5),
+            termination_evidence_required=False,
+        )
+        active = [
+            self.create_reserved_attempt(
+                "active-priority-worker-{}".format(index),
+                now - timedelta(minutes=5),
+                termination_evidence_required=False,
+            )
+            for index in range(10)
+        ]
+        with self.repository._session.begin() as session:
+            cancellation_job = session.get(JobRecord, cancellation[0])
+            cancellation_job.state = JobState.CANCEL_REQUESTED.value
+
+        recovered = self.repository.recover_expired_attempts(
+            now=now, limit=10
+        )
+        self.assertEqual(recovered, 10)
+        with self.repository._session() as session:
+            cancellation_attempt = session.get(AttemptRecord, cancellation[1])
+            self.assertEqual(
+                cancellation_attempt.state, AttemptState.CANCELLED.value
+            )
+            active_states = [
+                session.get(AttemptRecord, item[1]).state for item in active
+            ]
+            self.assertEqual(
+                active_states.count(AttemptState.RETRYABLE.value), 9
+            )
+            self.assertEqual(
+                active_states.count(AttemptState.RUNNING.value), 1
+            )
 
     def test_terminal_jobs_do_not_consume_active_recovery_batch_limit(self):
         now = utcnow()
