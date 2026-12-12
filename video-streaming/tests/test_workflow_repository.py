@@ -8008,13 +8008,13 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
 
         first_job = self.create_durable_capacity_job()
-        first_attempt, _number, first_lease, _expiry = (
+        first_attempt, _number, _first_lease, _expiry = (
             self.repository.claim_node_attempt(
                 first_job, "capacity-stage", worker_id
             )
         )
         second_job = self.create_durable_capacity_job()
-        second_attempt, _number, second_lease, _expiry = (
+        second_attempt, _number, _second_lease, _expiry = (
             self.repository.claim_node_attempt(
                 second_job, "capacity-stage", worker_id
             )
