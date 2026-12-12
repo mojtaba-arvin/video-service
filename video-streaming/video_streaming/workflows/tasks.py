@@ -308,11 +308,12 @@ def reconcile_expired_workflow_attempts():
 )
 @traced_task("workflow.recover_expired_attempts")
 def recover_expired_workflow_attempts():
-    """Quarantine expired capacity and recover only evidence-backed Attempt leases.
+    """Quarantine expired capacity and recover database-backed Attempt leases.
 
-    The cgroup supervisor is explicitly opt-in. Missing or invalid receipt
-    configuration never releases capacity; ordinary quarantine/recovery still
-    runs so the failure cannot suppress independent safety operations.
+    This periodic task is deliberately database-only. Host-local cgroup
+    inspection and receipt production run in the standalone per-host
+    supervisor daemon so a slow or unavailable host cannot delay independent
+    capacity quarantine and cancellation recovery.
     """
     if not settings.WORKFLOW_DATABASE_URL:
         return {
@@ -322,33 +323,6 @@ def recover_expired_workflow_attempts():
         }
     dispatch_enabled = settings.WORKFLOW_DURABLE_DISPATCH_ENABLED
     repository = get_workflow_repository(required=True)
-    supervisor_result = {
-        "status": "disabled", "scanned": 0, "receipts": 0, "failed": 0,
-    }
-    if settings.ATTEMPT_CGROUP_V2_ENABLED:
-        try:
-            from video_streaming.execution.supervisor import (
-                reconcile_orphaned_attempt_cgroups,
-            )
-            supervisor_result = reconcile_orphaned_attempt_cgroups(
-                repository,
-                settings.ATTEMPT_CGROUP_V2_ROOT,
-                os.environ.get("ATTEMPT_TERMINATION_RECEIPT_KEY_ID"),
-                os.environ.get("ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64"),
-                os.environ.get("ATTEMPT_TERMINATION_RECEIPT_PUBLIC_KEYS_JSON"),
-                settings.ATTEMPT_CGROUP_V2_WORKER_ID,
-                limit=100,
-                cleanup_timeout_seconds=(
-                    settings.ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS
-                ),
-            )
-        except Exception:
-            # Do not let an unavailable host-local supervisor suppress the
-            # independent capacity quarantine and lease-recovery safety paths.
-            # The supervisor itself fails closed and never frees capacity here.
-            supervisor_result = {
-                "status": "failed", "scanned": 0, "receipts": 0, "failed": 1,
-            }
     sweep_error = None
     try:
         quarantined = repository.mark_expired_capacity_reservations_for_reconciliation(
@@ -375,7 +349,6 @@ def recover_expired_workflow_attempts():
         ),
         "recovered": recovered,
         "capacity_reservations_quarantined": quarantined,
-        "supervisor_termination": supervisor_result,
     }
 
 
