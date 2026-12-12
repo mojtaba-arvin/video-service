@@ -167,28 +167,51 @@ def downgrade():
             "cannot downgrade while cgroup termination evidence is required"
         )
 
+    schema = bind.dialect.default_schema_name
+    preparer = bind.dialect.identifier_preparer
+    if schema:
+        quoted_schema = preparer.quote_schema(schema)
+        receipt_table = "{}.{}".format(
+            quoted_schema,
+            preparer.quote("workflow_attempt_termination_receipts"),
+        )
+        receipt_function = "{}.{}".format(
+            quoted_schema,
+            preparer.quote("workflow_reject_attempt_termination_receipt_mutation"),
+        )
+    else:
+        receipt_table = preparer.quote("workflow_attempt_termination_receipts")
+        receipt_function = preparer.quote(
+            "workflow_reject_attempt_termination_receipt_mutation"
+        )
     op.execute(
         "DROP TRIGGER IF EXISTS workflow_attempt_termination_receipts_append_only "
-        "ON workflow_attempt_termination_receipts"
+        "ON {}".format(receipt_table)
     )
     op.execute(
-        "DROP FUNCTION IF EXISTS "
-        "workflow_reject_attempt_termination_receipt_mutation()"
+        "DROP FUNCTION IF EXISTS {}()".format(receipt_function)
     )
     op.drop_index(
         "ix_workflow_attempt_termination_receipts_job_time",
         table_name="workflow_attempt_termination_receipts",
+        schema=schema,
     )
-    op.drop_table("workflow_attempt_termination_receipts")
+    op.drop_table(
+        "workflow_attempt_termination_receipts",
+        schema=schema,
+    )
     op.drop_index(
         "ix_workflow_capacity_reservations_supervisor_scan",
         table_name="workflow_capacity_reservations",
+        schema=schema,
     )
     op.drop_column(
         "workflow_capacity_reservations",
         "supervisor_scan_attempted_at",
+        schema=schema,
     )
     op.drop_column(
         "workflow_capacity_reservations",
         "termination_evidence_required",
+        schema=schema,
     )
