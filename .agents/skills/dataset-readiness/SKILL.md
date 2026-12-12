@@ -13,7 +13,7 @@ description: Assess whether a named dataset is fit for a stated purpose across q
 
 ## Mission
 
-Assess whether repository artifacts can be responsibly considered for a proposed dataset use. This is a separate, opt-in assessment and never a default product-development merge gate.
+Assess the named dataset itself—not merely repository artifacts—for fitness for a stated intended use. Evaluate its coverage, representativeness, label quality, provenance, rights, privacy, and operational readiness. This is a separate, opt-in assessment and never a default product-development merge gate.
 
 ## Four independent dimensions
 
@@ -32,7 +32,11 @@ A positive result in one dimension does not imply a positive result in another.
 - Identify secrets, personal data, customer data, proprietary data, and security-sensitive content. Exclude by default unless an approved lawful basis and handling process exist.
 - Preserve provenance links and immutable source revisions. Do not rewrite or synthesize contribution history.
 - Assess quality and context separately from rights and privacy.
-- Produce a readiness matrix with evidence, unknowns, exclusions, required owner/legal approvals, and a decision.
+- Inspect the dataset itself at an immutable version or content digest. Record its schema, units, record/sample counts, collection period, source population, inclusion/exclusion rules, and known gaps; distinguish unavailable facts from zero or complete coverage.
+- Evaluate coverage and representativeness against the stated intended-use population and relevant strata (such as time, geography, device, customer segment, class, or operating condition). Identify underrepresented and absent segments, sampling bias, missingness, duplicates, leakage, and distribution shift where applicable.
+- Evaluate label quality for the actual target: label definitions, provenance, annotation method, inter-annotator agreement or adjudication evidence where applicable, class balance, noise, stale labels, and known ambiguity. Do not infer label quality from the presence of a label column.
+- Evaluate suitability for the stated use, including whether the dataset supports the required evaluation split, baseline, metrics, and failure analysis. State what the dataset cannot support.
+- Produce a readiness matrix with dataset-specific evidence, coverage/representativeness findings, label-quality findings, unknowns, exclusions, required owner/legal approvals, and a scoped decision.
 
 ## Status model
 

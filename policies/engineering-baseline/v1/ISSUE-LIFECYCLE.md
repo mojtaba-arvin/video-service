@@ -6,6 +6,18 @@ GitHub Issues are an actionable engineering backlog, not a parking lot for uncer
 
 Apply the target repository's `AGENTS.md`, contribution rules, issue forms, labels, roadmap, security policy, and release policy first. Preserve stronger local controls. A target may adopt stricter rules, but must not weaken existing protections to fit this baseline.
 
+## Mandatory communication language
+
+**English is the only permitted language for GitHub Issue and Issue-comment content.** This is a strict repository-wide rule for every agent, automation, and contributor acting under this policy:
+
+- Write Issue titles and bodies, new comments, replies, progress updates, closure explanations, and other Issue-thread messages entirely in English.
+- Do not mix English with Persian or any other natural language in the same Issue or comment. Translate the intended meaning into clear English before posting.
+- Preserve code, commands, filenames, API identifiers, log excerpts, and verbatim external evidence when necessary; explain them in English. A quoted non-English source must be minimized and accompanied by an English explanation, but must not turn the authored Issue/comment into multilingual prose.
+- Before submitting or editing an Issue/comment, review the complete outgoing text for non-English natural-language content. If an existing Issue or comment authored under this workflow contains non-English prose, replace or edit it into English while preserving its technical meaning and history. Do not delete the underlying Issue or erase relevant evidence.
+- If language cannot be confidently normalized without changing meaning, do not publish the ambiguous text; resolve the translation first.
+
+This requirement is mandatory and is not overridden by a user's conversation language or a target repository's less restrictive convention. A target repository may impose an even stricter format, but not a different Issue/comment language.
+
 ## Before creating or changing an Issue
 
 1. Confirm the exact repository, default branch, current scope, and active/maintenance status.

@@ -41,7 +41,7 @@ This Skill is a retrofit and implementation specialist, not a mandate to impose 
 
 ## GitHub operation routing
 
-Follow the compact routing rules in AGENTS.md. Load GitHub Operation Routing only for privileged, unsupported, cross-surface, or ambiguous operations; for privileged Gateway work, follow docs/gateway-operation-routing.md.
+Follow the compact routing rules in AGENTS.md. Load GitHub Operation Routing only for privileged, unsupported, cross-surface, or ambiguous operations; for privileged Gateway work, follow the central Gateway routing procedure in the repository root `AGENTS.md`, under “GitHub operations and repository-local execution” and “Executable central Gateway routing”.
 
 ## Execution procedure
 

@@ -141,9 +141,13 @@ Use the image digest, not a tag, as the external run input. Preserve the lock fi
 The user should not need to create a file, copy a script over SSH, clone the repository, install a language runtime, or install dependencies. A typical interface is:
 
 ```bash
+set -euo pipefail
+umask 077
 IMAGE_REF='ghcr.io/OWNER/IMAGE@sha256:FULL_DIGEST'
-curl -fsSL 'https://raw.githubusercontent.com/OWNER/REPO/REVIEWED_COMMIT/path/to/launcher.sh' |
-  bash -s -- "$IMAGE_REF"
+launcher_file="$(mktemp)"
+trap 'rm -f "$launcher_file"' EXIT
+curl -fsSL 'https://raw.githubusercontent.com/OWNER/REPO/REVIEWED_COMMIT/path/to/launcher.sh' -o "$launcher_file"
+bash "$launcher_file" "$IMAGE_REF"
 ```
 
 This is an interface example, not a command to copy with placeholders. Generate the final command from verified repository, commit, launcher path, image digest, and target host requirements.
@@ -156,8 +160,7 @@ Before handing a command to the user:
 
 1. Inspect the launcher's actual argument parser and derive its exact invocation contract (required positional arguments, flags, and environment variables). Do not infer the interface from its filename, README prose, or a previous version.
 2. Choose one supported delivery form and make the command match it exactly:
-   - **Piped execution:** `curl ... | bash -s -- "$IMAGE_REF"` (the `--` separates Bash options from script arguments).
-   - **Downloaded script:** `curl ... -o launcher.sh`, then `chmod +x launcher.sh`, then `./launcher.sh "$IMAGE_REF"`.
+   - **Downloaded script (preferred):** use `curl -fsSL ... -o "$launcher_file"`; execute it only after `curl` exits successfully, with `bash "$launcher_file" "$IMAGE_REF"`. Use a private temporary file and remove it in an EXIT trap. Do not pipe a potentially partial download directly into Bash.
    Never show `./launcher.sh` without the required digest argument when the script expects `$1`.
 3. Define `IMAGE_REF` in the same copy/paste block before using it, or pass the complete verified digest literal directly. Do not rely on an earlier assistant message, terminal session, shell tab, or unstated environment variable.
 4. Generate the command only after verifying the exact published digest and the reviewed launcher commit/path. Do not substitute a tag, a digest from another build, or an example placeholder.
@@ -180,15 +183,16 @@ The launcher must:
 4. check Docker CLI and daemon readiness before prompting for credentials;
 5. read hidden credentials from `/dev/tty` when needed, check read status and reject empty input;
 6. never use `exit` in a fragment intended to be sourced into an interactive user's shell. Prefer a standalone script process so failures cannot terminate the user's SSH shell;
-7. use `docker login --password-stdin`, then pull the exact digest and run it;
-8. pass only documented runtime variables and the exact image reference;
-9. install an EXIT trap that logs out and removes local secret variables even when pull/run fails;
-10. preserve the container's exit status and display a clear final result;
-11. avoid writing credentials to temporary files unless the file is private, short-lived, reliably removed, and required by the interface;
-12. support non-interactive execution only when credentials are securely injected; do not attempt an interactive Docker login when stdin is not a terminal;
-13. avoid shell features or control flow that leave SSH sessions stuck, backgrounded, or unexpectedly closed.
+7. create a private, empty temporary Docker configuration directory (for example with `mktemp -d` and restrictive permissions) and set `DOCKER_CONFIG` to it before authentication; do not reuse, modify, or inherit the user's default Docker credential store;
+8. use `docker login --password-stdin` against that isolated configuration, then pull the exact digest and run it;
+9. pass only documented runtime variables and the exact image reference;
+10. install an EXIT trap that logs out using the isolated `DOCKER_CONFIG`, removes that temporary directory and local secret variables even when pull/run fails; never log out of or delete credentials from the host's default Docker configuration;
+11. preserve the container's exit status and display a clear final result;
+12. avoid writing credentials to temporary files unless the file is private, short-lived, reliably removed, and required by the interface;
+13. support non-interactive execution only when credentials are securely injected; do not attempt an interactive Docker login when stdin is not a terminal;
+14. avoid shell features or control flow that leave SSH sessions stuck, backgrounded, or unexpectedly closed.
 
-Test the launcher with a mocked Docker executable. Verify success and failure paths: empty token, no TTY, login failure, pull failure, run failure, logout, cleanup, exact digest propagation, token absent from CLI arguments/logs, mutable tag rejection, and correct exit status. Test the actual script with `bash -n` and the target's shell compatibility checks. A mock test does not replace a real image run.
+Test the launcher with a mocked Docker executable. Verify success and failure paths: empty token, no TTY, login failure, pull failure, run failure, logout, cleanup of only the isolated Docker configuration, preservation of a pre-existing host Docker login, exact digest propagation, token absent from CLI arguments/logs, mutable tag rejection, and correct exit status. Test that a failed or partial launcher download exits nonzero and the script is never executed. Test the actual script with `bash -n` and the target's shell compatibility checks. A mock test does not replace a real image run.
 
 A `curl | bash` command executes remote code. Pin the URL to a reviewed commit SHA; do not use a moving branch URL for reproducible instructions. For higher-assurance environments, download to a temporary file, verify a published checksum/signature, then execute it. Explain this trade-off plainly.
 

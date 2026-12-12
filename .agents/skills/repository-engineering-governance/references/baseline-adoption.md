@@ -79,9 +79,9 @@ For each canonical policy path:
 
 Do not append generic content to existing AGENTS or templates when a short reference or the current project-specific text already provides equivalent or stronger guidance.
 
-### 4. Install the pinned policy package
+### 4. Install the pinned policy package (explicit offline-snapshot requests only)
 
-When there is no conflict, add the four public policy files and the local config if absent. Add `.github/policies/engineering/manifest.json` with:
+Only when the target explicitly requests an offline local snapshot, and when there is no conflict, add the four public policy files and the local config if absent. For reference-only adoption (the default), do not install a second policy package, create its lock manifest, or add package-integrity tests; keep the canonical public-policy references and target-local adaptations instead. For an explicitly requested snapshot, add `.github/policies/engineering/manifest.json` with:
 
 - `schema_version`, `policy_id`, and `policy_version`.
 - Public source repository and immutable source commit.
@@ -98,9 +98,9 @@ Update AGENTS.md with a concise reference to `.github/policies/engineering/v1/ST
 - Add a PR template only when missing. Do not duplicate or replace a stronger project-specific template.
 - Preserve project-specific issue title, branch, commit, and linkage conventions.
 
-### 6. Add lightweight integrity tests
+### 6. Add lightweight integrity tests (explicit offline snapshot only)
 
-Use the repository's existing test harness and standard library where possible. Add a test that:
+Only when the target explicitly requested the offline snapshot described in Step 4, use the repository's existing test harness and standard library to add a test that:
 
 - Loads the local config and versioned schema.
 - Computes Git blob SHA-1 (`sha1("blob " + byte_length + NUL + content)`) for the four managed policy files and compares it with the lock manifest.

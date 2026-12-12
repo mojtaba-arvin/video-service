@@ -27,9 +27,23 @@ Resolve the requested outcome from the current user request. Do not silently tur
 
 ## GitHub operation routing
 
-Follow the compact routing rules in AGENTS.md. Load GitHub Operation Routing only for privileged, unsupported, cross-surface, or ambiguous operations; for privileged Gateway work, follow docs/gateway-operation-routing.md.
+Follow the compact routing rules in AGENTS.md. Load GitHub Operation Routing only for privileged, unsupported, cross-surface, or ambiguous operations; for privileged Gateway work, follow the central Gateway routing procedure in the repository root `AGENTS.md`, under “GitHub operations and repository-local execution” and “Executable central Gateway routing”.
 
 ## Non-negotiable safety and evidence rules
+
+### Mandatory commit-creation gate (all transports)
+
+This rule applies whenever the agent is about to create a commit as part of this Skill or any other task. It is not conditional on invoking this audit Skill.
+
+1. Before calling **any** commit-creation operation, obtain the exact target repository's canonical validator and policy, then validate the exact complete proposed commit message (including subject, body, and footers) with that validator.
+2. This is mandatory for local Git, GitHub Connector, central Gateway, REST/GraphQL, automation, and every other commit-creation surface. Do not assume a GitHub API or Gateway call runs local hooks; it does not.
+3. The validated bytes/text must be the exact message passed to the commit operation. If the message changes, validate again before creation.
+4. If the validator is missing, inaccessible, cannot execute, returns non-zero, or cannot establish a deterministic result, fail closed: do not create the commit, push it, create/update a PR, or merge it. Report the exact validation blocker.
+5. After commit creation, enumerate the complete new branch/PR commit set and validate every message again. Before creating or updating a PR, validate the exact PR title and all PR commit subjects using complete pagination. Repeat after title or head changes.
+6. Local hooks and CI are defense-in-depth only. Neither replaces the pre-creation gate; CI runs too late to prevent a malformed commit from being created.
+
+The rule does not impose Bootstrap's commit syntax on a consumer. Always use the target repository's own validator and policy. Never use a validator from another repository as a substitute.
+
 
 - Target-local governance, existing public contracts, live GitHub rulesets/branch protection, and the user's explicit scope are authoritative. Never assume a universal allowed type list, scope grammar, casing rule, subject length, footer syntax, or merge strategy.
 - Inspect before changing. Do not replace a target policy merely because the Django reference uses a different one.
@@ -61,6 +75,8 @@ Follow the compact routing rules in AGENTS.md. Load GitHub Operation Routing onl
 5. If target policy is absent or contradictory, report the gap and propose the smallest coherent policy. Implement it only when the user requested policy establishment/enforcement. Keep a single canonical policy document and avoid duplicating type lists or syntax in multiple guidance files.
 
 ## Phase 2 — Audit actual commit messages
+
+For any commit this workflow itself creates while remediating or implementing enforcement, apply the mandatory commit-creation gate above **before** invoking the commit operation. Validate the exact final message with the target validator; if it is unavailable or fails, stop before creating the commit. This applies equally to GitHub API/Connector and Gateway operations, not only local Git hooks.
 
 1. Enumerate the requested commits and PRs using complete pagination. For every PR in scope, retrieve all commits, not merely the first page or the latest commit. For repository-wide history, define the reachable refs/range and limitations explicitly.
 2. Inspect each commit's full message and evaluate at least:
@@ -128,6 +144,8 @@ Adapt to the target's current stack; do not add heavyweight dependencies for a s
 Load the [CI enforcement contract reference](./references/ci-enforcement-contract.md) when the task includes designing or auditing PR CI, aggregate gates, branch protection, or negative-path enforcement tests. This Skill retains the high-level acceptance boundary; the reference contains the detailed implementation checklist.
 
 ## Phase 7 — Verification and rollout
+
+Before any commit creation, validate the exact complete proposed message with the target's executable validator. After creation, validate every new commit on the branch. Before PR creation or update, validate the exact PR title and every commit subject from the complete paginated PR commit list. Any failure or inability to validate blocks the next mutation; do not defer the check to CI.
 
 Run checks available in the target environment and report exactly what ran. At minimum, where applicable:
 

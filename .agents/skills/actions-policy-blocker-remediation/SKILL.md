@@ -21,7 +21,7 @@ Do not force a code change or PR when the workflow is already correctly implemen
 
 ## GitHub operation routing
 
-Follow the compact routing rules in AGENTS.md. Load GitHub Operation Routing only for privileged, unsupported, cross-surface, or ambiguous operations; for privileged Gateway work, follow docs/gateway-operation-routing.md.
+Follow the compact routing rules in AGENTS.md. Load GitHub Operation Routing only for privileged, unsupported, cross-surface, or ambiguous operations; for privileged Gateway work, follow the central Gateway routing procedure in the repository root `AGENTS.md`, under “GitHub operations and repository-local execution” and “Executable central Gateway routing”.
 
 ## 1. Establish the exact target and reproduce the blocker
 

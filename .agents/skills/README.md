@@ -1,6 +1,6 @@
 # Public Agent Skills
 
-This catalog is the discovery index for the portable Skills maintained by GitHub Repository Bootstrap. The canonical packages live in .agents/skills/<skill-id>/, using the open Agent Skills folder format. This path is natively discovered by OpenAI Codex and is supported by documented Copilot surfaces. Host-specific paths and limitations are in [the host compatibility guide](../../docs/architecture/agent-skill-host-compatibility.md).
+This catalog is the discovery index for the portable Skills maintained by GitHub Repository Bootstrap. The canonical packages live in .agents/skills/<skill-id>/, using the open Agent Skills folder format. This path is natively discovered by OpenAI Codex and is supported by documented Copilot surfaces. Host-specific paths and limitations are in [the host compatibility guide](https://github.com/mojtaba-arvin/github-repository-bootstrap/blob/v0.1.0-dev.11/docs/architecture/agent-skill-host-compatibility.md).
 
 A catalog entry is a selection aid, not a request to execute every Skill. Load only a matching Skill. Each Skill is independently invocable and defines its trigger, non-trigger, authority, inputs, outputs, workflow, verification, failure behavior, and owner-action boundary.
 
@@ -19,6 +19,7 @@ Repository guidance contains the minimum always-on GitHub routing invariants. Th
 | Skill | Trigger | Non-trigger |
 |---|---|---|
 | [Issue Creation Decision](issue-creation-decision/SKILL.md) | Decide whether work belongs in the actionable backlog; create, split, retain, close, or defer Issues. | Routine Issue collaboration or implementation with no backlog disposition decision. |
+| [Issue Naming](issue-naming/SKILL.md) | Create, review, correct, or govern human-authored Issue titles. | Routine Issue discussion with no title decision, or machine-generated transport titles governed locally. |
 
 ## Data quality and product enablement
 
@@ -37,15 +38,31 @@ Repository guidance contains the minimum always-on GitHub routing invariants. Th
 
 | Skill | Trigger | Non-trigger |
 |---|---|---|
-| [Prebuilt Image External Acceptance](prebuilt-image-external-acceptance/SKILL.md) | A self-contained Docker/OCI deliverable must run on another host, or CI cannot prove an external-host claim. | Ordinary Dockerfile work or CI-only container tests. |
+| [Prebuilt Image External Acceptance](prebuilt-image-external-acceptance/SKILL.md) | A self-contained Docker/Oci deliverable must run on another host, or ci cannot prove an external-host claim. | Ordinary Dockerfile work or ci-only container tests. |
 
 ## GitHub Actions and change governance
+
+| Skill | Trigger | Non-trigger |
+|---|---|---|
+| [Branch Lifecycle](branch-lifecycle/SKILL.md) | Reconcile branch refs, resolve every branch to merge/update/repair/close/preserve/archive/delete, complete PR stacks, or perform verified branch cleanup. | Routine single-branch operations with no lifecycle decision. |
 
 | Skill | Trigger | Non-trigger |
 |---|---|---|
 | [Actions Policy Blocker Remediation](actions-policy-blocker-remediation/SKILL.md) | Reproducible evidence shows an Actions event policy rejects a run before job execution. | Test failures, workflow bugs, runner outages, missing secrets, or quota exhaustion. |
 | [Commit Message Audit](commit-message-audit/SKILL.md) | Audit commit subjects/PR titles, remediate safe unmerged history, or implement target-adapted enforcement. | Writing one new commit message or rewriting merged history. |
 | [Branch Policy Implementation](branch-policy-implementation/SKILL.md) | A target's branch naming policy is missing, contradictory, or explicitly needs a retrofit. | Routine branch creation or replacing coherent local controls. |
+
+## ci performance and validation routing
+
+| Skill | Trigger | Non-trigger |
+|---|---|---|
+| [ci Optimization](ci-optimization/SKILL.md) | Diagnose, redesign, measure, or continuously improve ci triggers, path/job selection, duplicated runs, validation cost, or feedback latency. | Fixing an isolated test failure without a ci design/efficiency question, or bypassing required checks. |
+
+## Code review
+
+| Skill | Trigger | Non-trigger |
+|---|---|---|
+| [Fast Code Review](fast-code-review/SKILL.md) | Review a specified pull request using three senior-level engineering-risk questions; comment only on material, evidence-backed findings. | Portfolio-wide PR discovery, automated lint/format checks, general code explanation, or implementation without a requested review. |
 
 ## Repository engineering governance
 

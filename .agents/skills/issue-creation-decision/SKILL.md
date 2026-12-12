@@ -20,7 +20,7 @@ Resolve the exact target repository, user-authorized scope, proposed outcomes, c
 ## Workflow
 
 1. Inspect the target repository and current open/closed backlog. Reuse an existing Issue when it already owns the requested outcome.
-2. Run the [agent capability and access preflight](./references/decision-model.md#phase-0a-agent-capability-and-access-preflight-mandatory) before treating an item as blocked or assigning owner-only work.
+2. Run the [agent capability and access preflight](./references/decision-model.md#issue-decision-model) before treating an item as blocked or assigning owner-only work.
 3. Apply the [decision model](./references/decision-model.md) to classify work, test whether an Issue is justified, distinguish evidence gaps from execution blockers, and validate dependencies and critical paths.
 4. If justified, use the [Issue authoring reference](./references/issue-authoring.md) to create a focused, actionable Issue. Do not create speculative or duplicate Issues.
 5. Use the [backlog reconciliation reference](./references/backlog-reconciliation.md) when retaining, splitting, closing, deferring, or verifying existing Issues.
@@ -28,7 +28,7 @@ Resolve the exact target repository, user-authorized scope, proposed outcomes, c
 
 ## GitHub operation routing
 
-Follow the compact routing rules in AGENTS.md. Load GitHub Operation Routing only for privileged, unsupported, cross-surface, or ambiguous operations; for privileged Gateway work, follow docs/gateway-operation-routing.md.
+Follow the compact routing rules in AGENTS.md. Load GitHub Operation Routing only for privileged, unsupported, cross-surface, or ambiguous operations; for privileged Gateway work, follow the central Gateway routing procedure in the repository root `AGENTS.md`, under “GitHub operations and repository-local execution” and “Executable central Gateway routing”.
 
 ## Failure and escalation
 

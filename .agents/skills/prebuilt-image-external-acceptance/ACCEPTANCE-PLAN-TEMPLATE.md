@@ -115,6 +115,7 @@ Mark external acceptance complete only when:
 - [ ] All runtime dependencies are baked in; no runtime installation/build/checkout/secondary pull occurs.
 - [ ] CI executed the exact final image successfully.
 - [ ] The external host pulled and ran the exact published digest.
+- [ ] The defined experiment completed with an explicit `PASS` result and every required assertion/acceptance criterion passed; `completed`, a matching exit code, or uploaded failure evidence alone is not a pass.
 - [ ] Logs and exit status match the observed result.
 - [ ] Evidence archive, manifest, and checksums were uploaded and verified.
 - [ ] Secrets are absent from logs and evidence.

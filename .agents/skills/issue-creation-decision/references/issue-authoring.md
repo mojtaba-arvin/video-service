@@ -2,6 +2,10 @@
 
 Use this reference after the decision model concludes that an Issue is justified.
 
+## Mandatory language gate
+
+Before creating or editing any Issue-thread content, apply the mandatory English-only communication rule in `policies/engineering-baseline/v1/ISSUE-LIFECYCLE.md`. Issue titles, bodies, comments, replies, and progress/closure updates must be written entirely in English. Review the complete outgoing text before submission; translate non-English prose rather than mixing languages. Preserve necessary code, commands, identifiers, and raw evidence, with English explanation. When auditing existing content, edit non-English prose into English without erasing its technical meaning or history.
+
 ## Phase 3 — Create a high-quality Issue
 
 Use the repository's existing templates and labels. Do not impose a global title format or label set.
