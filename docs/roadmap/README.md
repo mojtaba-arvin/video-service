@@ -82,7 +82,7 @@ data-loss guards); open PR work is not counted as merged.
 | P1 | JIT packaging | **Research only** — fMP4/CMAF is supported; request-time packaging is not | Prototype packaging of pre-encoded assets; compare storage savings, cold latency, cache behavior and player/DRM constraints (Issue #81) |
 | P1 | Playback/CDN correlation | **QoE base merged; CDN link open** | Add delivery telemetry adapter and query API with privacy constraints (Issue #82) |
 | P2 | Edge–cloud | **Research only** — no edge agent or scheduler exists | Prove benefit on one real workload before secure leases/routing (Issue #83) |
-| P1 | Incremental ingestion/output | **Foundation merged in PR #300** — durable chunk identity/checksum/replay, provisional/final artifact states, bounded reorder/upload limits, cancellation cleanup, and PostgreSQL plus S3-compatible acceptance are implemented. No performance gain or production S3 semantics are claimed | Complete fixed-corpus time-to-first-useful-output/full-completion and multi-worker backpressure evidence in #301; retain whole-file VOD as the correctness baseline until measured results justify rollout |
+| P1 | Incremental ingestion/output | **Foundation and downstream Stage activation merged (PR #300/#344)** — durable chunk identity/checksum/replay, provisional/final artifact states, bounded reorder/upload limits, cancellation cleanup, and transactional Stage activation gated by provisional InputContracts are implemented. No performance gain or production S3 semantics are claimed | Complete fixed-corpus time-to-first-useful-output/full-completion and multi-worker backpressure evidence in #301; retain whole-file VOD as the correctness baseline until measured results justify rollout |
 
 Priority is execution guidance, not a requirement to finish one lane before
 starting another. Independent research, test design and implementation can
@@ -166,6 +166,6 @@ image before retiring the legacy lane.
 
 ## Execution refresh — 2026-12-12
 
-- Incremental-ingestion implementation is merged in PR #300. Issue #301 remains open for licensed fixed-corpus performance and multi-worker backpressure evidence; the implementation does not claim a performance improvement.
+- Incremental-ingestion foundation and downstream Stage activation are merged in PR #300/#344. Issue #301 remains open for licensed fixed-corpus performance and multi-worker backpressure evidence; the implementation does not claim a performance improvement.
 - Capacity-deferred wake-up reconciliation and per-host Attempt termination supervision are being integrated in draft PR #414. Its current head is not yet accepted; exact-head CI and review must pass before merge.
 - Deployed cgroup-v2 acceptance remains separate in #369. Durable dispatch, cgroup-v2 enforcement and their related rollout flags remain disabled until #212, #214, #215, #238 and #369 are accepted.
