@@ -280,7 +280,8 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 "VALUES ('attempt-1', 'worker-a', 'FAILED', CURRENT_TIMESTAMP)",
                 "unreserved Attempt supervisor scan history",
                 "DELETE FROM workflow_attempts",
-                "SELECT NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
+                "SELECT to_regclass('pg_temp.workflow_attempts') IS NOT NULL "
+                "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
                 "attrelid = to_regclass('pg_temp.workflow_attempts') "
                 "AND attname = 'supervisor_scan_attempted_at' AND NOT attisdropped)",
             ),
