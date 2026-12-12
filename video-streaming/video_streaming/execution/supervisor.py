@@ -155,13 +155,18 @@ def reconcile_orphaned_attempt_cgroups(
                 continue
             if existing.get("reservation_state") in (
                     "EXPIRED", "RELEASED", None):
+                receipts += 1
                 if root and os.path.isdir(root):
                     scope_path = os.path.join(root, "attempt-" + attempt.id)
                     if os.path.isdir(scope_path):
                         events_path = os.path.join(scope_path, "cgroup.events")
                         if _read_cgroup_events(events_path).get("populated") == 0:
-                            os.rmdir(scope_path)
-                receipts += 1
+                            try:
+                                os.rmdir(scope_path)
+                            except OSError:
+                                # Stored evidence is already applied; the
+                                # sealed directory can be cleaned separately.
+                                failed += 1
             # A stored receipt for a still-live lease is retained, but it does
             # not authorize release. The next expiry sweep re-applies it.
         except Exception:
@@ -318,12 +323,17 @@ def reconcile_orphaned_attempt_cgroups(
             result = repository.record_supervisor_termination_receipt(
                 envelope, trusted_keys
             )
+            receipts += 1
             if (
                     result.get("reservation_state") == "EXPIRED"
                     or result.get("reservation_state") is None):
                 if _read_cgroup_events(events_path).get("populated") == 0:
-                    os.rmdir(scope_path)
-            receipts += 1
+                    try:
+                        os.rmdir(scope_path)
+                    except OSError:
+                        # The receipt is durable and pids.max=0 keeps the
+                        # scope sealed; leave directory cleanup for a sweep.
+                        failed += 1
         except Exception:
             # Never release capacity based on a partial or unpersisted receipt.
             mark_scan_failed(attempt.id, "scope_scan_exception")
