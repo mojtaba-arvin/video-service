@@ -53,7 +53,19 @@ def attempt_cgroup_scope(
         helper_path=settings.ATTEMPT_CGROUP_V2_EXECUTABLE,
         attempt_id=attempt_id,
     )
-    if receipt_context is not None and callable(scope_register):
+    if receipt_context is not None:
+        if not callable(scope_register):
+            try:
+                cgroup.cleanup(
+                    timeout_seconds=settings.ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS
+                )
+            except Exception as cleanup_error:
+                raise CgroupV2CleanupError(
+                    "unregistered Attempt cgroup could not be removed"
+                ) from cleanup_error
+            raise RuntimeError(
+                "durable Attempt scope ownership registration is required"
+            )
         try:
             registered = scope_register(cgroup.scope_identity())
             if registered is False:

@@ -134,7 +134,9 @@ class AttemptScopeReceiptTests(unittest.TestCase):
             with attempt_cgroup_scope(
                     attempt_id,
                     receipt_context=self.context,
-                    receipt_sink=envelopes.append):
+                    receipt_sink=envelopes.append,
+                    scope_register=lambda _identity: True,
+                    scope_mark_cleanup_complete=lambda: True):
                 pass
 
         self.assertEqual(len(envelopes), 1)
@@ -171,7 +173,9 @@ class AttemptScopeReceiptTests(unittest.TestCase):
                     with attempt_cgroup_scope(
                             "attempt-456",
                             receipt_context=self.context,
-                            receipt_sink=fail_persist):
+                            receipt_sink=fail_persist,
+                            scope_register=lambda _identity: True,
+                            scope_mark_cleanup_pending=lambda _reason: True):
                         pass
 
         self.assertFalse(instances[0].cleaned)
@@ -199,7 +203,9 @@ class AttemptScopeReceiptTests(unittest.TestCase):
                 with attempt_cgroup_scope(
                         attempt_id,
                         receipt_context=self.context,
-                        receipt_sink=lambda _envelope: None):
+                        receipt_sink=lambda _envelope: None,
+                        scope_register=lambda _identity: True,
+                        scope_mark_cleanup_pending=lambda _reason: True):
                     pass
 
         self.assertFalse(instances[0].cleaned)
