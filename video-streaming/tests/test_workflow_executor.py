@@ -1991,7 +1991,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 )
         with self.repository._session() as session:
             attempt = session.get(AttemptRecord, attempt_id)
-            self.assertEqual(attempt.lease_expires_at, expired_at.replace(tzinfo=None))
+            self.assertEqual(
+                attempt.lease_expires_at.replace(tzinfo=None),
+                expired_at.replace(tzinfo=None),
+            )
 
     def test_legacy_unreserved_scan_failure_persists_fairness_cooldown(self):
         attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
