@@ -16,11 +16,12 @@ from datetime import timedelta, timezone
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 
 from video_streaming.execution.termination_receipts import (
     sign_termination_receipt,
 )
+from video_streaming.workflows.operation_contracts import OPERATION_CONTRACTS
 from video_streaming.workflows.repository import (
     AttemptRecord,
     AttemptTerminationReceiptRecord,
@@ -96,6 +97,34 @@ def reconcile_orphaned_attempt_cgroups(
     ).where(
         AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id
     ).exists()
+    evidence_operations = tuple(
+        operation for operation, contract in OPERATION_CONTRACTS.items()
+        if contract.cancellation == "process_group_termination"
+    )
+    reservation_candidates = and_(
+        CapacityReservationRecord.attempt_id.is_not(None),
+        CapacityReservationRecord.lease_owner == worker_id,
+        CapacityReservationRecord.termination_evidence_required.is_(True),
+        CapacityReservationRecord.state.in_(("RESERVED", "RECONCILE_REQUIRED")),
+        CapacityReservationRecord.lease_expires_at <= now,
+        or_(
+            CapacityReservationRecord.supervisor_scan_attempted_at.is_(None),
+            CapacityReservationRecord.supervisor_scan_attempted_at
+            <= now - timedelta(seconds=60),
+        ),
+        or_(
+            CapacityReservationRecord.decision_json[
+                "supervisor_scope_missing"
+            ].as_boolean().is_not(True),
+            stored_receipt_exists,
+        ),
+    )
+    unreserved_candidates = and_(
+        CapacityReservationRecord.attempt_id.is_(None),
+        AttemptRecord.lease_owner == worker_id,
+        AttemptRecord.lease_expires_at <= now,
+        StageRecord.operation.in_(evidence_operations),
+    )
     with repository._session() as session:
         candidates = session.execute(
             select(
@@ -104,37 +133,23 @@ def reconcile_orphaned_attempt_cgroups(
             )
             .join(StageRecord, StageRecord.id == AttemptRecord.stage_id)
             .join(WorkflowRecord, WorkflowRecord.id == StageRecord.workflow_id)
-            .join(
+            .outerjoin(
                 CapacityReservationRecord,
                 CapacityReservationRecord.attempt_id == AttemptRecord.id,
             )
             .where(
-                CapacityReservationRecord.lease_owner == worker_id,
-                CapacityReservationRecord.termination_evidence_required.is_(True),
                 AttemptRecord.state.in_((
                     "RUNNING", "RETRYABLE", "SUCCEEDED", "FAILED", "CANCELLED",
                 )),
-                CapacityReservationRecord.state.in_(("RESERVED", "RECONCILE_REQUIRED")),
-                CapacityReservationRecord.lease_expires_at <= now,
                 or_(
                     AttemptRecord.state != "RUNNING",
                     AttemptRecord.lease_expires_at <= now,
                 ),
-                or_(
-                    CapacityReservationRecord.supervisor_scan_attempted_at.is_(None),
-                    CapacityReservationRecord.supervisor_scan_attempted_at
-                    <= now - timedelta(seconds=60),
-                ),
-                or_(
-                    CapacityReservationRecord.decision_json[
-                        "supervisor_scope_missing"
-                    ].as_boolean().is_not(True),
-                    stored_receipt_exists,
-                ),
+                or_(reservation_candidates, unreserved_candidates),
             )
             .order_by(
                 CapacityReservationRecord.supervisor_scan_attempted_at.asc().nulls_first(),
-                CapacityReservationRecord.lease_expires_at,
+                AttemptRecord.lease_expires_at,
                 AttemptRecord.id,
             )
             .limit(limit)
@@ -257,11 +272,17 @@ def reconcile_orphaned_attempt_cgroups(
         try:
             scope_stat = os.stat(scope_path)
         except FileNotFoundError:
-            try:
-                repository.mark_supervisor_scope_missing(attempt.id, now=now)
-            except Exception:
-                mark_scan_failed(attempt.id, "missing_scope_marker_failed")
+            if reservation is None:
+                # No capacity reservation exists to quarantine. Keep this
+                # host-scoped Attempt eligible for a later bounded scan.
+                mark_scan_failed(attempt.id, "unreserved_scope_missing")
                 failed += 1
+            else:
+                try:
+                    repository.mark_supervisor_scope_missing(attempt.id, now=now)
+                except Exception:
+                    mark_scan_failed(attempt.id, "missing_scope_marker_failed")
+                    failed += 1
             continue
         except OSError:
             # Permission and transient filesystem errors are not evidence that
@@ -285,7 +306,9 @@ def reconcile_orphaned_attempt_cgroups(
             fenced_lease_hash = repository.fence_supervisor_scope_for_termination(
                 attempt.id,
                 worker_id,
-                attempt.lease_token_hash or reservation.lease_token_hash,
+                attempt.lease_token_hash or (
+                    reservation.lease_token_hash if reservation is not None else None
+                ),
                 seal_scope,
             )
             if fenced_lease_hash is None:
