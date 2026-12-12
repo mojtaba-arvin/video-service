@@ -34,7 +34,6 @@ from video_streaming.workflows.domain import (
 )
 from video_streaming.workflows.repository import (
     WorkflowRepository, WorkflowRecord, JobRecord, AttemptRecord,
-    _operation_requires_termination_evidence,
     ArtifactRecord, WorkflowEventRecord, StageRecord, OutboxRecord, CapacityPoolRecord,
     StageDependencyRecord, TenantJobQuotaPolicyRecord, TenantJobQuotaAuditRecord,
     TenantCapacityPolicyRecord, CapacityReservationRecord,
@@ -77,17 +76,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 {CapacityPoolRecord.enabled: False},
                 synchronize_session=False,
             )
-
-    def test_operation_contract_controls_termination_evidence_requirement(self):
-        self.assertFalse(_operation_requires_termination_evidence(
-            "video.input.check", cgroup_enabled=True
-        ))
-        self.assertTrue(_operation_requires_termination_evidence(
-            "video.hls.package", cgroup_enabled=True
-        ))
-        self.assertFalse(_operation_requires_termination_evidence(
-            "video.hls.package", cgroup_enabled=False
-        ))
 
     def test_start_publishing_checks_lease_after_job_lock(self):
         events = []

@@ -20,6 +20,9 @@ from video_streaming.execution.termination_receipts import (
     sign_termination_receipt,
     verify_termination_receipt,
 )
+from video_streaming.workflows.repository import (
+    _operation_requires_termination_evidence,
+)
 
 
 class TerminationReceiptTests(unittest.TestCase):
@@ -49,6 +52,17 @@ class TerminationReceiptTests(unittest.TestCase):
             "outcome": "CGROUP_KILL",
             "process_exit_codes": [-9, 0],
         }
+
+    def test_operation_contract_controls_termination_evidence_requirement(self):
+        self.assertFalse(_operation_requires_termination_evidence(
+            "video.input.check", cgroup_enabled=True
+        ))
+        self.assertTrue(_operation_requires_termination_evidence(
+            "video.hls.package", cgroup_enabled=True
+        ))
+        self.assertFalse(_operation_requires_termination_evidence(
+            "video.hls.package", cgroup_enabled=False
+        ))
 
     def test_signed_receipt_verifies_against_trusted_key(self):
         envelope = sign_termination_receipt(
