@@ -10895,7 +10895,7 @@ class WorkflowRepository:
                 eligible_query = evidence_eligible_query.where(
                     JobRecord.state.notin_(terminal_job_states)
                 )
-if remaining_after_cancellations == 1:
+                if remaining_after_cancellations == 1:
                     # A fixed terminal reservation would take the only slot on
                     # every sweep. Compare the oldest eligible terminal and
                     # active lease instead, so an older active Attempt is not
