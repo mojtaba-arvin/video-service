@@ -8,6 +8,7 @@ from video_streaming.execution.cgroup_v2 import (
     AttemptCgroupV2,
     CgroupV2CleanupError,
     CgroupV2Unavailable,
+    _write,
 )
 
 
@@ -160,10 +161,7 @@ class AttemptCgroupV2Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             self._delegated_root(root)
             attempt = self._attempt(root)
-            original_write = __import__(
-                "video_streaming.execution.cgroup_v2",
-                fromlist=["_write"],
-            )._write
+            original_write = _write
 
             def fail_only_kill(path, value):
                 if path.endswith("cgroup.kill"):
