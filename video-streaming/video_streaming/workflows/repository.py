@@ -1438,6 +1438,84 @@ class AttemptTerminationReceiptRecord(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
+class AttemptScopeOwnershipRecord(Base):
+    """Durable host-local cgroup identity independent of worker leases."""
+
+    __tablename__ = "workflow_attempt_scope_ownership"
+    __table_args__ = (
+        UniqueConstraint(
+            "attempt_id",
+            name="uq_workflow_attempt_scope_ownership_attempt",
+        ),
+        UniqueConstraint(
+            "worker_id", "boot_id", "scope_id",
+            name="uq_workflow_attempt_scope_ownership_name",
+        ),
+        UniqueConstraint(
+            "worker_id", "boot_id", "scope_device", "scope_inode",
+            name="uq_workflow_attempt_scope_ownership_inode",
+        ),
+        ForeignKeyConstraint(
+            ["attempt_id", "stage_id"],
+            ["workflow_attempts.id", "workflow_attempts.stage_id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_attempt_scope_ownership_attempt_stage",
+        ),
+        ForeignKeyConstraint(
+            ["stage_id", "workflow_id"],
+            ["workflow_stages.id", "workflow_stages.workflow_id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_attempt_scope_ownership_stage_workflow",
+        ),
+        ForeignKeyConstraint(
+            ["workflow_id", "job_id"],
+            ["workflow_workflows.id", "workflow_workflows.job_id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_attempt_scope_ownership_workflow_job",
+        ),
+        CheckConstraint(
+            "length(lease_identity_sha256) = 64",
+            name="ck_workflow_attempt_scope_ownership_lease_hash",
+        ),
+        CheckConstraint(
+            "length(worker_id) > 0 AND length(scope_id) > 0",
+            name="ck_workflow_attempt_scope_ownership_identity",
+        ),
+        CheckConstraint(
+            "scope_device > 0 AND scope_inode > 0",
+            name="ck_workflow_attempt_scope_ownership_inode",
+        ),
+        CheckConstraint(
+            "state IN ('REGISTERED', 'TERMINATION_PENDING', "
+            "'RECEIPT_PERSISTED', 'CLEANUP_PENDING', 'CLEANED', 'MISSING')",
+            name="ck_workflow_attempt_scope_ownership_state",
+        ),
+        Index(
+            "ix_workflow_attempt_scope_ownership_scan",
+            "worker_id", "state", "scan_retry_after", "scan_attempted_at",
+        ),
+    )
+
+    id = Column(String(36), primary_key=True)
+    attempt_id = Column(String(36), nullable=False)
+    stage_id = Column(String(36), nullable=False)
+    workflow_id = Column(String(36), nullable=False)
+    job_id = Column(String(36), nullable=False)
+    worker_id = Column(String(255), nullable=False)
+    lease_identity_sha256 = Column(String(64), nullable=False)
+    scope_id = Column(String(255), nullable=False)
+    scope_device = Column(BigInteger, nullable=False)
+    scope_inode = Column(BigInteger, nullable=False)
+    boot_id = Column(String(64), nullable=False)
+    state = Column(String(24), nullable=False, default="REGISTERED")
+    scan_attempted_at = Column(DateTime(timezone=True), nullable=True)
+    scan_retry_after = Column(DateTime(timezone=True), nullable=True)
+    last_error_code = Column(String(128), nullable=True)
+    registered_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    cleanup_completed_at = Column(DateTime(timezone=True), nullable=True)
+
+
 def _record_event(
         session,
         job_id,

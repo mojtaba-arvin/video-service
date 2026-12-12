@@ -213,6 +213,23 @@ class AttemptCgroupV2:
             time.sleep(min(0.05, max(0, deadline - time.monotonic())))
         return False
 
+    def scope_identity(self):
+        """Return the exact host-local cgroup identity before any child is admitted."""
+        if self._closed:
+            raise CgroupV2CleanupError(
+                "scope identity requires a still-present Attempt cgroup"
+            )
+        stat = os.stat(self.path)
+        with open(
+                "/proc/sys/kernel/random/boot_id", "r", encoding="ascii") as stream:
+            boot_id = stream.read().strip()
+        return {
+            "scope_id": os.path.basename(self.path),
+            "scope_device": int(stat.st_dev),
+            "scope_inode": int(stat.st_ino),
+            "boot_id": boot_id,
+        }
+
     def termination_receipt_payload(self, context):
         """Seal the scope and build claims only after the kernel reports it empty."""
         if self._closed:
