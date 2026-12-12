@@ -102,10 +102,16 @@ class AttemptCgroupV2Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             self._delegated_root(root)
             attempt = self._attempt(root)
-            self._remove_fake_cgroup_files(attempt)
-            # cgroupfs exposes virtual control files; the temporary-directory
-            # fixture models them as ordinary files, so remove those first.
-            with mock.patch.object(attempt, "wait_empty", return_value=True):
+            real_rmdir = os.rmdir
+
+            def remove_fake_control_files_then_rmdir(path):
+                self._remove_fake_cgroup_files(attempt)
+                real_rmdir(path)
+
+            with mock.patch.object(
+                    attempt, "wait_empty", return_value=True), mock.patch(
+                    "video_streaming.execution.cgroup_v2.os.rmdir",
+                    side_effect=remove_fake_control_files_then_rmdir):
                 attempt.cleanup()
             self.assertFalse(os.path.exists(attempt.path))
             self.assertTrue(attempt._closed)
@@ -138,15 +144,38 @@ class AttemptCgroupV2Tests(unittest.TestCase):
             self._remove_fake_cgroup_files(attempt)
             os.rmdir(attempt.path)
 
+    def test_seal_prevents_new_process_admission(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._delegated_root(root)
+            attempt = self._attempt(root)
+            attempt.seal()
+            with open(os.path.join(attempt.path, "pids.max"), "r") as stream:
+                self.assertEqual(stream.read(), "0")
+            with self.assertRaises(CgroupV2CleanupError):
+                attempt.spawn(["ffmpeg", "-version"])
+            self._remove_fake_cgroup_files(attempt)
+            os.rmdir(attempt.path)
+
     def test_failed_kill_write_does_not_claim_cgroup_kill(self):
         with tempfile.TemporaryDirectory() as root:
             self._delegated_root(root)
             attempt = self._attempt(root)
+            original_write = __import__(
+                "video_streaming.execution.cgroup_v2",
+                fromlist=["_write"],
+            )._write
+
+            def fail_only_kill(path, value):
+                if path.endswith("cgroup.kill"):
+                    raise OSError("cgroup.kill unavailable")
+                return original_write(path, value)
+
             with mock.patch(
                     "video_streaming.execution.cgroup_v2._write",
-                    side_effect=OSError("cgroup.kill unavailable")):
+                    side_effect=fail_only_kill):
                 with self.assertRaises(OSError):
                     attempt.terminate()
+            self.assertTrue(attempt._sealed)
             self.assertFalse(attempt._termination_requested)
             self._remove_fake_cgroup_files(attempt)
             os.rmdir(attempt.path)
