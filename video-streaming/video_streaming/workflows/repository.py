@@ -9578,12 +9578,13 @@ class WorkflowRepository:
 
     def recover_expired_attempts(
             self, now=None, pricing=None, limit=100, cancel_only=False):
-        """Recover expired Attempts only after verified termination evidence.
+        """Recover expired Attempts with reservation-aware termination gating.
 
-        A supervisor receipt or explicit operator-attested reservation
-        reconciliation is required before lease clearing, retry/cancel
-        transition or retry-outbox emission. Lease expiry alone never proves
-        the old process tree has stopped.
+        Cgroup-backed capacity reservations require a supervisor receipt or
+        explicit operator-attested reconciliation before retry or lease clear.
+        Attempts without a reservation retain legacy lease recovery because
+        there is no reserved capacity to release. Terminal Job cancellation
+        may clear an Attempt lease while keeping unresolved capacity quarantined.
 
         Candidate discovery is unlocked and filters receipt/manual-evidence
         eligibility before applying the batch limit, so quarantined Attempts
