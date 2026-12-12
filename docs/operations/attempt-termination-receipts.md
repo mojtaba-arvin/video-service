@@ -40,7 +40,7 @@ Required host configuration:
 
 The worker uses the stable host identity as the Attempt lease owner when cgroup mode is enabled. The supervisor query filters reservations by that identity before inspecting local cgroup paths. A supervisor on host A therefore cannot mark host B's cgroup as missing. Do not reuse a host identity across machines or point the supervisor at a shared/non-local cgroup root.
 
-The supervisor first re-applies already-verified stored receipts (which do not require the current signing key or a live cgroup path). For new receipts it verifies the key pair, inspects only the exact Attempt cgroup, writes `cgroup.kill` if populated, waits for `populated 0`, signs the observed scope identity, and persists the receipt. Missing scopes, missing keys, invalid signatures, timeout, or database failure leave capacity quarantined.
+The supervisor first re-applies already-verified stored receipts (which do not require the current signing key or a live cgroup path). For new receipts it verifies the key pair, then revalidates the expired lease while holding Stage → Attempt → Job → Reservation row locks. While those locks are held it seals the exact Attempt cgroup by writing `pids.max=0`, preventing late process admission; it then writes `cgroup.kill` if populated, waits for `populated 0`, signs the observed scope identity, and persists the receipt. Missing scopes, missing keys, invalid signatures, timeout, or database failure leave capacity quarantined.
 
 ## Key rotation
 
