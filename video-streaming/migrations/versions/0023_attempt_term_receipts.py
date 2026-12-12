@@ -197,9 +197,9 @@ def downgrade():
     else:
         receipt_table = "workflow_attempt_termination_receipts"
         receipt_function = "workflow_reject_attempt_termination_receipt_mutation"
-    # Upgrade creates these trigger/function objects in the dialect's default
-    # schema. Keep table/index/column DDL unqualified so Alembic follows the
-    # active search path (including temporary tables used by guard tests).
+    # Resolve trigger/function cleanup from the receipt table's actual
+    # owning schema. Keep table/index/column DDL unqualified so Alembic follows
+    # the active search path (including temporary tables used by guard tests).
     op.execute(
         "DROP TRIGGER IF EXISTS workflow_attempt_termination_receipts_append_only "
         "ON {}".format(receipt_table)
