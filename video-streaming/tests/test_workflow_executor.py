@@ -1876,7 +1876,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
 
     def test_durable_scope_ownership_survives_attempt_lease_recovery(self):
         snapshot = self.repository.get_job_snapshot(self.job_id)
-        stage_id = snapshot["stages"][0]["id"]
+        stage_id = self.repository.get_stage_snapshot(
+            self.job_id, "check"
+        )["id"]
         workflow_id = snapshot["workflow"]["id"]
         attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
             self.job_id, "check", lease_owner="worker-1"
@@ -1934,7 +1936,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
 
     def test_fenced_unreserved_scope_cannot_be_renewed_after_clock_step(self):
         snapshot = self.repository.get_job_snapshot(self.job_id)
-        stage_id = snapshot["stages"][0]["id"]
+        stage_id = self.repository.get_stage_snapshot(
+            self.job_id, "check"
+        )["id"]
         workflow_id = snapshot["workflow"]["id"]
         attempt_id, _number, token, _expiry = self.repository.claim_node_attempt(
             self.job_id, "check", lease_owner="worker-1"
