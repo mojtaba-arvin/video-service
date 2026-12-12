@@ -1903,6 +1903,7 @@ class WorkflowRepository:
                 .join(WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id)
                 .where(
                     WorkflowRecord.job_id == receipt_context["job_id"],
+                    WorkflowRecord.id == receipt_context["workflow_id"],
                     StageRecord.id == receipt_context["stage_id"],
                 )
                 .with_for_update(of=StageRecord)
@@ -2596,7 +2597,12 @@ class WorkflowRepository:
                     AttemptScopeOwnershipRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
-            if scope is None and (
+            legacy_unreserved = (
+                scope is None
+                and reservation is None
+                and attempt.lease_owner is not None
+            )
+            if scope is None and not legacy_unreserved and (
                 reservation is None or not reservation.termination_evidence_required
             ):
                 return False
