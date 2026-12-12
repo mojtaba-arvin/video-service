@@ -676,6 +676,15 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
     def test_reconciler_scan_cooldown_advances_past_blocked_rows(self):
         now = utcnow()
+        # The PostgreSQL acceptance database is shared by this test process;
+        # park unrelated deferred stages before creating the two ordered rows.
+        with self.repository._session.begin() as session:
+            session.query(StageRecord).filter(
+                StageRecord.capacity_retry_not_before.is_not(None)
+            ).update(
+                {"capacity_retry_scan_after": now + timedelta(days=1)},
+                synchronize_session=False,
+            )
         blocked_job = self.create_durable_capacity_job()
         eligible_job = self.create_durable_capacity_job()
         self._create_due_capacity_deferral(
