@@ -34,6 +34,7 @@ from video_streaming.workflows.domain import (
 )
 from video_streaming.workflows.repository import (
     WorkflowRepository, WorkflowRecord, JobRecord, AttemptRecord,
+    _operation_requires_termination_evidence,
     ArtifactRecord, WorkflowEventRecord, StageRecord, OutboxRecord, CapacityPoolRecord,
     StageDependencyRecord, TenantJobQuotaPolicyRecord, TenantJobQuotaAuditRecord,
     TenantCapacityPolicyRecord, CapacityReservationRecord,
@@ -76,6 +77,17 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 {CapacityPoolRecord.enabled: False},
                 synchronize_session=False,
             )
+
+    def test_operation_contract_controls_termination_evidence_requirement(self):
+        self.assertFalse(_operation_requires_termination_evidence(
+            "video.input.check", cgroup_enabled=True
+        ))
+        self.assertTrue(_operation_requires_termination_evidence(
+            "video.hls.package", cgroup_enabled=True
+        ))
+        self.assertFalse(_operation_requires_termination_evidence(
+            "video.hls.package", cgroup_enabled=False
+        ))
 
     def test_start_publishing_checks_lease_after_job_lock(self):
         events = []
@@ -1151,10 +1163,16 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     executemany):
                 normalized = statement.upper()
                 if "FOR UPDATE" in normalized:
-                    if "FROM WORKFLOW_ATTEMPTS" in normalized:
+                    if "FROM WORKFLOW_STAGES" in normalized:
+                        lock_order.append("stage")
+                    elif "FROM WORKFLOW_ATTEMPTS" in normalized:
                         lock_order.append("attempt")
+                    elif "FROM WORKFLOW_JOBS" in normalized:
+                        lock_order.append("job")
                     elif "FROM WORKFLOW_CAPACITY_RESERVATIONS" in normalized:
                         lock_order.append("reservation")
+                    elif "FROM WORKFLOW_ATTEMPT_TERMINATION_RECEIPTS" in normalized:
+                        lock_order.append("receipt")
 
             event.listen(
                 self.repository.engine, "before_cursor_execute",
@@ -1174,7 +1192,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     self.repository.engine, "before_cursor_execute",
                     capture_reconciliation_locks,
                 )
-            self.assertEqual(lock_order[:2], ["attempt", "reservation"])
+            self.assertEqual(
+                lock_order[:5],
+                ["stage", "attempt", "job", "reservation", "receipt"],
+            )
             self.assertEqual(result["state"], "EXPIRED")
             recovered = self.repository.recover_expired_attempts(
                 now=now, limit=1000

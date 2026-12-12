@@ -1810,6 +1810,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             attempt.lease_expires_at = expired_at
             attempt.heartbeat_at = expired_at
             reservation.lease_expires_at = expired_at
+            # This receipt lifecycle test models a cgroup-backed reservation;
+            # operation-contract classification is covered independently.
+            reservation.termination_evidence_required = True
             reservation.state = "RECONCILE_REQUIRED"
             reservation.released_at = None
 

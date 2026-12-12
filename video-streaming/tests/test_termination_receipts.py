@@ -91,6 +91,11 @@ class TerminationReceiptTests(unittest.TestCase):
 
     def test_receipt_rejects_unsafe_host_and_key_identifiers(self):
         unsafe_worker = dict(self.payload, worker_id="worker-host\nforged")
+        unicode_worker = dict(self.payload, worker_id="wörker")
+        with self.assertRaises(TerminationReceiptError):
+            sign_termination_receipt(
+                unicode_worker, "worker-key-2026-12", self.private_bytes
+            )
         with self.assertRaises(TerminationReceiptError):
             sign_termination_receipt(
                 unsafe_worker, "worker-key-2026-12", self.private_bytes
@@ -458,6 +463,10 @@ class TerminationReceiptTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "worker_id"):
             reconcile_orphaned_attempt_cgroups(
                 None, None, None, None, None, worker_id=""
+            )
+        with self.assertRaisesRegex(ValueError, "worker_id"):
+            reconcile_orphaned_attempt_cgroups(
+                None, None, None, None, None, worker_id="wörker"
             )
 
     def test_payload_cannot_bind_another_attempt_cgroup(self):

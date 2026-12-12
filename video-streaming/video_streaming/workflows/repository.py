@@ -48,6 +48,20 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
+def _operation_requires_termination_evidence(operation, cgroup_enabled=None):
+    from video_streaming import settings
+    from video_streaming.workflows.operation_contracts import OPERATION_CONTRACTS
+
+    if cgroup_enabled is None:
+        cgroup_enabled = settings.ATTEMPT_CGROUP_V2_ENABLED
+    contract = OPERATION_CONTRACTS.get(operation)
+    return bool(
+        cgroup_enabled
+        and contract is not None
+        and contract.cancellation == "process_group_termination"
+    )
+
+
 def new_id():
     return str(uuid.uuid4())
 
@@ -6439,14 +6453,9 @@ class WorkflowRepository:
             select_capacity,
         )
         from video_streaming.workflows.workload import WorkloadClass, classify_operation
-        from video_streaming.workflows.operation_contracts import OPERATION_CONTRACTS
-        from video_streaming import settings
 
-        operation_contract = OPERATION_CONTRACTS.get(stage.operation)
-        termination_evidence_required = bool(
-            settings.ATTEMPT_CGROUP_V2_ENABLED
-            and operation_contract is not None
-            and operation_contract.cancellation == "process_group_termination"
+        termination_evidence_required = _operation_requires_termination_evidence(
+            stage.operation
         )
 
         pools = session.execute(
