@@ -1900,7 +1900,6 @@ class WorkflowRepository:
             )
         ):
             raise ValueError("Attempt scope ownership identity is invalid")
-        now = utcnow()
         with self._session.begin() as session:
             stage = session.execute(
                 select(StageRecord)
@@ -1941,6 +1940,9 @@ class WorkflowRepository:
                     CapacityReservationRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
+            # Lease validity must use a fresh timestamp after all blocking row
+            # locks; a lock wait must not admit work with an expired lease.
+            now = utcnow()
             stored_hash = attempt.lease_token_hash or (
                 reservation.lease_token_hash if reservation is not None else None
             )
