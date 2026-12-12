@@ -320,6 +320,8 @@ def recover_expired_workflow_attempts():
     authenticated receipt already stored in the database remains replayable
     even if current signing configuration is unavailable; missing signing
     configuration blocks new receipts, not cancellation or stored evidence.
+    The receipt gate applies to cgroup-backed capacity reservations; Attempts
+    without a reservation retain the legacy lease-recovery behavior.
     """
     if not settings.WORKFLOW_DATABASE_URL:
         return {
