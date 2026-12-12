@@ -2571,6 +2571,80 @@ class WorkflowRepositoryTests(unittest.TestCase):
             lease_ttl_seconds=30,
         )
 
+    def test_expired_attempt_lease_is_recovered_and_old_worker_is_fenced(self):
+        from unittest.mock import patch
+
+        job_id = self.create_job("p0")
+        old_id, old_number, old_token, expiry = self.repository.claim_attempt(
+            job_id, "p0", lease_owner="worker-old", lease_ttl_seconds=30
+        )
+        recovery_time = expiry + timedelta(seconds=1)
+
+        with patch(
+                "video_streaming.workflows.repository.utcnow",
+                return_value=recovery_time):
+            self.assertEqual(
+                self.repository.recover_expired_attempts(now=recovery_time),
+                0,
+            )
+            with self.repository._session() as session:
+                still_running = session.get(AttemptRecord, old_id)
+                self.assertEqual(still_running.state, AttemptState.RUNNING.value)
+                self.assertIsNotNone(still_running.lease_token_hash)
+            with self.assertRaises(StageAlreadyRunning):
+                self.repository.claim_attempt(
+                    job_id, "p0", lease_owner="worker-new", lease_ttl_seconds=60
+                )
+            self.record_test_termination_receipt(
+                job_id, "p0", old_id, old_token, "worker-old",
+                observed_at=recovery_time,
+            )
+            self.assertEqual(
+                self.repository.recover_expired_attempts(now=recovery_time),
+                1,
+            )
+            new_id, new_number, new_token, _ = self.repository.claim_attempt(
+                job_id, "p0", lease_owner="worker-new", lease_ttl_seconds=60
+            )
+
+        self.assertEqual(old_number, 1)
+        self.assertEqual(new_number, 2)
+        self.assertNotEqual(old_id, new_id)
+        with self.repository._session() as session:
+            old_attempt = session.get(AttemptRecord, old_id)
+            self.assertEqual(old_attempt.state, "RETRYABLE")
+            self.assertEqual(old_attempt.error_code, "WORKER_LEASE_EXPIRED")
+
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.renew_attempt_lease(
+                job_id, "p0", old_id, old_token
+            )
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.finish_stage(
+                job_id, "p0", old_id, lease_token=old_token
+            )
+
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.mark_validated(
+                job_id, "p0", new_id,
+                {"valid": True, "errors": []},
+            )
+        self.repository.mark_validated(
+            job_id, "p0", new_id,
+            {"valid": True, "errors": []},
+            lease_token=new_token,
+        )
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.start_publishing(job_id, "p0", new_id)
+        self.repository.start_publishing(
+            job_id, "p0", new_id, lease_token=new_token
+        )
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.finish_stage(job_id, "p0", new_id)
+        self.repository.finish_stage(
+            job_id, "p0", new_id, lease_token=new_token
+        )
+
     def test_expired_recovery_commits_when_retry_claim_is_rejected(self):
         from unittest.mock import patch
 
