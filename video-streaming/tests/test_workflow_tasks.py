@@ -381,13 +381,18 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                 self.quarantine_limit = limit
                 return 4
 
-            def recover_expired_attempts(self, limit, cancel_only):
-                self.arguments = (limit, cancel_only)
+            def recover_expired_attempts(
+                    self, limit, cancel_only, require_termination_evidence):
+                self.arguments = (
+                    limit, cancel_only, require_termination_evidence
+                )
                 return 2
 
         repository = Repository()
         with patch.object(
             settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", False
+        ), patch.object(
+            settings, "ATTEMPT_CGROUP_V2_ENABLED", True
         ), patch.object(
             settings, "WORKFLOW_DATABASE_URL", "postgresql://test"
         ), patch.object(
@@ -403,7 +408,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                 "capacity_reservations_quarantined": 4,
             },
         )
-        self.assertEqual(repository.arguments, (100, True))
+        self.assertEqual(repository.arguments, (100, True, True))
         self.assertEqual(repository.quarantine_limit, 100)
         get_repository.assert_called_once_with(required=True)
 
@@ -413,13 +418,18 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                 self.quarantine_limit = limit
                 raise RuntimeError("capacity sweep unavailable")
 
-            def recover_expired_attempts(self, limit, cancel_only):
-                self.recovery_arguments = (limit, cancel_only)
+            def recover_expired_attempts(
+                    self, limit, cancel_only, require_termination_evidence):
+                self.recovery_arguments = (
+                    limit, cancel_only, require_termination_evidence
+                )
                 return 2
 
         repository = Repository()
         with patch.object(
             settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", False
+        ), patch.object(
+            settings, "ATTEMPT_CGROUP_V2_ENABLED", False
         ), patch.object(
             settings, "WORKFLOW_DATABASE_URL", "postgresql://test"
         ), patch.object(
@@ -431,7 +441,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                 tasks.recover_expired_workflow_attempts.run()
 
         self.assertEqual(repository.quarantine_limit, 100)
-        self.assertEqual(repository.recovery_arguments, (100, True))
+        self.assertEqual(repository.recovery_arguments, (100, True, False))
 
     def test_expired_lease_recovery_sweep_runs_full_recovery_when_enabled(self):
         class Repository:
@@ -439,13 +449,18 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                 self.quarantine_limit = limit
                 return 5
 
-            def recover_expired_attempts(self, limit, cancel_only):
-                self.arguments = (limit, cancel_only)
+            def recover_expired_attempts(
+                    self, limit, cancel_only, require_termination_evidence):
+                self.arguments = (
+                    limit, cancel_only, require_termination_evidence
+                )
                 return 3
 
         repository = Repository()
         with patch.object(
             settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", True
+        ), patch.object(
+            settings, "ATTEMPT_CGROUP_V2_ENABLED", True
         ), patch.object(
             settings, "WORKFLOW_DATABASE_URL", "postgresql://test"
         ), patch.object(
@@ -458,7 +473,7 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             "recovered": 3,
             "capacity_reservations_quarantined": 5,
         })
-        self.assertEqual(repository.arguments, (100, False))
+        self.assertEqual(repository.arguments, (100, False, True))
         self.assertEqual(repository.quarantine_limit, 100)
 
     def test_expired_lease_recovery_sweep_is_disabled_without_database(self):
