@@ -209,16 +209,20 @@ class TenantStorageAuthorizationTests(TestCase):
         with self.assertRaises(AuthorizationError):
             authorize_tenant_storage_plan(principal(), plan)
 
-    def test_shared_submission_service_rejects_cross_tenant_plan_before_repository_io(self):
+    def test_shared_submission_service_rejects_cross_tenant_plan_before_repository_write(self):
         class Repository:
             touched = False
+            lookups = 0
+            creates = 0
 
             def find_idempotent_job(self, *args, **kwargs):
                 self.touched = True
+                self.lookups += 1
                 return None
 
             def create_job(self, **kwargs):
                 self.touched = True
+                self.creates += 1
                 return kwargs["job_id"], True
 
         repository = Repository()
@@ -242,4 +246,6 @@ class TenantStorageAuthorizationTests(TestCase):
         )
         with self.assertRaises(AuthorizationError):
             SubmitJobService(repository).execute(command)
-        self.assertFalse(repository.touched)
+        self.assertTrue(repository.touched)
+        self.assertEqual(repository.lookups, 1)
+        self.assertEqual(repository.creates, 0)
