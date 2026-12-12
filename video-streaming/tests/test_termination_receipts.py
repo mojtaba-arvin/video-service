@@ -524,6 +524,80 @@ class TerminationReceiptTests(unittest.TestCase):
         )
         self.assertEqual(verified["payload"]["attempt_id"], attempt.id)
 
+    def test_stored_receipt_retries_scope_cleanup_after_commit(self):
+        attempt = SimpleNamespace(
+            id=str(uuid4()), state="FAILED", lease_expires_at=None,
+            lease_token_hash=None, lease_owner=None,
+        )
+        stage = SimpleNamespace(id=str(uuid4()))
+        workflow = SimpleNamespace(id=str(uuid4()), job_id=str(uuid4()))
+        reservation = SimpleNamespace(
+            state="EXPIRED",
+            lease_owner="worker-cleanup",
+            decision_json={"supervisor_scope_cleanup_pending": True},
+        )
+
+        class Result:
+            def all(self):
+                return [(attempt, stage, workflow, reservation)]
+
+        class Session:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, statement):
+                return Result()
+
+        class Repository:
+            def __init__(self):
+                self.scan_failures = []
+                self.cleanup_completed = []
+
+            def _session(self):
+                return Session()
+
+            def reconcile_recorded_supervisor_termination_receipt(self, attempt_id):
+                return {"found": True, "reservation_state": "EXPIRED"}
+
+            def mark_supervisor_scan_failed(self, attempt_id, reason, now=None):
+                self.scan_failures.append((attempt_id, reason))
+                return True
+
+            def mark_supervisor_scope_cleanup_complete(self, attempt_id, now=None):
+                self.cleanup_completed.append(attempt_id)
+                return True
+
+        repository = Repository()
+        with tempfile.TemporaryDirectory() as root:
+            scope = os.path.join(root, "attempt-" + attempt.id)
+            os.mkdir(scope)
+            with open(os.path.join(scope, "cgroup.events"), "w") as stream:
+                stream.write("populated 0\nfrozen 0\n")
+            first = reconcile_orphaned_attempt_cgroups(
+                repository, root, None, None, None,
+                worker_id="worker-cleanup",
+                limit=10,
+            )
+            with patch("video_streaming.execution.supervisor.os.rmdir"):
+                second = reconcile_orphaned_attempt_cgroups(
+                    repository, root, None, None, None,
+                    worker_id="worker-cleanup",
+                    limit=10,
+                )
+
+        self.assertEqual(first["receipts"], 1)
+        self.assertEqual(first["failed"], 1)
+        self.assertEqual(
+            repository.scan_failures,
+            [(attempt.id, "scope_cleanup_pending")],
+        )
+        self.assertEqual(second["receipts"], 1)
+        self.assertEqual(second["failed"], 0)
+        self.assertEqual(repository.cleanup_completed, [attempt.id])
+
     def test_persisted_receipt_reconciles_after_worker_removed_cgroup(self):
         attempt = SimpleNamespace(id=str(uuid4()), state="FAILED")
         stage = SimpleNamespace(id=str(uuid4()))
