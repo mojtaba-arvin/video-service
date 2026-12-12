@@ -1838,7 +1838,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         snapshot = self.repository.get_job_snapshot(self.job_id)
         attempt = snapshot["stages"][0]["attempts"][-1]
         self.assertEqual(attempt["status"], AttemptState.RUNNING.value)
-        self.assertIsNotNone(attempt["lease_token_hash"])
+        with self.repository._session() as session:
+            stored_attempt = session.get(AttemptRecord, attempt["id"])
+            self.assertIsNotNone(stored_attempt.lease_token_hash)
         self.assertEqual(
             attempt["error_code"], "WORKER_TERMINATION_UNVERIFIED"
         )
