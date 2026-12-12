@@ -54,7 +54,7 @@ jobs:
       - name: Build pinned FFmpeg with libx264, libx265, libsvtav1 and libvmaf
         run: |
           git clone --filter=blob:none https://github.com/FFmpeg/FFmpeg.git "$RUNNER_TEMP/ffmpeg"
-          git -C "$RUNNER_TEMP/ffmpeg" checkout db69d06f8bdc11943a82c3bc94f9c5e87f1a4d6a
+          git -C "$RUNNER_TEMP/ffmpeg" checkout bfc1195a2bc9b3d88cd4d1fddfb23193a6ef08ee # FFmpeg n7.1.6
           cd "$RUNNER_TEMP/ffmpeg"
           PKG_CONFIG_PATH="/usr/local/lib/x86_64-linux-gnu/pkgconfig:/usr/local/lib/pkgconfig" \
             ./configure --prefix=/usr/local --enable-gpl \
