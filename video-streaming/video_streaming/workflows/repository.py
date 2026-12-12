@@ -6147,10 +6147,12 @@ class WorkflowRepository:
                 )
             return True
 
-        if receipt_exists is None and not manual_evidence:
-            if (
-                    manual_reservation is not None
-                    and manual_reservation.state == "RESERVED"):
+        if (
+                manual_reservation is not None
+                and receipt_exists is None
+                and not manual_evidence
+        ):
+            if manual_reservation.state == "RESERVED":
                 lease_matches = (
                     manual_reservation.lease_token_hash == attempt.lease_token_hash
                     and manual_reservation.lease_expires_at == attempt.lease_expires_at
@@ -6162,6 +6164,10 @@ class WorkflowRepository:
                 manual_reservation.decision_json = decision
                 manual_reservation.state = "RECONCILE_REQUIRED"
                 manual_reservation.updated_at = now
+            # The receipt gate applies only to capacity reservations whose
+            # worker execution is managed by the cgroup supervisor. Attempts
+            # without a reservation have no reserved capacity to release and
+            # retain the legacy lease-recovery contract.
             return False
         if (
                 manual_reservation is not None
