@@ -95,8 +95,8 @@ manual reconciliation path.
 
 ## Retry and cancellation gating
 
-For an active Job with a cgroup-backed capacity reservation, an expired lease
-is not sufficient to start a replacement Attempt. Recovery requires either a
+When cgroup mode is enabled, an active Job with a cgroup-backed capacity
+reservation cannot start a replacement Attempt on lease expiry alone. Recovery requires either a
 persisted, verified supervisor receipt or explicit operator-attested
 termination evidence before it clears the old lease, transitions the Stage to
 retry state, or emits a retry outbox event. Without either form of evidence,
