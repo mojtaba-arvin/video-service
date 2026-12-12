@@ -6002,7 +6002,8 @@ class WorkflowRepository:
             raise AttemptLeaseLost("Attempt lease is no longer valid")
 
     def _recover_expired_attempt_in_session(
-            self, session, stage, attempt, now, pricing=None):
+            self, session, stage, attempt, now, pricing=None,
+            require_termination_evidence=True):
         lease_expires_at = attempt.lease_expires_at
         if lease_expires_at is not None and (
                 lease_expires_at.tzinfo is None
@@ -6062,7 +6063,8 @@ class WorkflowRepository:
         )
         if terminal_job:
             evidence_pending = (
-                manual_reservation is not None
+                require_termination_evidence
+                and manual_reservation is not None
                 and receipt_exists is None
                 and not manual_evidence
             )
@@ -6148,7 +6150,8 @@ class WorkflowRepository:
             return True
 
         if (
-                manual_reservation is not None
+                require_termination_evidence
+                and manual_reservation is not None
                 and receipt_exists is None
                 and not manual_evidence
         ):
@@ -9577,7 +9580,8 @@ class WorkflowRepository:
         return True
 
     def recover_expired_attempts(
-            self, now=None, pricing=None, limit=100, cancel_only=False):
+            self, now=None, pricing=None, limit=100, cancel_only=False,
+            require_termination_evidence=True):
         """Recover expired Attempts with reservation-aware termination gating.
 
         Cgroup-backed capacity reservations require a supervisor receipt or
@@ -9595,6 +9599,8 @@ class WorkflowRepository:
             raise ValueError("limit must be between 1 and 1000")
         if not isinstance(cancel_only, bool):
             raise ValueError("cancel_only must be a boolean")
+        if not isinstance(require_termination_evidence, bool):
+            raise ValueError("require_termination_evidence must be a boolean")
         now = now or utcnow()
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
@@ -9608,54 +9614,60 @@ class WorkflowRepository:
                 text("SELECT pg_advisory_xact_lock(:lock_id)"),
                 {"lock_id": 0x56535245},
             )
-            evidence_hash = CapacityReservationRecord.decision_json[
-                "termination_evidence_sha256"
-            ].as_string()
-            reconciled_issuer = CapacityReservationRecord.decision_json[
-                "reconciled_by_issuer"
-            ].as_string()
-            reconciled_subject = CapacityReservationRecord.decision_json[
-                "reconciled_by_subject"
-            ].as_string()
-            manual_evidence_sql = and_(
-                CapacityReservationRecord.state == "EXPIRED",
-                CapacityReservationRecord.released_at.is_not(None),
-                func.length(evidence_hash) == 64,
-                evidence_hash.op("~")(r"^[0-9a-f]{64}$"),
-                func.length(reconciled_issuer) > 0,
-                func.length(reconciled_subject) > 0,
-            )
-            terminal_job_sql = JobRecord.state.in_((
-                JobState.CANCEL_REQUESTED.value,
-                JobState.CANCELLED.value,
-                JobState.FAILED.value,
-                JobState.FINISHED.value,
-            ))
             candidate_query = (
                 select(AttemptRecord.id, AttemptRecord.stage_id)
                 .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
                 .join(WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id)
                 .join(JobRecord, WorkflowRecord.job_id == JobRecord.id)
-                .outerjoin(
-                    CapacityReservationRecord,
-                    CapacityReservationRecord.attempt_id == AttemptRecord.id,
-                )
-                .outerjoin(
-                    AttemptTerminationReceiptRecord,
-                    AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id,
-                )
                 .where(
                     AttemptRecord.state == AttemptState.RUNNING.value,
                     AttemptRecord.lease_token_hash.is_not(None),
                     AttemptRecord.lease_expires_at <= now,
-                    or_(
-                        terminal_job_sql,
-                        CapacityReservationRecord.attempt_id.is_(None),
-                        AttemptTerminationReceiptRecord.attempt_id.is_not(None),
-                        manual_evidence_sql,
-                    ),
                 )
             )
+            if require_termination_evidence:
+                evidence_hash = CapacityReservationRecord.decision_json[
+                    "termination_evidence_sha256"
+                ].as_string()
+                reconciled_issuer = CapacityReservationRecord.decision_json[
+                    "reconciled_by_issuer"
+                ].as_string()
+                reconciled_subject = CapacityReservationRecord.decision_json[
+                    "reconciled_by_subject"
+                ].as_string()
+                manual_evidence_sql = and_(
+                    CapacityReservationRecord.state == "EXPIRED",
+                    CapacityReservationRecord.released_at.is_not(None),
+                    func.length(evidence_hash) == 64,
+                    evidence_hash.op("~")(r"^[0-9a-f]{64}$"),
+                    func.length(reconciled_issuer) > 0,
+                    func.length(reconciled_subject) > 0,
+                )
+                terminal_job_sql = JobRecord.state.in_((
+                    JobState.CANCEL_REQUESTED.value,
+                    JobState.CANCELLED.value,
+                    JobState.FAILED.value,
+                    JobState.FINISHED.value,
+                ))
+                candidate_query = (
+                    candidate_query
+                    .outerjoin(
+                        CapacityReservationRecord,
+                        CapacityReservationRecord.attempt_id == AttemptRecord.id,
+                    )
+                    .outerjoin(
+                        AttemptTerminationReceiptRecord,
+                        AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id,
+                    )
+                    .where(
+                        or_(
+                            terminal_job_sql,
+                            CapacityReservationRecord.attempt_id.is_(None),
+                            AttemptTerminationReceiptRecord.attempt_id.is_not(None),
+                            manual_evidence_sql,
+                        ),
+                    )
+                )
             if cancel_only:
                 # When durable dispatch is disabled, still finish cancellation
                 # for lost workers, but never move ordinary Jobs to RETRY_WAIT.
@@ -9687,7 +9699,8 @@ class WorkflowRepository:
                 if attempt is None:
                     continue
                 if self._recover_expired_attempt_in_session(
-                        session, stage, attempt, now, pricing):
+                        session, stage, attempt, now, pricing,
+                        require_termination_evidence=require_termination_evidence):
                     recovered += 1
         return recovered
 
