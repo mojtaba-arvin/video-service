@@ -2326,6 +2326,11 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         )
         self.assertIsNone(first["reservation_state"])
         self.assertFalse(first["replayed"])
+        self.assertTrue(
+            self.repository.mark_supervisor_scope_cleanup_complete(
+                attempt_id, now=utcnow()
+            )
+        )
         with self.repository._session.begin() as session:
             stage_row = session.execute(
                 select(StageRecord).where(
