@@ -343,6 +343,8 @@ class TerminationReceiptTests(unittest.TestCase):
         self.assertEqual(second["scanned"], 1)
         self.assertEqual(second["receipts"], 1)
         self.assertEqual(second["failed"], 0)
+        with open(os.path.join(valid_scope, "pids.max"), "r") as stream:
+            self.assertEqual(stream.read(), "0")
         self.assertEqual(len(repository.receipts), 1)
         self.assertEqual(
             repository.receipts[0]["payload"]["attempt_id"],
