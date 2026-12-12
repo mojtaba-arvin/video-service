@@ -147,6 +147,16 @@
         "duration_seconds": {
           "type": "number",
           "exclusiveMinimum": 0
+        },
+        "local_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "content_class": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         }
       }
     }
