@@ -1,0 +1,36 @@
+name: Deprecated target-local Bootstrap template updater
+run-name: Deprecated template update / ${{ inputs.gateway_request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      gateway_request_id:
+        description: Reserved correlation ID from legacy Gateway dispatch requests
+        type: string
+        required: true
+      source_sha:
+        description: Legacy source SHA input; updates are now Gateway-owned
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  retired:
+    name: Require Gateway-owned Template Update
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - name: Reject deprecated destination-local update execution
+        env:
+          GATEWAY_REQUEST_ID: ${{ inputs.gateway_request_id }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          echo "::error::Target-local Bootstrap template updates are retired."
+          echo "Use the configured Gateway Issue Inbox with bootstrap.adoption operation=template_update_preview, then operation=template_update_apply using the exact Preview destination SHA, plan digest, and idempotency_key. Apply requires the target-scoped workflows:write permission."
+          echo "Gateway request correlation: $GATEWAY_REQUEST_ID"
+          echo "Requested source SHA: $SOURCE_SHA"
+          exit 1

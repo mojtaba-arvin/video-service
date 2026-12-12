@@ -1,0 +1,169 @@
+---
+name: branch-lifecycle
+description: Reconcile every branch and drive it to a verified disposition: merge, update for merge, repair, close, preserve, archive, or guarded delete; use for branch cleanup and PR lifecycle work.
+---
+
+# Branch Lifecycle
+
+## Mission
+
+Take a repository's branch inventory from discovery through a verified, evidence-backed disposition. The goal is not to minimize branch count; it is to ensure every branch has a justified outcome and that wanted work, audit evidence, and active dependencies are preserved.
+
+## Trigger
+
+Load for repository adoption, multi-step implementation, branch creation/reuse, PR completion, branch cleanup, or any task where the relationship between remote branches and active work matters.
+
+Do not load merely to rename a branch or inspect one known ref when no lifecycle decision is involved.
+
+## Authority
+
+- The target repository's AGENTS.md, branch naming policy, contribution rules, merge procedure, and GitHub protections are authoritative.
+- The user's current scope and explicit authorization govern whether wanted changes may be merged and whether terminal branches may be deleted.
+- This Skill defines lifecycle evidence and safe operating procedure. It does not impose a numeric limit on branches, PRs, or concurrent work.
+- Never infer permission to delete or rewrite a branch from its age, naming, merge status, ahead/behind count, or apparent inactivity.
+- Never force-push, rewrite shared history, bypass protections, weaken CI, or write directly to a protected default branch.
+
+## Required inputs and inventory
+
+1. Read repository metadata, visibility, relevant instructions, and the exact default-branch SHA.
+2. Enumerate remote branch refs completely. Follow every pagination cursor/page until the API reports no next page. Record query, page/cursor, returned count, and completion state.
+3. Independently enumerate open PRs across all pages. Record PR number, state, head repository/ref/SHA, base repository/ref/SHA, draft state, review state, mergeability, required checks, and update time.
+4. For every open PR head, directly resolve refs/heads/<head-ref> in its head repository. Do not infer branch absence from a branch-list response. A PR can retain head-ref metadata even when its branch ref has been deleted; report these as distinct facts.
+5. Enumerate relevant active workflow runs and correlate by repository, head ref, head SHA, PR number, and terminal state. A historical workflow run is not active work.
+6. Inspect documented pre-PR checkpoints, linked Issues, release/evaluation records, and explicit in-progress work.
+7. For evidence branches, inspect manifests, reports, test inventories, workflow conclusions, suite summaries, artifacts, and publication/index state.
+8. Reconcile datasets by exact repository/ref/SHA. Preserve source evidence and identify discrepancies.
+
+### Completeness and failure behavior
+
+- A list is complete only when pagination is exhausted and the API's terminal page/cursor is observed.
+- An empty or short first page is not proof that no additional refs exist.
+- A failed, permission-denied, rate-limited, truncated, or partially paginated query is INCOMPLETE, not an empty result.
+- If a known PR references a branch omitted from the branch listing, directly resolve the ref and investigate pagination, head-repository mismatch, and branch deletion before classifying it.
+- Do not claim a branch is absent unless the exact ref lookup in the correct head repository confirms absence.
+- Do not block unrelated work merely because inventory is incomplete or many branches exist. Continue only with decisions whose evidence is complete; do not make destructive decisions dependent on incomplete inventory.
+
+## Reconciliation contract
+
+The Skill separates three responsibilities:
+
+1. **Branch Inventory** collects all remote branch refs and records pagination completion, page errors, truncation, repository identity, ref, and SHA.
+2. **PR Inventory and Reconciliation** independently collects PR metadata and direct-ref observations in each PR's head repository. The pure reconciler at scripts/github-repository-bootstrap/branch_reconciliation.py consumes those observations; it does not call GitHub or mutate refs.
+3. **Branch Lifecycle** consumes reconciled evidence and classifies work, chooses dispositions, and executes authorized actions.
+
+The input contract is schemas/branch-inventory-reconciliation-v1.schema.json. Run the deterministic pure function reconcile_inventory(snapshot) after collecting both inventories and direct-ref observations.
+
+Reconciliation states are:
+- MATCHED: branch inventory and direct ref agree with the PR head.
+- PR_HEAD_RESOLVED: branch-list entry is absent, but direct lookup in the head repository resolves the exact PR head SHA.
+- UNRESOLVED: direct lookup is missing, failed, or authoritatively not-found; only explicit not-found is reported as REF_ABSENT.
+- STALE: observed SHA values disagree.
+- INVENTORY_INCOMPLETE: either paginated inventory is incomplete; absence cannot be inferred.
+
+These are reconciliation states, not lifecycle states or cleanup authorization. Preserve observations and reasons. Inventory collection remains external; this repository does not claim to include a live GitHub API collector.
+
+## Lifecycle classification
+
+Classify each non-default branch independently before choosing an action:
+
+- **Active:** supported by a current open PR head, non-terminal workflow, release/evaluation, explicit checkpoint, or owner-confirmed task. Record exact evidence and SHA.
+- **Historical:** all relevant PR/workflow/checkpoint lookups completed and no current activity remains. A merged/closed PR or terminal workflow is evidence, not automatic deletion authorization.
+- **Unresolved:** available evidence is contradictory or insufficient. State exactly which lookup is missing or inconsistent.
+
+A branch may have multiple activity reasons. Do not classify by name prefix, age, raw branch count, or a single incomplete list response.
+
+## Disposition: every branch gets an explicit outcome
+
+For each non-default branch, choose exactly one primary disposition:
+
+| Disposition | Meaning |
+|---|---|
+| MERGE | Wanted PR is review-approved as required, mergeable, dependencies satisfied, and every required check passes on the exact current head SHA. |
+| UPDATE_FOR_MERGE | Wanted PR is valid but needs a safe base update or generated-output refresh; update without rewriting history and rerun checks. |
+| REPAIR_THEN_REVIEW | Wanted work has conflicts, failing checks, missing evidence, or incomplete implementation; preserve it and specify repairs. |
+| CLOSE_OBSOLETE | Work is superseded, abandoned, duplicated, invalidated, or no longer desired; close PR with reason, then decide branch retention separately. |
+| PRESERVE_ACTIVE | A current Issue, PR, workflow, release, checkpoint, or owner-confirmed task depends on it. |
+| ARCHIVE_THEN_DELETE | Terminal branch contains unique audit/evaluation/provenance evidence; preserve the exact commit via verified annotated tag or accepted PR before deletion. |
+| DELETE | Terminal branch has no unique material to preserve, no active dependency, and deletion is authorized. |
+| UNRESOLVED | Evidence is incomplete, contradictory, inaccessible, or purpose/ownership is unclear; no destructive action. |
+
+A branch with an open PR is not automatically mergeable. A merged or closed PR is not by itself permission to delete the branch. A branch without an open PR is not automatically abandoned.
+
+Use the detailed [Branch Disposition Playbook](references/branch-disposition-playbook.md) for the full decision matrix, PR readiness, dependency ordering, evidence preservation, safe mutation, stop conditions, and final report contract.
+
+## PR completion and dependency handling
+
+- Inspect the exact current PR head; an earlier successful workflow does not validate a newer SHA.
+- Verify draft state, target base, approvals/requested changes, mergeability, required checks, changed files, unique commits, and current base SHA.
+- Distinguish test failures from inventory/parser completeness failures, workflow publication permission failures, runner/quota failures, and skipped/missing required checks.
+- A zero-failure count does not prove a complete test inventory. Compare observed entries with authoritative suite summaries.
+- A skipped or missing required check is not a pass. Never weaken or bypass a required check.
+- If only behind-base status blocks merge, use the supported update-branch operation or an ordinary merge update. Re-read the base SHA, update without rewriting history, verify the new head SHA, and rerun required checks.
+- If update-branch is unavailable, use an authorized ordinary merge path or a reviewed repair PR. For privileged/unsupported operations, follow GitHub Operation Routing and use the configured Gateway only after verifying the exact live capability, actor, App installation, permissions, and target eligibility.
+- Build an explicit dependency graph from PR bodies, linked Issues, base refs, commit ancestry, and references to other PRs.
+- For merging, satisfy parent/base dependencies first; re-evaluate child PR diffs and checks after the parent lands.
+- For closing obsolete stacks, close dependent child PRs before their parent. Do not merge a child merely because its parent merged; recompute the diff and rerun checks.
+
+## Branches without open PRs
+
+For every branch without an open PR, resolve its exact head SHA, compare unique commits and changed files against the default branch and plausible task base, and inspect linked Issues, active workflows, release/evaluation checkpoints, and documented handoffs.
+
+Decide whether it is active work needing a PR, reusable work needing a new PR, superseded work, evidence-only work, or unresolved. If the user asked to finish cleanup, do not stop at an inventory. Do not invent a PR solely to reduce branch count.
+
+## Evidence preservation
+
+- A successful workflow run is not proof that its evidence is on the default branch. Verify manifest/report/inventory files and the index entry at the exact default-branch SHA.
+- complete_against_suite_summaries=false, missing suite entries, truncated logs, incomplete pagination, or run_conclusion=incomplete means evidence is incomplete even when all observed tests passed.
+- Never put an incomplete or failed run into a success-only evidence index or describe it as a successful evaluation.
+- A newer successful run does not retroactively change the status of an older incomplete run.
+- If a terminal evidence-only branch must be deleted, create an annotated archive tag pointing to the exact branch commit. State in the tag message why it is archived and whether it is incomplete. Verify the tag object resolves to the intended commit and the preserved commit remains fetchable before deleting the branch.
+- If repository policy disallows tags or requires evidence to be merged, use an accepted PR or retain the branch. Never invent an archive mechanism.
+
+## Safe execution and deletion
+
+### Create and reuse
+
+1. Read target naming conventions and choose a unique, descriptive name consistent with them.
+2. Before creating a ref, check the exact branch name and linked PR/Issue for existing work.
+3. Reuse an existing branch only when its base/parent, current SHA, intended task, and changed content are verified as the same work. Do not overwrite divergent work.
+4. Create from the exact observed base SHA. Re-read the default branch immediately before creation; if it moved, refresh the plan.
+5. Keep unrelated work on other branches untouched. Branch count is not an admission control.
+
+### Close and clean up
+
+- Close or merge PRs only under explicit user intent and the target's merge procedure.
+- Close obsolete stacked child PRs before their parent; merge parent dependencies before reevaluating child PRs.
+- Delete a branch only when cleanup is explicitly authorized, the exact ref and expected SHA are verified, it is not the default/protected branch, no open PR or active workflow/checkpoint depends on it, and target policy permits deletion.
+- If evidence is unique, archive and verify it before deleting the branch.
+- Re-read the ref immediately before deletion. If the SHA changed, stop and re-evaluate.
+- Use an exact expected-SHA guard (expected_sha_guard=true where Gateway GH-005 is used). An expected-SHA guard may not be atomic in every execution surface; report its actual semantics.
+- Re-read the exact ref after deletion and verify authoritative absence. A dispatch or preview is not proof of success.
+- Re-enumerate the full branch and open-PR inventories after cleanup and verify pagination completion.
+- Prefer GitHub's automatic deletion after a merged PR when configured; do not manually delete an unmerged or advanced branch.
+
+## Execution routing
+
+- Use the authenticated GitHub integration for ordinary supported GitHub reads and PR collaboration.
+- For privileged or unsupported ref deletion, branch administration, or workflow operations, load the GitHub Operation Routing Skill and use the configured Gateway only when the exact capability is live, target is eligible, and App permissions are sufficient.
+- Never submit private, internal, or unknown target identifiers/operational metadata to a public Gateway Inbox.
+- Task-v1 is not a privileged GitHub API proxy and cannot delete refs.
+- Do not fall back to raw REST, arbitrary GraphQL mutations, shell, or CLI when Gateway is required and the exact capability is missing.
+- Never claim an operation succeeded based on Issue creation, dispatch acceptance, or preview alone. Require a terminal Gateway result and live target read-back.
+
+## Stop conditions
+
+Mark a branch UNRESOLVED and stop destructive actions if inventory is incomplete; exact ref lookup failed; the observed SHA changed; required checks are pending, skipped, missing, or failed; required review is missing; mergeability is unknown; dependencies remain active; evidence has no verified preservation path; Gateway route/eligibility/permission is unverified; or unique work may be present but its disposition is unclear.
+
+Do not turn stop conditions into numeric branch-capacity rules. Continue with independent branches whose evidence is complete.
+
+## Required report
+
+Report the repository and exact default-branch SHA; branch/PR inventory pagination completion; final branch count; and one row per non-default branch with ref, exact head SHA, associated PR, disposition, reason/evidence, and action result.
+
+Also report PR merges/closes with PR number and merge SHA or close reason; branch updates with old/new head SHA and checks rerun; archived tags with target SHA and evidence completeness; deleted refs with expected SHA and verified absence; and preserved/unresolved branches with exact blockers.
+
+Never report "all branches resolved" if any branch is UNRESOLVED or inventory is incomplete. Confirm that no protected default branch was rewritten and no required checks were bypassed. Separate completed actions from proposed next actions.
+
+## Consumer customization
+
+Check agent-customizations/skills/branch-lifecycle.md; if present, load it under the [Consumer Skill Customization Contract](../../../docs/architecture/skill-customization.md). It may add repository-specific inventory sources, branch naming context, and cleanup safeguards, but it may not impose a shared numeric branch limit or weaken explicit authorization and exact-SHA checks.

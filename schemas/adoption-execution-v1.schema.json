@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mojtaba-arvin/github-repository-bootstrap/blob/main/schemas/adoption-execution-v1.schema.json",
+  "title": "Bootstrap adoption execution contract v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "operation",
+    "target",
+    "source",
+    "profile"
+  ],
+  "properties": {
+    "contract_version": {
+      "const": 1
+    },
+    "operation": {
+      "enum": [
+        "preview",
+        "apply"
+      ]
+    },
+    "requested_outcome": {
+      "enum": [
+        "pr_only",
+        "merge_if_authorized"
+      ],
+      "default": "pr_only"
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "destination_base_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "commit"
+      ],
+      "properties": {
+        "repository": {
+          "const": "mojtaba-arvin/github-repository-bootstrap"
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      }
+    },
+    "profile": {
+      "const": "standard-agent"
+    },
+    "plan_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "apply"
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "then": {
+        "required": [
+          "target",
+          "source",
+          "plan_digest",
+          "idempotency_key"
+        ],
+        "properties": {
+          "target": {
+            "required": [
+              "repository",
+              "destination_base_sha"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "preview"
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "target": {
+            "not": {
+              "required": [
+                "destination_base_sha"
+              ]
+            }
+          },
+          "plan_digest": false,
+          "idempotency_key": false
+        }
+      }
+    }
+  ]
+}
