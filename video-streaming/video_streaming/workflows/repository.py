@@ -9595,10 +9595,11 @@ class WorkflowRepository:
         there is no reserved capacity to release. Terminal Job cancellation
         may clear an Attempt lease while keeping unresolved capacity quarantined.
 
-        When cgroup evidence is required, candidate discovery filters
-        receipt/manual-evidence eligibility before applying the batch limit,
-        so quarantined Attempts cannot starve independent recoverable work.
-        With cgroup mode disabled, the legacy lease-recovery query is retained.
+        When cgroup evidence is required, a separate bounded pass first
+        quarantines expired reservations without evidence; a second query
+        filters receipt/manual-evidence eligibility before applying the
+        recovery limit, so blocked Attempts cannot starve eligible work. With
+        cgroup mode disabled, the legacy lease-recovery query is retained.
         Mutations lock Stage then Attempt, matching claim/heartbeat/completion
         order and allowing pollers.
         """
