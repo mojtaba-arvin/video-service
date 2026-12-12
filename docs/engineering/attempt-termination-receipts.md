@@ -60,6 +60,12 @@ The receipt is bound to the Attempt lease hash, worker, Job, Workflow, Stage,
 boot ID and cgroup device/inode. Previously stored, authenticated receipts are
 re-applied before new receipts are considered.
 
+The worker seals its own scope by setting `pids.max=0` before signing a
+receipt. The standalone supervisor does the same while holding Stage, Attempt,
+Job and Reservation row locks, immediately after revalidating the expired lease.
+The kernel then rejects new process admission into that Attempt cgroup before
+the supervisor sends `cgroup.kill` or accepts an empty-scope receipt.
+
 The periodic `recover_expired_workflow_attempts` Celery task is database-only:
 it quarantines expired capacity and runs the independent Attempt recovery path.
 It does not inspect or wait for host-local cgroups, so a slow supervisor cannot
