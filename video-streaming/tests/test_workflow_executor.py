@@ -1991,10 +1991,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 )
         with self.repository._session() as session:
             attempt = session.get(AttemptRecord, attempt_id)
-            self.assertEqual(
-                attempt.lease_expires_at.replace(tzinfo=None),
-                expired_at.replace(tzinfo=None),
-            )
+            stored_expiry = attempt.lease_expires_at
+            if stored_expiry.tzinfo is None:
+                stored_expiry = stored_expiry.replace(tzinfo=timezone.utc)
+            self.assertEqual(stored_expiry, expired_at)
 
     def test_legacy_unreserved_scan_failure_persists_fairness_cooldown(self):
         attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
@@ -2006,10 +2006,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         ))
         with self.repository._session() as session:
             attempt = session.get(AttemptRecord, attempt_id)
-            self.assertEqual(
-                attempt.supervisor_scan_attempted_at.replace(tzinfo=None),
-                now.replace(tzinfo=None),
-            )
+            stored_scan_time = attempt.supervisor_scan_attempted_at
+            if stored_scan_time.tzinfo is None:
+                stored_scan_time = stored_scan_time.replace(tzinfo=timezone.utc)
+            self.assertEqual(stored_scan_time, now)
 
     def test_cgroup_counter_read_failure_does_not_change_handler_outcome(self):
         from video_streaming.workflows import executor as executor_module
