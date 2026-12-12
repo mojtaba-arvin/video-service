@@ -239,7 +239,30 @@ def reconcile_orphaned_attempt_cgroups(
     candidate_map = {row[0].id: row[:4] for row in candidates}
     for row in durable_scope_candidates:
         candidate_map[row[0].id] = row[:4]
-    candidates = list(candidate_map.values())
+    def _candidate_scan_key(row):
+        attempt, _stage, _workflow, reservation = row
+        scope = scope_by_attempt_id.get(attempt.id)
+        if scope is not None:
+            scan_time = scope.scan_retry_after or scope.registered_at
+        elif (
+            reservation is not None
+            and reservation.supervisor_scan_attempted_at is not None
+        ):
+            scan_time = reservation.supervisor_scan_attempted_at
+        else:
+            scan_time = attempt.supervisor_scan_attempted_at
+        created_at = (
+            scope.registered_at if scope is not None else attempt.started_at
+        )
+        return (
+            scan_time.timestamp() if scan_time is not None else 0,
+            created_at.timestamp() if created_at is not None else 0,
+            attempt.id,
+        )
+
+    candidates = sorted(
+        candidate_map.values(), key=_candidate_scan_key
+    )[:limit]
 
     receipts = 0
     failed = 0
