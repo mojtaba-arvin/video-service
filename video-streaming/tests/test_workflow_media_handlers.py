@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from video_streaming.workflows.media_handlers import build_media_handlers
+from video_streaming.workflows.errors import PermanentOperationError
 
 
 class _Context:
@@ -403,6 +404,24 @@ class DurableMediaHandlerTests(unittest.TestCase):
         self.assertEqual(result["artifacts"][0]["logical_name"], "watermark.video")
         self.assertEqual(result["validation_report"]["width"], 1920)
         self.assertEqual(result["metrics"]["output_bytes"], len(b"watermarked-mp4"))
+
+    def test_package_handler_rejects_direct_plan_over_rendition_limit(self):
+        store = _ArtifactStore()
+        context = _context_with_manifest(store)
+        handlers = build_media_handlers(store)
+
+        with self.assertRaisesRegex(
+                PermanentOperationError, "at most 127 total renditions"):
+            handlers["video.hls.package"](
+                {"parameters": {
+                    "protocol": "hls",
+                    "quality_names": ["360p"] * 128,
+                    "custom_qualities": [],
+                }},
+                context,
+            )
+
+        self.assertEqual(context.heartbeat_calls, 0)
 
     def test_thumbnail_rejects_missing_manifest_dependency(self):
         store = _ArtifactStore()
