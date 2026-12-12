@@ -1832,26 +1832,24 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 "synthetic termination evidence failure"
             )
 
-        stage_id = self.repository.get_job_snapshot(self.job_id)["stages"][0]["id"]
-        with self.repository._session.begin() as session:
-            stage = session.get(StageRecord, stage_id)
-            stage.operation = "video.hls.package"
-
         contracts = dict(executor_module.OPERATION_CONTRACTS)
         contracts["video.input.check"] = replace(
             contracts["video.input.check"],
             cancellation="process_group_termination",
         )
-        with mock.patch.object(
-                executor_module, "OPERATION_CONTRACTS", contracts):
+        with mock.patch(
+                "video_streaming.workflows.repository._operation_requires_termination_evidence",
+                return_value=True):
             with mock.patch.object(
-                    executor_module, "attempt_cgroup_scope", failing_scope):
+                    executor_module, "OPERATION_CONTRACTS", contracts):
                 with mock.patch.object(
-                        self.repository, "fail_attempt",
-                        wraps=self.repository.fail_attempt) as fail_attempt:
-                    result = self.executor(
-                        lambda _node, _context: {"validation_report": dict(VALID)}
-                    ).execute(self.job_id, "check")
+                        executor_module, "attempt_cgroup_scope", failing_scope):
+                    with mock.patch.object(
+                            self.repository, "fail_attempt",
+                            wraps=self.repository.fail_attempt) as fail_attempt:
+                        result = self.executor(
+                            lambda _node, _context: {"validation_report": dict(VALID)}
+                        ).execute(self.job_id, "check")
 
         self.assertEqual(result["status"], "termination_unverified")
         fail_attempt.assert_not_called()
@@ -1991,7 +1989,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 )
         with self.repository._session() as session:
             attempt = session.get(AttemptRecord, attempt_id)
-            self.assertEqual(attempt.lease_expires_at, expired_at)
+            self.assertEqual(attempt.lease_expires_at, expired_at.replace(tzinfo=None))
 
     def test_legacy_unreserved_scan_failure_persists_fairness_cooldown(self):
         attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
@@ -2003,7 +2001,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         ))
         with self.repository._session() as session:
             attempt = session.get(AttemptRecord, attempt_id)
-            self.assertEqual(attempt.supervisor_scan_attempted_at, now)
+            self.assertEqual(attempt.supervisor_scan_attempted_at, now.replace(tzinfo=None))
 
     def test_cgroup_counter_read_failure_does_not_change_handler_outcome(self):
         from video_streaming.workflows import executor as executor_module
