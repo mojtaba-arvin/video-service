@@ -1,0 +1,116 @@
+name: Licensed codec benchmark pilot
+run-name: Licensed codec benchmark pilot / ${{ inputs.gateway_request_id || github.run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      gateway_request_id:
+        description: Correlation ID injected by the central GitHub Actions Gateway
+        required: false
+        type: string
+  push:
+    branches:
+      - develop
+    paths:
+      - .github/workflows/codec-licensed-pilot.yml
+      - benchmarks/corpus/sintel-trailer-1080p.manifest.json
+      - scripts/benchmark_codecs.py
+      - video-streaming/tools/validate_codec_corpus_manifest.py
+      - video-streaming/tests/test_codec_corpus_manifest.py
+      - docs/schemas/codec-corpus-manifest.schema.json
+      - docs/benchmarks/codec-corpus-governance.md
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: CC BY 3.0 Sintel matched-VMAF pilot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Install pinned codec build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential git meson ninja-build nasm yasm pkg-config \
+            libx264-dev libx265-dev libsvtav1-dev
+      - name: Build pinned libvmaf 3.0.0
+        run: |
+          git clone --filter=blob:none https://github.com/Netflix/vmaf.git "$RUNNER_TEMP/vmaf"
+          git -C "$RUNNER_TEMP/vmaf" checkout 17a67b238ce0539bdeafdc95961abac64fa16ea8
+          meson setup "$RUNNER_TEMP/vmaf/libvmaf/build" "$RUNNER_TEMP/vmaf/libvmaf" \
+            --buildtype release --prefix=/usr/local
+          ninja -C "$RUNNER_TEMP/vmaf/libvmaf/build"
+          sudo ninja -C "$RUNNER_TEMP/vmaf/libvmaf/build" install
+          sudo ldconfig
+          pkg-config --modversion libvmaf
+      - name: Build pinned FFmpeg with libx264, libx265, libsvtav1 and libvmaf
+        run: |
+          git clone --filter=blob:none https://github.com/FFmpeg/FFmpeg.git "$RUNNER_TEMP/ffmpeg"
+          git -C "$RUNNER_TEMP/ffmpeg" checkout db69d06f8bdc11943a82c3bc94f9c5e87f1a4d6a
+          cd "$RUNNER_TEMP/ffmpeg"
+          PKG_CONFIG_PATH="/usr/local/lib/x86_64-linux-gnu/pkgconfig:/usr/local/lib/pkgconfig" \
+            ./configure --prefix=/usr/local --enable-gpl \
+              --enable-libx264 --enable-libx265 --enable-libsvtav1 --enable-libvmaf \
+              --enable-shared --disable-static --disable-debug --disable-doc
+          make -j2
+          sudo make install
+          sudo ldconfig
+          mkdir -p "$RUNNER_TEMP/codec-pilot"
+          ffmpeg -version > "$RUNNER_TEMP/codec-pilot/ffmpeg-build.txt"
+          ffmpeg -buildconf >> "$RUNNER_TEMP/codec-pilot/ffmpeg-build.txt"
+          ffmpeg -encoders | grep -E 'libx264|libx265|libsvtav1'
+          ffmpeg -filters | grep libvmaf
+          pkg-config --modversion x264 x265 SvtAv1Enc libvmaf \
+            > "$RUNNER_TEMP/codec-pilot/codec-library-versions.txt"
+      - name: Install benchmark dependency
+        run: python -m pip install --disable-pip-version-check psutil==5.9.8
+      - name: Acquire and verify the CC BY 3.0 source
+        run: |
+          curl --fail --location --retry 3 --retry-all-errors \
+            'https://upload.wikimedia.org/wikipedia/commons/0/06/Sintel_trailer-1080p.ogv' \
+            --output benchmarks/corpus/sintel-trailer-1080p.ogv
+          echo '771882048f062ab5668d34a2f1383a9d59b3bd87ee9247e5da6dd2d68f1f3236  benchmarks/corpus/sintel-trailer-1080p.ogv' \
+            | sha256sum --check
+          ffprobe -v error -show_entries format=duration,size -of json \
+            benchmarks/corpus/sintel-trailer-1080p.ogv \
+            > "$RUNNER_TEMP/codec-pilot/source-probe.json"
+      - name: Validate rights manifest
+        run: |
+          python video-streaming/tools/validate_codec_corpus_manifest.py \
+            benchmarks/corpus/sintel-trailer-1080p.manifest.json
+      - name: Run three-repetition matched-VMAF codec benchmark
+        run: |
+          python scripts/benchmark_codecs.py \
+            --manifest benchmarks/corpus/sintel-trailer-1080p.manifest.json \
+            --output-dir "$RUNNER_TEMP/codec-pilot" \
+            --target-vmaf 93 \
+            --vmaf-model vmaf_v0.6.1 \
+            --repetitions 3 \
+            --max-crf-evaluations 4 \
+            --timeout-seconds 3600
+      - name: Assemble redacted reproducibility evidence
+        if: always()
+        run: |
+          cp benchmarks/corpus/sintel-trailer-1080p.manifest.json \
+            "$RUNNER_TEMP/codec-pilot/corpus-manifest.json"
+          cp "$RUNNER_TEMP/codec-pilot/source-probe.json" \
+            "$RUNNER_TEMP/codec-pilot/source-probe.json" 2>/dev/null || true
+          find "$RUNNER_TEMP/codec-pilot" -maxdepth 1 -type f ! -name SHA256SUMS \
+            -print0 | sort -z | xargs -0 -r sha256sum \
+            > "$RUNNER_TEMP/codec-pilot/SHA256SUMS"
+      - name: Upload benchmark evidence (source media excluded)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sintel-codec-pilot-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/codec-pilot/
+          if-no-files-found: warn
+          retention-days: 90
