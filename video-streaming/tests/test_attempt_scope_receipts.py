@@ -114,6 +114,7 @@ class AttemptScopeReceiptTests(unittest.TestCase):
 
     def test_scope_cleans_only_after_signed_receipt_is_persisted(self):
         envelopes = []
+        registered_identity = {}
         FakeCgroup = self.make_fake_cgroup()
         instances = []
 
@@ -121,6 +122,21 @@ class AttemptScopeReceiptTests(unittest.TestCase):
             instance = FakeCgroup(attempt_id, **kwargs)
             instances.append(instance)
             return instance
+
+        def register_scope(identity):
+            registered_identity.update(identity)
+            return True
+
+        def persist_receipt(envelope):
+            self.assertFalse(instances[0].cleaned)
+            verified = verify_termination_receipt(
+                envelope, {"worker-key": self.public_bytes}
+            )
+            for field in ("scope_id", "scope_device", "scope_inode", "boot_id"):
+                self.assertEqual(
+                    verified["payload"][field], registered_identity[field]
+                )
+            envelopes.append(envelope)
 
         with patch.object(settings, "ATTEMPT_CGROUP_V2_ENABLED", True), patch(
             "video_streaming.execution.attempt_scope.AttemptCgroupV2",
@@ -135,11 +151,8 @@ class AttemptScopeReceiptTests(unittest.TestCase):
             with attempt_cgroup_scope(
                     attempt_id,
                     receipt_context=self.context,
-                    receipt_sink=lambda envelope: (
-                        self.assertFalse(instances[0].cleaned),
-                        envelopes.append(envelope),
-                    ),
-                    scope_register=lambda _identity: True,
+                    receipt_sink=persist_receipt,
+                    scope_register=register_scope,
                     scope_mark_cleanup_complete=lambda: True):
                 pass
 
