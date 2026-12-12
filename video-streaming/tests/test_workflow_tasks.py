@@ -401,9 +401,6 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
                 "status": "capacity_quarantine_and_cancellation_recovery_only",
                 "recovered": 2,
                 "capacity_reservations_quarantined": 4,
-                "supervisor_termination": {
-                    "status": "disabled", "scanned": 0, "receipts": 0, "failed": 0,
-                },
             },
         )
         self.assertEqual(repository.arguments, (100, True))
@@ -460,9 +457,6 @@ class WorkflowTaskConsumerTests(unittest.TestCase):
             "status": "recovered",
             "recovered": 3,
             "capacity_reservations_quarantined": 5,
-            "supervisor_termination": {
-                "status": "disabled", "scanned": 0, "receipts": 0, "failed": 0,
-            },
         })
         self.assertEqual(repository.arguments, (100, False))
         self.assertEqual(repository.quarantine_limit, 100)
