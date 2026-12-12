@@ -168,12 +168,12 @@ def downgrade():
         )
 
     dialect = getattr(bind, "dialect", None)
-    schema = bind.execute(sa.text(
+    schema = bind.scalar(sa.text(
         "SELECT namespace.nspname "
         "FROM pg_class AS relation "
         "JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace "
         "WHERE relation.oid = to_regclass('workflow_attempt_termination_receipts')"
-    )).scalar_one_or_none()
+    ))
     if schema is None:
         schema = getattr(dialect, "default_schema_name", None)
     if dialect is not None:
