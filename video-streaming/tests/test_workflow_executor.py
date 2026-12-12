@@ -1853,6 +1853,15 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         envelope = sign_termination_receipt(
             payload, "worker-key", private_seed
         )
+        scope_fenced = []
+        fenced_hash = self.repository.fence_supervisor_scope_for_termination(
+            attempt_id,
+            "receipt-worker",
+            lease_hash,
+            lambda: scope_fenced.append(True),
+        )
+        self.assertEqual(fenced_hash, lease_hash)
+        self.assertEqual(scope_fenced, [True])
         public_key = private_key.public_key().public_bytes(
             Encoding.Raw, PublicFormat.Raw
         )
