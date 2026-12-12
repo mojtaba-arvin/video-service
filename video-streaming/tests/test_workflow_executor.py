@@ -1853,26 +1853,26 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             envelope, {"worker-key": public_key}
         )
         self.assertEqual(first["reservation_state"], "EXPIRED")
+        self.assertGreaterEqual(
+            self.repository.recover_expired_attempts(
+                now=utcnow(), limit=1000
+            ),
+            1,
+        )
+        # Replay after recovery has cleared the Attempt lease identity.
         replay = self.repository.record_supervisor_termination_receipt(
             envelope, {"worker-key": public_key}
         )
         self.assertTrue(replay["replayed"])
         self.assertEqual(replay["reservation_state"], "EXPIRED")
-        with self.repository._session.begin() as session:
-            stage_row = session.execute(
-                select(StageRecord).where(
-                    StageRecord.id == stage.id
-                ).with_for_update()
-            ).scalar_one()
-            attempt_row = session.execute(
-                select(AttemptRecord).where(
-                    AttemptRecord.id == attempt_id
-                ).with_for_update()
-            ).scalar_one()
-            recovered = self.repository._recover_expired_attempt_in_session(
-                session, stage_row, attempt_row, utcnow()
-            )
-        self.assertTrue(recovered)
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
+            self.assertIsNone(attempt.lease_token_hash)
+            self.assertEqual(reservation.state, "EXPIRED")
         replay_after_lease_clear = self.repository.record_supervisor_termination_receipt(
             envelope, {"worker-key": public_key}
         )
