@@ -299,7 +299,7 @@ class CodecBenchmarkManifestTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with self.assertRaisesRegex(BenchmarkError, "pre-acquired local_path"):
+            with self.assertRaisesRegex(BenchmarkError, "local_path must be a non-empty path when supplied"):
                 load_manifest(manifest_path)
 
 

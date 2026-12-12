@@ -97,6 +97,13 @@ def validate_manifest(manifest):
             errors.append(prefix + ".asset_type is unsupported")
         if not _https_uri_without_credentials_or_query(source.get("source_uri")):
             errors.append(prefix + ".source_uri must be HTTPS without credentials/query/fragment")
+        if "local_path" in source and not _nonempty_string(source.get("local_path")):
+            errors.append(prefix + ".local_path must be a non-empty path when supplied")
+        if "content_class" in source and (
+            not _nonempty_string(source.get("content_class"))
+            or len(source.get("content_class", "")) > 128
+        ):
+            errors.append(prefix + ".content_class must be a non-empty label of at most 128 characters")
         if not isinstance(source.get("sha256"), str) or not _SHA256.fullmatch(
             source.get("sha256", "")
         ):
