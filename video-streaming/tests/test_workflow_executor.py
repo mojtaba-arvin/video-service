@@ -2240,6 +2240,33 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             attempt.lease_expires_at = expired_at
             attempt.heartbeat_at = expired_at
 
+        receipt_context = {
+            "job_id": job_id,
+            "workflow_id": workflow.id,
+            "stage_id": stage.id,
+            "lease_identity_sha256": lease_hash,
+            "worker_id": "receipt-worker",
+        }
+        scope_identity = {
+            "scope_id": "attempt-" + attempt_id,
+            "scope_device": 1,
+            "scope_inode": 2,
+            "boot_id": "boot-test-registered-scope",
+        }
+        self.assertTrue(self.repository.register_attempt_scope(
+            attempt_id, receipt_context, scope_identity
+        ))
+        self.assertTrue(
+            self.repository.mark_supervisor_scope_missing(
+                attempt_id, now=expired_at
+            )
+        )
+        with self.repository._session() as session:
+            scope = session.query(AttemptScopeOwnershipRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(scope.state, "MISSING")
+
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import (
             Encoding, PrivateFormat, PublicFormat, NoEncryption,
@@ -2259,9 +2286,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "lease_identity_sha256": lease_hash,
             "worker_id": "receipt-worker",
             "scope_id": "attempt-" + attempt_id,
-            "scope_device": 1,
-            "scope_inode": 2,
-            "boot_id": str(uuid4()),
+            "scope_device": scope_identity["scope_device"],
+            "scope_inode": scope_identity["scope_inode"],
+            "boot_id": scope_identity["boot_id"],
             "monotonic_ns": 123456789,
             "observed_at": utcnow().isoformat(),
             "outcome": "CGROUP_KILL",
@@ -2273,6 +2300,22 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         public_key = private_key.public_key().public_bytes(
             Encoding.Raw, PublicFormat.Raw
         )
+        with self.repository._session.begin() as session:
+            stage_row = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage.id
+                ).with_for_update()
+            ).scalar_one()
+            attempt_row = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id
+                ).with_for_update()
+            ).scalar_one()
+            self.assertFalse(
+                self.repository._recover_expired_attempt_in_session(
+                    session, stage_row, attempt_row, utcnow()
+                )
+            )
         first = self.repository.record_supervisor_termination_receipt(
             envelope, {"worker-key": public_key}
         )
