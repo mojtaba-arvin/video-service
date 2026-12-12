@@ -4,7 +4,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -518,9 +518,9 @@ class TerminationReceiptTests(unittest.TestCase):
             [(attempt.id, "worker-unreserved", "c" * 64)],
         )
         self.assertEqual(len(repository.receipts), 1)
+        public_key = base64.b64decode(json.loads(public_ring)["worker-key"])
         verified = verify_termination_receipt(
-            repository.receipts[0],
-            {"worker-key": base64.b64decode(public_ring and json.loads(public_ring)["worker-key"])},
+            repository.receipts[0], {"worker-key": public_key}
         )
         self.assertEqual(verified["payload"]["attempt_id"], attempt.id)
 
