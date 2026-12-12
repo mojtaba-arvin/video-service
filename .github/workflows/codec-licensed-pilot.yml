@@ -35,12 +35,13 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - name: Install pinned codec build dependencies
+      - name: Install codec build dependencies and verify pkg-config metadata
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             build-essential git meson ninja-build nasm yasm pkg-config \
-            libx264-dev libx265-dev libsvtav1-dev
+            libx264-dev libx265-dev libsvtav1enc-dev
+          pkg-config --modversion x264 x265 SvtAv1Enc
       - name: Build pinned libvmaf 3.0.0
         run: |
           git clone --filter=blob:none https://github.com/Netflix/vmaf.git "$RUNNER_TEMP/vmaf"
@@ -54,9 +55,9 @@ jobs:
       - name: Build pinned FFmpeg with libx264, libx265, libsvtav1 and libvmaf
         run: |
           git clone --filter=blob:none https://github.com/FFmpeg/FFmpeg.git "$RUNNER_TEMP/ffmpeg"
-          git -C "$RUNNER_TEMP/ffmpeg" checkout db69d06f8bdc11943a82c3bc94f9c5e87f1a4d6a
+          git -C "$RUNNER_TEMP/ffmpeg" checkout bfc1195a2bc9b3d88cd4d1fddfb23193a6ef08ee # FFmpeg n7.1.6
           cd "$RUNNER_TEMP/ffmpeg"
-          PKG_CONFIG_PATH="/usr/local/lib/x86_64-linux-gnu/pkgconfig:/usr/local/lib/pkgconfig" \
+          PKG_CONFIG_PATH="/usr/local/lib/x86_64-linux-gnu/pkgconfig:/usr/local/lib/pkgconfig:/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig" \
             ./configure --prefix=/usr/local --enable-gpl \
               --enable-libx264 --enable-libx265 --enable-libsvtav1 --enable-libvmaf \
               --enable-shared --disable-static --disable-debug --disable-doc
@@ -70,6 +71,9 @@ jobs:
           ffmpeg -filters | grep libvmaf
           pkg-config --modversion x264 x265 SvtAv1Enc libvmaf \
             > "$RUNNER_TEMP/codec-build-info/codec-library-versions.txt"
+          dpkg-query -W -f='${binary:Package} ${Version}\\n' \
+            libx264-dev libx265-dev libsvtav1enc-dev \
+            >> "$RUNNER_TEMP/codec-build-info/codec-library-versions.txt"
       - name: Install benchmark dependency
         run: python -m pip install --disable-pip-version-check psutil==5.9.8
       - name: Acquire and verify the CC BY 3.0 source
