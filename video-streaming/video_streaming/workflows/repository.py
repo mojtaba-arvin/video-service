@@ -6824,8 +6824,8 @@ class WorkflowRepository:
         reconciled = 0
         skipped = {}
 
-        def record_skip(reason):
-            skipped[reason] = skipped.get(reason, 0) + 1
+        def record_skip(reason, stage_id=None):
+            skipped.setdefault(reason, []).append(stage_id)
 
         for candidate in candidates:
             stage_id, workflow_id, job_id, candidate_version, candidate_deferrals = candidate
@@ -6875,7 +6875,7 @@ class WorkflowRepository:
                     .with_for_update()
                 ).scalar_one_or_none()
                 if job is None or workflow is None:
-                    record_skip("job_or_workflow_missing")
+                    record_skip("job_or_workflow_missing", stage.id)
                     continue
 
                 now = now_override or utcnow()
@@ -6910,7 +6910,7 @@ class WorkflowRepository:
                         or retry_not_before > now
                         or stage.capacity_wakeup_dead_at is not None
                         or (scan_after is not None and scan_after > now)):
-                    record_skip("stale_candidate")
+                    record_skip("stale_candidate", stage.id)
                     continue
 
                 def defer_scan():
@@ -6929,12 +6929,12 @@ class WorkflowRepository:
                 ).scalar_one_or_none()
                 if running_attempt is not None:
                     defer_scan()
-                    record_skip("running_attempt")
+                    record_skip("running_attempt", stage.id)
                     continue
                 if not self._stage_input_contract_satisfied(
                         session, job_id, stage):
                     defer_scan()
-                    record_skip("input_contract")
+                    record_skip("input_contract", stage.id)
                     continue
                 dependency_statuses = session.execute(
                     select(StageRecord.status)
@@ -6952,7 +6952,7 @@ class WorkflowRepository:
                         status != StageState.FINISHED.value
                         for status in dependency_statuses):
                     defer_scan()
-                    record_skip("dependencies")
+                    record_skip("dependencies", stage.id)
                     continue
 
                 # Re-read without acquiring a new Outbox lock after Stage. The
@@ -6991,12 +6991,12 @@ class WorkflowRepository:
                                 "operator_action": "replay_dead_outbox",
                             },
                         )
-                        record_skip("dead_outbox")
+                        record_skip("dead_outbox", stage.id)
                         continue
                     if latest_outbox.state in (
                             "PENDING", "PROCESSING", "CANCELLED"):
                         defer_scan()
-                        record_skip("in_flight_outbox")
+                        record_skip("in_flight_outbox", stage.id)
                         continue
                     if latest_outbox.state == "PUBLISHED":
                         published_at = latest_outbox.published_at
@@ -7017,7 +7017,7 @@ class WorkflowRepository:
                                 )
                             )
                             stage.updated_at = now
-                            record_skip("published_within_grace")
+                            record_skip("published_within_grace", stage.id)
                             continue
 
                 next_sequence = int(stage.capacity_wakeup_sequence or 0) + 1
@@ -7042,7 +7042,7 @@ class WorkflowRepository:
                 if outbox_id is not None:
                     reconciled += 1
                 else:
-                    record_skip("dispatch_not_enabled")
+                    record_skip("dispatch_not_enabled", stage.id)
         return {
             "reconciled": reconciled,
             "candidates": len(candidates),
