@@ -15,7 +15,7 @@ from sqlalchemy import (
     JSON, BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
     ForeignKeyConstraint, Index, Integer, Numeric, PrimaryKeyConstraint, String, Text,
     UniqueConstraint, create_engine, and_, or_,
-    select, func, text, lateral, true, event, update, union_all, case,
+    select, func, text, lateral, true, event, update, union_all, case, cast, literal,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased, declarative_base, sessionmaker
@@ -7686,6 +7686,51 @@ class WorkflowRepository:
             WorkflowState.FAILED.value,
             WorkflowState.FINISHED.value,
         )
+        # Exclude a recently published wake-up before LIMIT. The locked
+        # recheck below remains authoritative for concurrent outbox changes.
+        wakeup_prefix = (
+            literal("workflow.capacity_retry:")
+            + cast(WorkflowRecord.id, String)
+            + literal(":")
+            + cast(StageRecord.id, String)
+            + literal(":")
+            + cast(StageRecord.version, String)
+            + literal(":")
+            + cast(StageRecord.capacity_deferral_count, String)
+            + literal(":")
+        )
+        wakeup_pattern = wakeup_prefix + literal("%")
+        latest_wakeup_state = (
+            select(OutboxRecord.state)
+            .where(
+                OutboxRecord.job_id == WorkflowRecord.job_id,
+                OutboxRecord.dedupe_key.like(wakeup_pattern),
+            )
+            .order_by(OutboxRecord.id.desc())
+            .limit(1)
+            .correlate(WorkflowRecord, StageRecord)
+            .scalar_subquery()
+        )
+        latest_wakeup_published_at = (
+            select(OutboxRecord.published_at)
+            .where(
+                OutboxRecord.job_id == WorkflowRecord.job_id,
+                OutboxRecord.dedupe_key.like(wakeup_pattern),
+            )
+            .order_by(OutboxRecord.id.desc())
+            .limit(1)
+            .correlate(WorkflowRecord, StageRecord)
+            .scalar_subquery()
+        )
+        publish_grace_cutoff = candidate_now - timedelta(
+            seconds=publish_loss_grace_seconds
+        )
+        publish_grace_eligible = or_(
+            latest_wakeup_state.is_(None),
+            latest_wakeup_state != "PUBLISHED",
+            latest_wakeup_published_at.is_(None),
+            latest_wakeup_published_at <= publish_grace_cutoff,
+        )
         with self._session() as session:
             candidates = session.execute(
                 select(
@@ -7718,6 +7763,7 @@ class WorkflowRepository:
                         StageRecord.capacity_retry_scan_after <= candidate_now,
                     ),
                     StageRecord.capacity_wakeup_dead_at.is_(None),
+                    publish_grace_eligible,
                 )
                 .order_by(
                     StageRecord.capacity_retry_not_before,

@@ -7760,6 +7760,80 @@ class WorkflowRepositoryTests(unittest.TestCase):
             1,
         )
 
+    def test_reconciler_filters_recent_published_wakeups_before_candidate_limit(self):
+        now = utcnow()
+        # Isolate the shared PostgreSQL acceptance database from older due rows.
+        with self.repository._session.begin() as session:
+            session.query(StageRecord).filter(
+                StageRecord.capacity_retry_not_before.is_not(None)
+            ).update(
+                {"capacity_retry_scan_after": now + timedelta(days=1)},
+                synchronize_session=False,
+            )
+        protected_job = self.create_durable_capacity_job()
+        eligible_job = self.create_durable_capacity_job()
+        self._create_due_capacity_deferral(
+            protected_job, now - timedelta(minutes=5)
+        )
+        self._create_due_capacity_deferral(
+            eligible_job, now - timedelta(minutes=3)
+        )
+        with self.repository._session.begin() as session:
+            protected_wakeup = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == protected_job,
+                    OutboxRecord.dedupe_key.like("workflow.capacity_retry:%"),
+                )
+            ).scalar_one()
+            eligible_wakeup = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == eligible_job,
+                    OutboxRecord.dedupe_key.like("workflow.capacity_retry:%"),
+                )
+            ).scalar_one()
+            protected_wakeup.state = "PUBLISHED"
+            protected_wakeup.published_at = now - timedelta(seconds=5)
+            eligible_wakeup.state = "PUBLISHED"
+            eligible_wakeup.published_at = now - timedelta(minutes=10)
+            for job_id in (protected_job, eligible_job):
+                workflow_id = session.execute(
+                    select(WorkflowRecord.id).where(
+                        WorkflowRecord.job_id == job_id
+                    )
+                ).scalar_one()
+                session.query(StageDependencyRecord).filter(
+                    StageDependencyRecord.workflow_id == workflow_id
+                ).delete(synchronize_session=False)
+
+        result = self.repository.reconcile_capacity_deferred_stages(
+            limit=1, publish_loss_grace_seconds=30, now=now
+        )
+        self.assertEqual(result["reconciled"], 1)
+        protected_stage = self.repository.get_stage_snapshot(
+            protected_job, "capacity-stage"
+        )
+        eligible_stage = self.repository.get_stage_snapshot(
+            eligible_job, "capacity-stage"
+        )
+        self.assertEqual(protected_stage["capacity_wakeup_sequence"], 0)
+        self.assertIsNone(protected_stage["capacity_retry_scan_after"])
+        self.assertEqual(eligible_stage["capacity_wakeup_sequence"], 1)
+        with self.repository._session() as session:
+            protected_rows = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == protected_job,
+                    OutboxRecord.dedupe_key.like("workflow.capacity_retry:%"),
+                )
+            ).scalars().all()
+            eligible_rows = session.execute(
+                select(OutboxRecord).where(
+                    OutboxRecord.job_id == eligible_job,
+                    OutboxRecord.dedupe_key.like("workflow.capacity_retry:%"),
+                )
+            ).scalars().all()
+        self.assertEqual(len(protected_rows), 1)
+        self.assertEqual(len(eligible_rows), 2)
+
     def test_reconciler_scan_cooldown_advances_past_blocked_rows(self):
         now = utcnow()
         # The PostgreSQL CI database is shared by this test class. Park
