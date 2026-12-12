@@ -6785,12 +6785,17 @@ class WorkflowRepository:
                     StageState.PUBLISHING.value)):
             return False
 
-        scope_state = session.execute(
-            select(AttemptScopeOwnershipRecord.state).where(
+        scope_record = session.execute(
+            select(AttemptScopeOwnershipRecord).where(
                 AttemptScopeOwnershipRecord.attempt_id == attempt.id
-            )
+            ).with_for_update()
         ).scalar_one_or_none()
-        if scope_state is not None and scope_state not in ("CLEANED", "MISSING"):
+        scope_state = scope_record.state if scope_record is not None else None
+        # A registered scope remains evidence-gated even without a capacity
+        # reservation. Missing directory metadata is not proof of termination;
+        # only an authenticated persisted receipt can release its retry fence.
+        if scope_record is not None and scope_state not in (
+                "RECEIPT_PERSISTED", "CLEANED"):
             return False
 
         workflow = session.get(WorkflowRecord, stage.workflow_id)
@@ -6819,17 +6824,37 @@ class WorkflowRepository:
         )
         evidence_hash = decision.get("termination_evidence_sha256")
         evidence_required = bool(
+            scope_record is not None
+            or (
+                manual_reservation is not None
+                and manual_reservation.termination_evidence_required
+            )
+        )
+        receipt_applied = bool(
+            scope_record is not None
+            and receipt is not None
+            and scope_state in ("RECEIPT_PERSISTED", "CLEANED")
+            and receipt.job_id == workflow.job_id
+            and receipt.workflow_id == workflow.id
+            and receipt.stage_id == stage.id
+            and receipt.worker_id == scope_record.worker_id
+            and receipt.lease_identity_sha256 == scope_record.lease_identity_sha256
+            and receipt.scope_id == scope_record.scope_id
+            and receipt.scope_device == scope_record.scope_device
+            and receipt.scope_inode == scope_record.scope_inode
+            and receipt.boot_id == scope_record.boot_id
+        )
+        if (
             manual_reservation is not None
             and manual_reservation.termination_evidence_required
-        )
-        receipt_applied = False
-        if evidence_required and receipt is not None:
+            and receipt is not None
+        ):
             if manual_reservation.state in ("RESERVED", "RECONCILE_REQUIRED"):
                 receipt_applied = self._apply_supervisor_termination_receipt(
                     session, attempt, manual_reservation, receipt, now
                 )
             elif manual_reservation.state == "EXPIRED":
-                receipt_applied = (
+                receipt_applied = receipt_applied or (
                     (manual_reservation.decision_json or {}).get(
                         "termination_receipt_sha256"
                     ) == receipt.receipt_sha256
