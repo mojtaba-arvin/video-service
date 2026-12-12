@@ -8415,6 +8415,30 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertEqual(eligible_attempt.state, AttemptState.RETRYABLE.value)
             self.assertEqual(eligible_reservation.state, "RECONCILE_REQUIRED")
 
+    def test_terminal_jobs_do_not_consume_active_recovery_batch_limit(self):
+        now = utcnow()
+        terminal = self.create_reserved_attempt(
+            "terminal-recovery-worker", now - timedelta(minutes=5),
+            termination_evidence_required=False,
+        )
+        eligible = self.create_reserved_attempt(
+            "active-recovery-worker", now - timedelta(minutes=5),
+            termination_evidence_required=False,
+        )
+        with self.repository._session.begin() as session:
+            terminal_job = session.get(JobRecord, terminal[0])
+            terminal_job.state = JobState.FAILED.value
+
+        recovered = self.repository.recover_expired_attempts(
+            now=now, limit=1
+        )
+        self.assertEqual(recovered, 1)
+        with self.repository._session() as session:
+            terminal_attempt = session.get(AttemptRecord, terminal[1])
+            eligible_attempt = session.get(AttemptRecord, eligible[1])
+            self.assertEqual(terminal_attempt.state, AttemptState.RUNNING.value)
+            self.assertEqual(eligible_attempt.state, AttemptState.RETRYABLE.value)
+
     def test_cgroup_disabled_keeps_legacy_reserved_attempt_recovery(self):
         now = utcnow()
         with self.repository._session.begin() as session:

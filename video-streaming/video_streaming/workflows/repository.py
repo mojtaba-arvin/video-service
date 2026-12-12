@@ -9708,6 +9708,13 @@ class WorkflowRepository:
                     AttemptRecord.state == AttemptState.RUNNING.value,
                     AttemptRecord.lease_token_hash.is_not(None),
                     AttemptRecord.lease_expires_at <= now,
+                    StageRecord.status.in_(
+                        (
+                            StageState.PROCESSING.value,
+                            StageState.VALIDATED.value,
+                            StageState.PUBLISHING.value,
+                        )
+                    ),
                 )
             )
             evidence_hash = CapacityReservationRecord.decision_json[
@@ -9727,12 +9734,13 @@ class WorkflowRepository:
                 func.length(reconciled_issuer) > 0,
                 func.length(reconciled_subject) > 0,
             )
-            terminal_job_sql = JobRecord.state.in_((
+            terminal_job_states = (
                 JobState.CANCEL_REQUESTED.value,
                 JobState.CANCELLED.value,
                 JobState.FAILED.value,
                 JobState.FINISHED.value,
-            ))
+            )
+            terminal_job_sql = JobRecord.state.in_(terminal_job_states)
             # Quarantine-only pass: recheck the receipt and both leases under
             # Stage -> Attempt -> Job -> Reservation -> Receipt locks. A receipt
             # arriving after this query is not applied here; the next eligible
@@ -9866,38 +9874,60 @@ class WorkflowRepository:
                 blocked_reservation.state = "RECONCILE_REQUIRED"
                 blocked_reservation.updated_at = now
 
-            candidate_query = (
-                candidate_query
-                .outerjoin(
-                    CapacityReservationRecord,
-                    CapacityReservationRecord.attempt_id == AttemptRecord.id,
-                )
-                .outerjoin(
-                    AttemptTerminationReceiptRecord,
-                    AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id,
-                )
-                .where(
-                    or_(
-                        terminal_job_sql,
-                        CapacityReservationRecord.attempt_id.is_(None),
-                        CapacityReservationRecord.termination_evidence_required.is_(False),
-                        AttemptTerminationReceiptRecord.attempt_id.is_not(None),
-                        manual_evidence_sql,
-                    ),
-                )
-            )
             if cancel_only:
                 # When durable dispatch is disabled, still finish cancellation
                 # for lost workers, but never move ordinary Jobs to RETRY_WAIT.
-                candidate_query = candidate_query.where(
-                    JobRecord.state == JobState.CANCEL_REQUESTED.value
+                candidates = session.execute(
+                    candidate_query.where(
+                        JobRecord.state == JobState.CANCEL_REQUESTED.value
+                    ).order_by(
+                        AttemptRecord.lease_expires_at,
+                        AttemptRecord.id,
+                    ).limit(limit)
+                ).all()
+            else:
+                # Active Jobs get the full batch budget first. Terminal Jobs
+                # are processed from a separate remainder so a backlog of old
+                # cancelled/failed attempts cannot starve retryable work.
+                eligible_query = (
+                    candidate_query
+                    .outerjoin(
+                        CapacityReservationRecord,
+                        CapacityReservationRecord.attempt_id == AttemptRecord.id,
+                    )
+                    .outerjoin(
+                        AttemptTerminationReceiptRecord,
+                        AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id,
+                    )
+                    .where(
+                        JobRecord.state.notin_(terminal_job_states),
+                        or_(
+                            CapacityReservationRecord.attempt_id.is_(None),
+                            CapacityReservationRecord.termination_evidence_required.is_(False),
+                            AttemptTerminationReceiptRecord.attempt_id.is_not(None),
+                            manual_evidence_sql,
+                        ),
+                    )
                 )
-            candidates = session.execute(
-                candidate_query.order_by(
-                    AttemptRecord.lease_expires_at,
-                    AttemptRecord.id,
-                ).limit(limit)
-            ).all()
+                eligible_candidates = session.execute(
+                    eligible_query.order_by(
+                        AttemptRecord.lease_expires_at,
+                        AttemptRecord.id,
+                    ).limit(limit)
+                ).all()
+                remaining_limit = max(0, limit - len(eligible_candidates))
+                terminal_candidates = (
+                    session.execute(
+                        candidate_query.where(
+                            terminal_job_sql
+                        ).order_by(
+                            AttemptRecord.lease_expires_at,
+                            AttemptRecord.id,
+                        ).limit(remaining_limit)
+                    ).all()
+                    if remaining_limit else []
+                )
+                candidates = eligible_candidates + terminal_candidates
 
             for attempt_id, stage_id in candidates:
                 stage = session.execute(
