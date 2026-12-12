@@ -2750,10 +2750,32 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertFalse(
                 self.repository._recover_expired_attempt_for_stage(job_id, "p0")
             )
-            with self.assertRaises(StageAlreadyRunning):
-                self.repository.claim_attempt(
-                    job_id, "p0", lease_owner="worker-new", lease_ttl_seconds=60
-                )
+            with self.repository._session.begin() as session:
+                enabled_pool_ids = session.query(CapacityPoolRecord.pool_id).filter(
+                    CapacityPoolRecord.pool_kind == "CPU",
+                    CapacityPoolRecord.enabled.is_(True),
+                ).all()
+                if enabled_pool_ids:
+                    session.query(CapacityPoolRecord).filter(
+                        CapacityPoolRecord.pool_id.in_([row[0] for row in enabled_pool_ids])
+                    ).update(
+                        {CapacityPoolRecord.enabled: False},
+                        synchronize_session=False,
+                    )
+            try:
+                with self.assertRaises(StageAlreadyRunning):
+                    self.repository.claim_attempt(
+                        job_id, "p0", lease_owner="worker-new", lease_ttl_seconds=60
+                    )
+            finally:
+                if enabled_pool_ids:
+                    with self.repository._session.begin() as session:
+                        session.query(CapacityPoolRecord).filter(
+                            CapacityPoolRecord.pool_id.in_([row[0] for row in enabled_pool_ids])
+                        ).update(
+                            {CapacityPoolRecord.enabled: True},
+                            synchronize_session=False,
+                        )
             with self.assertRaises(AttemptLeaseLost):
                 self.repository.renew_attempt_lease(
                     job_id, "p0", old_id, old_token
