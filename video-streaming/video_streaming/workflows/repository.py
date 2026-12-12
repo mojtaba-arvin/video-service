@@ -6082,23 +6082,42 @@ class WorkflowRepository:
             ).with_for_update()
         ).scalar_one_or_none()
 
-        # Keep the global lock order Attempt -> Job -> Reservation -> Receipt.
+        # Stage is already locked by the caller. Keep the global order:
+        # Stage -> Attempt -> Job -> CapacityReservation -> Receipt.
         # Lease expiry is not proof that the worker's child processes stopped.
         manual_reservation = session.execute(
             select(CapacityReservationRecord)
             .where(CapacityReservationRecord.attempt_id == attempt.id)
             .with_for_update()
         ).scalar_one_or_none()
-        receipt_exists = session.execute(
-            select(AttemptTerminationReceiptRecord.id).where(
+        receipt = session.execute(
+            select(AttemptTerminationReceiptRecord).where(
                 AttemptTerminationReceiptRecord.attempt_id == attempt.id
             ).with_for_update()
         ).scalar_one_or_none()
+        receipt_exists = receipt is not None
         decision = (
             dict(manual_reservation.decision_json or {})
             if manual_reservation is not None else {}
         )
         evidence_hash = decision.get("termination_evidence_sha256")
+        evidence_required = bool(
+            manual_reservation is not None
+            and manual_reservation.termination_evidence_required
+        )
+        receipt_applied = False
+        if evidence_required and receipt is not None:
+            if manual_reservation.state in ("RESERVED", "RECONCILE_REQUIRED"):
+                receipt_applied = self._apply_supervisor_termination_receipt(
+                    session, attempt, manual_reservation, receipt, now
+                )
+            elif manual_reservation.state == "EXPIRED":
+                receipt_applied = (
+                    (manual_reservation.decision_json or {}).get(
+                        "termination_receipt_sha256"
+                    ) == receipt.receipt_sha256
+                )
+            decision = dict(manual_reservation.decision_json or {})
         manual_evidence = (
             manual_reservation is not None
             and manual_reservation.state == "EXPIRED"
@@ -6109,6 +6128,7 @@ class WorkflowRepository:
             and bool(decision.get("reconciled_by_issuer"))
             and bool(decision.get("reconciled_by_subject"))
         )
+        evidence_pending = evidence_required and not receipt_applied and not manual_evidence
 
         terminal_job = job is None or job.state in (
             JobState.CANCEL_REQUESTED.value,
@@ -6117,12 +6137,7 @@ class WorkflowRepository:
             JobState.FINISHED.value,
         )
         if terminal_job:
-            evidence_pending = (
-                require_termination_evidence
-                and manual_reservation is not None
-                and receipt_exists is None
-                and not manual_evidence
-            )
+            evidence_pending = evidence_required and not receipt_applied and not manual_evidence
             if evidence_pending and manual_reservation.state == "RESERVED":
                 lease_matches = (
                     manual_reservation.lease_token_hash == attempt.lease_token_hash
@@ -6205,12 +6220,7 @@ class WorkflowRepository:
                 )
             return True
 
-        if (
-                require_termination_evidence
-                and manual_reservation is not None
-                and receipt_exists is None
-                and not manual_evidence
-        ):
+        if evidence_pending:
             if manual_reservation.state == "RESERVED":
                 lease_matches = (
                     manual_reservation.lease_token_hash == attempt.lease_token_hash
@@ -6228,15 +6238,6 @@ class WorkflowRepository:
             # without a reservation have no reserved capacity to release and
             # retain the legacy lease-recovery contract.
             return False
-        if (
-                require_termination_evidence
-                and manual_reservation is not None
-                and (
-                    manual_reservation.state != "EXPIRED"
-                    or manual_reservation.released_at is None
-                )):
-            return False
-
         if stage.status in (
                 StageState.PROCESSING.value,
                 StageState.VALIDATED.value):
@@ -9657,21 +9658,19 @@ class WorkflowRepository:
     def recover_expired_attempts(
             self, now=None, pricing=None, limit=100, cancel_only=False,
             require_termination_evidence=True):
-        """Recover expired Attempts with reservation-aware termination gating.
+        """Recover expired Attempts using each reservation's admission policy.
 
-        Cgroup-backed capacity reservations require a supervisor receipt or
-        explicit operator-attested reconciliation before retry or lease clear.
-        Attempts without a reservation retain legacy lease recovery because
-        there is no reserved capacity to release. Terminal Job cancellation
-        may clear an Attempt lease while keeping unresolved capacity quarantined.
+        Reservations for process-group operations wait for a supervisor receipt
+        or explicit operator attestation before retry or capacity release.
+        Other expired reservations may allow Attempt retry, but remain
+        quarantined until receipt or operator reconciliation. Attempts without
+        a reservation retain legacy lease recovery.
 
-        When cgroup evidence is required, a separate bounded pass first
-        quarantines expired reservations without evidence; a second query
-        filters receipt/manual-evidence eligibility before applying the
-        recovery limit, so blocked Attempts cannot starve eligible work. With
-        cgroup mode disabled, the legacy lease-recovery query is retained.
-        Mutations lock Stage then Attempt, matching claim/heartbeat/completion
-        order and allowing pollers.
+        A bounded quarantine-only pass marks evidence-required reservations
+        without receipts; it never transitions Attempts or consumes the
+        eligible recovery limit. The following query applies receipt/manual
+        evidence eligibility before its limit. Mutations lock Stage then
+        Attempt, matching claim/heartbeat/completion order.
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 1000:
             raise ValueError("limit must be between 1 and 1000")
@@ -9703,136 +9702,188 @@ class WorkflowRepository:
                     AttemptRecord.lease_expires_at <= now,
                 )
             )
-            if require_termination_evidence:
-                evidence_hash = CapacityReservationRecord.decision_json[
-                    "termination_evidence_sha256"
-                ].as_string()
-                reconciled_issuer = CapacityReservationRecord.decision_json[
-                    "reconciled_by_issuer"
-                ].as_string()
-                reconciled_subject = CapacityReservationRecord.decision_json[
-                    "reconciled_by_subject"
-                ].as_string()
-                manual_evidence_sql = and_(
-                    CapacityReservationRecord.state == "EXPIRED",
-                    CapacityReservationRecord.released_at.is_not(None),
-                    func.length(evidence_hash) == 64,
-                    evidence_hash.op("~")(r"^[0-9a-f]{64}$"),
-                    func.length(reconciled_issuer) > 0,
-                    func.length(reconciled_subject) > 0,
+            evidence_hash = CapacityReservationRecord.decision_json[
+                "termination_evidence_sha256"
+            ].as_string()
+            reconciled_issuer = CapacityReservationRecord.decision_json[
+                "reconciled_by_issuer"
+            ].as_string()
+            reconciled_subject = CapacityReservationRecord.decision_json[
+                "reconciled_by_subject"
+            ].as_string()
+            manual_evidence_sql = and_(
+                CapacityReservationRecord.state == "EXPIRED",
+                CapacityReservationRecord.released_at.is_not(None),
+                func.length(evidence_hash) == 64,
+                evidence_hash.op("~")(r"^[0-9a-f]{64}$"),
+                func.length(reconciled_issuer) > 0,
+                func.length(reconciled_subject) > 0,
+            )
+            terminal_job_sql = JobRecord.state.in_((
+                JobState.CANCEL_REQUESTED.value,
+                JobState.CANCELLED.value,
+                JobState.FAILED.value,
+                JobState.FINISHED.value,
+            ))
+            # Quarantine-only pass: recheck the receipt and both leases under
+            # Stage -> Attempt -> Job -> Reservation -> Receipt locks. A receipt
+            # arriving after this query is not applied here; the next eligible
+            # pass applies it. This pass never changes Attempt/Stage state.
+            blocked_query = (
+                select(AttemptRecord.id, AttemptRecord.stage_id)
+                .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
+                .join(WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id)
+                .join(JobRecord, WorkflowRecord.job_id == JobRecord.id)
+                .join(
+                    CapacityReservationRecord,
+                    CapacityReservationRecord.attempt_id == AttemptRecord.id,
                 )
-                terminal_job_sql = JobRecord.state.in_((
-                    JobState.CANCEL_REQUESTED.value,
-                    JobState.CANCELLED.value,
-                    JobState.FAILED.value,
-                    JobState.FINISHED.value,
-                ))
-                # Quarantine expired reservations that lack evidence in a
-                # separate bounded pass. They do not consume the eligible
-                # recovery batch and therefore cannot starve receipt-backed work.
-                blocked_query = (
-                    select(AttemptRecord.id, AttemptRecord.stage_id)
-                    .join(
-                        StageRecord,
-                        AttemptRecord.stage_id == StageRecord.id,
-                    )
-                    .join(
-                        WorkflowRecord,
-                        StageRecord.workflow_id == WorkflowRecord.id,
-                    )
-                    .join(
-                        JobRecord,
-                        WorkflowRecord.job_id == JobRecord.id,
-                    )
-                    .join(
-                        CapacityReservationRecord,
-                        CapacityReservationRecord.attempt_id == AttemptRecord.id,
-                    )
-                    .outerjoin(
-                        AttemptTerminationReceiptRecord,
-                        AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id,
-                    )
-                    .where(
-                        AttemptRecord.state == AttemptState.RUNNING.value,
-                        AttemptRecord.lease_token_hash.is_not(None),
-                        AttemptRecord.lease_expires_at <= now,
-                        CapacityReservationRecord.state == "RESERVED",
-                        CapacityReservationRecord.lease_expires_at <= now,
-                        AttemptTerminationReceiptRecord.attempt_id.is_(None),
-                        JobRecord.state.notin_((
-                            JobState.CANCEL_REQUESTED.value,
-                            JobState.CANCELLED.value,
-                            JobState.FAILED.value,
-                            JobState.FINISHED.value,
-                        )),
-                    )
-                    .order_by(
-                        AttemptRecord.lease_expires_at,
-                        AttemptRecord.id,
-                    )
-                    .limit(limit)
+                .outerjoin(
+                    AttemptTerminationReceiptRecord,
+                    AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id,
                 )
-                for blocked_attempt_id, blocked_stage_id in session.execute(
-                        blocked_query).all():
-                    blocked_stage = session.execute(
-                        select(StageRecord).where(
-                            StageRecord.id == blocked_stage_id
-                        ).with_for_update(skip_locked=True)
-                    ).scalar_one_or_none()
-                    if blocked_stage is None:
-                        continue
-                    blocked_attempt = session.execute(
-                        select(AttemptRecord).where(
-                            AttemptRecord.id == blocked_attempt_id
-                        ).with_for_update().execution_options(
-                            populate_existing=True
-                        )
-                    ).scalar_one_or_none()
-                    if blocked_attempt is None:
-                        continue
-                    if self._recover_expired_attempt_in_session(
-                            session,
-                            blocked_stage,
-                            blocked_attempt,
-                            now,
-                            pricing,
-                            require_termination_evidence=True):
-                        recovered += 1
-                candidate_query = (
-                    candidate_query
-                    .outerjoin(
-                        CapacityReservationRecord,
-                        CapacityReservationRecord.attempt_id == AttemptRecord.id,
-                    )
-                    .outerjoin(
-                        AttemptTerminationReceiptRecord,
-                        AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id,
-                    )
-                    .where(
-                        or_(
-                            terminal_job_sql,
-                            CapacityReservationRecord.attempt_id.is_(None),
-                            AttemptTerminationReceiptRecord.attempt_id.is_not(None),
-                            manual_evidence_sql,
-                        ),
-                    )
+                .where(
+                    AttemptRecord.state == AttemptState.RUNNING.value,
+                    AttemptRecord.lease_token_hash.is_not(None),
+                    AttemptRecord.lease_expires_at <= now,
+                    StageRecord.status.in_((
+                        StageState.PROCESSING.value,
+                        StageState.VALIDATED.value,
+                        StageState.PUBLISHING.value,
+                    )),
+                    CapacityReservationRecord.termination_evidence_required.is_(True),
+                    CapacityReservationRecord.state == "RESERVED",
+                    CapacityReservationRecord.lease_expires_at <= now,
+                    AttemptTerminationReceiptRecord.attempt_id.is_(None),
+                    JobRecord.state.notin_((
+                        JobState.CANCEL_REQUESTED.value,
+                        JobState.CANCELLED.value,
+                        JobState.FAILED.value,
+                        JobState.FINISHED.value,
+                    )),
                 )
+                .order_by(AttemptRecord.lease_expires_at, AttemptRecord.id)
+                .limit(limit)
+            )
+            for blocked_attempt_id, blocked_stage_id in session.execute(
+                    blocked_query).all():
+                blocked_stage = session.execute(
+                    select(StageRecord).where(
+                        StageRecord.id == blocked_stage_id
+                    ).with_for_update(skip_locked=True)
+                ).scalar_one_or_none()
+                if blocked_stage is None:
+                    continue
+                blocked_attempt = session.execute(
+                    select(AttemptRecord).where(
+                        AttemptRecord.id == blocked_attempt_id
+                    ).with_for_update().execution_options(
+                        populate_existing=True
+                    )
+                ).scalar_one_or_none()
+                if blocked_attempt is None:
+                    continue
+                blocked_workflow = session.get(
+                    WorkflowRecord, blocked_stage.workflow_id
+                )
+                if blocked_workflow is None:
+                    continue
+                blocked_job = session.execute(
+                    select(JobRecord).where(
+                        JobRecord.id == blocked_workflow.job_id
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                if blocked_job is None or blocked_job.state in (
+                        JobState.CANCEL_REQUESTED.value,
+                        JobState.CANCELLED.value,
+                        JobState.FAILED.value,
+                        JobState.FINISHED.value):
+                    continue
+                blocked_reservation = session.execute(
+                    select(CapacityReservationRecord).where(
+                        CapacityReservationRecord.attempt_id == blocked_attempt.id
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                if (
+                    blocked_reservation is None
+                    or not blocked_reservation.termination_evidence_required
+                    or blocked_reservation.state != "RESERVED"
+                ):
+                    continue
+                stored_receipt = session.execute(
+                    select(AttemptTerminationReceiptRecord).where(
+                        AttemptTerminationReceiptRecord.attempt_id == blocked_attempt.id
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                blocked_attempt_expiry = blocked_attempt.lease_expires_at
+                if blocked_attempt_expiry is not None and (
+                        blocked_attempt_expiry.tzinfo is None
+                        or blocked_attempt_expiry.utcoffset() is None):
+                    blocked_attempt_expiry = blocked_attempt_expiry.replace(
+                        tzinfo=timezone.utc
+                    )
+                blocked_reservation_expiry = blocked_reservation.lease_expires_at
+                if blocked_reservation_expiry is not None and (
+                        blocked_reservation_expiry.tzinfo is None
+                        or blocked_reservation_expiry.utcoffset() is None):
+                    blocked_reservation_expiry = blocked_reservation_expiry.replace(
+                        tzinfo=timezone.utc
+                    )
+                if (
+                    stored_receipt is not None
+                    or blocked_attempt.state != AttemptState.RUNNING.value
+                    or blocked_attempt_expiry is None
+                    or blocked_attempt_expiry > now
+                    or blocked_reservation_expiry is None
+                    or blocked_reservation_expiry > now
+                ):
+                    continue
+                blocked_decision = dict(blocked_reservation.decision_json or {})
+                blocked_decision["reservation_lease_matches_attempt"] = (
+                    blocked_reservation.lease_token_hash
+                    == blocked_attempt.lease_token_hash
+                    and blocked_reservation.lease_expires_at
+                    == blocked_attempt.lease_expires_at
+                )
+                blocked_decision["reconciliation_reason"] = (
+                    "WORKER_TERMINATION_UNVERIFIED"
+                )
+                blocked_reservation.decision_json = blocked_decision
+                blocked_reservation.state = "RECONCILE_REQUIRED"
+                blocked_reservation.updated_at = now
+
+            candidate_query = (
+                candidate_query
+                .outerjoin(
+                    CapacityReservationRecord,
+                    CapacityReservationRecord.attempt_id == AttemptRecord.id,
+                )
+                .outerjoin(
+                    AttemptTerminationReceiptRecord,
+                    AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id,
+                )
+                .where(
+                    or_(
+                        terminal_job_sql,
+                        CapacityReservationRecord.attempt_id.is_(None),
+                        CapacityReservationRecord.termination_evidence_required.is_(False),
+                        AttemptTerminationReceiptRecord.attempt_id.is_not(None),
+                        manual_evidence_sql,
+                    ),
+                )
+            )
             if cancel_only:
                 # When durable dispatch is disabled, still finish cancellation
                 # for lost workers, but never move ordinary Jobs to RETRY_WAIT.
                 candidate_query = candidate_query.where(
                     JobRecord.state == JobState.CANCEL_REQUESTED.value
                 )
-            remaining_limit = max(0, limit - recovered)
-            candidates = (
-                session.execute(
-                    candidate_query.order_by(
-                        AttemptRecord.lease_expires_at,
-                        AttemptRecord.id,
-                    ).limit(remaining_limit)
-                ).all()
-                if remaining_limit else []
-            )
+            candidates = session.execute(
+                candidate_query.order_by(
+                    AttemptRecord.lease_expires_at,
+                    AttemptRecord.id,
+                ).limit(limit)
+            ).all()
 
             for attempt_id, stage_id in candidates:
                 stage = session.execute(
