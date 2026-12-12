@@ -314,6 +314,12 @@ def recover_expired_workflow_attempts():
     inspection and receipt production run in the standalone per-host
     supervisor daemon so a slow or unavailable host cannot delay independent
     capacity quarantine and cancellation recovery.
+
+    Repository recovery may cancel expired Attempts for terminal Jobs without
+    a receipt, but keeps their capacity reservations quarantined. An identical
+    authenticated receipt already stored in the database remains replayable
+    even if current signing configuration is unavailable; missing signing
+    configuration blocks new receipts, not cancellation or stored evidence.
     """
     if not settings.WORKFLOW_DATABASE_URL:
         return {
