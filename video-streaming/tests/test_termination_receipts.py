@@ -227,9 +227,18 @@ class TerminationReceiptTests(unittest.TestCase):
 
     def test_missing_cgroup_scopes_do_not_stall_bounded_supervisor_scan(self):
         attempts = [
-            SimpleNamespace(id=str(uuid4()), state="FAILED"),
-            SimpleNamespace(id=str(uuid4()), state="RETRYABLE"),
-            SimpleNamespace(id=str(uuid4()), state="FAILED"),
+            SimpleNamespace(
+                id=str(uuid4()), state="FAILED",
+                lease_token_hash="b" * 64, lease_owner="worker",
+            ),
+            SimpleNamespace(
+                id=str(uuid4()), state="RETRYABLE",
+                lease_token_hash="b" * 64, lease_owner="worker",
+            ),
+            SimpleNamespace(
+                id=str(uuid4()), state="FAILED",
+                lease_token_hash="b" * 64, lease_owner="worker",
+            ),
         ]
         stage = SimpleNamespace(id=str(uuid4()))
         workflow = SimpleNamespace(id=str(uuid4()), job_id=str(uuid4()))
@@ -281,6 +290,17 @@ class TerminationReceiptTests(unittest.TestCase):
                 ]
                 return True
 
+            def fence_supervisor_scope_for_termination(
+                    self, attempt_id, worker_id, lease_identity_sha256, seal_scope):
+                reservation = reservations[attempt_id]
+                if worker_id != reservation.lease_owner:
+                    return False
+                seal_scope()
+                return lease_identity_sha256
+
+            def mark_supervisor_scan_failed(self, attempt_id, reason, now=None):
+                return True
+
             def record_supervisor_termination_receipt(self, envelope, public_keys):
                 self.receipts.append(envelope)
                 return {"reservation_state": "EXPIRED"}
@@ -291,6 +311,8 @@ class TerminationReceiptTests(unittest.TestCase):
             os.mkdir(valid_scope)
             with open(os.path.join(valid_scope, "cgroup.events"), "w") as stream:
                 stream.write("populated 0\nfrozen 0\n")
+            with open(os.path.join(valid_scope, "pids.max"), "w") as stream:
+                stream.write("64")
             public_ring = json.dumps({
                 "worker-key": base64.b64encode(self.public_bytes).decode("ascii")
             })
