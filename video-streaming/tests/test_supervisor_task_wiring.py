@@ -1,5 +1,6 @@
 """Guard the real Celery Beat -> recovery task -> cgroup supervisor path."""
 from pathlib import Path
+import shlex
 import unittest
 
 
@@ -28,8 +29,22 @@ class SupervisorTaskWiringTests(unittest.TestCase):
         self.assertIn('def run_forever(', supervisor_daemon)
 
         beat_section = circus.split("[watcher:celery-beat]", 1)[1].split("[env]", 1)[0]
-        self.assertRegex(beat_section, r"(?m)^cmd\s*=.*celery\s*$")
-        self.assertRegex(beat_section, r"(?m)^args\s*=.*\sbeat\s+-l\s+info\s*$")
+        command_line = next(
+            line.split("=", 1)[1].strip()
+            for line in beat_section.splitlines()
+            if line.strip().startswith("cmd")
+        )
+        argument_line = next(
+            line.split("=", 1)[1].strip()
+            for line in beat_section.splitlines()
+            if line.strip().startswith("args")
+        )
+        self.assertEqual(Path(command_line).name, "celery")
+        beat_args = shlex.split(argument_line)
+        self.assertIn("beat", beat_args)
+        self.assertNotIn("worker", beat_args)
+        beat_index = beat_args.index("beat")
+        self.assertEqual(beat_args[beat_index + 1:beat_index + 3], ["-l", "info"])
 
 
 if __name__ == "__main__":
