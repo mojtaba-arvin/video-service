@@ -217,7 +217,8 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             )
 
     def _create_tenant_job(
-            self, tenant_id, resource_profile="control", enqueue_dispatch=False):
+            self, tenant_id, resource_profile="control", enqueue_dispatch=False,
+            operation="video.input.check"):
         job_id = str(uuid4())
         principal = RequestPrincipal(
             issuer="https://issuer.example",
@@ -234,7 +235,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             "workflow_version": "1",
             "job_id": job_id,
             "nodes": [node(
-                "check", "video.input.check", resource_profile=resource_profile
+                "check", operation, resource_profile=resource_profile
             )],
         }
         self.repository.create_job(
@@ -781,15 +782,18 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
 
     def test_expired_worker_recovery_quarantines_capacity_without_receipt(self):
         tenant = "capacity-expiry-" + str(uuid4())
-        job_id = self._create_tenant_job(tenant)
+        job_id = self._create_tenant_job(tenant, operation="video.hls.package")
         other_tenant = "capacity-expiry-other-" + str(uuid4())
         other_job = self._create_tenant_job(other_tenant)
         self._seed_capacity(
             [tenant, other_tenant], pool_cpu=1, tenant_attempts=1, tenant_cpu=1
         )
-        attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
-            job_id, "check", lease_owner="worker-lost"
-        )
+        with mock.patch(
+            "video_streaming.settings.ATTEMPT_CGROUP_V2_ENABLED", True
+        ):
+            attempt_id, _number, _token, _expiry = self.repository.claim_node_attempt(
+                job_id, "check", lease_owner="worker-lost"
+            )
         expired_at = utcnow() - timedelta(seconds=1)
         with self.repository._session.begin() as session:
             attempt = session.get(AttemptRecord, attempt_id)
@@ -1853,12 +1857,22 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             envelope, {"worker-key": public_key}
         )
         self.assertEqual(first["reservation_state"], "EXPIRED")
-        self.assertGreaterEqual(
-            self.repository.recover_expired_attempts(
-                now=utcnow(), limit=1000
-            ),
-            1,
-        )
+        with self.repository._session.begin() as session:
+            stage_row = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage.id
+                ).with_for_update()
+            ).scalar_one()
+            attempt_row = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id
+                ).with_for_update()
+            ).scalar_one()
+            self.assertTrue(
+                self.repository._recover_expired_attempt_in_session(
+                    session, stage_row, attempt_row, utcnow()
+                )
+            )
         # Replay after recovery has cleared the Attempt lease identity.
         replay = self.repository.record_supervisor_termination_receipt(
             envelope, {"worker-key": public_key}
@@ -1937,12 +1951,22 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         )
         self.assertIsNone(first["reservation_state"])
         self.assertFalse(first["replayed"])
-        self.assertGreaterEqual(
-            self.repository.recover_expired_attempts(
-                now=utcnow(), limit=1000
-            ),
-            1,
-        )
+        with self.repository._session.begin() as session:
+            stage_row = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage.id
+                ).with_for_update()
+            ).scalar_one()
+            attempt_row = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id
+                ).with_for_update()
+            ).scalar_one()
+            self.assertTrue(
+                self.repository._recover_expired_attempt_in_session(
+                    session, stage_row, attempt_row, utcnow()
+                )
+            )
         replay = self.repository.record_supervisor_termination_receipt(
             envelope, {"worker-key": public_key}
         )
