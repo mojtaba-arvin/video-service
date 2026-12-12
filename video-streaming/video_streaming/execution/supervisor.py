@@ -250,17 +250,21 @@ def reconcile_orphaned_attempt_cgroups(
     def _candidate_scan_key(row):
         attempt, _stage, _workflow, reservation = row
         scope = scope_by_attempt_id.get(attempt.id)
+        reservation_scan = (
+            getattr(reservation, "supervisor_scan_attempted_at", None)
+            if reservation is not None else None
+        )
         if scope is not None:
             scan_time = scope.scan_retry_after or scope.registered_at
-        elif (
-            reservation is not None
-            and reservation.supervisor_scan_attempted_at is not None
-        ):
-            scan_time = reservation.supervisor_scan_attempted_at
         else:
-            scan_time = attempt.supervisor_scan_attempted_at
+            scan_time = (
+                reservation_scan
+                or getattr(attempt, "supervisor_scan_attempted_at", None)
+            )
         created_at = (
-            scope.registered_at if scope is not None else attempt.started_at
+            scope.registered_at
+            if scope is not None
+            else getattr(attempt, "started_at", None)
         )
         return (
             _timestamp(scan_time),
