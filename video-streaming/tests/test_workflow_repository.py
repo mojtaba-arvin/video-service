@@ -7804,6 +7804,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 session.query(StageDependencyRecord).filter(
                     StageDependencyRecord.workflow_id == workflow_id
                 ).delete(synchronize_session=False)
+                stage_row = session.query(StageRecord).filter_by(
+                    workflow_id=workflow_id, stage_key="capacity-stage"
+                ).one()
+                self.assertTrue(
+                    self.repository._stage_input_contract_satisfied(
+                        session, job_id, stage_row
+                    )
+                )
 
         result = self.repository.reconcile_capacity_deferred_stages(
             limit=1, publish_loss_grace_seconds=30, now=now

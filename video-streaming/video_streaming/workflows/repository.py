@@ -7653,9 +7653,10 @@ class WorkflowRepository:
             self, limit=100, publish_loss_grace_seconds=60, now=None):
         """Recreate lost capacity wake-ups with bounded, fair per-stage scans.
 
-        Candidate discovery excludes terminal Jobs/Workflows before applying
-        the limit. A persisted scan cooldown moves rows blocked by a live
-        Attempt, dependency, or in-flight Outbox row behind later candidates.
+        Candidate discovery excludes terminal Jobs/Workflows and recently
+        published wake-ups before applying the limit. A persisted scan cooldown
+        moves rows blocked by a live Attempt, dependency, or in-flight Outbox
+        row behind later candidates.
         Outbox rows for this wake-up are locked before Stage/Job/Workflow.
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
@@ -7706,7 +7707,9 @@ class WorkflowRepository:
                 OutboxRecord.job_id == WorkflowRecord.job_id,
                 OutboxRecord.dedupe_key.like(wakeup_pattern),
             )
-            .order_by(OutboxRecord.id.desc())
+            .order_by(
+                cast(func.split_part(OutboxRecord.dedupe_key, ":", 6), Integer).desc()
+            )
             .limit(1)
             .correlate(WorkflowRecord, StageRecord)
             .scalar_subquery()
@@ -7717,7 +7720,9 @@ class WorkflowRepository:
                 OutboxRecord.job_id == WorkflowRecord.job_id,
                 OutboxRecord.dedupe_key.like(wakeup_pattern),
             )
-            .order_by(OutboxRecord.id.desc())
+            .order_by(
+                cast(func.split_part(OutboxRecord.dedupe_key, ":", 6), Integer).desc()
+            )
             .limit(1)
             .correlate(WorkflowRecord, StageRecord)
             .scalar_subquery()
