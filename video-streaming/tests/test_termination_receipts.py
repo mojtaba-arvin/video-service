@@ -356,6 +356,7 @@ class TerminationReceiptTests(unittest.TestCase):
                 return lease_identity_sha256
 
             def mark_supervisor_scan_failed(self, attempt_id, reason, now=None):
+                self.scan_failures.append((attempt_id, reason))
                 return True
 
             def record_supervisor_termination_receipt(self, envelope, public_keys):
