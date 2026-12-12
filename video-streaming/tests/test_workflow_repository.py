@@ -7900,6 +7900,33 @@ class WorkflowRepositoryTests(unittest.TestCase):
         envelope = sign_termination_receipt(
             payload, "test-supervisor-key", private_bytes
         )
+        sealed = []
+        self.assertFalse(
+            self.repository.fence_supervisor_scope_for_termination(
+                attempt_id,
+                "receipt-worker",
+                payload["lease_identity_sha256"],
+                lambda: sealed.append("unexpected"),
+            )
+        )
+        self.assertEqual(sealed, [])
+        expired_at = utcnow() - timedelta(seconds=1)
+        with self.repository._session.begin() as session:
+            attempt_row = session.get(AttemptRecord, attempt_id)
+            reservation_row = session.query(
+                CapacityReservationRecord
+            ).filter_by(attempt_id=attempt_id).one()
+            attempt_row.lease_expires_at = expired_at
+            reservation_row.lease_expires_at = expired_at
+        self.assertTrue(
+            self.repository.fence_supervisor_scope_for_termination(
+                attempt_id,
+                "receipt-worker",
+                payload["lease_identity_sha256"],
+                lambda: sealed.append("sealed"),
+            )
+        )
+        self.assertEqual(sealed, ["sealed"])
         lock_tables = []
         tracked_tables = (
             StageRecord,
