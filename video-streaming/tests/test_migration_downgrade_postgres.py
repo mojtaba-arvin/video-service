@@ -331,6 +331,16 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                     )""",
                     "CREATE INDEX ix_workflow_attempt_termination_receipts_job_time "
                     "ON workflow_attempt_termination_receipts(job_id, created_at)",
+                    """CREATE FUNCTION pg_temp.workflow_reject_attempt_termination_receipt_mutation()
+                        RETURNS trigger LANGUAGE plpgsql AS $
+                        BEGIN
+                            RAISE EXCEPTION 'append-only termination receipts';
+                        END;
+                        $""",
+                    """CREATE TRIGGER workflow_attempt_termination_receipts_append_only
+                        BEFORE UPDATE OR DELETE ON workflow_attempt_termination_receipts
+                        FOR EACH ROW EXECUTE FUNCTION
+                        pg_temp.workflow_reject_attempt_termination_receipt_mutation()""",
                 ],
                 "INSERT INTO workflow_attempt_termination_receipts "
                 "(id, attempt_id, job_id, created_at, receipt_sha256) "
@@ -342,7 +352,8 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
                 "attrelid = to_regclass('pg_temp.workflow_capacity_reservations') "
                 "AND attname IN ('supervisor_scan_attempted_at', "
-                "'termination_evidence_required') AND NOT attisdropped)",
+                "'termination_evidence_required') AND NOT attisdropped) "
+                "AND to_regprocedure('pg_temp.workflow_reject_attempt_termination_receipt_mutation()') IS NULL",
             ),
             (
                 "0023_attempt_term_receipts.py",
@@ -370,6 +381,16 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                     )""",
                     "CREATE INDEX ix_workflow_attempt_termination_receipts_job_time "
                     "ON workflow_attempt_termination_receipts(job_id, created_at)",
+                    """CREATE FUNCTION pg_temp.workflow_reject_attempt_termination_receipt_mutation()
+                        RETURNS trigger LANGUAGE plpgsql AS $
+                        BEGIN
+                            RAISE EXCEPTION 'append-only termination receipts';
+                        END;
+                        $""",
+                    """CREATE TRIGGER workflow_attempt_termination_receipts_append_only
+                        BEFORE UPDATE OR DELETE ON workflow_attempt_termination_receipts
+                        FOR EACH ROW EXECUTE FUNCTION
+                        pg_temp.workflow_reject_attempt_termination_receipt_mutation()""",
                 ],
                 "INSERT INTO workflow_capacity_reservations "
                 "(id, state, lease_expires_at, termination_evidence_required, supervisor_scan_attempted_at) "
@@ -381,7 +402,8 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
                 "attrelid = to_regclass('pg_temp.workflow_capacity_reservations') "
                 "AND attname IN ('supervisor_scan_attempted_at', "
-                "'termination_evidence_required') AND NOT attisdropped)",
+                "'termination_evidence_required') AND NOT attisdropped) "
+                "AND to_regprocedure('pg_temp.workflow_reject_attempt_termination_receipt_mutation()') IS NULL",
             ),
             (
                 "0023_attempt_term_receipts.py",
@@ -409,6 +431,16 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                     )""",
                     "CREATE INDEX ix_workflow_attempt_termination_receipts_job_time "
                     "ON workflow_attempt_termination_receipts(job_id, created_at)",
+                    """CREATE FUNCTION pg_temp.workflow_reject_attempt_termination_receipt_mutation()
+                        RETURNS trigger LANGUAGE plpgsql AS $
+                        BEGIN
+                            RAISE EXCEPTION 'append-only termination receipts';
+                        END;
+                        $""",
+                    """CREATE TRIGGER workflow_attempt_termination_receipts_append_only
+                        BEFORE UPDATE OR DELETE ON workflow_attempt_termination_receipts
+                        FOR EACH ROW EXECUTE FUNCTION
+                        pg_temp.workflow_reject_attempt_termination_receipt_mutation()""",
                 ],
                 "INSERT INTO workflow_capacity_reservations "
                 "(id, state, lease_expires_at, termination_evidence_required) "
@@ -419,7 +451,8 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
                 "attrelid = to_regclass('pg_temp.workflow_capacity_reservations') "
                 "AND attname IN ('supervisor_scan_attempted_at', "
-                "'termination_evidence_required') AND NOT attisdropped)",
+                "'termination_evidence_required') AND NOT attisdropped) "
+                "AND to_regprocedure('pg_temp.workflow_reject_attempt_termination_receipt_mutation()') IS NULL",
             ),
         )
         for case in cases:
