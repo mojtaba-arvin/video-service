@@ -276,10 +276,9 @@ class SubmitJobService:
             command.project_id,
             command.project_revision_id,
         )
-        authorize_tenant_storage_plan(
-            command.principal, command.execution_plan
-        )
-
+        # Exact owner-authorized retries return the already accepted Job
+        # before re-evaluating mutable storage-prefix policy. New admissions
+        # still pass the complete storage-plan authorization before any write.
         existing_job_id = self._repository.find_idempotent_job(
             command.idempotency_key,
             command.request_hash,
@@ -287,6 +286,10 @@ class SubmitJobService:
         )
         if existing_job_id is not None:
             return SubmitJobResult(job_id=existing_job_id, created=False)
+
+        authorize_tenant_storage_plan(
+            command.principal, command.execution_plan
+        )
 
         job_id, created = self._repository.create_job(
             job_id=command.job_id,
