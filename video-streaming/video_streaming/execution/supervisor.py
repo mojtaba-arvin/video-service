@@ -376,6 +376,11 @@ def reconcile_orphaned_attempt_cgroups(
                             else:
                                 mark_scan_failed(attempt.id, "scope_cleanup_not_empty")
                                 failed += 1
+                else:
+                    mark_scan_failed(
+                        attempt.id, "delegated_cgroup_root_unavailable"
+                    )
+                    failed += 1
             else:
                 mark_scan_failed(attempt.id, "stored_receipt_not_reconciled")
                 failed += 1
