@@ -28,8 +28,8 @@ class SupervisorTaskWiringTests(unittest.TestCase):
         self.assertIn('def run_forever(', supervisor_daemon)
 
         beat_section = circus.split("[watcher:celery-beat]", 1)[1].split("[env]", 1)[0]
-        self.assertRegex(beat_section, r"(?m)^cmd\\s*=.*celery\\s*$")
-        self.assertRegex(beat_section, r"(?m)^args\\s*=.*\\sbeat\\s+-l\\s+info\\s*$")
+        self.assertRegex(beat_section, r"(?m)^cmd\s*=.*celery\s*$")
+        self.assertRegex(beat_section, r"(?m)^args\s*=.*\sbeat\s+-l\s+info\s*$")
 
 
 if __name__ == "__main__":
