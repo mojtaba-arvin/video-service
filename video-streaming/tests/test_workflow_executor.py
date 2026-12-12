@@ -2236,9 +2236,6 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 ).one_or_none()
             )
             lease_hash = attempt.lease_token_hash
-            expired_at = utcnow() - timedelta(seconds=1)
-            attempt.lease_expires_at = expired_at
-            attempt.heartbeat_at = expired_at
 
         receipt_context = {
             "job_id": job_id,
@@ -2259,6 +2256,11 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.assertTrue(self.repository.register_attempt_scope(
                 attempt_id, receipt_context, scope_identity
             ))
+        expired_at = utcnow() - timedelta(seconds=1)
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.lease_expires_at = expired_at
+            attempt.heartbeat_at = expired_at
         self.assertTrue(
             self.repository.mark_supervisor_scope_missing(
                 attempt_id, now=expired_at
