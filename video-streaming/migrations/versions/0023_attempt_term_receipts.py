@@ -168,14 +168,16 @@ def downgrade():
         )
 
     dialect = getattr(bind, "dialect", None)
-    schema = bind.scalar(sa.text(
-        "SELECT namespace.nspname "
-        "FROM pg_class AS relation "
-        "JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace "
-        "WHERE relation.oid = to_regclass('workflow_attempt_termination_receipts')"
-    ))
-    if schema is None:
-        schema = getattr(dialect, "default_schema_name", None)
+    schema = None
+    if dialect is not None:
+        schema = bind.scalar(sa.text(
+            "SELECT namespace.nspname "
+            "FROM pg_class AS relation "
+            "JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace "
+            "WHERE relation.oid = to_regclass('workflow_attempt_termination_receipts')"
+        ))
+        if schema is None:
+            schema = getattr(dialect, "default_schema_name", None)
     if dialect is not None:
         preparer = dialect.identifier_preparer
         receipt_table = (
