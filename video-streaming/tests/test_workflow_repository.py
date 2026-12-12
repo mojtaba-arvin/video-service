@@ -8136,40 +8136,73 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
 
     def test_expired_attempt_without_capacity_reservation_keeps_legacy_recovery(self):
-        job_id = self.create_durable_capacity_job()
-        attempt_id, _attempt_number, _lease_token, _lease_expiry = (
+        blocked_job = self.create_durable_capacity_job()
+        blocked_attempt, _number, _lease, _expiry = (
             self.repository.claim_node_attempt(
-                job_id, "capacity-stage", "legacy-worker"
+                blocked_job, "capacity-stage", "blocked-worker"
             )
         )
-        expired_at = utcnow() - timedelta(seconds=1)
+        unreserved_job = self.create_durable_capacity_job()
+        unreserved_attempt, _number, _lease, _expiry = (
+            self.repository.claim_node_attempt(
+                unreserved_job, "capacity-stage", "legacy-worker"
+            )
+        )
+        now = utcnow()
+        blocked_expiry = now - timedelta(minutes=5)
+        unreserved_expiry = now - timedelta(minutes=4)
         with self.repository._session.begin() as session:
-            attempt = session.get(AttemptRecord, attempt_id)
-            attempt.lease_expires_at = expired_at
-            reservation = session.query(
+            blocked_row = session.get(AttemptRecord, blocked_attempt)
+            blocked_row.lease_expires_at = blocked_expiry
+            blocked_reservation = session.query(
                 CapacityReservationRecord
-            ).filter_by(attempt_id=attempt_id).one()
-            session.delete(reservation)
+            ).filter_by(attempt_id=blocked_attempt).one()
+            blocked_reservation.lease_expires_at = blocked_expiry
+            blocked_reservation.state = "RECONCILE_REQUIRED"
+            blocked_reservation.decision_json = {
+                "reconciliation_reason": "WORKER_TERMINATION_UNVERIFIED"
+            }
 
-        recovered = self.repository.recover_expired_attempts(limit=100)
+            unreserved_row = session.get(AttemptRecord, unreserved_attempt)
+            unreserved_row.lease_expires_at = unreserved_expiry
+            unreserved_reservation = session.query(
+                CapacityReservationRecord
+            ).filter_by(attempt_id=unreserved_attempt).one()
+            session.delete(unreserved_reservation)
+
+        # The older blocked Attempt would fill limit=1 if evidence eligibility
+        # were applied only after candidate selection.
+        recovered = self.repository.recover_expired_attempts(limit=1)
         self.assertEqual(recovered, 1)
         with self.repository._session() as session:
-            attempt = session.get(AttemptRecord, attempt_id)
-            stage = session.execute(
+            blocked_row = session.get(AttemptRecord, blocked_attempt)
+            blocked_reservation = session.query(
+                CapacityReservationRecord
+            ).filter_by(attempt_id=blocked_attempt).one()
+            unreserved_row = session.get(AttemptRecord, unreserved_attempt)
+            unreserved_stage = session.execute(
                 select(StageRecord).join(
                     WorkflowRecord,
                     WorkflowRecord.id == StageRecord.workflow_id,
                 ).where(
-                    WorkflowRecord.job_id == job_id,
+                    WorkflowRecord.job_id == unreserved_job,
                     StageRecord.stage_key == "capacity-stage",
                 )
             ).scalar_one()
-            self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
-            self.assertIsNone(attempt.lease_token_hash)
-            self.assertEqual(stage.status, StageState.RETRY_WAIT.value)
+            self.assertEqual(blocked_row.state, AttemptState.RUNNING.value)
+            self.assertEqual(
+                blocked_reservation.state, "RECONCILE_REQUIRED"
+            )
+            self.assertEqual(
+                unreserved_row.state, AttemptState.RETRYABLE.value
+            )
+            self.assertIsNone(unreserved_row.lease_token_hash)
+            self.assertEqual(
+                unreserved_stage.status, StageState.RETRY_WAIT.value
+            )
             self.assertIsNone(
                 session.query(CapacityReservationRecord).filter_by(
-                    attempt_id=attempt_id
+                    attempt_id=unreserved_attempt
                 ).one_or_none()
             )
 
