@@ -5727,14 +5727,14 @@ class WorkflowRepository:
             row.state = "DEAD" if row.attempts >= max_attempts else "PENDING"
             row.available_at = now + timedelta(seconds=float(delay_seconds))
             row.updated_at = now
-            if row.state == "DEAD":
-                self._mark_capacity_wakeup_dead_in_session(session, row, now)
             row.last_error = re.sub(
                 r"[^A-Za-z0-9_.-]", "_", str(error_code or "dispatch_error")
             )[:128]
             row.locked_by = None
             row.lock_token_hash = None
             row.lease_expires_at = None
+            if row.state == "DEAD":
+                self._mark_capacity_wakeup_dead_in_session(session, row, now)
             _record_event(
                 session,
                 row.job_id,
