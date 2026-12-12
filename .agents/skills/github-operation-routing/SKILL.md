@@ -83,7 +83,7 @@ Construct one JSON object with exactly these top-level keys and no others:
 - `request_id`: a new unique identifier satisfying the pinned schema.
 - `operation`: the exact registered operation name.
 - `target`: the exact verified `owner/repository` target object.
-- `params`: only the exact operation-specific parameters required by the pinned registry.
+- `params`: only operation-specific parameters declared by the pinned registry. Include required parameters and any optional parameters needed for the requested operation (for example, `description` for `rest.repository.metadata.update`); reject every key not declared by that operation, even if the top-level schema permits additional properties.
 
 Do not add actor identity, requester, URL, host, token, private key, installation token, JWT, or other metadata unless the pinned schema and registry explicitly define that field. Do not fence the JSON in the Issue body. Preserve the required `gateway-request:v1` first-line marker.
 

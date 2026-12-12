@@ -254,13 +254,13 @@ When implementation is requested:
 
 1. Read target instructions and current default-branch state. Discover existing branches, Issues, PRs, and active work before choosing a branch.
 2. Reuse an existing canonical Issue and issue-linked branch when they own the work. Do not create a duplicate architecture or implementation Issue.
-3. Create a coherent issue-linked branch from the current default branch. Never push directly to the default branch, force-push, or bypass protections.
+3. If the repository has an exact default-branch SHA, create a coherent issue-linked branch from that observed SHA. If the repository is empty and has no default-branch SHA, do not attempt branch creation from a missing ref: use only an owner-authorized repository initialization path (such as the approved template/bootstrap flow) to establish the initial default branch, then re-read its SHA before creating the issue-linked branch. If that initialization is not explicitly authorized or available, stop before mutation and report the missing foundation. Never push directly to an existing protected default branch, force-push, or bypass protections.
 4. Implement the smallest complete user journey, including failure paths and documentation. Do not substitute an RFC, mock, placeholder, or TODO for the requested product capability.
 5. Add synthetic fixtures only where safe and appropriate. Never place private/user data in source control or CI.
 6. Run targeted tests first, then the target's required full checks. Record exact commands, outputs, commit SHA, and what was not exercised.
 7. Open/update a PR with scope, decisions, acceptance criteria, verification, limitations, and related Issue references.
 8. Inspect the complete diff, exact PR head, reviews, conflicts, and exact-head checks. If the user asked to merge, call the merge operation with the fetched expected head SHA and an allowed merge method; GitHub's enforcement is authoritative.
-9. Verify the merged PR and default-branch contents. Close the Issue only when its acceptance criteria are actually met.
+9. Only after a successful merge, verify the merged PR and default-branch contents; close the Issue only when its acceptance criteria are actually met. If implementation ends with an open PR, report the PR and its exact head/check state instead; do not perform merged-state verification or close the Issue.
 
 If the connector cannot expose a check listing, do not claim checks passed. Do not treat an empty auxiliary status response as proof that GitHub cannot merge; for an explicitly authorized merge, use the guarded merge API and respect its result. Never weaken a required check, branch rule, evidence threshold, or independent approval requirement to force completion.
 

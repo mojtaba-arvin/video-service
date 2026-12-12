@@ -75,7 +75,7 @@ Add focused tests for the actual contract, not just helper implementation detail
 ### Data access tests
 - Assert the intended number of top-level refresh operations and transport requests for a representative multi-entity dataset.
 - Assert no per-entity follow-up requests occur after the batched response is decoded.
-- Assert required GraphQL fields are selected and pagination continues through multiple pages to terminal hasNextPage=false.
+- For tasks using GraphQL connections, assert required selected fields and pagination through multiple pages to terminal hasNextPage=false. For REST-only views, test pagination against the REST API contract; for table-only tasks with no remote data, require no remote pagination tests.
 - Assert secondary REST calls occur only for fields unavailable from the primary API and only in the view that needs them.
 - Assert partial failures, rate limits, missing permissions, and empty results remain distinguishable.
 - If caching exists, test refresh invalidation and stale-data labeling.

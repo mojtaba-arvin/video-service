@@ -145,7 +145,7 @@ Load the [CI enforcement contract reference](./references/ci-enforcement-contrac
 
 ## Phase 7 — Verification and rollout
 
-Before any commit creation, validate the exact complete proposed message with the target's executable validator. After creation, validate every new commit on the branch. Before PR creation or update, validate the exact PR title and every commit subject from the complete paginated PR commit list. Any failure or inability to validate blocks the next mutation; do not defer the check to CI.
+Before any commit creation, validate the exact complete proposed message with the target's executable validator. After creation, validate every new commit on the branch. Before creating a PR, validate its exact proposed title and every commit subject in the complete base-to-head branch commit set (including all pages of the comparison/commit listing). After creation, validate the exact PR title and every commit subject from the complete paginated PR commit list. Before updating an existing PR, validate the proposed title and the complete current base-to-head commit set; after the update, re-read and validate the full paginated PR commit list. Any failure or inability to validate blocks the next mutation; do not defer the check to CI.
 
 Run checks available in the target environment and report exactly what ran. At minimum, where applicable:
 

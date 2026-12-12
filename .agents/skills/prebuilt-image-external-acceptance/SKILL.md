@@ -141,13 +141,15 @@ Use the image digest, not a tag, as the external run input. Preserve the lock fi
 The user should not need to create a file, copy a script over SSH, clone the repository, install a language runtime, or install dependencies. A typical interface is:
 
 ```bash
-set -euo pipefail
-umask 077
-IMAGE_REF='ghcr.io/OWNER/IMAGE@sha256:FULL_DIGEST'
-launcher_file="$(mktemp)"
-trap 'rm -f "$launcher_file"' EXIT
-curl -fsSL 'https://raw.githubusercontent.com/OWNER/REPO/REVIEWED_COMMIT/path/to/launcher.sh' -o "$launcher_file"
-bash "$launcher_file" "$IMAGE_REF"
+(
+  set -euo pipefail
+  umask 077
+  IMAGE_REF='ghcr.io/OWNER/IMAGE@sha256:FULL_DIGEST'
+  launcher_file="$(mktemp)"
+  trap 'rm -f "$launcher_file"' EXIT
+  curl -fsSL 'https://raw.githubusercontent.com/OWNER/REPO/REVIEWED_COMMIT/path/to/launcher.sh' -o "$launcher_file"
+  bash "$launcher_file" "$IMAGE_REF"
+)
 ```
 
 This is an interface example, not a command to copy with placeholders. Generate the final command from verified repository, commit, launcher path, image digest, and target host requirements.

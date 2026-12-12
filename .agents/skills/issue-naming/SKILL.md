@@ -66,6 +66,9 @@ Invalid:
 - `feat(api): add request validation.` — trailing period.
 - `feat(api): ` — empty summary.
 
+## Consumer extension
+Before applying this Skill, check whether `agent-customizations/skills/issue-naming.md` exists in the target repository. If present, load it and apply it under the [Consumer Skill Customization Contract](../../../docs/architecture/skill-customization.md). The extension may add local examples or narrowly scoped reserved formats, but it cannot change the canonical human-authored grammar or validator.
+
 ## Validation
 Run `python3 .agents/skills/issue-naming/scripts/check_issue_title.py --title 'feat(api): add request validation'`. The validator is part of the Bootstrap package. Bootstrap CI tests accepted and rejected examples. Consumers should invoke the validator from issue-authoring automation when event-level enforcement is desired.
 

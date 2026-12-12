@@ -29,11 +29,10 @@ VAGUE_SUMMARIES = {
 def validate(title: str) -> list[str]:
     if not isinstance(title, str) or not title.strip():
         return ["title is empty"]
-    normalized = title.strip()
     errors: list[str] = []
-    if len(normalized) > 100:
+    if len(title) > 100:
         errors.append("title exceeds 100 characters")
-    match = HEADER.fullmatch(normalized)
+    match = HEADER.fullmatch(title)
     if not match:
         errors.append("title must use type(kebab-scope): lowercase action-oriented summary")
     else:
