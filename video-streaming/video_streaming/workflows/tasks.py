@@ -343,6 +343,7 @@ def recover_expired_workflow_attempts():
         recovered = repository.recover_expired_attempts(
             limit=100,
             cancel_only=not dispatch_enabled,
+            require_termination_evidence=settings.ATTEMPT_CGROUP_V2_ENABLED,
         )
     except Exception as recovery_error:
         if sweep_error is not None:
