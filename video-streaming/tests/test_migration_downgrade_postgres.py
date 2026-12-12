@@ -332,11 +332,8 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                     "CREATE INDEX ix_workflow_attempt_termination_receipts_job_time "
                     "ON workflow_attempt_termination_receipts(job_id, created_at)",
                     """CREATE FUNCTION pg_temp.workflow_reject_attempt_termination_receipt_mutation()
-                        RETURNS trigger LANGUAGE plpgsql AS $
-                        BEGIN
-                            RAISE EXCEPTION 'append-only termination receipts';
-                        END;
-                        $""",
+                        RETURNS trigger LANGUAGE plpgsql AS
+                        'BEGIN RAISE EXCEPTION ''append-only termination receipts''; END;'""",
                     """CREATE TRIGGER workflow_attempt_termination_receipts_append_only
                         BEFORE UPDATE OR DELETE ON workflow_attempt_termination_receipts
                         FOR EACH ROW EXECUTE FUNCTION
@@ -382,11 +379,8 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                     "CREATE INDEX ix_workflow_attempt_termination_receipts_job_time "
                     "ON workflow_attempt_termination_receipts(job_id, created_at)",
                     """CREATE FUNCTION pg_temp.workflow_reject_attempt_termination_receipt_mutation()
-                        RETURNS trigger LANGUAGE plpgsql AS $
-                        BEGIN
-                            RAISE EXCEPTION 'append-only termination receipts';
-                        END;
-                        $""",
+                        RETURNS trigger LANGUAGE plpgsql AS
+                        'BEGIN RAISE EXCEPTION ''append-only termination receipts''; END;'""",
                     """CREATE TRIGGER workflow_attempt_termination_receipts_append_only
                         BEFORE UPDATE OR DELETE ON workflow_attempt_termination_receipts
                         FOR EACH ROW EXECUTE FUNCTION
@@ -432,11 +426,8 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                     "CREATE INDEX ix_workflow_attempt_termination_receipts_job_time "
                     "ON workflow_attempt_termination_receipts(job_id, created_at)",
                     """CREATE FUNCTION pg_temp.workflow_reject_attempt_termination_receipt_mutation()
-                        RETURNS trigger LANGUAGE plpgsql AS $
-                        BEGIN
-                            RAISE EXCEPTION 'append-only termination receipts';
-                        END;
-                        $""",
+                        RETURNS trigger LANGUAGE plpgsql AS
+                        'BEGIN RAISE EXCEPTION ''append-only termination receipts''; END;'""",
                     """CREATE TRIGGER workflow_attempt_termination_receipts_append_only
                         BEFORE UPDATE OR DELETE ON workflow_attempt_termination_receipts
                         FOR EACH ROW EXECUTE FUNCTION
