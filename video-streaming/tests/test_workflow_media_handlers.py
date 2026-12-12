@@ -219,8 +219,8 @@ class DurableMediaHandlerTests(unittest.TestCase):
             def fragmented_mp4(self):
                 return None
 
-            def auto_generate_representations(self, **_kwargs):
-                return None
+            def representations(self, *representations):
+                self.reps = list(representations)
 
             def output(self, output_path, run_command=False):
                 with open(output_path, "wb") as target:
@@ -245,9 +245,13 @@ class DurableMediaHandlerTests(unittest.TestCase):
                     entries.append((path, relative, os.path.getsize(path)))
             return sorted(entries, key=lambda item: item[1] == manifest_name)
 
+        class _Format:
+            def multiply(self):
+                return 2
+
         class _FormatFactory:
             def get_format_class(self, *_args, **_kwargs):
-                return object()
+                return _Format()
 
         class _Validation:
             def require_valid(self):
@@ -256,7 +260,24 @@ class DurableMediaHandlerTests(unittest.TestCase):
             def as_dict(self):
                 return {"valid": True, "errors": []}
 
-        handlers = build_media_handlers(store)
+        probe_calls = []
+
+        def managed_probe(path, **kwargs):
+            probe_calls.append((path, kwargs))
+            return {
+                "streams": [
+                    {
+                        "codec_type": "video",
+                        "width": 1920,
+                        "height": 1080,
+                        "bit_rate": "4000000",
+                    },
+                    {"codec_type": "audio", "bit_rate": "128000"},
+                ],
+                "format": {"bit_rate": "4128000"},
+            }
+
+        handlers = build_media_handlers(store, media_probe=managed_probe)
         for protocol in ("hls", "dash"):
             with self.subTest(protocol=protocol), \
                  patch("video_streaming.workflows.media_handlers.ffmpeg_streaming.input",
@@ -288,6 +309,15 @@ class DurableMediaHandlerTests(unittest.TestCase):
             }
             self.assertIn("package.{}_manifest".format(protocol), logical_names)
             self.assertIn("package.directory_manifest", logical_names)
+        self.assertEqual(len(probe_calls), 2)
+        self.assertTrue(all(
+            isinstance(call[1]["ffprobe_bin_path"], str)
+            and call[1]["ffprobe_bin_path"]
+            and call[1]["timeout_seconds"] > 0
+            and callable(call[1]["should_cancel"])
+            and callable(call[1]["on_usage"])
+            for call in probe_calls
+        ))
             directory_record = next(
                 item for item in result["artifacts"]
                 if item["logical_name"] == "package.directory_manifest"

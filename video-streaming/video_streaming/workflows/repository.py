@@ -1971,10 +1971,16 @@ class WorkflowRepository:
                     CapacityReservationRecord.attempt_id == attempt_id
                 ).with_for_update()
             ).scalar_one_or_none()
+            if reservation is None or not reservation.termination_evidence_required:
+                return False
+            decision = dict(reservation.decision_json or {})
+            cleanup_pending = (
+                reservation.state == "EXPIRED"
+                and decision.get("supervisor_scope_cleanup_pending") is True
+            )
             if (
-                reservation is None
-                or not reservation.termination_evidence_required
-                or reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
+                reservation.state not in ("RESERVED", "RECONCILE_REQUIRED")
+                and not cleanup_pending
             ):
                 return False
             now = now or utcnow()
@@ -1985,7 +1991,6 @@ class WorkflowRepository:
                 lease_expiry = lease_expiry.replace(tzinfo=timezone.utc)
             if lease_expiry > now:
                 return False
-            decision = dict(reservation.decision_json or {})
             if decision.get("supervisor_scope_missing"):
                 return False
             if not cleanup_pending:
@@ -9443,6 +9448,78 @@ class WorkflowRepository:
                 payload={"error_code": error_code},
             )
         return True
+
+    def mark_attempt_termination_unverified(
+            self, job_id, stage_key, attempt_id, lease_token, reason=None):
+        """Keep a media Attempt and its capacity fenced until termination is proven.
+
+        This path deliberately does not transition the Attempt or Stage, clear
+        the worker lease, release a reservation, or enqueue a retry. The host
+        supervisor must authenticate a termination receipt before recovery can
+        make the work eligible again.
+        """
+        now = utcnow()
+        with self._session.begin() as session:
+            stage = self._find_stage(session, job_id, stage_key, lock=True)
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                raise ValueError("Attempt does not belong to workflow stage")
+            self._assert_attempt_lease(attempt, lease_token)
+            if attempt.state != AttemptState.RUNNING.value:
+                return False
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            if workflow is None:
+                return False
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                return False
+            reservation = session.execute(
+                select(CapacityReservationRecord).where(
+                    CapacityReservationRecord.attempt_id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if reservation is not None:
+                if reservation.state == "RESERVED":
+                    self._mark_capacity_reservation_reconciliation_required_in_session(
+                        session,
+                        reservation,
+                        attempt,
+                        now,
+                        "WORKER_TERMINATION_UNVERIFIED",
+                        decision_field="termination_unverified_reason",
+                    )
+                elif reservation.state != "RECONCILE_REQUIRED":
+                    # A released reservation cannot be safely reacquired here.
+                    return False
+            attempt.error_code = "WORKER_TERMINATION_UNVERIFIED"
+            attempt.error_message = (
+                "Attempt termination is unverified; supervisor reconciliation is required"
+            )
+            _record_event(
+                session,
+                job_id,
+                workflow.id,
+                "ATTEMPT_TERMINATION_UNVERIFIED",
+                stage_id=stage.id,
+                attempt_id=attempt.id,
+                payload={
+                    "reservation_id": reservation.id if reservation is not None else None,
+                    "capacity_reserved": reservation is not None,
+                    "reason": re.sub(
+                        r"[^A-Za-z0-9_.-]", "_", str(reason or "cleanup_failure")
+                    )[:128],
+                },
+            )
+            return True
 
     def _finalize_job_cancellation_if_idle(
             self, session, job, workflow, now, reason):

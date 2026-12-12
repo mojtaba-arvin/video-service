@@ -15,6 +15,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 
 from video_streaming.execution.attempt_scope import attempt_cgroup_scope
+from video_streaming.execution.cgroup_v2 import CgroupV2CleanupError
 
 from video_streaming.workflows.domain import (
     AttemptLeaseLost,
@@ -357,6 +358,24 @@ class WorkflowNodeExecutor:
                     "status": "terminal",
                     "node_id": node_id,
                     "job_status": current["status"],
+                }
+            return {"status": "lease_lost", "node_id": node_id}
+        except CgroupV2CleanupError as exc:
+            try:
+                quarantined = self.repository.mark_attempt_termination_unverified(
+                    job_id,
+                    stage_key,
+                    attempt_id,
+                    lease_token=token,
+                    reason=type(exc).__name__,
+                )
+            except AttemptLeaseLost:
+                return {"status": "lease_lost", "node_id": node_id}
+            if quarantined:
+                return {
+                    "status": "termination_unverified",
+                    "node_id": node_id,
+                    "attempt_id": attempt_id,
                 }
             return {"status": "lease_lost", "node_id": node_id}
         except Exception as exc:

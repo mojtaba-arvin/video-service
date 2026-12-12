@@ -1799,6 +1799,59 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         self.assertEqual(attempt["cpu_seconds"], 2.5)
         self.assertEqual(attempt["peak_memory_bytes"], 4096)
 
+    def test_unverified_cgroup_cleanup_quarantines_attempt_without_retry(self):
+        from video_streaming.execution import cgroup_v2
+        from video_streaming.workflows import executor as executor_module
+
+        class FakeCgroup:
+            def usage(self):
+                return {
+                    "cpu": {"usage_usec": 250000},
+                    "memory_peak_bytes": 4096,
+                }
+
+        @contextmanager
+        def failing_scope(_attempt_id, receipt_context=None, receipt_sink=None):
+            yield FakeCgroup()
+            raise cgroup_v2.CgroupV2CleanupError(
+                "synthetic termination evidence failure"
+            )
+
+        contracts = dict(executor_module.OPERATION_CONTRACTS)
+        contracts["video.input.check"] = replace(
+            contracts["video.input.check"],
+            cancellation="process_group_termination",
+        )
+        with mock.patch.object(
+                executor_module, "OPERATION_CONTRACTS", contracts):
+            with mock.patch.object(
+                    executor_module, "attempt_cgroup_scope", failing_scope):
+                with mock.patch.object(
+                        self.repository, "fail_attempt",
+                        wraps=self.repository.fail_attempt) as fail_attempt:
+                    result = self.executor(
+                        lambda _node, _context: {"validation_report": dict(VALID)}
+                    ).execute(self.job_id, "check")
+
+        self.assertEqual(result["status"], "termination_unverified")
+        fail_attempt.assert_not_called()
+        snapshot = self.repository.get_job_snapshot(self.job_id)
+        attempt = snapshot["stages"][0]["attempts"][-1]
+        self.assertEqual(attempt["state"], AttemptState.RUNNING.value)
+        self.assertIsNotNone(attempt["lease_token_hash"])
+        self.assertEqual(
+            attempt["error_code"], "WORKER_TERMINATION_UNVERIFIED"
+        )
+        with self.repository._session() as session:
+            events = session.execute(
+                select(WorkflowEventRecord).where(
+                    WorkflowEventRecord.job_id == self.job_id,
+                    WorkflowEventRecord.event_type
+                    == "ATTEMPT_TERMINATION_UNVERIFIED",
+                )
+            ).scalars().all()
+        self.assertEqual(len(events), 1)
+
     def test_cgroup_counter_read_failure_does_not_change_handler_outcome(self):
         from video_streaming.workflows import executor as executor_module
 

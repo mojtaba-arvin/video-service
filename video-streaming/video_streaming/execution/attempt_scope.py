@@ -98,6 +98,11 @@ def attempt_cgroup_scope(attempt_id, receipt_context=None, receipt_sink=None):
                     "attempt termination receipt signing is not configured; "
                     "preserving cgroup for supervisor reconciliation"
                 )
+            if not receipt_persisted:
+                raise CgroupV2CleanupError(
+                    "Attempt termination evidence is not durable; "
+                    "cgroup cleanup is pending supervisor reconciliation"
+                )
             if receipt_persisted:
                 cgroup.cleanup(
                     timeout_seconds=settings.ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS

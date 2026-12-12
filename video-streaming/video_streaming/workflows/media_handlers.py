@@ -73,6 +73,67 @@ def _find_artifact(context, logical_name):
     return matches[0]
 
 
+def _auto_representations(metadata, format_instance):
+    """Build the package's default ladder from already-managed FFprobe output."""
+    streams = metadata.get("streams") if isinstance(metadata, dict) else None
+    format_data = metadata.get("format") if isinstance(metadata, dict) else None
+    if not isinstance(streams, list) or not isinstance(format_data, dict):
+        raise PermanentOperationError("FFprobe metadata is incomplete")
+    video = next(
+        (item for item in streams if item.get("codec_type") == "video"), None
+    )
+    audio = next(
+        (item for item in streams if item.get("codec_type") == "audio"), None
+    )
+    if video is None:
+        raise PermanentOperationError("input media contains no video stream")
+    try:
+        width = int(video.get("width") or 0)
+        height = int(video.get("height") or 0)
+        overall_bitrate = int(format_data.get("bit_rate") or 0)
+        video_bitrate = int(video.get("bit_rate") or 0) or None
+        audio_bitrate = (
+            int(audio.get("bit_rate") or 0) or None if audio is not None else None
+        )
+    except (TypeError, ValueError):
+        raise PermanentOperationError("FFprobe dimensions or bitrate are invalid")
+    if width <= 0 or height <= 0 or overall_bitrate <= 0:
+        raise PermanentOperationError("FFprobe dimensions or bitrate are unavailable")
+
+    original_size = Size(width, height)
+    ratio = original_size.ratio
+    multiple = format_instance.multiply()
+    original_height = ratio.calculate_height(width, multiple)
+    heights = [original_height] + [
+        value for value in (2160, 1440, 1080, 720, 480, 360, 240, 144)
+        if value < original_height
+    ]
+    original_bitrate = Bitrate(
+        video_bitrate, audio_bitrate, overall_bitrate
+    )
+    representations = []
+    for index, target_height in enumerate(heights, start=1):
+        target_width = ratio.calculate_width(target_height, multiple)
+        if index == 1:
+            bitrate = original_bitrate
+        else:
+            divisor = 1 + index / 2
+            overall = max(int(overall_bitrate / divisor), 65536)
+            video_rate = (
+                max(int(video_bitrate / divisor), 65536)
+                if video_bitrate is not None else None
+            )
+            audio_rate = (
+                max(int(audio_bitrate / divisor), 65536)
+                if audio_bitrate is not None else None
+            )
+            bitrate = Bitrate(video_rate, audio_rate, overall)
+        representations.append(
+            Representation(Size(target_width, target_height), bitrate)
+        )
+    return representations
+
+
 def _read_manifest(artifact_store, context):
     manifest_artifact = _find_artifact(context, "inputs.manifest")
     descriptor, path = tempfile.mkstemp(prefix="workflow-media-", suffix=".json")
@@ -306,8 +367,15 @@ def build_media_handlers(
                 if protocol_name == "hls" and fragmented:
                     protocol.fragmented_mp4()
                 if not (custom_qualities or quality_names):
-                    protocol.auto_generate_representations(
-                        ffprobe_bin=settings.FFPROBE_BIN_PATH
+                    metadata = media_probe(
+                        video_path,
+                        ffprobe_bin_path=ffprobe_bin_path,
+                        timeout_seconds=settings.FFPROBE_TIMEOUT_SECONDS,
+                        should_cancel=context.is_terminal,
+                        on_usage=on_usage,
+                    )
+                    protocol.representations(
+                        *_auto_representations(metadata, format_instance)
                     )
                 else:
                     representations = []

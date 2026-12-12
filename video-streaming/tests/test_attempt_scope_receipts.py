@@ -134,11 +134,12 @@ class AttemptScopeReceiptTests(unittest.TestCase):
         }, clear=False):
             with self.assertLogs(
                     "video_streaming.execution.attempt_scope", level="WARNING") as logs:
-                with attempt_cgroup_scope(
-                        "attempt-456",
-                        receipt_context=self.context,
-                        receipt_sink=fail_persist):
-                    pass
+                with self.assertRaises(CgroupV2CleanupError):
+                    with attempt_cgroup_scope(
+                            "attempt-456",
+                            receipt_context=self.context,
+                            receipt_sink=fail_persist):
+                        pass
 
         self.assertFalse(instances[0].cleaned)
         self.assertIn("RuntimeError", logs.output[0])
@@ -161,11 +162,12 @@ class AttemptScopeReceiptTests(unittest.TestCase):
             "ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64": "",
         }, clear=False):
             attempt_id = str(uuid4())
-            with attempt_cgroup_scope(
-                    attempt_id,
-                    receipt_context=self.context,
-                    receipt_sink=lambda _envelope: None):
-                pass
+            with self.assertRaises(CgroupV2CleanupError):
+                with attempt_cgroup_scope(
+                        attempt_id,
+                        receipt_context=self.context,
+                        receipt_sink=lambda _envelope: None):
+                    pass
 
         self.assertFalse(instances[0].cleaned)
 
