@@ -194,10 +194,13 @@ class CgroupTerminationReceiptPayloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             cgroup_path = os.path.join(root, "attempt-123")
             os.mkdir(cgroup_path)
+            with open(os.path.join(cgroup_path, "pids.max"), "w") as stream:
+                stream.write("64")
             cgroup = AttemptCgroupV2.__new__(AttemptCgroupV2)
             cgroup.path = cgroup_path
             cgroup.attempt_id = "attempt-123"
             cgroup._closed = False
+            cgroup._sealed = False
             cgroup._termination_requested = False
             cgroup._processes = [
                 SimpleNamespace(poll=lambda: 0),
@@ -228,6 +231,8 @@ class CgroupTerminationReceiptPayloadTests(unittest.TestCase):
 
     def test_payload_refuses_unreaped_processes(self):
         with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "pids.max"), "w") as stream:
+                stream.write("64")
             cgroup = AttemptCgroupV2.__new__(AttemptCgroupV2)
             cgroup.path = root
             cgroup.attempt_id = "attempt-123"
