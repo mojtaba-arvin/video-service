@@ -7971,6 +7971,21 @@ class WorkflowRepositoryTests(unittest.TestCase):
             envelope, {"test-supervisor-key": public_bytes}
         )
         self.assertTrue(replay["replayed"])
+        lock_tables.clear()
+        event.listen(
+            self.repository.engine, "before_cursor_execute", capture_locks
+        )
+        try:
+            stored = self.repository.reconcile_recorded_supervisor_termination_receipt(
+                attempt_id
+            )
+        finally:
+            event.remove(
+                self.repository.engine, "before_cursor_execute", capture_locks
+            )
+        self.assertTrue(stored["found"])
+        lock_positions = [lock_tables.index(table) for table in expected_lock_order]
+        self.assertEqual(lock_positions, sorted(lock_positions))
         with self.repository._session() as session:
             receipt = session.query(AttemptTerminationReceiptRecord).filter_by(
                 attempt_id=attempt_id
