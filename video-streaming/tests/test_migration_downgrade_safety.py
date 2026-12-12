@@ -131,7 +131,17 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, message):
                         migration.downgrade()
                 self.assertTrue(operations.connection.statements)
-                self.assertIn(table, operations.connection.statements[0])
+                if filename == "0023_attempt_term_receipts.py":
+                    self.assertIn(
+                        "LOCK TABLE workflow_capacity_reservations",
+                        operations.connection.statements[0],
+                    )
+                    self.assertIn(
+                        "LOCK TABLE workflow_attempt_termination_receipts",
+                        operations.connection.statements[1],
+                    )
+                else:
+                    self.assertIn(table, operations.connection.statements[0])
                 if filename == "0019_workflow_capacity_reservations.py":
                     self.assertIn(
                         "LOCK TABLE workflow_capacity_reservations",
@@ -190,15 +200,15 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
 
         self.assertEqual(len(operations.connection.statements), 4)
         self.assertIn(
-            "LOCK TABLE workflow_attempt_termination_receipts",
+            "LOCK TABLE workflow_capacity_reservations",
             operations.connection.statements[0],
         )
         self.assertIn(
-            "FROM workflow_attempt_termination_receipts",
+            "LOCK TABLE workflow_attempt_termination_receipts",
             operations.connection.statements[1],
         )
         self.assertIn(
-            "LOCK TABLE workflow_capacity_reservations",
+            "FROM workflow_attempt_termination_receipts",
             operations.connection.statements[2],
         )
         self.assertIn(
