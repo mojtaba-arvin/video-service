@@ -309,15 +309,6 @@ class DurableMediaHandlerTests(unittest.TestCase):
             }
             self.assertIn("package.{}_manifest".format(protocol), logical_names)
             self.assertIn("package.directory_manifest", logical_names)
-        self.assertEqual(len(probe_calls), 2)
-        self.assertTrue(all(
-            isinstance(call[1]["ffprobe_bin_path"], str)
-            and call[1]["ffprobe_bin_path"]
-            and call[1]["timeout_seconds"] > 0
-            and callable(call[1]["should_cancel"])
-            and callable(call[1]["on_usage"])
-            for call in probe_calls
-        ))
             directory_record = next(
                 item for item in result["artifacts"]
                 if item["logical_name"] == "package.directory_manifest"
@@ -337,6 +328,15 @@ class DurableMediaHandlerTests(unittest.TestCase):
                     ".m3u8" if protocol == "hls" else ".mpd"
                 ) for item in manifest["files"]
             ))
+        self.assertEqual(len(probe_calls), 2)
+        self.assertTrue(all(
+            isinstance(call[1]["ffprobe_bin_path"], str)
+            and call[1]["ffprobe_bin_path"]
+            and call[1]["timeout_seconds"] > 0
+            and callable(call[1]["should_cancel"])
+            and callable(call[1]["on_usage"])
+            for call in probe_calls
+        ))
 
     def test_watermark_process_publishes_video_artifact_without_celery(self):
         store = _ArtifactStore()
