@@ -156,6 +156,15 @@ class TerminationReceiptTests(unittest.TestCase):
                     return None
                 return {"reservation_state": "EXPIRED"}
 
+            def fence_supervisor_scope_for_termination(
+                    self, attempt_id, worker_id, lease_identity_sha256, seal_scope):
+                self.operations.append("fence")
+                seal_scope()
+                return lease_identity_sha256
+
+            def mark_supervisor_scan_failed(self, attempt_id, reason, now=None):
+                return True
+
             def record_supervisor_termination_receipt(self, envelope, public_keys):
                 self.record_count += 1
                 self.operations.append("record")
@@ -169,6 +178,8 @@ class TerminationReceiptTests(unittest.TestCase):
             events_path = os.path.join(scope, "cgroup.events")
             with open(events_path, "w") as stream:
                 stream.write("populated 1\nfrozen 0\n")
+            with open(os.path.join(scope, "pids.max"), "w") as stream:
+                stream.write("64")
             kill_path = os.path.join(scope, "cgroup.kill")
             with open(kill_path, "w") as stream:
                 stream.write("")
