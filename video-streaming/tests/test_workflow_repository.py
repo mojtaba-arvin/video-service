@@ -8157,7 +8157,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
     def test_expired_attempt_without_capacity_reservation_keeps_legacy_recovery(self):
         now = utcnow()
-        # Isolate this bounded scan from expired Attempts left by other fixtures.
         with self.repository._session.begin() as session:
             session.query(AttemptRecord).filter(
                 AttemptRecord.state == AttemptState.RUNNING.value,
@@ -8169,38 +8168,36 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 },
                 synchronize_session=False,
             )
-        blocked_job = self.create_durable_capacity_job()
-        blocked_attempt, _number, _lease, _expiry = (
-            self.repository.claim_node_attempt(
-                blocked_job, "capacity-stage", "blocked-worker"
-            )
-        )
-        unreserved_job = self.create_durable_capacity_job()
-        unreserved_attempt, _number, _lease, _expiry = (
-            self.repository.claim_node_attempt(
-                unreserved_job, "capacity-stage", "legacy-worker"
-            )
-        )
         blocked_expiry = now - timedelta(minutes=5)
         unreserved_expiry = now - timedelta(minutes=4)
-        with self.repository._session.begin() as session:
-            blocked_row = session.get(AttemptRecord, blocked_attempt)
-            blocked_row.lease_expires_at = blocked_expiry
-            blocked_reservation = session.query(
-                CapacityReservationRecord
-            ).filter_by(attempt_id=blocked_attempt).one()
-            blocked_reservation.lease_expires_at = blocked_expiry
-            blocked_reservation.state = "RECONCILE_REQUIRED"
-            blocked_reservation.decision_json = {
+        (
+            _blocked_job, blocked_attempt, _blocked_token,
+            _blocked_tenant, _blocked_pool,
+        ) = self.create_reserved_attempt(
+            "blocked-worker",
+            blocked_expiry,
+            state="RECONCILE_REQUIRED",
+            decision_json={
                 "reconciliation_reason": "WORKER_TERMINATION_UNVERIFIED"
-            }
+            },
+        )
 
+        tenant = "unreserved-recovery-" + str(uuid4())
+        owner = self.make_owner_principal(
+            tenant=tenant, scopes=["video.jobs:create"]
+        )
+        unreserved_job = self.create_owned_job(["active"], owner)
+        unreserved_attempt, _number, _lease_token, _lease_expiry = (
+            self.repository.claim_attempt(
+                unreserved_job,
+                "active",
+                lease_owner="legacy-worker",
+                lease_ttl_seconds=30,
+            )
+        )
+        with self.repository._session.begin() as session:
             unreserved_row = session.get(AttemptRecord, unreserved_attempt)
             unreserved_row.lease_expires_at = unreserved_expiry
-            unreserved_reservation = session.query(
-                CapacityReservationRecord
-            ).filter_by(attempt_id=unreserved_attempt).one()
-            session.delete(unreserved_reservation)
 
         # The older blocked Attempt would fill limit=1 if evidence eligibility
         # were applied only after candidate selection.
@@ -8218,7 +8215,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     WorkflowRecord.id == StageRecord.workflow_id,
                 ).where(
                     WorkflowRecord.job_id == unreserved_job,
-                    StageRecord.stage_key == "capacity-stage",
+                    StageRecord.stage_key == "active",
                 )
             ).scalar_one()
             self.assertEqual(blocked_row.state, AttemptState.RUNNING.value)
@@ -8237,7 +8234,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     attempt_id=unreserved_attempt
                 ).one_or_none()
             )
-
 
 
     def test_cgroup_disabled_keeps_legacy_reserved_attempt_recovery(self):
