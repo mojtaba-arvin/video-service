@@ -300,9 +300,9 @@ if ATTEMPT_CGROUP_V2_ENABLED:
         raise ValueError("ATTEMPT_CGROUP_V2_MEMORY_MAX_BYTES must be positive")
     if ATTEMPT_CGROUP_V2_PIDS_MAX <= 0:
         raise ValueError("ATTEMPT_CGROUP_V2_PIDS_MAX must be positive")
-    if ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS <= 0:
+    if not 0 < ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS <= 300:
         raise ValueError(
-            "ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS must be positive"
+            "ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS must be between 0 and 300"
         )
 
 # Maximum wall time for one thumbnail render command.
