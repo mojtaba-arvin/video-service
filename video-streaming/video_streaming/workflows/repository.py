@@ -1819,9 +1819,9 @@ class WorkflowRepository:
             if reservation_expiry > now:
                 return False
             attempt_expiry = attempt.lease_expires_at
-            if (
-                    attempt.state == AttemptState.RUNNING.value
-                    and attempt_expiry is not None):
+            if attempt.state == AttemptState.RUNNING.value:
+                if attempt_expiry is None:
+                    return False
                 if attempt_expiry.tzinfo is None or attempt_expiry.utcoffset() is None:
                     attempt_expiry = attempt_expiry.replace(tzinfo=timezone.utc)
                 if attempt_expiry > now:
