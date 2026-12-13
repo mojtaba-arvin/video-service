@@ -2261,16 +2261,14 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             attempt = session.get(AttemptRecord, attempt_id)
             attempt.lease_expires_at = expired_at
             attempt.heartbeat_at = expired_at
-        self.assertTrue(
-            self.repository.mark_supervisor_scope_missing(
-                attempt_id, now=expired_at
-            )
-        )
+        # A registered scope must not recover until receipt persistence and
+        # exact-directory cleanup are complete. MISSING is a separate,
+        # locally-confirmed path covered by the repository recovery tests.
         with self.repository._session() as session:
             scope = session.query(AttemptScopeOwnershipRecord).filter_by(
                 attempt_id=attempt_id
             ).one()
-            self.assertEqual(scope.state, "MISSING")
+            self.assertEqual(scope.state, "REGISTERED")
 
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import (
