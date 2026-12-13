@@ -333,11 +333,11 @@ class DurableMediaHandlerTests(unittest.TestCase):
                 self.assertTrue(command[-1].startswith(scratch_root + os.sep))
                 self.assertIn("attempt'scratch", command[-1])
                 self.assertIn("__COLON__", command[-1])
-                self.assertIn("\\\\", command[-1])
+                self.assertIn(chr(92), command[-1])
                 self.assertEqual(command[-1].count("'"), 1)
                 self.assertNotIn('"', command[-1])
                 self.assertIn("__COLON__", command[2])
-                self.assertIn("\\\\", command[2])
+                self.assertIn(chr(92), command[2])
             for protocol, result in results:
                 logical_names = {
                     artifact["logical_name"] for artifact in result["artifacts"]
