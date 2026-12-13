@@ -12,7 +12,6 @@ import os
 import re
 import stat
 import sys
-from pathlib import Path
 
 
 _OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
