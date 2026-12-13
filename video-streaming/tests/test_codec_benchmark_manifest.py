@@ -20,6 +20,7 @@ from scripts.benchmark_codecs import (
     ensure_output_paths_available,
     load_manifest,
     maximum_available,
+    measure_vmaf,
     probe_media,
     resource_measurement_coverage,
     resource_measurement_fields,
@@ -129,10 +130,11 @@ class CodecBenchmarkManifestTests(unittest.TestCase):
     ):
         outputs = [
             "ffmpeg version 7.1\nlibavcodec 61.19.100\n",
-            "configuration: --enable-libvmaf --enable-libx264\n",
+            "configuration: --enable-libvmaf --enable-libx264 --enable-libdav1d\n",
             " V..... libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10\n"
             " V..... libx265 H.265 / HEVC\n"
             " V..... libsvtav1 AV1\n",
+            " V..... libdav1d AV1 decoder\n",
             " ... libvmaf VMAF filter\n",
             "ffprobe version 7.1\nlibavcodec 61.19.100\n",
         ]
@@ -152,13 +154,52 @@ class CodecBenchmarkManifestTests(unittest.TestCase):
             hashlib.sha256(outputs[2].encode("utf-8")).hexdigest(),
         )
         self.assertEqual(
+            environment["ffmpeg_decoder_registry_sha256"],
+            hashlib.sha256(outputs[3].encode("utf-8")).hexdigest(),
+        )
+        self.assertEqual(
             environment["ffmpeg_filter_registry_sha256"],
-            __import__("hashlib").sha256(outputs[3].encode("utf-8")).hexdigest(),
+            hashlib.sha256(outputs[4].encode("utf-8")).hexdigest(),
         )
         self.assertEqual(
             environment["ffprobe_version_output_sha256"],
-            __import__("hashlib").sha256(outputs[4].encode("utf-8")).hexdigest(),
+            hashlib.sha256(outputs[5].encode("utf-8")).hexdigest(),
         )
+
+    @patch("scripts.benchmark_codecs.shutil.which", return_value=None)
+    @patch("scripts.benchmark_codecs.run_command")
+    def test_environment_rejects_missing_libdav1d_decoder(self, run_command, _which):
+        outputs = [
+            "ffmpeg version 7.1\n",
+            "configuration: --enable-libvmaf --enable-libx264\n",
+            " V..... libx264 H.264\n V..... libx265 HEVC\n V..... libsvtav1 AV1\n",
+            " V..... av1 native AV1 decoder\n",
+            " ... libvmaf VMAF filter\n",
+            "ffprobe version 7.1\n",
+        ]
+        run_command.side_effect = [Mock(stdout=output) for output in outputs]
+
+        with self.assertRaisesRegex(BenchmarkError, "libdav1d AV1 decoder"):
+            discover_environment("ffmpeg", "ffprobe", "vmaf_v0.6.1")
+
+    @patch("scripts.benchmark_codecs.run_command")
+    def test_measure_vmaf_uses_requested_decoder_for_distorted_input(self, run_command):
+        with tempfile.TemporaryDirectory(prefix="codec-vmaf-decoder-") as directory:
+            output_log = Path(directory) / "vmaf.json"
+            output_log.write_text(
+                json.dumps({"pooled_metrics": {"vmaf": {"mean": 93.5}}}),
+                encoding="utf-8",
+            )
+
+            score = measure_vmaf(
+                "ffmpeg", "encoded-av1.mp4", "reference.ogv",
+                "vmaf_v0.6.1", output_log, 30, distorted_decoder="libdav1d",
+            )
+
+        command = run_command.call_args.args[0]
+        self.assertEqual(command[command.index("-c:v") + 1], "libdav1d")
+        self.assertLess(command.index("-c:v"), command.index("-i"))
+        self.assertEqual(score, 93.5)
 
     @patch("scripts.benchmark_codecs.run_command")
     def test_probe_media_returns_container_bitrate(self, run_command):
