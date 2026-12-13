@@ -6787,18 +6787,6 @@ class WorkflowRepository:
                     StageState.PUBLISHING.value)):
             return False
 
-        scope_record = session.execute(
-            select(AttemptScopeOwnershipRecord).where(
-                AttemptScopeOwnershipRecord.attempt_id == attempt.id
-            ).with_for_update()
-        ).scalar_one_or_none()
-        scope_state = scope_record.state if scope_record is not None else None
-        # A receipt is not enough to recover while the supervisor still has
-        # cleanup work. A missing scope remains blocked until an operator
-        # attestation is recorded through the supported reconciliation path.
-        if scope_record is not None and scope_state != "CLEANED":
-            return False
-
         workflow = session.get(WorkflowRecord, stage.workflow_id)
         job = session.execute(
             select(JobRecord).where(
@@ -6807,13 +6795,24 @@ class WorkflowRepository:
         ).scalar_one_or_none()
 
         # Stage is already locked by the caller. Keep the global order:
-        # Stage -> Attempt -> Job -> CapacityReservation -> Receipt.
+        # Stage -> Attempt -> Job -> CapacityReservation -> Scope -> Receipt.
         # Lease expiry is not proof that the worker's child processes stopped.
         manual_reservation = session.execute(
             select(CapacityReservationRecord)
             .where(CapacityReservationRecord.attempt_id == attempt.id)
             .with_for_update()
         ).scalar_one_or_none()
+        scope_record = session.execute(
+            select(AttemptScopeOwnershipRecord).where(
+                AttemptScopeOwnershipRecord.attempt_id == attempt.id
+            ).with_for_update()
+        ).scalar_one_or_none()
+        scope_state = scope_record.state if scope_record is not None else None
+        # Keep scope cleanup fenced. A locally confirmed MISSING scope can
+        # recover an unreserved Attempt; reserved capacity still needs a
+        # receipt or an operator-attested reconciliation record.
+        if scope_record is not None and scope_state not in ("CLEANED", "MISSING"):
+            return False
         receipt = session.execute(
             select(AttemptTerminationReceiptRecord).where(
                 AttemptTerminationReceiptRecord.attempt_id == attempt.id
@@ -6912,7 +6911,17 @@ class WorkflowRepository:
             and bool(decision.get("reconciled_by_issuer"))
             and bool(decision.get("reconciled_by_subject"))
         )
-        evidence_pending = evidence_required and not receipt_applied and not manual_evidence
+        scope_missing_unreserved = (
+            scope_record is not None
+            and scope_state == "MISSING"
+            and manual_reservation is None
+        )
+        evidence_pending = (
+            evidence_required
+            and not receipt_applied
+            and not manual_evidence
+            and not scope_missing_unreserved
+        )
         if evidence_pending and manual_reservation is None:
             # There is no durable reservation/attestation record to reconcile;
             # leave the Attempt and Stage untouched rather than recovering it.
@@ -10830,11 +10839,83 @@ class WorkflowRepository:
                     "WORKER_TERMINATION_UNVERIFIED",
                 )
 
+            from video_streaming import settings
+            from video_streaming.workflows.operation_contracts import OPERATION_CONTRACTS
+
+            scope_required_operations = tuple(
+                operation for operation, contract in OPERATION_CONTRACTS.items()
+                if contract.cancellation == "process_group_termination"
+            )
+            scope_registration_required_sql = or_(
+                and_(
+                    CapacityReservationRecord.attempt_id.is_(None),
+                    settings.ATTEMPT_CGROUP_V2_ENABLED,
+                    StageRecord.operation.in_(scope_required_operations),
+                ),
+                and_(
+                    CapacityReservationRecord.attempt_id.is_not(None),
+                    CapacityReservationRecord.termination_evidence_required.is_(True),
+                ),
+            )
+            scope_eligible_query = (
+                candidate_query
+                .outerjoin(
+                    AttemptScopeOwnershipRecord,
+                    AttemptScopeOwnershipRecord.attempt_id == AttemptRecord.id,
+                )
+                .outerjoin(
+                    CapacityReservationRecord,
+                    CapacityReservationRecord.attempt_id == AttemptRecord.id,
+                )
+                .outerjoin(
+                    AttemptTerminationReceiptRecord,
+                    AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id,
+                )
+                .where(
+                    or_(
+                        AttemptScopeOwnershipRecord.state.in_(("CLEANED", "MISSING")),
+                        and_(
+                            AttemptScopeOwnershipRecord.attempt_id.is_(None),
+                            or_(
+                                ~scope_registration_required_sql,
+                                AttemptTerminationReceiptRecord.attempt_id.is_not(None),
+                                manual_evidence_sql,
+                            ),
+                        ),
+                    ),
+                )
+            )
+            scope_safe_for_receipt = or_(
+                AttemptScopeOwnershipRecord.attempt_id.is_(None),
+                AttemptScopeOwnershipRecord.state == "CLEANED",
+            )
+            evidence_eligible_query = scope_eligible_query.where(
+                or_(
+                    CapacityReservationRecord.attempt_id.is_(None),
+                    and_(
+                        CapacityReservationRecord.termination_evidence_required.is_(False),
+                        scope_safe_for_receipt,
+                    ),
+                    and_(
+                        AttemptTerminationReceiptRecord.attempt_id.is_not(None),
+                        scope_safe_for_receipt,
+                    ),
+                    manual_evidence_sql,
+                ),
+            )
+            terminal_eligible_query = scope_eligible_query.where(
+                terminal_job_sql,
+                JobRecord.state != JobState.CANCEL_REQUESTED.value,
+            )
+            eligible_query = evidence_eligible_query.where(
+                JobRecord.state.notin_(terminal_job_states)
+            )
+
             if cancel_only:
                 # When durable dispatch is disabled, still finish cancellation
                 # for lost workers, but never move ordinary Jobs to RETRY_WAIT.
                 candidates = session.execute(
-                    candidate_query.where(
+                    scope_eligible_query.where(
                         JobRecord.state == JobState.CANCEL_REQUESTED.value
                     ).order_by(
                         AttemptRecord.lease_expires_at,
@@ -10846,7 +10927,7 @@ class WorkflowRepository:
                 # sustained active retries cannot starve lost-worker cleanup.
                 cancellation_budget = max(1, limit // 10)
                 cancellation_candidates = session.execute(
-                    candidate_query.where(
+                    scope_eligible_query.where(
                         JobRecord.state == JobState.CANCEL_REQUESTED.value
                     ).order_by(
                         AttemptRecord.lease_expires_at,
@@ -10855,45 +10936,6 @@ class WorkflowRepository:
                 ).all()
                 remaining_after_cancellations = max(
                     0, limit - len(cancellation_candidates)
-                )
-                scope_eligible_query = (
-                    candidate_query
-                    .outerjoin(
-                        AttemptScopeOwnershipRecord,
-                        AttemptScopeOwnershipRecord.attempt_id == AttemptRecord.id,
-                    )
-                    .where(
-                        or_(
-                            AttemptScopeOwnershipRecord.attempt_id.is_(None),
-                            AttemptScopeOwnershipRecord.state == "CLEANED",
-                        ),
-                    )
-                )
-                evidence_eligible_query = (
-                    scope_eligible_query
-                    .outerjoin(
-                        CapacityReservationRecord,
-                        CapacityReservationRecord.attempt_id == AttemptRecord.id,
-                    )
-                    .outerjoin(
-                        AttemptTerminationReceiptRecord,
-                        AttemptTerminationReceiptRecord.attempt_id == AttemptRecord.id,
-                    )
-                    .where(
-                        or_(
-                            CapacityReservationRecord.attempt_id.is_(None),
-                            CapacityReservationRecord.termination_evidence_required.is_(False),
-                            AttemptTerminationReceiptRecord.attempt_id.is_not(None),
-                            manual_evidence_sql,
-                        ),
-                    )
-                )
-                terminal_eligible_query = scope_eligible_query.where(
-                    terminal_job_sql,
-                    JobRecord.state != JobState.CANCEL_REQUESTED.value,
-                )
-                eligible_query = evidence_eligible_query.where(
-                    JobRecord.state.notin_(terminal_job_states)
                 )
                 if remaining_after_cancellations == 1:
                     # A fixed terminal reservation would take the only slot on
