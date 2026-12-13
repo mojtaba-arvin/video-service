@@ -23,6 +23,11 @@ def _ensure_safe_root(configured_root):
     root = os.path.realpath(os.path.abspath(configured_root))
     if root == os.path.abspath(os.sep):
         raise ValueError("Attempt scratch root must not be the filesystem root")
+    if "%" in root:
+        raise ValueError(
+            "Attempt scratch root must not contain '%' because FFmpeg HLS "
+            "expands percent placeholders in segment output paths"
+        )
 
     current = os.path.abspath(os.sep)
     for component in root.split(os.path.sep):
