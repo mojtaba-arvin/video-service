@@ -31,6 +31,15 @@ def is_valid_semver(value: str) -> bool:
 
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+OCI_TAG = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
+
+
+def oci_version_tag(version: str) -> str:
+    """Map SemVer build metadata to an OCI-safe, bounded tag."""
+    tag = f"v{version.replace('+', '_')}"
+    if not OCI_TAG.fullmatch(tag):
+        raise ValueError("mapped OCI version tag must be valid and at most 128 characters")
+    return tag
 
 
 def validate_manifest(manifest: Any) -> list[str]:
@@ -60,8 +69,13 @@ def validate_manifest(manifest: Any) -> list[str]:
     if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
         errors.append("image.digest must be an immutable sha256 digest")
     if isinstance(version, str) and is_valid_semver(version):
-        if image.get("version_tag") != f"v{version}":
-            errors.append("image.version_tag must equal v<product_version>")
+        try:
+            expected_version_tag = oci_version_tag(version)
+        except ValueError:
+            errors.append("product_version maps to an invalid or overlong OCI version tag")
+        else:
+            if image.get("version_tag") != expected_version_tag:
+                errors.append("image.version_tag must equal the OCI-safe mapping of product_version")
     if isinstance(source, str) and COMMIT.fullmatch(source):
         if image.get("source_tag") != f"sha-{source}":
             errors.append("image.source_tag must equal sha-<source_commit>")
