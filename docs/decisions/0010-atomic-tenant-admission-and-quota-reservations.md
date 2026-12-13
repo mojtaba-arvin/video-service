@@ -1,6 +1,6 @@
 # ADR 0010 — Atomic tenant admission and Job quota reservations
 
-- **Status:** Accepted design; implementation pending
+- **Status:** Implemented in repository; enforcement default-off pending tenant provisioning and rollout evidence
 - **Date:** 2026-11-25
 - **Owners:** Service maintainers
 - **Related:** Issue [#73](https://github.com/mojtaba-arvin/video-service/issues/73), [#80](https://github.com/mojtaba-arvin/video-service/issues/80), ADR 0009
@@ -48,3 +48,22 @@ This is a Job admission cap, not a complete resource scheduler. It does not clai
 ## Consequences
 
 The database transaction becomes the single admission/acceptance boundary for both dispatch modes. Tenant onboarding must provision a quota policy before quota enforcement is activated. Operational tooling must expose policy state and active owned-Job counts; a policy change must be reviewed and recorded.
+
+
+## Implementation status (2026-12-13)
+
+The repository implementation of the atomic admission contract is merged:
+
+- Migration `0011_tenant_job_quotas` creates the per-tenant active-Job policy table; migration `0012_tenant_quota_audit` adds the immutable operator audit record.
+- The PostgreSQL repository locks the tenant policy row, counts owned nonterminal Jobs, and reserves capacity in the same transaction as Job, Workflow, Stage, idempotency and optional dispatch-outbox creation. Idempotent replay does not reserve a second slot; terminal Job transitions release capacity through the authoritative Job state.
+- Authenticated quota-administration RPCs require the dedicated operator scope and record the verified operator identity, reason and policy change. Policy inventory and audit-history reads are available for reconciliation.
+- `TENANT_JOB_QUOTA_ENFORCEMENT_ENABLED` defaults to `false`. MCP submissions fail closed unless durable dispatch and quota enforcement are both enabled and the caller's tenant has a provisioned policy.
+
+### Remaining activation gates
+
+- Reconcile every active tenant against the authoritative customer/account inventory and provision/read back an explicit reviewed policy.
+- Reconcile legacy-unowned Jobs; do not infer or assign tenant ownership.
+- Verify operator identity/scope and policy/audit inventory in the deployed environment.
+- Keep enforcement disabled until the security and webhook release runbook's Gate 0–2 evidence is accepted.
+
+This implementation is an active-Job admission cap, not a byte/storage quota, per-minute rate limit, per-operation concurrency limit, or complete CPU/GPU resource scheduler. Those are separate measured policies and are not implied by this ADR.
