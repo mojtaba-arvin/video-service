@@ -88,4 +88,10 @@ def attempt_temporary_directory(context, purpose):
             or stat.S_IMODE(directory_info.st_mode) != 0o700
         ):
             raise RuntimeError("Attempt scratch directory escaped its private root")
+        # Revalidate after creation. The validated ancestor chain has no
+        # non-sticky group/other-writable directory, so other users cannot
+        # rename the root or this worker-owned 0700 Attempt directory while
+        # the handler is using its path.
+        if _ensure_safe_root(root) != root:
+            raise RuntimeError("Attempt scratch root changed during creation")
         yield directory
