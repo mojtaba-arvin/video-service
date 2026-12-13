@@ -197,6 +197,8 @@ This is a single-source CPU/software-encoder pilot, not representative corpus or
 
 The live GitHub read-back at this snapshot contains exactly **2 refs** (branch search returned both refs and no continuation cursor; the open-PR search returned one result):
 
+This is the pre-correction-PR baseline captured immediately before opening PR #439. Opening PR #439 adds the temporary branch `docs/issue-54-correct-branch-lifecycle-snapshot` at `b54680dfba82ab3a27b36dc18169a22ecf6b4a4f` and a second open PR; repository `delete_branch_on_merge` is enabled, so the documentation branch is expected to retire automatically after a verified merge.
+
 - Protected default `develop`: `3d8ed55c556f00714c9153ec55a3fc47419fe7b6`.
 - Active PR #435 head `fix/issue-72-attempt-scoped-scratch-roots`: `afd58fd423dec74b152600ff122bd0f9fa8e2e41`.
 
