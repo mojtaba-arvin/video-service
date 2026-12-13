@@ -191,6 +191,11 @@ jobs:
           PYTHONPATH: video-streaming
         run: python -m unittest discover -s video-streaming/tests -v
 
+      - name: Validate product version and release manifest identity
+        run: |
+          python3 scripts/check_product_version.py
+          python3 -m unittest discover -s scripts -p 'test_release_contract.py' -v
+
   compatibility:
     name: Regression suite (Python 3.12)
     needs: [detect-changes]
@@ -892,6 +897,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Read canonical product version
+        id: release-identity
+        run: python3 scripts/check_product_version.py --github-output "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -902,6 +911,9 @@ jobs:
           load: true
           pull: true
           tags: video-service-runtime-ci
+          build-args: |
+            PRODUCT_VERSION=${{ steps.release-identity.outputs.product_version }}
+            VCS_REF=${{ github.sha }}
           cache-from: type=gha,scope=video-service-runtime
           cache-to: type=gha,scope=video-service-runtime,mode=max
 
