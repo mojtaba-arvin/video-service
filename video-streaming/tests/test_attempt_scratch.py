@@ -87,8 +87,8 @@ class AttemptScratchTests(unittest.TestCase):
             root = os.path.join(shared, "worker-scratch")
             real_lstat = os.lstat
 
-            def untrusted_owner(path):
-                info = real_lstat(path)
+            def untrusted_owner(path, *args, **kwargs):
+                info = real_lstat(path, *args, **kwargs)
                 if path == shared:
                     return SimpleNamespace(
                         st_mode=info.st_mode, st_uid=os.geteuid() + 1
@@ -112,8 +112,8 @@ class AttemptScratchTests(unittest.TestCase):
             os.mkdir(root, 0o700)
             real_lstat = os.lstat
 
-            def untrusted_owner(path):
-                info = real_lstat(path)
+            def untrusted_owner(path, *args, **kwargs):
+                info = real_lstat(path, *args, **kwargs)
                 if path == root:
                     return SimpleNamespace(
                         st_mode=info.st_mode, st_uid=os.geteuid() + 1
@@ -139,8 +139,8 @@ class AttemptScratchTests(unittest.TestCase):
             root = os.path.join(shared, "worker-scratch")
             real_lstat = os.lstat
 
-            def trusted_root_owner(path):
-                info = real_lstat(path)
+            def trusted_root_owner(path, *args, **kwargs):
+                info = real_lstat(path, *args, **kwargs)
                 if path == shared:
                     return SimpleNamespace(st_mode=info.st_mode, st_uid=0)
                 return info
