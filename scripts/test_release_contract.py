@@ -53,9 +53,9 @@ class ReleaseManifestTests(unittest.TestCase):
         import tempfile
 
         for payload, expected in (
-            (b"1.2.3\\n", "1.2.3"),
-            (b"1.2.3\\r\\n", "invalid"),
-            (b"1.2.3\\r", "invalid"),
+            (b"1.2.3\n", "1.2.3"),
+            (b"1.2.3\r\n", "invalid"),
+            (b"1.2.3\r", "invalid"),
         ):
             with tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "VERSION"
