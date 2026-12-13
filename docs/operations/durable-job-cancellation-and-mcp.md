@@ -75,7 +75,7 @@ Tool schemas intentionally omit shell commands, arbitrary FFmpeg arguments, raw 
 
 ## Compatibility
 
-The gRPC revoke adapter authorizes every Job in the batch before side effects, then invokes `CancelJobService` before setting the legacy Redis force-stop marker and sending the Celery revoke signal. MCP-created Jobs persist the bounded legacy `result_details` projection so existing gRPC GetResults clients can read their output stages. gRPC status maps `CANCEL_REQUESTED` to its existing revoked projection. The shared `GetJobStatusService` is used by gRPC and MCP through the implementation merged in PR #316. PR #198 was closed without merge and is not the source of truth.
+The gRPC revoke adapter authorizes every Job in the batch before side effects, then invokes `CancelJobService` before setting the legacy Redis force-stop marker and sending the Celery revoke signal. MCP-created Jobs persist the bounded legacy `result_details` projection so existing gRPC GetResults clients can read their output stages. gRPC status maps `CANCEL_REQUESTED` to its existing revoked projection. The shared `GetJobStatusService` and gRPC read-adapter extraction were merged in PR #276 at `d26b71c4451df8fd1ad804c6661d6a4c888c847b`. PR #316 adds the shared `CancelJobService` and MCP adapter that reuses the existing status service. PR #198 was closed without merge and is not the source of truth.
 
 ## Required verification
 
