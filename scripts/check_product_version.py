@@ -28,7 +28,8 @@ def is_valid_semver(value: str) -> bool:
 
 
 def read_product_version(path: Path) -> str:
-    raw = path.read_text(encoding="utf-8")
+    with path.open("r", encoding="utf-8", newline="") as source:
+        raw = source.read()
     if not raw.endswith("\n") or raw.count("\n") != 1 or "\r" in raw:
         raise ValueError("VERSION must contain exactly one LF-terminated line")
     value = raw[:-1]
