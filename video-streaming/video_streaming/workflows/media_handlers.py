@@ -342,7 +342,7 @@ def build_media_handlers(
                     artifact_store, context, source, "watermarked-video", directory
                 )
             else:
-                manifest = _read_manifest(artifact_store, context)
+                manifest = _read_manifest(artifact_store, context, directory)
                 video_path, source_artifact = _download_input(
                     artifact_store, context, manifest, "video", directory
                 )
