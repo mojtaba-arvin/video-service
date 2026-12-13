@@ -39,9 +39,12 @@ customer media or proprietary source manifests.
 
 ## Run
 
-The FFmpeg build must include `libx264`, `libx265`, `libsvtav1`, FFprobe,
-and the `libvmaf` filter. Pin the actual FFmpeg package/build in the
-benchmark environment. Example:
+The FFmpeg build must include the `libx264`, `libx265` and `libsvtav1`
+encoders, the `libdav1d` AV1 decoder, FFprobe, and the `libvmaf` filter. Build
+with `--enable-libdav1d`; the harness explicitly selects `-c:v libdav1d` when
+decoding AV1 output for VMAF so scoring does not depend on FFmpeg's default
+decoder selection. Pin the actual FFmpeg package/build in the benchmark
+environment. Example:
 
 ~~~sh
 python scripts/benchmark_codecs.py \
@@ -69,7 +72,7 @@ Each invocation records a unique run ID, a canonical SHA-256 fingerprint of
 the benchmark configuration (dataset/manifest and source hashes, quality
 target/model, repetitions, search budget, timeout and encoder settings), plus
 a separate environment fingerprint (FFmpeg/FFprobe version-output and
-build-configuration hashes, encoder/filter registry hashes, and host metadata)
+build-configuration hashes, encoder/decoder/filter registry hashes, and host metadata)
 on every raw JSONL record and in the report. Environment changes do not alter
 the configuration fingerprint; each fingerprint is independently
 canonicalized, so JSON key ordering does not affect either value.
@@ -99,7 +102,8 @@ does not derive provider billing from CPU/RSS/output-size measurements.
 - `measurements.jsonl`: one record for every CRF search evaluation and every
   selected-CRF repetition.
 - `benchmark-report.json`: dataset and manifest hashes, FFmpeg/FFprobe version,
-  FFmpeg build-config hash, CPU/platform, detected GPU metadata, VMAF model,
+  FFmpeg build-config hash, encoder/decoder/filter registry hashes, CPU/platform,
+detected GPU metadata, VMAF model,
   target, repetitions, medians, variance and excluded dimensions.
 
 Do not combine results from different FFmpeg builds, CPU/GPU types, presets,
