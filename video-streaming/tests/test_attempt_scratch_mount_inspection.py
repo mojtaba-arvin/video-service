@@ -66,7 +66,8 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
                 "2 1 8:2 / {} rw,relatime - xfs /dev/visible rw,prjquota\n".format(
                     volume
                 )
-                + "3 2 8:3 / {} rw,relatime - ext4 /dev/hidden rw\n".format(
+                # This older child mount is hidden by the overmount at volume.
+                + "3 1 8:3 / {} rw,relatime - ext4 /dev/hidden rw\n".format(
                     scratch
                 ),
             )
