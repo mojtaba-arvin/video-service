@@ -287,7 +287,12 @@ class DurableMediaHandlerTests(unittest.TestCase):
             commands.append(command)
 
         with tempfile.TemporaryDirectory() as scratch_parent:
-            scratch_root = os.path.join(scratch_parent, "attempt'scratch")
+            scratch_root = os.path.join(
+                scratch_parent, "attempt'scratch__COLON__with\\backslash"
+            )
+            input_path = os.path.join(
+                scratch_root, "source__COLON__with\\backslash"
+            )
             with patch.object(
                 settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
             ):
@@ -299,7 +304,7 @@ class DurableMediaHandlerTests(unittest.TestCase):
                          patch("video_streaming.workflows.media_handlers.VideoEncodingFormats",
                                return_value=_FormatFactory()), \
                          patch("video_streaming.workflows.media_handlers.input_args",
-                               return_value=["-i", "input"]), \
+                               return_value=["-i", input_path]), \
                          patch("video_streaming.workflows.media_handlers.stream_args",
                                side_effect=lambda media: [media.output_]), \
                          patch("video_streaming.workflows.media_handlers.run_streaming_process",
@@ -324,11 +329,15 @@ class DurableMediaHandlerTests(unittest.TestCase):
                         results.append((protocol, result))
             self.assertEqual(len(commands), 2)
             for command in commands:
-                self.assertEqual(command[1:3], ["-i", "input"])
+                self.assertEqual(command[1:3], ["-i", input_path])
                 self.assertTrue(command[-1].startswith(scratch_root + os.sep))
                 self.assertIn("attempt'scratch", command[-1])
+                self.assertIn("__COLON__", command[-1])
+                self.assertIn("\\\\", command[-1])
                 self.assertEqual(command[-1].count("'"), 1)
                 self.assertNotIn('"', command[-1])
+                self.assertIn("__COLON__", command[2])
+                self.assertIn("\\\\", command[2])
             for protocol, result in results:
                 logical_names = {
                     artifact["logical_name"] for artifact in result["artifacts"]
