@@ -122,10 +122,10 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             mountinfo, status = self._fixtures(
                 root,
-                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\\n".format(root),
+                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\n".format(root),
             )
             with open(status, "w", encoding="utf-8") as stream:
-                stream.write("CapEff: not-hex\\n")
+                stream.write("CapEff: not-hex\n")
             report = inspect_scratch_path(
                 root, mountinfo_path=mountinfo, status_path=status
             )
