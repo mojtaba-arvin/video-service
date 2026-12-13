@@ -3,7 +3,14 @@
 # copying its /usr/local tree into a newer Python image was not ABI-safe.
 FROM python:3.12.11-alpine3.22
 
-LABEL maintainer="Mojtaba Arvin m.arvin@live.com"
+ARG PRODUCT_VERSION
+ARG VCS_REF
+
+LABEL maintainer="Mojtaba Arvin m.arvin@live.com" \
+      org.opencontainers.image.title="video-service" \
+      org.opencontainers.image.source="https://github.com/mojtaba-arvin/video-service" \
+      org.opencontainers.image.version="${PRODUCT_VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}"
 
 COPY cgroup_exec.c /opt/cgroup_exec.c
 
