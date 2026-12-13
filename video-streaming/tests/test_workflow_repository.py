@@ -40,7 +40,8 @@ from video_streaming.workflows.repository import (
     CreativeSceneRecord, CreativeAssetRecord,
     CreativeProjectRevisionReferenceRecord,
     CreativeAssetProvenanceRecord, CreativeAssetProvenanceParentRecord,
-    WorkflowTenantDispatchCursorRecord, AttemptTerminationReceiptRecord, utcnow
+    WorkflowTenantDispatchCursorRecord, AttemptTerminationReceiptRecord,
+    AttemptScopeOwnershipRecord, utcnow
 )
 from video_streaming.security import RequestPrincipal, AuthorizationError
 from video_streaming.execution.termination_receipts import sign_termination_receipt
@@ -8671,6 +8672,201 @@ class WorkflowRepositoryTests(unittest.TestCase):
             terminal_attempt = session.get(AttemptRecord, terminal[1])
             self.assertEqual(active_attempt.state, AttemptState.RETRYABLE.value)
             self.assertEqual(terminal_attempt.state, AttemptState.RUNNING.value)
+
+    def test_missing_scope_recovery_does_not_starve_eligible_attempts(self):
+        now = utcnow()
+        terminal_expiry = now - timedelta(minutes=6)
+        blocked_expiry = now - timedelta(minutes=5)
+        unreserved_expiry = now - timedelta(minutes=4)
+
+        terminal_job, terminal_attempt, terminal_token, _tenant, _pool = (
+            self.create_reserved_attempt(
+                "missing-terminal-worker",
+                terminal_expiry,
+                termination_evidence_required=True,
+            )
+        )
+        blocked_job, blocked_attempt, blocked_token, _tenant, _pool = (
+            self.create_reserved_attempt(
+                "missing-blocked-worker",
+                blocked_expiry,
+                termination_evidence_required=True,
+            )
+        )
+        owner = self.make_owner_principal(
+            tenant="missing-unreserved-" + str(uuid4()),
+            scopes=["video.jobs:create"],
+        )
+        unreserved_job = self.create_owned_job(["active"], owner)
+        unreserved_attempt, _number, unreserved_token, _lease_expiry = (
+            self.repository.claim_attempt(
+                unreserved_job,
+                "active",
+                lease_owner="missing-unreserved-worker",
+                lease_ttl_seconds=30,
+            )
+        )
+
+        scope_cases = [
+            (
+                terminal_job, terminal_attempt, terminal_token,
+                "missing-terminal-worker", terminal_expiry,
+            ),
+            (
+                blocked_job, blocked_attempt, blocked_token,
+                "missing-blocked-worker", blocked_expiry,
+            ),
+            (
+                unreserved_job, unreserved_attempt, unreserved_token,
+                "missing-unreserved-worker", unreserved_expiry,
+            ),
+        ]
+        with self.repository._session.begin() as session:
+            session.get(JobRecord, terminal_job).state = JobState.FAILED.value
+            for job_id, attempt_id, lease_token, worker_id, expiry in scope_cases:
+                snapshot = self.repository.get_job_snapshot(job_id)
+                stage = self.repository.get_stage_snapshot(job_id, "active")
+                attempt = session.get(AttemptRecord, attempt_id)
+                attempt.lease_expires_at = expiry
+                attempt.heartbeat_at = expiry
+                session.add(AttemptScopeOwnershipRecord(
+                    id=str(uuid4()),
+                    attempt_id=attempt_id,
+                    stage_id=stage["id"],
+                    workflow_id=snapshot["workflow"]["id"],
+                    job_id=job_id,
+                    worker_id=worker_id,
+                    lease_identity_sha256=hashlib.sha256(
+                        lease_token.encode("utf-8")
+                    ).hexdigest(),
+                    scope_id="attempt-" + attempt_id,
+                    scope_device=1,
+                    scope_inode=2,
+                    boot_id="boot-" + attempt_id[:8],
+                    state="REGISTERED",
+                    registered_at=now,
+                    updated_at=now,
+                ))
+
+        for _job_id, attempt_id, _token, _worker, expiry in scope_cases:
+            self.assertTrue(
+                self.repository.mark_supervisor_scope_missing(
+                    attempt_id, now=expiry
+                )
+            )
+
+        # The older terminal MISSING scope must advance and retain its
+        # reservation quarantine; the older active MISSING scope without
+        # operator evidence must not consume the only recovery slot.
+        self.assertEqual(
+            self.repository.recover_expired_attempts(now=now, limit=1), 1
+        )
+        with self.repository._session() as session:
+            terminal_row = session.get(AttemptRecord, terminal_attempt)
+            blocked_row = session.get(AttemptRecord, blocked_attempt)
+            unreserved_row = session.get(AttemptRecord, unreserved_attempt)
+            terminal_reservation = session.query(
+                CapacityReservationRecord
+            ).filter_by(attempt_id=terminal_attempt).one()
+            blocked_reservation = session.query(
+                CapacityReservationRecord
+            ).filter_by(attempt_id=blocked_attempt).one()
+            self.assertEqual(terminal_row.state, AttemptState.CANCELLED.value)
+            self.assertEqual(terminal_reservation.state, "RECONCILE_REQUIRED")
+            self.assertEqual(blocked_row.state, AttemptState.RUNNING.value)
+            self.assertEqual(blocked_reservation.state, "RECONCILE_REQUIRED")
+            self.assertEqual(unreserved_row.state, AttemptState.RUNNING.value)
+
+        self.assertEqual(
+            self.repository.recover_expired_attempts(now=now, limit=1), 1
+        )
+        with self.repository._session() as session:
+            terminal_row = session.get(AttemptRecord, terminal_attempt)
+            blocked_row = session.get(AttemptRecord, blocked_attempt)
+            unreserved_row = session.get(AttemptRecord, unreserved_attempt)
+            self.assertEqual(terminal_row.state, AttemptState.CANCELLED.value)
+            self.assertEqual(blocked_row.state, AttemptState.RUNNING.value)
+            self.assertEqual(unreserved_row.state, AttemptState.RETRYABLE.value)
+            self.assertIsNone(unreserved_row.lease_token_hash)
+            self.assertIsNone(
+                session.query(CapacityReservationRecord).filter_by(
+                    attempt_id=unreserved_attempt
+                ).one_or_none()
+            )
+
+    def test_operator_attestation_recovers_registered_missing_scope(self):
+        now = utcnow()
+        expired_at = now - timedelta(minutes=5)
+        job_id, attempt_id, lease_token, tenant, _pool = (
+            self.create_reserved_attempt(
+                "operator-missing-scope-worker",
+                expired_at,
+                termination_evidence_required=True,
+            )
+        )
+        snapshot = self.repository.get_job_snapshot(job_id)
+        stage = self.repository.get_stage_snapshot(job_id, "active")
+        with self.repository._session.begin() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            attempt.heartbeat_at = expired_at
+            session.add(AttemptScopeOwnershipRecord(
+                id=str(uuid4()),
+                attempt_id=attempt_id,
+                stage_id=stage["id"],
+                workflow_id=snapshot["workflow"]["id"],
+                job_id=job_id,
+                worker_id="operator-missing-scope-worker",
+                lease_identity_sha256=hashlib.sha256(
+                    lease_token.encode("utf-8")
+                ).hexdigest(),
+                scope_id="attempt-" + attempt_id,
+                scope_device=1,
+                scope_inode=2,
+                boot_id="boot-" + attempt_id[:8],
+                state="REGISTERED",
+                registered_at=now,
+                updated_at=now,
+            ))
+
+        self.assertTrue(
+            self.repository.mark_supervisor_scope_missing(
+                attempt_id, now=expired_at
+            )
+        )
+        operator = self.make_owner_principal(
+            tenant=tenant,
+            subject="missing-scope-operator",
+            scopes=["video.capacity.admin"],
+        )
+        reconciled = self.repository.reconcile_capacity_reservation(
+            attempt_id,
+            operator,
+            "operator verified cgroup empty for attempt " + attempt_id,
+            "operator verified local cgroup absence after host restart",
+        )
+        self.assertEqual(reconciled["state"], "EXPIRED")
+
+        recovered = self.repository.recover_expired_attempts(
+            now=utcnow() + timedelta(seconds=1), limit=100
+        )
+        self.assertGreaterEqual(recovered, 1)
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            reservation = session.query(CapacityReservationRecord).filter_by(
+                attempt_id=attempt_id
+            ).one()
+            self.assertEqual(attempt.state, AttemptState.RETRYABLE.value)
+            self.assertIsNone(attempt.lease_token_hash)
+            self.assertEqual(reservation.state, "EXPIRED")
+            self.assertIsNotNone(reservation.released_at)
+            self.assertEqual(
+                reservation.decision_json["reconciled_by_issuer"],
+                operator.issuer,
+            )
+            self.assertEqual(
+                reservation.decision_json["reconciled_by_subject"],
+                operator.subject,
+            )
 
     def test_cgroup_disabled_keeps_legacy_reserved_attempt_recovery(self):
         now = utcnow()
