@@ -27,10 +27,6 @@ def is_valid_semver(value: str) -> bool:
     )
 
 
-def is_valid_semver(value: str) -> bool:
-    return SEMVER.fullmatch(value) is not None
-
-
 def read_product_version(path: Path) -> str:
     raw = path.read_text(encoding="utf-8")
     if not raw.endswith("\n") or raw.count("\n") != 1 or "\r" in raw:
