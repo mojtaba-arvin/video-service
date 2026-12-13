@@ -48,18 +48,21 @@ No disk-quota feature flag is enabled by this ADR. Keep `ATTEMPT_CGROUP_V2_ENABL
 ## Host evidence collection
 
 The read-only diagnostic `scripts/inspect_attempt_scratch_mount.py` reports the
-resolved scratch directory, containing mount, filesystem type, mount and
-superblock options, statvfs capacity, worker ownership/write access, and
-process capability observations. Run it on the actual worker/container with
-the configured scratch path:
+resolved scratch directory, visible containing mount (matched by the kernel
+mount ID from an open path descriptor), filesystem type, mount and superblock
+options, statvfs capacity, worker ownership and effective-ID write/search
+access, and process capability observations. Run it on the actual
+worker/container with the configured scratch path:
 
 ```sh
 python3 scripts/inspect_attempt_scratch_mount.py
 ```
 
-The default uses `WORKFLOW_ATTEMPT_SCRATCH_ROOT` when configured and
-otherwise follows Python's `tempfile.gettempdir()` resolution. An explicit
-`--path` may be supplied when inspecting a different worker mount.
+The diagnostic uses `WORKFLOW_ATTEMPT_SCRATCH_ROOT` when configured. If that
+variable is unset, an explicit `--path` is required; the CLI does not probe or
+create a temporary directory to guess a default. If the mount ID or effective
+permission check cannot be observed, the report is `PARTIAL` and does not
+select a quota candidate.
 
 The report deliberately leaves the backend selection, hard limit, current
 allocated bytes, and high-water allocated bytes unknown. An observed XFS
