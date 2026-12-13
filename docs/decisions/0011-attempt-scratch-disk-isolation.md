@@ -47,14 +47,18 @@ manifest downloads, media inputs/intermediates, and package upload files in
 private temporary directories whose names include the owning Attempt ID.
 `WORKFLOW_ATTEMPT_SCRATCH_ROOT` may select an absolute dedicated filesystem
 root; an empty value uses the system temporary directory. Each generated
-directory is private to the worker user and is removed when the handler exits
-normally or through its handled cancellation/error path.
+directory is private to the worker user and is removed only after the handler
+exits with the process supervisor having verified the process group/cgroup is
+empty. If termination cannot be verified, the handler preserves the scratch
+directory rather than unlinking files that a descendant may still hold or
+write; a later recovery/reaper must remove it only after the Attempt scope is
+empty.
 
 This is path ownership and normal-lifecycle cleanup only. It does **not**:
 - enforce a filesystem byte quota or provide current/high-water allocated-byte
   measurements;
 - persist the generated path or reap orphan directories after abrupt worker
-  loss;
+  loss or an unverified process termination;
 - migrate every legacy Celery task's shared download/processed roots; or
 - prove the selected root's mount, quota, or container privilege capabilities.
 
