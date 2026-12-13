@@ -10,7 +10,12 @@ from pathlib import Path
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
 
-from inspect_attempt_scratch_mount import inspect_scratch_path, main, parse_mountinfo
+from inspect_attempt_scratch_mount import (
+    _mount_id_for_path,
+    inspect_scratch_path,
+    main,
+    parse_mountinfo,
+)
 
 
 class AttemptScratchMountInspectionTests(unittest.TestCase):
@@ -35,6 +40,11 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
                 "CapBnd: 0000000000200000\n"
             )
         return mountinfo, status
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux fdinfo is required")
+    def test_reads_visible_mount_id_from_open_path_descriptor(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertIsInstance(_mount_id_for_path(root), int)
 
     def test_parse_mountinfo_unescapes_mountpoint_and_source(self):
         mounts = parse_mountinfo(
