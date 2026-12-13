@@ -92,7 +92,7 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             mountinfo, status = self._fixtures(
                 root,
-                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\\n".format(root),
+                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\n".format(root),
             )
             with mock.patch(
                 "inspect_attempt_scratch_mount.os.statvfs",
@@ -108,7 +108,7 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             mountinfo, _ = self._fixtures(
                 root,
-                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\\n".format(root),
+                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\n".format(root),
             )
             report = inspect_scratch_path(
                 root,
