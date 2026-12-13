@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -86,6 +87,36 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
             report = inspect_scratch_path(missing)
             self.assertEqual(report["status"], "INVALID_PATH")
             self.assertEqual(report["quota"]["hard_quota_enforcement"], "NOT_PROVEN")
+
+    def test_statvfs_failure_marks_report_partial(self):
+        with tempfile.TemporaryDirectory() as root:
+            mountinfo, status = self._fixtures(
+                root,
+                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\\n".format(root),
+            )
+            with mock.patch(
+                "inspect_attempt_scratch_mount.os.statvfs",
+                side_effect=OSError("statvfs denied"),
+            ):
+                report = inspect_scratch_path(
+                    root, mountinfo_path=mountinfo, status_path=status
+                )
+            self.assertEqual(report["status"], "PARTIAL")
+            self.assertTrue(any("statvfs unavailable" in item for item in report["warnings"]))
+
+    def test_process_capability_read_failure_marks_report_partial(self):
+        with tempfile.TemporaryDirectory() as root:
+            mountinfo, _ = self._fixtures(
+                root,
+                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\\n".format(root),
+            )
+            report = inspect_scratch_path(
+                root,
+                mountinfo_path=mountinfo,
+                status_path=os.path.join(root, "missing-status"),
+            )
+            self.assertEqual(report["status"], "PARTIAL")
+            self.assertTrue(any("process capabilities unavailable" in item for item in report["warnings"]))
 
     def test_malformed_mountinfo_is_partial_not_a_quota_success(self):
         with tempfile.TemporaryDirectory() as root:
