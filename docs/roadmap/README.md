@@ -193,17 +193,21 @@ This is a single-source CPU/software-encoder pilot, not representative corpus or
 - PR #434 merged the canonical product-version sentinel, OCI labels, release-manifest schema/validation, and pull-request candidate-image checks at `12105620e17307e082edf0170f91099bac54f368`. Registry/visibility selection, signed provenance verification, publication, immutable digest read-back and GitHub Release/tag remain open. [#430](https://github.com/mojtaba-arvin/video-service/issues/430) remains open until those gates are satisfied.
 - PR #437 merged the consumer Gateway pin/lock repair at `b415b6f4e1a58dbecacace67fa3915e1e5459f0c`; the repository now pins the reviewed Gateway GH-005 contract at `19c20055587afee0e006904f4a136afd73aba090` (`0.1.0-rc.2`).
 
-### Branch lifecycle — final inventory (2026-12-13)
+### Branch lifecycle — verified live inventory (2026-12-13)
 
-The complete live ref inventory now contains exactly **2 refs** (page 1: 2; page 2: empty):
-- Protected default `develop` at `b415b6f4e1a58dbecacace67fa3915e1e5459f0c`.
-- Active PR #435 head `fix/issue-72-attempt-scoped-scratch-roots` at `6c0cc07e648d0ccfd50d8f0175448f98c8cd87c8`. Repository auto-delete-after-merge is enabled for this head.
+The live GitHub read-back at this snapshot contains exactly **2 refs** (branch search returned both refs and no continuation cursor; the open-PR search returned one result):
+
+This is the pre-correction-PR baseline captured immediately before opening PR #439. Opening PR #439 adds the temporary branch `docs/issue-54-correct-branch-lifecycle-snapshot` at `b54680dfba82ab3a27b36dc18169a22ecf6b4a4f` and a second open PR; repository `delete_branch_on_merge` is enabled, so the documentation branch is expected to retire automatically after a verified merge.
+
+- Protected default `develop`: `3d8ed55c556f00714c9153ec55a3fc47419fe7b6`.
+- Active PR #435 head `fix/issue-72-attempt-scoped-scratch-roots`: `afd58fd423dec74b152600ff122bd0f9fa8e2e41`.
+
+The earlier SHA values `b415b6f4e1a58dbecacace67fa3915e1e5459f0c` (develop) and `6c0cc07e648d0ccfd50d8f0175448f98c8cd87c8` (PR head) in this section were stale and are superseded by the exact ref read-backs above. The PR head directly resolves in the target repository and is **25 commits ahead / 0 behind** the current `develop` base. Do not delete or recreate it: it contains the unique implementation for Issue #72 and is the head of the only open PR.
 
 All five explicitly authorized historical refs were deleted through GH-005 and preserved by annotated archive tags under `archive/branch-cleanup/2026-12-13/`. The terminal operation records are Gateway Issues #5087, #5089, #5091, #5093 and #5095; each returned `status: ok`, `unique_content_discarded: false`, and independent read-back confirmed ref absence and exact tag-to-commit binding. The initial unarchived deletion attempt was correctly rejected by the tree-content guard; no bypass or destructive discard was used.
 
-Gateway qualification for the current pin and full GH-005 permission set is recorded in [Gateway Issue #5080](https://github.com/mojtaba-arvin/github-agent-gateway/issues/5080). PR #437 merged the pin/lock update; PR #434 is already merged and is no longer an active branch.
+Gateway qualification for the current pin and full GH-005 permission set is recorded in [Gateway Issue #5080](https://github.com/mojtaba-arvin/github-agent-gateway/issues/5080). PR #437 merged the pin/lock update; PR #434 is already merged and is not an active branch.
 
-PR #435 remains the only open PR. Its exact-head Quality gates run #49125613847 and Dependency Review #49125613866 passed. The gRPC→Celery→FFmpeg→storage matrix, Linux cgroup-v2 kernel acceptance and synthetic JIT CMAF benchmark were skipped, not passed. The pre-fix CodeRabbit `CHANGES_REQUESTED` review remains active despite the fixed finding and resolved thread; a fresh independent review was requested, not dismissed.
-
+PR #435 remains the only open PR. Its current exact-head check inventory on `afd58fd423dec74b152600ff122bd0f9fa8e2e41` reports 30 checks: `Quality gates`, Python 3.9/3.12 regression, PostgreSQL acceptance, container build/smoke, AWS-free Docker Compose acceptance, Dependency Review, documentation links, branch-name, commit identity and commit-message checks succeeded. The gRPC→Celery→FFmpeg→storage matrix, Linux cgroup-v2 kernel acceptance and synthetic JIT CMAF benchmark were skipped, not passed. The only outstanding PR gate is the formal pre-fix CodeRabbit `CHANGES_REQUESTED` review at `a005749367c64730bcab13839aa876a0f636186e`; later CodeRabbit reviews on the current head are `COMMENTED`, which does not itself supersede that formal review. No review was dismissed and no bypass was used. Branch disposition: **REPAIR_THEN_REVIEW / PRESERVE_ACTIVE** until a legitimate fresh review clears the formal gate; repository auto-delete-after-merge handles the head after a verified merge.
 
 The latest merged `develop` CI run [#49057303244](https://github.com/mojtaba-arvin/video-service/actions/runs/49057303244) passed Quality gates, Python 3.9/3.12 regression, both gRPC-to-storage VOD integration lanes, PostgreSQL durable-workflow tests, Linux cgroup-v2 kernel acceptance and the Python 3.12 container build. The AWS-free dispatch and synthetic JIT CMAF jobs were skipped by change detection in that run and are not represented as passes.
