@@ -10,9 +10,9 @@ from pathlib import Path
 
 
 SEMVER = re.compile(
-    r"^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)"
-    r"(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?"
-    r"(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?"
+    r"(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
 )
 
 
@@ -22,8 +22,8 @@ def is_valid_semver(value: str) -> bool:
 
 def read_product_version(path: Path) -> str:
     raw = path.read_text(encoding="utf-8")
-    value = raw.rstrip("\\n")
-    if not value or value.strip() != value or "\\n" in value or "\\r" in value:
+    value = raw.rstrip("\n")
+    if not value or value.strip() != value or "\n" in value or "\r" in value:
         raise ValueError("VERSION must contain exactly one non-empty, unpadded line")
     if not is_valid_semver(value):
         raise ValueError("VERSION must contain a valid SemVer 2.0.0 value")
@@ -42,7 +42,7 @@ def main() -> int:
         return 1
     if args.github_output:
         with args.github_output.open("a", encoding="utf-8") as output:
-            output.write(f"product_version={version}\\n")
+            output.write(f"product_version={version}\n")
     print(version)
     return 0
 
