@@ -11,7 +11,11 @@ corpus with documented provenance and content classes.
 
 Record input checksums and rights, codec/encoder versions, FFmpeg build,
 flags/profile/preset, hardware, warm/cold cache policy, repetitions, and raw
-results.
+results. AV1 VMAF scoring requires the FFmpeg `libdav1d` decoder:
+build with `--enable-libdav1d`, verify it appears in `ffmpeg -decoders`,
+and explicitly select `-c:v libdav1d` for the encoded AV1 input. Record the
+decoder registry in the environment fingerprint; fail closed if the decoder
+is unavailable.
 
 Measure separately: queue wait, worker startup, wall time, CPU seconds, peak
 RSS, scratch-disk peak, bytes read/written, output bytes, retries, failures,
