@@ -2,7 +2,7 @@
 
 - **Status:** Active product plan
 - **Baseline:** `dc93324abc8f8ee6e70489764c06f1ab1ddbc20a` (merged PR #173)
-- **Last reviewed:** 2026-12-12
+- **Last reviewed:** 2026-12-13
 - **Parent backlog:** [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54)
 - **Planning rule:** Sequence by dependency and risk; execute independent workstreams in parallel.
 
@@ -398,12 +398,10 @@ The prior note that external Job-level cancellation was unimplemented is superse
 - **Edge/cloud:** #83/#309 remain evidence work. The existing same-host pilot does not prove separately provisioned edge hardware or real-network economics.
 - **Release artifacts:** PR #434 implements the canonical unreleased `VERSION` sentinel, SemVer validation, release-manifest schema/semantic checks, OCI image labels, and required pull-request candidate-image build/label/runtime smoke checks. Registry/package owner and visibility, cryptographically verified provenance, publication, immutable digest read-back, GitHub Release and release tag remain open. No image or product release is published.
 
-### Branch lifecycle
+### Branch lifecycle — final inventory (2026-12-13)
 
-The 2026-12-13 branch search snapshot contained 7 refs total: `develop` plus 6 non-default refs. The current dispositions and exact SHAs are recorded in the 2026-12-13 reconciliation comment on Issue #409:
-- PR #434 / `docs/issue-430-product-release-contract`: active integration vehicle at this snapshot; its exact head is tracked by the PR.
-- Bootstrap adoption is already merged by PR #413 at `87263a771daf66e8c766aca092dad8644355f884`; the superseded PR #398 was closed unmerged. The former adoption branches do not contain outstanding work.
-- `chore/issue-397-bootstrap-adoption-46101c07f463`, `chore/issue-398-rebuild-clean-history`, `chore/issue-252-enforce-branch-naming-current-develop`, `docs/issue-85-issue-title-contract`, and `docs/issue-202-issue-title-convention-current`: five cleanup candidates; their content is merged or superseded by `develop`. No ref is deleted until the operator explicitly confirms each exact ref/SHA and acknowledges GH-005's non-atomic delete race.
-- The configured public Gateway passed GH-022 qualification in [Gateway Issue #4906](https://github.com/mojtaba-arvin/github-agent-gateway/issues/4906); target App installation and GH-005 permissions were verified.
+The complete live ref inventory contains exactly **2 refs** (page 1: 2; page 2: empty): protected `develop` at `b415b6f4e1a58dbecacace67fa3915e1e5459f0c`, and the active PR #435 head `fix/issue-72-attempt-scoped-scratch-roots` at `6c0cc07e648d0ccfd50d8f0175448f98c8cd87c8`. Auto-delete-after-merge is enabled for the PR head.
 
-No legacy ref was deleted in this snapshot. The default branch remains `develop`; no protected-branch write, force-push, required-check bypass, feature-flag activation or release publication was performed.
+All five explicitly authorized historical refs were deleted through GH-005 and preserved by annotated archive tags under `archive/branch-cleanup/2026-12-13/`. Gateway operation records #5087, #5089, #5091, #5093 and #5095 all returned terminal `status: ok`, `unique_content_discarded: false`, and independent ref/tag read-back passed. Gateway qualification for the current immutable pin and full GH-005 permissions is [Issue #5080](https://github.com/mojtaba-arvin/github-agent-gateway/issues/5080). PR #437 merged the matching Gateway config/lock update; PR #434 is already merged.
+
+PR #435 is the only open PR. Exact-head Quality gates #49125613847 and Dependency Review #49125613866 passed. The gRPC→Celery→FFmpeg→storage matrix, Linux cgroup-v2 kernel acceptance and synthetic JIT CMAF benchmark were skipped, not passed. Its pre-fix CodeRabbit `CHANGES_REQUESTED` review remains active even though the finding is fixed and its thread resolved; a fresh review was requested, not dismissed. No protected-branch write, force-push, required-check bypass, feature-flag activation or release publication was performed.
