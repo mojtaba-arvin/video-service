@@ -54,8 +54,12 @@ process capability observations. Run it on the actual worker/container with
 the configured scratch path:
 
 ```sh
-python3 scripts/inspect_attempt_scratch_mount.py --path "$WORKFLOW_ATTEMPT_SCRATCH_ROOT"
+python3 scripts/inspect_attempt_scratch_mount.py
 ```
+
+The default uses `WORKFLOW_ATTEMPT_SCRATCH_ROOT` when configured and
+otherwise follows Python's `tempfile.gettempdir()` resolution. An explicit
+`--path` may be supplied when inspecting a different worker mount.
 
 The report deliberately leaves the backend selection, hard limit, current
 allocated bytes, and high-water allocated bytes unknown. An observed XFS
