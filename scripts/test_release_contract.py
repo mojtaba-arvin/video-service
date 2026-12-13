@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from check_product_version import is_valid_semver, read_product_version
-from check_release_manifest import validate_manifest
+from check_release_manifest import oci_version_tag, validate_manifest
 
 
 SOURCE = "a" * 40
@@ -49,12 +49,41 @@ class ReleaseManifestTests(unittest.TestCase):
         self.assertTrue(is_valid_semver("1.2.3-0"))
         self.assertTrue(is_valid_semver("1.2.3-01a"))
 
+    def test_product_version_file_preserves_line_endings(self):
+        import tempfile
+
+        for payload, expected in (
+            (b"1.2.3\\n", "1.2.3"),
+            (b"1.2.3\\r\\n", "invalid"),
+            (b"1.2.3\\r", "invalid"),
+        ):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "VERSION"
+                path.write_bytes(payload)
+                with self.subTest(payload=payload):
+                    if expected == "invalid":
+                        with self.assertRaises(ValueError):
+                            read_product_version(path)
+                    else:
+                        self.assertEqual(read_product_version(path), expected)
+
+    def test_oci_version_tag_mapping_is_safe_and_bounded(self):
+        self.assertEqual(oci_version_tag("1.2.3-rc.1"), "v1.2.3-rc.1")
+        self.assertEqual(oci_version_tag("1.2.3+build.4"), "v1.2.3_build.4")
+        self.assertLessEqual(len(oci_version_tag("1.2.3+build.4")), 128)
+        with self.assertRaises(ValueError):
+            oci_version_tag("1.2.3+" + "a" * 123)
+
     def test_release_manifest_schema_is_valid_json_and_declares_identity_fields(self):
         schema = json.loads(
             Path("schemas/release-manifest-v1.schema.json").read_text(encoding="utf-8")
         )
         self.assertEqual(schema["$schema"], "https://json-schema.org/draft/2020-12/schema")
         schema_pattern = re.compile(schema["properties"]["product_version"]["pattern"])
+        oci_tag_pattern = re.compile(schema["properties"]["image"]["properties"]["version_tag"]["pattern"])
+        self.assertRegex("v1.2.3_build.4", oci_tag_pattern)
+        self.assertNotRegex("v1.2.3+build.4", oci_tag_pattern)
+        self.assertNotRegex("v" + "a" * 128, oci_tag_pattern)
         self.assertRegex("1.2.3-rc.1+build.4", schema_pattern)
         self.assertNotRegex("1.2.3-01", schema_pattern)
         self.assertEqual(
