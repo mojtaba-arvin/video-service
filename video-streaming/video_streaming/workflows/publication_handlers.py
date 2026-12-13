@@ -11,10 +11,10 @@ import mimetypes
 import os
 import posixpath
 import re
-import tempfile
 import xml.etree.ElementTree as ET
 
 from video_streaming import settings
+from video_streaming.execution.attempt_scratch import attempt_temporary_directory
 from video_streaming.ffmpeg.webhook_transport import (
     WebhookDestinationError,
     WebhookTransportError,
@@ -323,7 +323,7 @@ def build_publication_handlers(
                 "file upload requires exactly one thumbnail or watermark artifact"
             )
         source = _artifact_metadata(_find_artifact(context, candidates[0]))
-        with tempfile.TemporaryDirectory(prefix="workflow-upload-file-") as directory:
+        with attempt_temporary_directory(context, "upload-file") as directory:
             path = os.path.join(directory, "source")
             artifact_store.download_file(
                 source["uri"], path,
@@ -455,7 +455,7 @@ def build_publication_handlers(
         uploaded = []
         total_bytes = 0
         input_bytes = 0
-        with tempfile.TemporaryDirectory(prefix="workflow-upload-directory-") as directory:
+        with attempt_temporary_directory(context, "upload-directory") as directory:
             for item in package_manifest["files"]:
                 if not isinstance(item, dict):
                     raise PermanentOperationError("package file entry is invalid")
