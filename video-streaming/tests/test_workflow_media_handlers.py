@@ -281,6 +281,7 @@ class DurableMediaHandlerTests(unittest.TestCase):
             }
 
         commands = []
+        results = []
 
         def capture_command(command, **_kwargs):
             commands.append(command)
@@ -320,6 +321,7 @@ class DurableMediaHandlerTests(unittest.TestCase):
                             }},
                             context,
                         )
+                        results.append((protocol, result))
             self.assertEqual(len(commands), 2)
             for command in commands:
                 self.assertEqual(command[1:3], ["-i", "input"])
@@ -327,30 +329,35 @@ class DurableMediaHandlerTests(unittest.TestCase):
                 self.assertIn("attempt'scratch", command[-1])
                 self.assertEqual(command[-1].count("'"), 1)
                 self.assertNotIn('"', command[-1])
-            logical_names = {
-                artifact["logical_name"] for artifact in result["artifacts"]
-            }
-            self.assertIn("package.{}_manifest".format(protocol), logical_names)
-            self.assertIn("package.directory_manifest", logical_names)
-            directory_record = next(
-                item for item in result["artifacts"]
-                if item["logical_name"] == "package.directory_manifest"
-            )
-            manifest = json.loads(store.objects[directory_record["uri"]].decode("utf-8"))
-            self.assertEqual(manifest["protocol"], protocol)
-            self.assertGreaterEqual(len(manifest["files"]), 2)
-            self.assertNotIn("video-source", [item["path"] for item in manifest["files"]])
-            self.assertEqual(
-                manifest["files"][-1]["path"],
-                os.path.basename("exports/master.{}".format(
-                    "m3u8" if protocol == "hls" else "mpd"
-                )),
-            )
-            self.assertTrue(any(
-                item["path"].endswith(
-                    ".m3u8" if protocol == "hls" else ".mpd"
-                ) for item in manifest["files"]
-            ))
+            for protocol, result in results:
+                logical_names = {
+                    artifact["logical_name"] for artifact in result["artifacts"]
+                }
+                self.assertIn("package.{}_manifest".format(protocol), logical_names)
+                self.assertIn("package.directory_manifest", logical_names)
+                directory_record = next(
+                    item for item in result["artifacts"]
+                    if item["logical_name"] == "package.directory_manifest"
+                )
+                manifest = json.loads(
+                    store.objects[directory_record["uri"]].decode("utf-8")
+                )
+                self.assertEqual(manifest["protocol"], protocol)
+                self.assertGreaterEqual(len(manifest["files"]), 2)
+                self.assertNotIn(
+                    "video-source", [item["path"] for item in manifest["files"]]
+                )
+                self.assertEqual(
+                    manifest["files"][-1]["path"],
+                    os.path.basename("exports/master.{}".format(
+                        "m3u8" if protocol == "hls" else "mpd"
+                    )),
+                )
+                self.assertTrue(any(
+                    item["path"].endswith(
+                        ".m3u8" if protocol == "hls" else ".mpd"
+                    ) for item in manifest["files"]
+                ))
         self.assertEqual(len(probe_calls), 2)
         self.assertTrue(all(
             isinstance(call[1]["ffprobe_bin_path"], str)
