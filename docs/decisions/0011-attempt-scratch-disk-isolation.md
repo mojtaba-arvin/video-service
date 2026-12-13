@@ -40,6 +40,28 @@ Unknown or unsupported measurements remain unknown, not zero. High-water telemet
 - A worker mount without the selected quota capability fails closed when a hard limit is configured.
 - CI exercises the actual filesystem quota backend where privileged Linux support is available; mocks alone are not acceptance evidence.
 
+## Initial repository implementation boundary (2026-12-13)
+
+The durable workflow media and publication handlers now place their transient
+manifest downloads, media inputs/intermediates, and package upload files in
+private temporary directories whose names include the owning Attempt ID.
+`WORKFLOW_ATTEMPT_SCRATCH_ROOT` may select an absolute dedicated filesystem
+root; an empty value uses the system temporary directory. Each generated
+directory is private to the worker user and is removed when the handler exits
+normally or through its handled cancellation/error path.
+
+This is path ownership and normal-lifecycle cleanup only. It does **not**:
+- enforce a filesystem byte quota or provide current/high-water allocated-byte
+  measurements;
+- persist the generated path or reap orphan directories after abrupt worker
+  loss;
+- migrate every legacy Celery task's shared download/processed roots; or
+- prove the selected root's mount, quota, or container privilege capabilities.
+
+These gaps remain open under Issue #72. Do not treat the helper or a configured
+scratch root as disk isolation, and do not enable a hard-limit flag until the
+filesystem-boundary backend passes the privileged host acceptance tests.
+
 ## Rollout
 
 No disk-quota feature flag is enabled by this ADR. Keep `ATTEMPT_CGROUP_V2_ENABLED=false` until the production delegated cgroup root/controllers are verified, and keep disk enforcement disabled until the worker filesystem backend passes the acceptance tests on the production-shaped host.
