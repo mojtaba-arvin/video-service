@@ -6,13 +6,12 @@ Artifact Store outputs; they do not call Celery or claim repository attempts.
 """
 import json
 import os
-import shlex
 import tempfile
 
 import ffmpeg
 import ffmpeg_streaming
 from ffmpeg_streaming import Bitrate, Representation, Size
-from ffmpeg_streaming._command_builder import command_builder
+from ffmpeg_streaming._command_builder import input_args, stream_args
 
 from video_streaming import settings
 from video_streaming.execution.attempt_scratch import attempt_temporary_directory
@@ -134,6 +133,15 @@ def _auto_representations(metadata, format_instance):
             Representation(Size(target_width, target_height), bitrate)
         )
     return representations
+
+
+def _build_ffmpeg_argv(ffmpeg_bin, media):
+    """Build argv directly so paths with shell metacharacters stay intact."""
+    arguments = [ffmpeg_bin] + input_args(media) + stream_args(media)
+    return [
+        argument.replace("\\", "/").replace("__COLON__", ":")
+        for argument in arguments
+    ]
 
 
 def _read_manifest(artifact_store, context, scratch_directory):
@@ -423,9 +431,7 @@ def build_media_handlers(
                     expected_renditions = [
                         str(index) for index, _ in enumerate(reps)
                     ]
-                command = shlex.split(
-                    command_builder(settings.FFMPEG_BIN_PATH, protocol)
-                )
+                command = _build_ffmpeg_argv(settings.FFMPEG_BIN_PATH, protocol)
                 run_streaming_process(
                     command,
                     timeout_seconds=settings.FFMPEG_PLAYLIST_TIMEOUT_SECONDS,
