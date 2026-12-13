@@ -4,6 +4,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+from types import SimpleNamespace
 from contextlib import ExitStack
 from unittest.mock import patch
 
@@ -77,6 +78,82 @@ class AttemptScratchTests(unittest.TestCase):
                     ):
                         pass
             self.assertFalse(os.path.exists(root))
+
+    def test_rejects_sticky_ancestor_owned_by_untrusted_user(self):
+        with tempfile.TemporaryDirectory() as parent:
+            shared = os.path.join(parent, "shared")
+            os.mkdir(shared)
+            os.chmod(shared, 0o1777)
+            root = os.path.join(shared, "worker-scratch")
+            real_lstat = os.lstat
+
+            def untrusted_owner(path):
+                info = real_lstat(path)
+                if path == shared:
+                    return SimpleNamespace(
+                        st_mode=info.st_mode, st_uid=os.geteuid() + 1
+                    )
+                return info
+
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with patch(
+                    "video_streaming.execution.attempt_scratch.os.lstat",
+                    side_effect=untrusted_owner,
+                ):
+                    with self.assertRaisesRegex(ValueError, "owned by the worker or root"):
+                        with attempt_temporary_directory(
+                            _Context("attempt-a"), "media"
+                        ):
+                            pass
+
+    def test_rejects_untrusted_owned_scratch_root(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "worker-scratch")
+            os.mkdir(root, 0o700)
+            real_lstat = os.lstat
+
+            def untrusted_owner(path):
+                info = real_lstat(path)
+                if path == root:
+                    return SimpleNamespace(
+                        st_mode=info.st_mode, st_uid=os.geteuid() + 1
+                    )
+                return info
+
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with patch(
+                    "video_streaming.execution.attempt_scratch.os.lstat",
+                    side_effect=untrusted_owner,
+                ):
+                    with self.assertRaisesRegex(ValueError, "owned by the worker or root"):
+                        with attempt_temporary_directory(
+                            _Context("attempt-a"), "media"
+                        ):
+                            pass
+
+    def test_allows_root_owned_sticky_ancestor(self):
+        with tempfile.TemporaryDirectory() as parent:
+            shared = os.path.join(parent, "shared")
+            os.mkdir(shared)
+            os.chmod(shared, 0o1777)
+            root = os.path.join(shared, "worker-scratch")
+            real_lstat = os.lstat
+
+            def trusted_root_owner(path):
+                info = real_lstat(path)
+                if path == shared:
+                    return SimpleNamespace(st_mode=info.st_mode, st_uid=0)
+                return info
+
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with patch(
+                    "video_streaming.execution.attempt_scratch.os.lstat",
+                    side_effect=trusted_root_owner,
+                ):
+                    with attempt_temporary_directory(
+                        _Context("attempt-a"), "media"
+                    ) as path:
+                        self.assertTrue(os.path.isdir(path))
 
     def test_allows_sticky_shared_ancestor(self):
         with tempfile.TemporaryDirectory() as parent:
