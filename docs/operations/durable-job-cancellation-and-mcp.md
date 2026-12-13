@@ -1,8 +1,9 @@
 # Durable Job cancellation and MCP interface
 
-- **Status:** Pending CI and repository review
+- **Status:** Implemented on `develop`; PR #316 merged at `9a6a53e9733d822a4416b77b279a6cfaa926b18c`, with the post-lock lease-fencing fix in PR #335 at `a5a13c517f97f5c503576a2c9d8ad7204421b47f`. Per-output revoke isolation is in PR #334 at `90d41d1cff83030a9610511de7e224e08b9d9d72`.
 - **Scope:** Durable Job cancellation and a typed, authenticated MCP adapter
-- **Depends on:** status application service (PR #198), Attempt leases, transactional outbox, OIDC/JWKS authentication
+- **Depends on:** Attempt leases, transactional outbox, shared submit/status/cancel application services, OIDC/JWKS authentication and tenant quota/storage policy.
+- **Deployment boundary:** Repository implementation and CI acceptance are complete. Production durable dispatch and MCP submissions remain gated by #212, #214, #215 and #238; keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` until those independent staging gates pass.
 
 ## Cancellation state machine
 
@@ -74,8 +75,15 @@ Tool schemas intentionally omit shell commands, arbitrary FFmpeg arguments, raw 
 
 ## Compatibility
 
-The gRPC revoke adapter authorizes every Job in the batch before side effects, then invokes `CancelJobService` before setting the legacy Redis force-stop marker and sending the Celery revoke signal. MCP-created Jobs persist the bounded legacy `result_details` projection so existing gRPC GetResults clients can read their output stages. gRPC status maps `CANCEL_REQUESTED` to its existing revoked projection. The existing status-service implementation in PR #198 remains the shared status read path and is not copied into the MCP adapter.
+The gRPC revoke adapter authorizes every Job in the batch before side effects, then invokes `CancelJobService` before setting the legacy Redis force-stop marker and sending the Celery revoke signal. MCP-created Jobs persist the bounded legacy `result_details` projection so existing gRPC GetResults clients can read their output stages. gRPC status maps `CANCEL_REQUESTED` to its existing revoked projection. The shared `GetJobStatusService` and gRPC read-adapter extraction were merged in PR #276 at `d26b71c4451df8fd1ad804c6661d6a4c888c847b`. PR #316 adds the shared `CancelJobService` and MCP adapter that reuses the existing status service. PR #198 was closed without merge and is not the source of truth.
 
 ## Required verification
 
-CI must verify cancellation authorization and tenant isolation, duplicate requests, queued and active Jobs, claim/cancel races, outbox suppression, lease-fenced acknowledgement, retry suppression, expired-worker recovery, quota enforcement, MCP token/resource validation, tool schemas, asynchronous Job IDs, and gRPC compatibility. The branch is stacked on PR #198 and must not be merged into the default branch until PR #198 is merged and exact-head checks and repository review gates pass.
+Repository acceptance passed on the exact PR heads:
+- PR #316: Quality gates, Dependency Review, Python 3.9/3.12 regression, PostgreSQL repository integration, and AWS-free Docker acceptance.
+- PR #335: Quality gates, Dependency Review and PostgreSQL stale-lease regression.
+- PR #334: CI run #46666497222 and Dependency Review #46666497261, including PostgreSQL output-only revoke, sibling continuation, publication fencing and scratch cleanup.
+
+The merged tests cover cancellation authorization and tenant isolation, duplicate requests, queued and active Jobs, claim/cancel races, outbox suppression, lease-fenced acknowledgement, retry suppression, expired-worker recovery, quota enforcement, MCP token/resource validation, tool schemas, asynchronous Job IDs, and gRPC compatibility. The prior note that this work is stacked on PR #198 is superseded.
+
+These CI results prove repository behavior only. They do not prove live OIDC/JWKS configuration, tenant-policy provisioning, deployed broker redelivery, production secret cutover, alert delivery, or rollback. Those remain separate staging gates.
