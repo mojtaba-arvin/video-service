@@ -1,3 +1,4 @@
+import json
 import unittest
 from pathlib import Path
 
@@ -44,6 +45,16 @@ class ReleaseManifestTests(unittest.TestCase):
 
     def test_semver_parser_accepts_release_candidates(self):
         self.assertTrue(is_valid_semver("1.2.3-rc.1+build.4"))
+
+    def test_release_manifest_schema_is_valid_json_and_declares_identity_fields(self):
+        schema = json.loads(
+            Path("schemas/release-manifest-v1.schema.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(schema["$schema"], "https://json-schema.org/draft/2020-12/schema")
+        self.assertEqual(
+            set(schema["required"]),
+            {"schema_version", "product_version", "source_commit", "image", "provenance", "release"},
+        )
 
     def test_accepts_consistent_manifest(self):
         self.assertEqual(validate_manifest(valid_manifest()), [])
