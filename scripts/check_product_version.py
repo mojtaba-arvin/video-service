@@ -22,9 +22,11 @@ def is_valid_semver(value: str) -> bool:
 
 def read_product_version(path: Path) -> str:
     raw = path.read_text(encoding="utf-8")
-    value = raw.rstrip("\n")
-    if not value or value.strip() != value or "\n" in value or "\r" in value:
-        raise ValueError("VERSION must contain exactly one non-empty, unpadded line")
+    if not raw.endswith("\n") or raw.count("\n") != 1 or "\r" in raw:
+        raise ValueError("VERSION must contain exactly one LF-terminated line")
+    value = raw[:-1]
+    if not value or value.strip() != value:
+        raise ValueError("VERSION must contain one non-empty, unpadded value")
     if not is_valid_semver(value):
         raise ValueError("VERSION must contain a valid SemVer 2.0.0 value")
     return value
