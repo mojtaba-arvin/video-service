@@ -1,8 +1,13 @@
 name: Dedicated edge hardware pilot
+run-name: Dedicated edge hardware pilot / ${{ inputs.gateway_request_id || github.run_id }}
 
 on:
   workflow_dispatch:
     inputs:
+      gateway_request_id:
+        description: Correlation ID injected by the central GitHub Actions Gateway
+        required: false
+        type: string
       repetitions:
         description: Paired local-path repetitions (1-5)
         required: true
