@@ -1,6 +1,7 @@
 """Tests for private per-Attempt temporary scratch roots."""
 import os
 from pathlib import Path
+import shutil
 import stat
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 from video_streaming import settings
 from video_streaming.execution.attempt_scratch import attempt_temporary_directory
+from video_streaming.execution.process_control import ProcessTreeTerminationError
 
 
 class _Context:
@@ -42,6 +44,26 @@ class AttemptScratchTests(unittest.TestCase):
                     self.assertFalse(Path(second, "private.bin").exists())
                 self.assertFalse(os.path.exists(first))
                 self.assertFalse(os.path.exists(second))
+
+    def test_unverified_process_tree_defers_scratch_cleanup(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "scratch")
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with self.assertRaises(ProcessTreeTerminationError):
+                    with attempt_temporary_directory(
+                        _Context("attempt-a"), "media"
+                    ) as path:
+                        marker = Path(path, "still-open.bin")
+                        marker.write_bytes(b"keep until process termination is verified")
+                        raise ProcessTreeTerminationError(
+                            "Attempt cgroup remained populated"
+                        )
+            self.assertTrue(marker.is_file())
+            self.assertEqual(
+                marker.read_bytes(),
+                b"keep until process termination is verified",
+            )
+            shutil.rmtree(path)
 
     def test_rejects_invalid_attempt_ids(self):
         with tempfile.TemporaryDirectory() as root:
