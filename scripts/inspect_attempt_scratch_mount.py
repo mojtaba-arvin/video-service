@@ -198,7 +198,13 @@ def inspect_scratch_path(path, mountinfo_path="/proc/self/mountinfo",
         )
 
     try:
-        report["process_capabilities"] = _read_capabilities(status_path)
+        capabilities = _read_capabilities(status_path)
+        report["process_capabilities"] = capabilities
+        if capabilities.get("cap_sys_admin_effective") is None:
+            partial = True
+            report["warnings"].append(
+                "effective process capabilities could not be determined."
+            )
     except (OSError, UnicodeError) as exc:
         partial = True
         report["warnings"].append(
