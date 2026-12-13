@@ -401,7 +401,7 @@ The prior note that external Job-level cancellation was unimplemented is superse
 ### Branch lifecycle
 
 The completed branch search contains 7 refs total: `develop` plus 6 non-default refs. The current dispositions and exact SHAs are recorded in the 2026-12-13 reconciliation comment on Issue #409:
-- PR #434 / `docs/issue-430-product-release-contract`: active; exact head `9ddc4c3890d7bda193dbc7c28d3a1c9a442afe32`; awaiting exact-head Quality gates.
+- PR #434 / `docs/issue-430-product-release-contract`: active; its exact current head is tracked by the PR and awaits exact-head Quality gates.
 - `chore/issue-397-bootstrap-adoption-46101c07f463`: preserve as the separate Bootstrap-adoption workstream.
 - `chore/issue-398-rebuild-clean-history`, `chore/issue-252-enforce-branch-naming-current-develop`, `docs/issue-85-issue-title-contract`, and `docs/issue-202-issue-title-convention-current`: cleanup candidates; current default-branch policy/content supersedes their changes. No ref is deleted until the operator explicitly confirms each exact ref/SHA and acknowledges GH-005's non-atomic delete race.
 - The configured public Gateway passed GH-022 qualification in [Gateway Issue #4906](https://github.com/mojtaba-arvin/github-agent-gateway/issues/4906); target App installation and GH-005 permissions were verified.
