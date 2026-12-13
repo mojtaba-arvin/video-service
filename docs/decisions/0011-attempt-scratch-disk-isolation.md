@@ -43,3 +43,24 @@ Unknown or unsupported measurements remain unknown, not zero. High-water telemet
 ## Rollout
 
 No disk-quota feature flag is enabled by this ADR. Keep `ATTEMPT_CGROUP_V2_ENABLED=false` until the production delegated cgroup root/controllers are verified, and keep disk enforcement disabled until the worker filesystem backend passes the acceptance tests on the production-shaped host.
+
+
+## Host evidence collection
+
+The read-only diagnostic `scripts/inspect_attempt_scratch_mount.py` reports the
+resolved scratch directory, containing mount, filesystem type, mount and
+superblock options, statvfs capacity, worker ownership/write access, and
+process capability observations. Run it on the actual worker/container with
+the configured scratch path:
+
+```sh
+python3 scripts/inspect_attempt_scratch_mount.py --path "$WORKFLOW_ATTEMPT_SCRATCH_ROOT"
+```
+
+The report deliberately leaves the backend selection, hard limit, current
+allocated bytes, and high-water allocated bytes unknown. An observed XFS
+`prjquota`/`pquota` or ext4 `prjquota` mount option is only a candidate,
+not proof that project quotas are enabled, assigned, writable, or enforced.
+The probe does not mutate mounts, configure quotas, or replace privileged
+acceptance on the deployed worker. Attach its output (with host identifiers
+redacted as appropriate) to Issue #72 before selecting the runtime backend.
