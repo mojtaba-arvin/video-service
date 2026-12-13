@@ -11,6 +11,7 @@ import mimetypes
 import os
 import posixpath
 import re
+import tempfile
 import xml.etree.ElementTree as ET
 
 from video_streaming import settings
