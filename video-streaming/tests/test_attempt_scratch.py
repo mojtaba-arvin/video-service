@@ -1,0 +1,85 @@
+"""Tests for private per-Attempt temporary scratch roots."""
+import os
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+from contextlib import ExitStack
+from unittest.mock import patch
+
+from video_streaming import settings
+from video_streaming.execution.attempt_scratch import attempt_temporary_directory
+
+
+class _Context:
+    def __init__(self, attempt_id):
+        self.attempt_id = attempt_id
+
+
+class AttemptScratchTests(unittest.TestCase):
+    def test_concurrent_attempts_get_distinct_private_roots_and_cleanup(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "scratch")
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with ExitStack() as stack:
+                    first = stack.enter_context(
+                        attempt_temporary_directory(_Context("attempt-a"), "media")
+                    )
+                    second = stack.enter_context(
+                        attempt_temporary_directory(_Context("attempt-b"), "media")
+                    )
+                    self.assertNotEqual(first, second)
+                    self.assertTrue(os.path.isdir(root))
+                    canonical_root = os.path.realpath(root)
+                    for path in (first, second):
+                        self.assertEqual(
+                            os.path.commonpath((canonical_root, os.path.realpath(path))),
+                            canonical_root,
+                        )
+                        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o700)
+                    Path(first, "private.bin").write_bytes(b"attempt-a")
+                    self.assertFalse(Path(second, "private.bin").exists())
+                self.assertFalse(os.path.exists(first))
+                self.assertFalse(os.path.exists(second))
+
+    def test_rejects_invalid_attempt_ids(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                for attempt_id in ("", "../escape", "attempt/one", "x" * 129, None):
+                    with self.subTest(attempt_id=attempt_id):
+                        with self.assertRaises(ValueError):
+                            with attempt_temporary_directory(
+                                _Context(attempt_id), "media"
+                            ):
+                                pass
+
+    def test_rejects_invalid_purpose(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                for purpose in ("", "../escape", "Media", "a" * 33):
+                    with self.subTest(purpose=purpose):
+                        with self.assertRaises(ValueError):
+                            with attempt_temporary_directory(
+                                _Context("attempt-a"), purpose
+                            ):
+                                pass
+
+    def test_rejects_relative_configured_root(self):
+        with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", "relative/path"):
+            with self.assertRaisesRegex(ValueError, "absolute path"):
+                with attempt_temporary_directory(_Context("attempt-a"), "media"):
+                    pass
+
+    def test_cleanup_does_not_follow_symlinks_outside_attempt_root(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
+            marker = Path(outside, "keep.txt")
+            marker.write_text("outside", encoding="utf-8")
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with attempt_temporary_directory(_Context("attempt-a"), "media") as path:
+                    os.symlink(outside, os.path.join(path, "outside-link"))
+            self.assertTrue(marker.is_file())
+            self.assertEqual(marker.read_text(encoding="utf-8"), "outside")
+
+
+if __name__ == "__main__":
+    unittest.main()
