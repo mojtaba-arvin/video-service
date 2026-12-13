@@ -40,8 +40,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             build-essential git meson ninja-build nasm yasm pkg-config \
-            libx264-dev libx265-dev libsvtav1enc-dev
-          pkg-config --modversion x264 x265 SvtAv1Enc
+            libx264-dev libx265-dev libsvtav1enc-dev libdav1d-dev
+          pkg-config --modversion x264 x265 SvtAv1Enc dav1d
       - name: Build pinned libvmaf 3.0.0
         run: |
           git clone --filter=blob:none https://github.com/Netflix/vmaf.git "$RUNNER_TEMP/vmaf"
@@ -52,14 +52,14 @@ jobs:
           sudo ninja -C "$RUNNER_TEMP/vmaf/libvmaf/build" install
           sudo ldconfig
           pkg-config --modversion libvmaf
-      - name: Build pinned FFmpeg with libx264, libx265, libsvtav1 and libvmaf
+      - name: Build pinned FFmpeg with libx264, libx265, libsvtav1, libdav1d and libvmaf
         run: |
           git clone --filter=blob:none https://github.com/FFmpeg/FFmpeg.git "$RUNNER_TEMP/ffmpeg"
           git -C "$RUNNER_TEMP/ffmpeg" checkout bfc1195a2bc9b3d88cd4d1fddfb23193a6ef08ee # FFmpeg n7.1.6
           cd "$RUNNER_TEMP/ffmpeg"
           PKG_CONFIG_PATH="/usr/local/lib/x86_64-linux-gnu/pkgconfig:/usr/local/lib/pkgconfig:/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig" \
             ./configure --prefix=/usr/local --enable-gpl \
-              --enable-libx264 --enable-libx265 --enable-libsvtav1 --enable-libvmaf \
+              --enable-libx264 --enable-libx265 --enable-libsvtav1 --enable-libdav1d --enable-libvmaf \
               --enable-shared --disable-static --disable-debug --disable-doc
           make -j2
           sudo make install
@@ -68,11 +68,12 @@ jobs:
           ffmpeg -version > "$RUNNER_TEMP/codec-build-info/ffmpeg-build.txt"
           ffmpeg -buildconf >> "$RUNNER_TEMP/codec-build-info/ffmpeg-build.txt"
           ffmpeg -encoders | grep -E 'libx264|libx265|libsvtav1'
+          ffmpeg -decoders | grep libdav1d
           ffmpeg -filters | grep libvmaf
-          pkg-config --modversion x264 x265 SvtAv1Enc libvmaf \
+          pkg-config --modversion x264 x265 SvtAv1Enc dav1d libvmaf \
             > "$RUNNER_TEMP/codec-build-info/codec-library-versions.txt"
           dpkg-query -W -f='${binary:Package} ${Version}\\n' \
-            libx264-dev libx265-dev libsvtav1enc-dev \
+            libx264-dev libx265-dev libsvtav1enc-dev libdav1d-dev \
             >> "$RUNNER_TEMP/codec-build-info/codec-library-versions.txt"
       - name: Install benchmark dependency
         run: python -m pip install --disable-pip-version-check psutil==5.9.8
