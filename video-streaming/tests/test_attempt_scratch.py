@@ -64,6 +64,43 @@ class AttemptScratchTests(unittest.TestCase):
                             ):
                                 pass
 
+    def test_rejects_world_writable_non_sticky_ancestor(self):
+        with tempfile.TemporaryDirectory() as parent:
+            shared = os.path.join(parent, "shared")
+            os.mkdir(shared)
+            os.chmod(shared, 0o777)
+            root = os.path.join(shared, "worker-scratch")
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with self.assertRaisesRegex(ValueError, "writable by other users"):
+                    with attempt_temporary_directory(
+                        _Context("attempt-a"), "media"
+                    ):
+                        pass
+            self.assertFalse(os.path.exists(root))
+
+    def test_allows_sticky_shared_ancestor(self):
+        with tempfile.TemporaryDirectory() as parent:
+            shared = os.path.join(parent, "shared")
+            os.mkdir(shared)
+            os.chmod(shared, 0o1777)
+            root = os.path.join(shared, "worker-scratch")
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with attempt_temporary_directory(
+                    _Context("attempt-a"), "media"
+                ) as path:
+                    self.assertTrue(os.path.isdir(path))
+                    self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o700)
+
+    def test_rejects_world_writable_root_without_sticky_bit(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.chmod(root, 0o777)
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with self.assertRaisesRegex(ValueError, "writable by other users"):
+                    with attempt_temporary_directory(
+                        _Context("attempt-a"), "media"
+                    ):
+                        pass
+
     def test_rejects_relative_configured_root(self):
         with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", "relative/path"):
             with self.assertRaisesRegex(ValueError, "absolute path"):
