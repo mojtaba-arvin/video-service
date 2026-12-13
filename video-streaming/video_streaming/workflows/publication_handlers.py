@@ -394,8 +394,30 @@ def build_publication_handlers(
                     expected_sha256=directory_record["checksum_sha256"],
                     on_chunk=lambda _size: _check_active(context),
                 )
-                with open(manifest_path, "rb") as source:
-                    package_manifest = json.loads(source.read().decode("utf-8"))
+                manifest_root = os.path.realpath(manifest_directory)
+                if os.path.dirname(os.path.abspath(manifest_path)) != manifest_root:
+                    raise PermanentOperationError(
+                        "package directory manifest escaped Attempt scratch"
+                    )
+                directory_fd = os.open(
+                    manifest_root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                )
+                manifest_fd = None
+                try:
+                    manifest_fd = os.open(
+                        os.path.basename(manifest_path),
+                        os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                        dir_fd=directory_fd,
+                    )
+                    with os.fdopen(manifest_fd, "rb") as source:
+                        manifest_fd = None
+                        package_manifest = json.loads(
+                            source.read().decode("utf-8")
+                        )
+                finally:
+                    if manifest_fd is not None:
+                        os.close(manifest_fd)
+                    os.close(directory_fd)
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise PermanentOperationError("package directory manifest is invalid") from exc
             finally:
