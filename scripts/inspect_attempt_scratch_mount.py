@@ -268,7 +268,10 @@ def main(argv=None):
     parser.add_argument(
         "--path",
         default=os.environ.get("WORKFLOW_ATTEMPT_SCRATCH_ROOT") or None,
-        help="Existing worker scratch directory to inspect (required if no configured root exists).",
+        help=(
+            "Existing worker scratch directory to inspect "
+            "(required if no configured root exists)."
+        ),
     )
     parser.add_argument(
         "--mountinfo",
@@ -282,7 +285,9 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     if not args.path:
-        parser.error("--path is required when WORKFLOW_ATTEMPT_SCRATCH_ROOT is unset")
+        parser.error(
+            "--path is required when WORKFLOW_ATTEMPT_SCRATCH_ROOT is unset"
+        )
     report = inspect_scratch_path(
         args.path, mountinfo_path=args.mountinfo, status_path=args.proc_status
     )
