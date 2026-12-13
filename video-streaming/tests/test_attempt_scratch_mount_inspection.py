@@ -153,7 +153,7 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             mountinfo, status = self._fixtures(
                 root,
-                "1 0 8:1 / {} rw,relatime - xfs /dev/root rw,prjquota\\n".format(root),
+                "1 0 8:1 / {} rw,relatime - xfs /dev/root rw,prjquota\n".format(root),
             )
             with mock.patch(
                 "inspect_attempt_scratch_mount._mount_id_for_path",
@@ -170,7 +170,7 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             mountinfo, status = self._fixtures(
                 root,
-                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\\n".format(root),
+                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\n".format(root),
             )
             with mock.patch(
                 "inspect_attempt_scratch_mount.os.access", return_value=True
@@ -190,7 +190,7 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             mountinfo, status = self._fixtures(
                 root,
-                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\\n".format(root),
+                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\n".format(root),
             )
             with mock.patch(
                 "inspect_attempt_scratch_mount.os.access",
