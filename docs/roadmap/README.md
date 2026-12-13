@@ -190,17 +190,17 @@ This is a single-source CPU/software-encoder pilot, not representative corpus or
 - #369 requires actual deployed worker cgroup-v2 delegation and signed termination-receipt acceptance. #72 has been reopened because Attempt-owned scratch-disk accounting and filesystem-boundary quota enforcement are not implemented. Keep `ATTEMPT_CGROUP_V2_ENABLED=false`.
 - #73 remains open for production OIDC/JWKS and tenant-policy provisioning/reconciliation; #315 requires receiver-side atomic Delivery-ID deduplication evidence.
 - #261 requires product/legal/data-owner retention approval. #83/#309 do not yet prove separate edge hardware or real-network economics.
-- PR #434 adds the canonical product-version sentinel, OCI labels, release-manifest schema/validation, and pull-request candidate-image checks; it is not merged yet. Registry/visibility selection, signed provenance verification, publication, immutable digest read-back and GitHub Release/tag remain open. [#430](https://github.com/mojtaba-arvin/video-service/issues/430) remains open until those gates are satisfied.
+- PR #434 implements the canonical product-version sentinel, OCI labels, release-manifest schema/validation, and pull-request candidate-image checks. Registry/visibility selection, signed provenance verification, publication, immutable digest read-back and GitHub Release/tag remain open. [#430](https://github.com/mojtaba-arvin/video-service/issues/430) remains open until those gates are satisfied.
 
 ### Branch lifecycle
 
-The completed branch search contains 7 refs total: `develop` plus 6 non-default refs. The current dispositions and exact SHAs are recorded in the 2026-12-13 reconciliation comment on Issue #409:
-- PR #434 / `docs/issue-430-product-release-contract`: active; its exact current head is tracked by the PR and awaits exact-head Quality gates.
+The 2026-12-13 branch search snapshot contained 7 refs total: `develop` plus 6 non-default refs. The current dispositions and exact SHAs are recorded in the 2026-12-13 reconciliation comment on Issue #409:
+- PR #434 / `docs/issue-430-product-release-contract`: active integration vehicle at this snapshot; its exact head is tracked by the PR.
 - Bootstrap adoption is already merged by PR #413 at `87263a771daf66e8c766aca092dad8644355f884`; the superseded PR #398 was closed unmerged. The former adoption branches do not contain outstanding work.
 - `chore/issue-397-bootstrap-adoption-46101c07f463`, `chore/issue-398-rebuild-clean-history`, `chore/issue-252-enforce-branch-naming-current-develop`, `docs/issue-85-issue-title-contract`, and `docs/issue-202-issue-title-convention-current`: five cleanup candidates; their content is merged or superseded by `develop`. No ref is deleted until the operator explicitly confirms each exact ref/SHA and acknowledges GH-005's non-atomic delete race.
 - The configured public Gateway passed GH-022 qualification in [Gateway Issue #4906](https://github.com/mojtaba-arvin/github-agent-gateway/issues/4906); target App installation and GH-005 permissions were verified.
 
-No ref was deleted. The default branch remains `develop`.
+No legacy ref was deleted in this snapshot. The default branch remains `develop`.
 
 
 The latest merged `develop` CI run [#49057303244](https://github.com/mojtaba-arvin/video-service/actions/runs/49057303244) passed Quality gates, Python 3.9/3.12 regression, both gRPC-to-storage VOD integration lanes, PostgreSQL durable-workflow tests, Linux cgroup-v2 kernel acceptance and the Python 3.12 container build. The AWS-free dispatch and synthetic JIT CMAF jobs were skipped by change detection in that run and are not represented as passes.
