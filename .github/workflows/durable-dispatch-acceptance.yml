@@ -1,7 +1,13 @@
 name: Durable dispatch AWS-free acceptance
+run-name: Durable dispatch AWS-free acceptance / ${{ inputs.gateway_request_id || github.run_id }}
 
 on:
   workflow_dispatch:
+    inputs:
+      gateway_request_id:
+        description: Correlation ID injected by the central GitHub Actions Gateway
+        required: false
+        type: string
   # Run the real PostgreSQL + Redis/Celery fault-recovery suite on develop
   # after merges that change durable workflow behavior or its acceptance harness.
   push:
