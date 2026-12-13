@@ -9,6 +9,7 @@ from unittest.mock import patch
 from video_streaming import settings
 from video_streaming.workflows.media_handlers import build_media_handlers
 from video_streaming.workflows.errors import PermanentOperationError
+from video_streaming.execution.process_control import ProcessTreeTerminationError
 
 
 class _Context:
@@ -93,6 +94,10 @@ class _ArtifactStore:
         }
 
 
+def _raise_process_tree_termination():
+    raise ProcessTreeTerminationError("Attempt cgroup remained populated")
+
+
 def _context_with_manifest(store, include_watermark=False):
     video = store.add("s3://inputs/video", b"video-input")
     inputs = {
@@ -167,6 +172,34 @@ class DurableMediaHandlerTests(unittest.TestCase):
         self.assertEqual(result["validation_report"]["width"], 320)
         self.assertEqual(result["metrics"]["cpu_seconds"], 0.25)
         self.assertGreaterEqual(context.heartbeat_calls, 4)
+
+    def test_thumbnail_preserves_unverified_process_termination_failure(self):
+        store = _ArtifactStore()
+        context = _context_with_manifest(store)
+        with tempfile.TemporaryDirectory() as parent:
+            scratch_root = os.path.join(parent, "scratch")
+            with patch.object(
+                settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
+            ):
+                handlers = build_media_handlers(
+                    store,
+                    thumbnail_renderer=lambda **_kwargs: (
+                        _raise_process_tree_termination()
+                    ),
+                )
+                with self.assertRaises(ProcessTreeTerminationError):
+                    handlers["video.thumbnail.generate"](
+                        {"parameters": {
+                            "thumbnail_time": 0,
+                            "scale_width": 0,
+                            "scale_height": 0,
+                            "use_watermark": False,
+                        }},
+                        context,
+                    )
+            remaining = os.listdir(scratch_root)
+            self.assertEqual(len(remaining), 1)
+            self.assertTrue(os.path.isdir(os.path.join(scratch_root, remaining[0])))
 
     def test_thumbnail_consumes_watermark_video_dependency(self):
         store = _ArtifactStore()
