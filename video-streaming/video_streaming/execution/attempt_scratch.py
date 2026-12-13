@@ -2,8 +2,9 @@
 
 This helper provides per-Attempt path isolation for the lifetime of a handler.
 It does not enforce filesystem quotas, persist scratch paths, or reap directories
-left behind by abrupt worker loss; those remain separate Issue #72 acceptance
-work and require the deployed host's filesystem/cgroup evidence.
+left behind by abrupt worker loss or an unverified process-tree termination.
+Those remain separate Issue #72 acceptance work and require the deployed host's
+filesystem/cgroup evidence.
 """
 from contextlib import contextmanager
 import os
