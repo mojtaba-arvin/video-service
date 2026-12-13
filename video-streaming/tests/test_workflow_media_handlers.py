@@ -10,6 +10,7 @@ from video_streaming import settings
 from video_streaming.workflows.media_handlers import build_media_handlers
 from video_streaming.workflows.errors import PermanentOperationError
 from video_streaming.execution.process_control import ProcessTreeTerminationError
+from video_streaming.ffmpeg.package_validation import validate_package
 
 
 class _Context:
@@ -172,6 +173,27 @@ class DurableMediaHandlerTests(unittest.TestCase):
         self.assertEqual(result["validation_report"]["width"], 320)
         self.assertEqual(result["metrics"]["cpu_seconds"], 0.25)
         self.assertGreaterEqual(context.heartbeat_calls, 4)
+
+    def test_package_validation_rethrows_unverified_process_termination(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = os.path.join(directory, "master.m3u8")
+            with patch(
+                "video_streaming.ffmpeg.package_validation.validate_streaming_package",
+                return_value={"rendition_names": [], "segments": 0},
+            ), patch(
+                "video_streaming.ffmpeg.package_validation._probe_package_metadata",
+                side_effect=ProcessTreeTerminationError(
+                    "Attempt cgroup remained populated"
+                ),
+            ):
+                with self.assertRaises(ProcessTreeTerminationError):
+                    validate_package(
+                        directory,
+                        "hls",
+                        [],
+                        manifest,
+                        ffprobe_bin_path="ffprobe",
+                    )
 
     def test_thumbnail_preserves_unverified_process_termination_failure(self):
         store = _ArtifactStore()
