@@ -8,6 +8,7 @@ work and require the deployed host's filesystem/cgroup evidence.
 from contextlib import contextmanager
 import os
 import re
+import stat
 import tempfile
 
 from video_streaming import settings
@@ -15,6 +16,42 @@ from video_streaming import settings
 
 _ATTEMPT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _PURPOSE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+
+
+def _ensure_safe_root(configured_root):
+    """Create and validate a scratch root with non-replaceable ancestors."""
+    root = os.path.realpath(os.path.abspath(configured_root))
+    if root == os.path.abspath(os.sep):
+        raise ValueError("Attempt scratch root must not be the filesystem root")
+
+    current = os.path.abspath(os.sep)
+    for component in root.split(os.path.sep):
+        if not component:
+            continue
+        current = os.path.join(current, component)
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            try:
+                os.mkdir(current, 0o700)
+            except FileExistsError:
+                # Another creator won the race; validate what now exists.
+                pass
+            info = os.lstat(current)
+
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("Attempt scratch path components must be real directories")
+
+        mode = info.st_mode
+        if mode & (stat.S_IWGRP | stat.S_IWOTH) and not mode & stat.S_ISVTX:
+            raise ValueError(
+                "Attempt scratch root and ancestors must not be writable by "
+                "other users unless protected by the sticky bit"
+            )
+
+    if not os.access(root, os.W_OK | os.X_OK):
+        raise ValueError("Attempt scratch root must be writable by the worker")
+    return root
 
 
 @contextmanager
@@ -34,18 +71,21 @@ def attempt_temporary_directory(context, purpose):
     else:
         root = tempfile.gettempdir()
 
-    os.makedirs(root, mode=0o700, exist_ok=True)
-    root = os.path.realpath(root)
-    if not os.path.isdir(root):
-        raise ValueError("Attempt scratch root must be a directory")
+    root = _ensure_safe_root(root)
 
     prefix = "attempt-{}-{}-".format(attempt_id, purpose)
     with tempfile.TemporaryDirectory(prefix=prefix, dir=root) as directory:
+        directory_info = os.lstat(directory)
         resolved_directory = os.path.realpath(directory)
         try:
             contained = os.path.commonpath((root, resolved_directory)) == root
         except ValueError:
             contained = False
-        if not contained or os.path.islink(directory):
-            raise RuntimeError("Attempt scratch directory escaped its configured root")
+        if (
+            not contained
+            or not stat.S_ISDIR(directory_info.st_mode)
+            or directory_info.st_uid != os.geteuid()
+            or stat.S_IMODE(directory_info.st_mode) != 0o700
+        ):
+            raise RuntimeError("Attempt scratch directory escaped its private root")
         yield directory
