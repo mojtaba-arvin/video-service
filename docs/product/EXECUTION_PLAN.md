@@ -336,14 +336,16 @@ Delivered:
 - Legacy Celery dispatch and feature-gated durable outbox configuration remain adapter/repository concerns; no feature flag was enabled.
 - Isolated tests cover idempotent replay, repository option passthrough, project authorization, invalid project pairs and denied access.
 
-Next #76 slice: extract status authorization and durable snapshot retrieval while leaving protobuf/Redis projection mapping in gRPC. Cancellation requires a separate domain/repository design first: the current revoke adapter sends Redis/Celery signals but does not transition the durable Job state. Do not report cancellation as complete or expose it through MCP until durable state, active Attempt termination, dispatch suppression, terminal events and retry/idempotency behavior are defined and tested.
+**Historical next step superseded:** the shared Job status application service was delivered by PR #276 at `d26b71c4451df8fd1ad804c6661d6a4c888c847b`. Durable Job cancellation, MCP adapter behavior, lease fencing and output-only revoke were delivered by PR #316, #335 and #334 (see Sections 16 and 18). PR #198 was closed without merge and is not a dependency.
 
 
 ## 16. Job status application service increment (Issue #76)
 
-**PR #198 — implementation and CI complete; merge pending (2026-11-26).** Quality gates and Dependency Review passed on head `909190d`, but strict required checks require the branch to be synchronized after PR #199 advanced `develop`; update the branch and rerun CI before merging. `GetJobStatusService` authorizes the entire requested Job batch before loading durable snapshots; the gRPC adapter retains protobuf response mapping and Redis projection compatibility. Denied access prevents any snapshot read, and empty-batch gRPC behavior remains backward-compatible.
+**Merged:** PR #276 at `d26b71c4451df8fd1ad804c6661d6a4c888c847b` (2026-11-30). `GetJobStatusService` owns shared Job-status authorization and durable snapshot retrieval; the gRPC adapter retains protobuf response mapping and Redis projection compatibility. Authorization is evaluated for the full requested Job batch before durable snapshots are loaded.
 
-Cancellation remains intentionally incomplete. The existing revoke path sends Redis/Celery signals without a durable Job transition. Before extracting a shared cancellation service or exposing MCP cancellation, define and test the durable state transition, active Attempt termination, dispatch suppression, terminal event semantics, and retry/idempotency behavior.
+PR #198 was closed without merge. Its old instruction to synchronize the branch and rerun CI before merging is superseded; do not revive or merge that branch.
+
+Durable Job cancellation and the MCP adapter are separate completed increments: PR #316 adds the shared cancellation service and MCP adapter, PR #335 adds the post-lock lease recheck, and PR #334 isolates output-only revoke. See Section 18 and `docs/operations/durable-job-cancellation-and-mcp.md`. Production exposure remains gated by staging, OIDC/JWKS and tenant-policy acceptance.
 
 ## 17. Codec benchmark output bitrate correction (Issue #75)
 
