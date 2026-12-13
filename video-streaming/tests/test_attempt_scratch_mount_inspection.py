@@ -10,10 +10,17 @@ from pathlib import Path
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
 
-from inspect_attempt_scratch_mount import inspect_scratch_path, parse_mountinfo
+from inspect_attempt_scratch_mount import inspect_scratch_path, main, parse_mountinfo
 
 
 class AttemptScratchMountInspectionTests(unittest.TestCase):
+    def _inspect(self, path, mount_id, **kwargs):
+        with mock.patch(
+            "inspect_attempt_scratch_mount._mount_id_for_path",
+            return_value=mount_id,
+        ):
+            return inspect_scratch_path(path, **kwargs)
+
     def _fixtures(self, root, mount_row):
         mountinfo = os.path.join(root, "mountinfo")
         status = os.path.join(root, "status")
@@ -38,7 +45,7 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
         self.assertEqual(mounts[0]["mount_source"], "/dev/mapper/scratch disk")
         self.assertIn("prjquota", mounts[0]["super_options"])
 
-    def test_selects_deepest_mount_and_reports_candidate_without_claiming_quota(self):
+    def test_selects_visible_mount_id_instead_of_longest_path_prefix(self):
         with tempfile.TemporaryDirectory() as root:
             volume = os.path.join(root, "volume")
             scratch = os.path.join(volume, "attempts")
@@ -46,14 +53,18 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
             mountinfo, status = self._fixtures(
                 root,
                 "1 0 8:1 / / rw,relatime - ext4 /dev/root rw\n"
-                "2 1 8:2 / {} rw,relatime - xfs /dev/scratch rw,prjquota\n".format(
+                "2 1 8:2 / {} rw,relatime - xfs /dev/visible rw,prjquota\n".format(
                     volume
+                )
+                + "3 2 8:3 / {} rw,relatime - ext4 /dev/hidden rw\n".format(
+                    scratch
                 ),
             )
-            report = inspect_scratch_path(
-                scratch, mountinfo_path=mountinfo, status_path=status
+            report = self._inspect(
+                scratch, 2, mountinfo_path=mountinfo, status_path=status
             )
             self.assertEqual(report["status"], "INSPECTED")
+            self.assertEqual(report["mount"]["mount_id"], 2)
             self.assertEqual(report["mount"]["filesystem_type"], "xfs")
             self.assertEqual(
                 report["quota"]["backend_candidate"],
@@ -71,8 +82,8 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
                 root,
                 "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\n".format(root)
             )
-            report = inspect_scratch_path(
-                root, mountinfo_path=mountinfo, status_path=status
+            report = self._inspect(
+                root, 1, mountinfo_path=mountinfo, status_path=status
             )
             self.assertEqual(report["status"], "INSPECTED")
             self.assertEqual(
@@ -98,8 +109,8 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
                 "inspect_attempt_scratch_mount.os.statvfs",
                 side_effect=OSError("statvfs denied"),
             ):
-                report = inspect_scratch_path(
-                    root, mountinfo_path=mountinfo, status_path=status
+                report = self._inspect(
+                    root, 1, mountinfo_path=mountinfo, status_path=status
                 )
             self.assertEqual(report["status"], "PARTIAL")
             self.assertTrue(any("statvfs unavailable" in item for item in report["warnings"]))
@@ -110,8 +121,9 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
                 root,
                 "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\n".format(root),
             )
-            report = inspect_scratch_path(
+            report = self._inspect(
                 root,
+                1,
                 mountinfo_path=mountinfo,
                 status_path=os.path.join(root, "missing-status"),
             )
@@ -126,8 +138,8 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
             )
             with open(status, "w", encoding="utf-8") as stream:
                 stream.write("CapEff: not-hex\n")
-            report = inspect_scratch_path(
-                root, mountinfo_path=mountinfo, status_path=status
+            report = self._inspect(
+                root, 1, mountinfo_path=mountinfo, status_path=status
             )
             self.assertEqual(report["status"], "PARTIAL")
             self.assertIsNone(
@@ -137,13 +149,75 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
                 any("effective process capabilities" in item for item in report["warnings"])
             )
 
+    def test_visible_mount_id_unavailable_fails_closed(self):
+        with tempfile.TemporaryDirectory() as root:
+            mountinfo, status = self._fixtures(
+                root,
+                "1 0 8:1 / {} rw,relatime - xfs /dev/root rw,prjquota\\n".format(root),
+            )
+            with mock.patch(
+                "inspect_attempt_scratch_mount._mount_id_for_path",
+                side_effect=OSError("fdinfo unavailable"),
+            ):
+                report = inspect_scratch_path(
+                    root, mountinfo_path=mountinfo, status_path=status
+                )
+            self.assertEqual(report["status"], "PARTIAL")
+            self.assertNotIn("mount", report)
+            self.assertEqual(report["quota"]["backend_candidate"], "UNKNOWN")
+
+    def test_permission_check_uses_effective_ids(self):
+        with tempfile.TemporaryDirectory() as root:
+            mountinfo, status = self._fixtures(
+                root,
+                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\\n".format(root),
+            )
+            with mock.patch(
+                "inspect_attempt_scratch_mount.os.access", return_value=True
+            ) as access:
+                report = self._inspect(
+                    root, 1, mountinfo_path=mountinfo, status_path=status
+                )
+            access.assert_called_once_with(
+                os.path.realpath(root), os.W_OK | os.X_OK, effective_ids=True
+            )
+            self.assertEqual(
+                report["directory"]["permission_check_identity"], "effective"
+            )
+            self.assertTrue(report["directory"]["writable_and_searchable"])
+
+    def test_unsupported_effective_id_check_marks_report_partial(self):
+        with tempfile.TemporaryDirectory() as root:
+            mountinfo, status = self._fixtures(
+                root,
+                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\\n".format(root),
+            )
+            with mock.patch(
+                "inspect_attempt_scratch_mount.os.access",
+                side_effect=NotImplementedError("effective IDs unsupported"),
+            ):
+                report = self._inspect(
+                    root, 1, mountinfo_path=mountinfo, status_path=status
+                )
+            self.assertEqual(report["status"], "PARTIAL")
+            self.assertIsNone(report["directory"]["writable_and_searchable"])
+            self.assertEqual(
+                report["directory"]["permission_check_identity"], "unavailable"
+            )
+
+    def test_cli_requires_path_when_no_configured_root_exists(self):
+        with mock.patch.dict(os.environ, {"WORKFLOW_ATTEMPT_SCRATCH_ROOT": ""}):
+            with self.assertRaises(SystemExit) as raised:
+                main([])
+        self.assertEqual(raised.exception.code, 2)
+
     def test_malformed_mountinfo_is_partial_not_a_quota_success(self):
         with tempfile.TemporaryDirectory() as root:
             scratch = os.path.join(root, "scratch")
             os.mkdir(scratch)
             mountinfo, status = self._fixtures(root, "malformed mount row\n")
-            report = inspect_scratch_path(
-                scratch, mountinfo_path=mountinfo, status_path=status
+            report = self._inspect(
+                scratch, 1, mountinfo_path=mountinfo, status_path=status
             )
             self.assertEqual(report["status"], "PARTIAL")
             self.assertEqual(report["quota"]["hard_quota_enforcement"], "NOT_PROVEN")
