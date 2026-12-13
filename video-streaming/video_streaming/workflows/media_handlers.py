@@ -136,12 +136,10 @@ def _auto_representations(metadata, format_instance):
 
 
 def _build_ffmpeg_argv(ffmpeg_bin, media):
-    """Build argv directly so paths with shell metacharacters stay intact."""
-    arguments = [ffmpeg_bin] + input_args(media) + stream_args(media)
-    return [
-        argument.replace("\\", "/").replace("__COLON__", ":")
-        for argument in arguments
-    ]
+    """Build argv without rewriting literal input or output path characters."""
+    # Do not call ffmpeg_streaming.clean_args here: it rewrites backslashes and
+    # every "__COLON__" substring, including those in legitimate POSIX paths.
+    return [ffmpeg_bin] + input_args(media) + stream_args(media)
 
 
 def _read_manifest(artifact_store, context, scratch_directory):
