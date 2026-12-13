@@ -355,8 +355,8 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                     "ALTER TABLE workflow_attempt_termination_receipts "
                     "ENABLE TRIGGER workflow_attempt_termination_receipts_append_only",
                 ],
-                "SELECT to_regclass('pg_temp.workflow_capacity_reservations') IS NOT NULL
-                AND to_regclass('pg_temp.workflow_attempt_termination_receipts') IS NULL "
+                "SELECT to_regclass('pg_temp.workflow_capacity_reservations') IS NOT NULL "
+                "AND to_regclass('pg_temp.workflow_attempt_termination_receipts') IS NULL "
                 "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
                 "attrelid = to_regclass('pg_temp.workflow_capacity_reservations') "
                 "AND attname IN ('supervisor_scan_attempted_at', "
