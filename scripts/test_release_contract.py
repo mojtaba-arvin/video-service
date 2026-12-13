@@ -1,4 +1,5 @@
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -39,18 +40,23 @@ class ReleaseManifestTests(unittest.TestCase):
         self.assertEqual(read_product_version(Path("VERSION")), "0.0.0-dev")
 
     def test_semver_parser_rejects_noncanonical_values(self):
-        for value in ("v1.2.3", "1.2", "01.2.3", "release-latest", " 1.2.3"):
+        for value in ("v1.2.3", "1.2", "01.2.3", "1.2.3-01", "release-latest", " 1.2.3"):
             with self.subTest(value=value):
                 self.assertFalse(is_valid_semver(value))
 
     def test_semver_parser_accepts_release_candidates(self):
         self.assertTrue(is_valid_semver("1.2.3-rc.1+build.4"))
+        self.assertTrue(is_valid_semver("1.2.3-0"))
+        self.assertTrue(is_valid_semver("1.2.3-01a"))
 
     def test_release_manifest_schema_is_valid_json_and_declares_identity_fields(self):
         schema = json.loads(
             Path("schemas/release-manifest-v1.schema.json").read_text(encoding="utf-8")
         )
         self.assertEqual(schema["$schema"], "https://json-schema.org/draft/2020-12/schema")
+        schema_pattern = re.compile(schema["properties"]["product_version"]["pattern"])
+        self.assertRegex("1.2.3-rc.1+build.4", schema_pattern)
+        self.assertNotRegex("1.2.3-01", schema_pattern)
         self.assertEqual(
             set(schema["required"]),
             {"schema_version", "product_version", "source_commit", "image", "provenance", "release"},
