@@ -1,6 +1,6 @@
 # ADR 0009: Provider-neutral gRPC identity and resource authorization
 
-- **Status:** Accepted design; implementation pending
+- **Status:** Implemented in repository; production rollout and receiver-side acceptance pending
 - **Date:** 2026-11-19
 - **Related:** [ADR 0008 — encrypted Job secret references](0008-job-scoped-encrypted-secret-references.md), [ADR 0007 — immutable execution plans](0007-immutable-execution-plan-persistence.md), [Issue #73](https://github.com/mojtaba-arvin/video-service/issues/73)
 
@@ -66,32 +66,24 @@ A caller-supplied tenant_id, owner_id, reference_id, tracking ID or custom metad
 
 No production rollout is complete merely because the interceptor exists. Deployment configuration, issuer/audience mapping, key rotation/cache behavior, migration, observability and operational rollback must be verified.
 
-## Implementation status (2026-11-19)
+## Implementation status (2026-12-13)
 
-PR #117 implements a first gRPC vertical for this decision, but it is not
-merged and does not complete production rollout:
+The repository implementation of this decision is merged. The earlier PR #117 snapshot below is superseded by the current code and must not be used as the implementation status.
 
-- Configured OIDC/JWKS bearer verification with explicit issuer, audience,
-  JWKS URI, asymmetric algorithm allow-list, required subject/tenant claims,
-  and fail-closed verification.
-- Request-scoped principal propagation and authentication of every non-health
-  RPC; the gRPC listener requires TLS and complete OIDC trust configuration.
-- Durable Job owner tenant, issuer and creator subject are persisted during
-  Job creation. Job reads, cancellation, output revocation, playback-session
-  creation/events and QoE reads enforce the relevant scope and owner boundary.
-- Batch reads/cancellations are authorized in full before reads or side effects.
+- `video_streaming.security.oidc.OIDCAuthenticator` validates bearer JWTs against the explicitly configured issuer, audience, JWKS URI and asymmetric algorithm allow-list. The gRPC bearer interceptor and MCP server use the trusted deployment configuration; there is no caller-selected issuer/JWKS fallback.
+- A verified `RequestPrincipal` carries issuer, subject, tenant, scopes and roles. Durable Job creation persists the verified ownership identity; gRPC and shared application operations enforce owner/tenant and action scope for Job, cancellation, output, playback and QoE operations. Caller-provided tenant/owner metadata is not authoritative.
+- Operator-only tenant quota administration is scope-gated and audited. Atomic Job admission and quota reservation are implemented under ADR 0010; enforcement remains default-off until every active tenant is provisioned and legacy ownership is reconciled.
+- Outbound webhook destinations use DNS-pinned connections, reject non-global/private/link-local/metadata addresses, reject redirects and proxy routing, preserve TLS SNI, and apply bounded connect/read timeouts. Sender deliveries use HMAC signatures and stable Delivery IDs with retry/history support. These sender controls do not establish receiver-side replay suppression.
+- Repository tests cover authentication, ownership/authorization, quota boundaries, webhook destination validation, DNS pinning and signing behavior.
 
-Remaining gates: PR #117 must pass all required CI and Dependency Review checks;
-the deployed issuer, audience, claim mapping, JWKS/key-rotation behavior and TLS
-certificates must be verified operationally; shared application-service
-authorization for future non-gRPC adapters is not yet established; and legacy
-unowned Jobs remain inaccessible pending an explicit migration/admin policy.
-ADR 0008 secret resolution remains disabled until its own encryption, scoped
-authorization and legacy webhook migration gates pass. Webhook SSRF hardening
-and the plaintext Redis callback migration remain separate open risks.
+### Remaining operational and external gates
 
-Do not interpret this partial implementation as proof of production readiness
-or as completion of Issue #73.
+- Provision and verify the production OIDC issuer, audience, trusted JWKS endpoint, TLS certificates, key rotation/cache behavior and operator identity.
+- Reconcile the authoritative active-tenant inventory and provision/audit an explicit quota policy for every tenant before enabling `TENANT_JOB_QUOTA_ENFORCEMENT_ENABLED`.
+- Reconcile legacy-unowned Jobs under an explicit migration or privileged administrative policy; never infer ownership.
+- Complete approved secret-reference and legacy callback migration before enabling production secret resolution.
+- The receiver-owned atomic Delivery-ID deduplication contract remains external under Issue #315. Sender-side signature/timestamp verification is not exactly-once or replay prevention.
+- Keep production feature flags disabled until staging and deployment evidence is reviewed. Issue #73 remains open for these gates; repository implementation alone is not production acceptance.
 
 ## Required verification
 
