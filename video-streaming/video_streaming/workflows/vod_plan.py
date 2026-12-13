@@ -15,6 +15,11 @@ from video_streaming.workflows.execution_plan import (
 from video_streaming.ffmpeg.constants import Resolutions
 
 
+# One FFmpeg encoder and up to two FFprobe checks per rendition produce at
+# most 255 lifetime process exit codes, below the signed cgroup receipt limit.
+MAX_PACKAGE_RENDITIONS = 127
+
+
 DEFAULT_RETRY_POLICIES = {
     "control": {
         "max_attempts": 2,
@@ -209,6 +214,16 @@ def _normalize_output(output, kind, index):
                 "{}[{}].quality_names contains unsupported profiles"
                 .format(kind, index)
             )
+        custom_qualities = _normalize_custom_qualities(
+            output.get("custom_qualities", []),
+            "{}[{}].custom_qualities".format(kind, index),
+        )
+        if len(quality_names) + len(custom_qualities) > MAX_PACKAGE_RENDITIONS:
+            raise VODPlanBuildError(
+                "{}[{}] supports at most {} total package renditions".format(
+                    kind, index, MAX_PACKAGE_RENDITIONS
+                )
+            )
         normalized.update({
             "protocol": protocol,
             "quality_names": list(quality_names),
@@ -216,10 +231,7 @@ def _normalize_output(output, kind, index):
             "video_codec": output.get("video_codec"),
             "audio_codec": output.get("audio_codec"),
             "fragmented": _as_bool(output.get("fragmented", False), "{}[{}].fragmented".format(kind, index)),
-            "custom_qualities": _normalize_custom_qualities(
-                output.get("custom_qualities", []),
-                "{}[{}].custom_qualities".format(kind, index),
-            ),
+            "custom_qualities": custom_qualities,
         })
     else:
         thumbnail_time = output.get("thumbnail_time")

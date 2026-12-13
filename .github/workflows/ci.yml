@@ -1,4 +1,5 @@
 name: CI
+run-name: ${{ inputs.gateway_request_id || github.event.pull_request.number || github.ref_name }}
 
 on:
   pull_request:
@@ -6,6 +7,11 @@ on:
   push:
     branches: [develop]
   workflow_dispatch:
+    inputs:
+      gateway_request_id:
+        description: Correlation ID for an authorized Gateway dispatch
+        required: false
+        type: string
 
 permissions:
   contents: read

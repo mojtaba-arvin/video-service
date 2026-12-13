@@ -78,7 +78,9 @@ class InvalidStateTransition(RuntimeError):
 class CapacityUnavailable(InvalidStateTransition):
     """Durable Attempt admission is temporarily blocked by capacity policy."""
 
-    def __init__(self, reason_codes, retry_after_seconds=15):
+    def __init__(
+            self, reason_codes, retry_after_seconds=15,
+            stage_version=None, admission_window_marker=None):
         self.reason_codes = tuple(reason_codes or ("CAPACITY_UNAVAILABLE",))
         if (
                 isinstance(retry_after_seconds, bool)
@@ -86,6 +88,8 @@ class CapacityUnavailable(InvalidStateTransition):
                 or not 1 <= retry_after_seconds <= 300):
             raise ValueError("capacity retry delay must be between 1 and 300 seconds")
         self.retry_after_seconds = retry_after_seconds
+        self.stage_version = stage_version
+        self.admission_window_marker = admission_window_marker
         super().__init__(
             "capacity admission deferred: {}".format(",".join(self.reason_codes))
         )

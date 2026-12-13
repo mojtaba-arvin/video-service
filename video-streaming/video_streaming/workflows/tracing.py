@@ -63,6 +63,7 @@ _ALLOWED_SPAN_NAMES = frozenset({
     "workflow.dispatch_plan",
     "workflow.execute_node",
     "workflow.relay_outbox",
+    "workflow.reconcile_capacity_deferred_stages",
 })
 
 
