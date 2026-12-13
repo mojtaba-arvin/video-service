@@ -890,7 +890,7 @@ jobs:
   container-runtime:
     name: Container runtime build (Python 3.12)
     needs: [detect-changes]
-    if: needs.detect-changes.outputs.runtime == 'true' && github.event_name != 'pull_request'
+    if: needs.detect-changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1234,12 +1234,12 @@ jobs:
               [[ "$JIT_CMAF_RESULT" == "success" ]] || fail "Synthetic JIT CMAF benchmark did not pass."
             fi
 
-            # PRs receive fast deterministic/runtime/database gates. The complete
-            # media, broker/process, container and kernel acceptance remains
-            # mandatory on develop pushes and explicit integration dispatches.
+            # Build and smoke-test the exact candidate image before merge and
+            # again on develop. Full media/broker and privileged kernel
+            # acceptance remains post-merge.
+            [[ "$CONTAINER_RESULT" == "success" ]] || fail "Python 3.12 production container build and smoke test did not pass."
             if [[ "$IS_PULL_REQUEST" != "true" ]]; then
               [[ "$VOD_E2E_RESULT" == "success" ]] || fail "VOD end-to-end integration did not pass."
-              [[ "$CONTAINER_RESULT" == "success" ]] || fail "Python 3.12 production container build and smoke test did not pass."
               [[ "$CGROUP_RESULT" == "success" ]] || fail "Real Linux cgroup v2 kernel acceptance did not pass."
             fi
           fi
