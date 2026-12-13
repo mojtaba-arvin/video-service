@@ -145,6 +145,7 @@ def inspect_scratch_path(path, mountinfo_path="/proc/self/mountinfo",
         report["error"] = "scratch path must resolve to an existing directory"
         return report
 
+    partial = False
     report["directory"] = {
         "owner_uid": info.st_uid,
         "owner_gid": info.st_gid,
@@ -165,6 +166,7 @@ def inspect_scratch_path(path, mountinfo_path="/proc/self/mountinfo",
             "available_to_unprivileged_bytes": usage.f_bavail * fragment_size,
         }
     except OSError as exc:
+        partial = True
         report["warnings"].append(
             "statvfs unavailable: {}: {}".format(type(exc).__name__, str(exc))
         )
@@ -173,7 +175,7 @@ def inspect_scratch_path(path, mountinfo_path="/proc/self/mountinfo",
         with open(mountinfo_path, "r", encoding="utf-8") as stream:
             mounts = parse_mountinfo(stream.read())
     except (OSError, UnicodeError, ValueError) as exc:
-        report["status"] = "PARTIAL"
+        partial = True
         report["warnings"].append(
             "mountinfo unavailable or invalid: {}: {}".format(
                 type(exc).__name__, str(exc)
@@ -190,6 +192,7 @@ def inspect_scratch_path(path, mountinfo_path="/proc/self/mountinfo",
         report["mount"] = mount
         report["quota"] = _quota_observation(mount)
     else:
+        partial = True
         report["warnings"].append(
             "No containing mount was resolved from the supplied mountinfo."
         )
@@ -197,14 +200,14 @@ def inspect_scratch_path(path, mountinfo_path="/proc/self/mountinfo",
     try:
         report["process_capabilities"] = _read_capabilities(status_path)
     except (OSError, UnicodeError) as exc:
+        partial = True
         report["warnings"].append(
             "process capabilities unavailable: {}: {}".format(
                 type(exc).__name__, str(exc)
             )
         )
 
-    if report["status"] != "PARTIAL":
-        report["status"] = "INSPECTED" if matching else "PARTIAL"
+    report["status"] = "PARTIAL" if partial else "INSPECTED"
     if not report["directory"]["writable_and_searchable"]:
         report["warnings"].append(
             "The current worker identity cannot write and search this directory."
