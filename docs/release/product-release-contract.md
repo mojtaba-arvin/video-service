@@ -11,7 +11,7 @@ These identities are related but are not interchangeable:
 |---|---|---|
 | Product version | `VERSION` | SemVer product compatibility and change identity |
 | Source revision | Full 40-character Git commit SHA | Exact source tree used to build |
-| OCI tag | `v<product-version>` and `sha-<source-sha>` | Human/discovery aliases only; mutable registry references |
+| OCI tag | OCI-safe mapped `v<product-version>` and `sha-<source-sha>` | Human/discovery aliases only; mutable registry references |
 | OCI digest | Registry-returned `sha256:<64 lowercase hex>` manifest digest | Immutable image identity used for deployment and rollback |
 | Build provenance | Signed attestation whose subject is the OCI digest | Verifiable statement binding image, source and build process |
 | GitHub Release | Release object for tag `v<product-version>` | Human-facing notes and links; not the image or provenance |
@@ -38,7 +38,7 @@ The product image is built from `.docker-compose/video-streaming/Dockerfile`. Th
 
 The CI runtime build supplies both arguments and inspects the final image labels. A local development build may omit release identity; it must not be published as a release candidate.
 
-The OCI tag set for a release is `v<product-version>` plus `sha-<full-source-commit>`. Both are lookup aliases. Deployment, staging evidence and rollback use only the immutable manifest digest returned by the registry.
+The OCI version tag is derived by replacing SemVer build-metadata separator `+` with `_` (for example, `1.2.3+build.4` maps to `v1.2.3_build.4`). This mapping is injective for valid SemVer values and keeps the full SemVer unchanged in `product_version`. OCI tags must match `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`; values that exceed 128 characters after mapping are rejected. The OCI tag set for a release is the mapped version tag plus `sha-<full-source-commit>`. Both are lookup aliases. Deployment, staging evidence and rollback use only the immutable manifest digest returned by the registry.
 
 ## Release manifest
 
