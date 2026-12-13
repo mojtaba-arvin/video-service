@@ -17,6 +17,7 @@ from video_streaming import settings
 from video_streaming.execution.attempt_scratch import attempt_temporary_directory
 from video_streaming.execution.media_probe import probe_media
 from video_streaming.execution.process_control import (
+    ProcessTreeTerminationError,
     ProcessUsageAccumulator,
     run_cancellable_process,
     run_streaming_process,
@@ -275,7 +276,7 @@ def build_media_handlers(
                     should_cancel=context.is_terminal,
                     usage_callback=on_usage,
                 )
-            except AttemptLeaseLost:
+            except (AttemptLeaseLost, ProcessTreeTerminationError):
                 raise
             except Exception as exc:
                 if context.is_terminal():
@@ -452,7 +453,7 @@ def build_media_handlers(
                 )
                 validation.require_valid()
                 validation_payload = validation.as_dict()
-            except AttemptLeaseLost:
+            except (AttemptLeaseLost, ProcessTreeTerminationError):
                 raise
             except Exception as exc:
                 if context.is_terminal():
@@ -597,7 +598,7 @@ def build_media_handlers(
                     should_cancel=context.is_terminal,
                     on_usage=on_usage,
                 )
-            except AttemptLeaseLost:
+            except (AttemptLeaseLost, ProcessTreeTerminationError):
                 raise
             except Exception as exc:
                 if context.is_terminal():
