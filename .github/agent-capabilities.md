@@ -20,6 +20,16 @@ This repository implements the self-hosted GitHub Agent Gateway. The current pub
 
 A capability is not generally available merely because code exists. Check its evidence status, required App permission, target installation scope, and owner/organization scope before claiming support.
 
+## GH-005 guarded branch deletion
+
+The registered `rest.refs.delete` operation uses the configured central Gateway Issue Inbox; it is not available through the ordinary GitHub connector mutation surface.
+
+- **Minimum App permissions:** `contents:write`, `administration:read`, `pull_requests:read`, `issues:read`, and `actions:read` on the exact target repository installation.
+- **Required request parameters:** `ref` under `heads/`, the exact `expected_sha`, exact `expected_default_branch_sha`, `lifecycle_disposition` (`DELETE` or explicit `DISCARD`), `lifecycle_evidence` identifying the reviewed ref/SHA and terminal disposition, and `confirm_no_linked_issue_work: true`.
+- **Optional archive/discard parameters:** `archive_tag` and `expected_archive_tag_sha` provide verified preservation for unique tree content. Alternatively, `confirm_unique_content_discard: true` explicitly authorizes discarding unique paths when the disposition is `DISCARD`. Never combine archive proof with `DISCARD`.
+- **Preflight and result:** Gateway revalidates the target/default-branch SHAs, rejects default/protected refs, active ruleset matches and open PR references, checks linked Issue work and active workflows, and verifies the exact ref is absent after deletion. A queued request or successful workflow dispatch is not proof of deletion; require a terminal `gateway-result:v1` and independent target read-back.
+- **Race limitation:** GitHub's delete-ref endpoint has no atomic compare-and-delete. SHA comparisons are preconditions only; a race window remains between preflight and deletion. Never weaken protections or substitute raw REST/GraphQL/CLI deletion.
+
 ## Security boundary
 
 - The operator owns the GitHub App, App ID, private key, and trusted actor allowlist.
