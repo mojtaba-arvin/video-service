@@ -118,6 +118,25 @@ class AttemptScratchMountInspectionTests(unittest.TestCase):
             self.assertEqual(report["status"], "PARTIAL")
             self.assertTrue(any("process capabilities unavailable" in item for item in report["warnings"]))
 
+    def test_malformed_effective_capability_marks_report_partial(self):
+        with tempfile.TemporaryDirectory() as root:
+            mountinfo, status = self._fixtures(
+                root,
+                "1 0 8:1 / {} rw,relatime - ext4 /dev/root rw\\n".format(root),
+            )
+            with open(status, "w", encoding="utf-8") as stream:
+                stream.write("CapEff: not-hex\\n")
+            report = inspect_scratch_path(
+                root, mountinfo_path=mountinfo, status_path=status
+            )
+            self.assertEqual(report["status"], "PARTIAL")
+            self.assertIsNone(
+                report["process_capabilities"]["cap_sys_admin_effective"]
+            )
+            self.assertTrue(
+                any("effective process capabilities" in item for item in report["warnings"])
+            )
+
     def test_malformed_mountinfo_is_partial_not_a_quota_success(self):
         with tempfile.TemporaryDirectory() as root:
             scratch = os.path.join(root, "scratch")
