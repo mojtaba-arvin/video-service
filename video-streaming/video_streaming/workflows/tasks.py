@@ -7,6 +7,7 @@ disabled by default until the real handlers and infrastructure acceptance
 suite are enabled by operators.
 """
 import importlib
+import os
 import socket
 import uuid
 
@@ -76,7 +77,11 @@ def _build_executor():
     return WorkflowNodeExecutor(
         repository=repository,
         handlers=handlers,
-        worker_id="{}:{}".format(socket.gethostname(), uuid.uuid4().hex),
+        worker_id=(
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID
+            if settings.ATTEMPT_CGROUP_V2_ENABLED
+            else "{}:{}".format(socket.gethostname(), uuid.uuid4().hex)
+        ),
         lease_ttl_seconds=settings.WORKFLOW_ATTEMPT_LEASE_TTL_SECONDS,
     )
 
@@ -184,36 +189,24 @@ def execute_node(job_id, node_id, workflow_id, plan_version, plan_fingerprint):
         stage_key = plan_node["stage_key"]
         retryable_capacity = outcome["status"] == "capacity_deferred"
         if retryable_capacity:
-            should_retry = repository.record_capacity_admission_outcome(
-                job_id,
-                stage_key,
-                outcome["reason_codes"],
-                retryable=True,
-                max_deferrals=20,
-                expected_stage_version=outcome.get("stage_version"),
-                dry_run=True,
-            )
-            if should_retry is None:
-                return {"status": "stale_capacity_outcome", "node_id": node_id}
-            if should_retry:
-                try:
-                    execute_node.apply_async(
-                        args=(job_id, node_id, workflow_id, plan_version, plan_fingerprint),
-                        countdown=outcome["retry_after_seconds"],
-                        **_trace_headers_kwargs()
-                    )
-                except Exception as exc:
-                    # Do not charge a deferral until the replacement message
-                    # has been accepted by the broker.
-                    raise Reject(requeue=True) from exc
-            committed = repository.record_capacity_admission_outcome(
-                job_id,
-                stage_key,
-                outcome["reason_codes"],
-                retryable=True,
-                max_deferrals=20,
-                expected_stage_version=outcome.get("stage_version"),
-            )
+            try:
+                committed = repository.record_capacity_admission_outcome(
+                    job_id,
+                    stage_key,
+                    outcome["reason_codes"],
+                    retryable=True,
+                    max_deferrals=20,
+                    expected_stage_version=outcome.get("stage_version"),
+                    admission_window_marker=outcome.get(
+                        "admission_window_marker"
+                    ),
+                    retry_after_seconds=outcome["retry_after_seconds"],
+                )
+            except Exception as exc:
+                # The durable Stage intent and delayed Outbox row are committed
+                # together. On a database failure keep this late-acked delivery
+                # available for redelivery; no broker-only countdown is used.
+                raise Reject(requeue=True) from exc
             if committed is None:
                 return {"status": "stale_capacity_outcome", "node_id": node_id}
             if not committed:
@@ -315,11 +308,24 @@ def reconcile_expired_workflow_attempts():
 )
 @traced_task("workflow.recover_expired_attempts")
 def recover_expired_workflow_attempts():
-    """Quarantine expired capacity and recover eligible Attempt leases.
+    """Quarantine expired capacity and recover database-backed Attempt leases.
 
-    The capacity sweep always runs when the database is available. When
-    durable dispatch is disabled, Attempt recovery remains cancellation-only
-    and this task never enables dispatch as a side effect.
+    This periodic task is deliberately database-only. Host-local cgroup
+    inspection and receipt production run in the standalone per-host
+    supervisor daemon so a slow or unavailable host cannot delay independent
+    capacity quarantine and cancellation recovery.
+
+    Repository recovery may cancel expired Attempts for terminal Jobs without
+    a receipt, but keeps their capacity reservations quarantined. An identical
+    authenticated receipt already stored in the database remains replayable
+    even if current signing configuration is unavailable; missing signing
+    configuration blocks new receipts, not cancellation or stored evidence.
+    The cgroup-evidence requirement is persisted per capacity reservation at
+    admission from the operation contract and ATTEMPT_CGROUP_V2_ENABLED. Only
+    reservations whose operation creates a process-group scope wait for a
+    signed receipt. Other expired reservations may allow Attempt retry, but
+    remain quarantined until receipt or operator-attested reconciliation.
+    Attempts without a capacity reservation retain legacy lease recovery.
     """
     if not settings.WORKFLOW_DATABASE_URL:
         return {
@@ -335,15 +341,13 @@ def recover_expired_workflow_attempts():
             limit=100
         )
     except Exception as exc:
-        # Capacity quarantine and Attempt/cancellation recovery are independent
-        # safety operations. A failed capacity sweep must not suppress the
-        # recovery pass; the original failure is re-raised after that pass.
         quarantined = 0
         sweep_error = exc
     try:
         recovered = repository.recover_expired_attempts(
             limit=100,
             cancel_only=not dispatch_enabled,
+            require_termination_evidence=settings.ATTEMPT_CGROUP_V2_ENABLED,
         )
     except Exception as recovery_error:
         if sweep_error is not None:
@@ -359,6 +363,24 @@ def recover_expired_workflow_attempts():
         "recovered": recovered,
         "capacity_reservations_quarantined": quarantined,
     }
+
+
+@celery_app.task(
+    name="video_streaming.workflows.reconcile_capacity_deferred_stages",
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+@traced_task("workflow.reconcile_capacity_deferred_stages")
+def reconcile_capacity_deferred_workflow_stages():
+    """Recreate due capacity wake-ups after broker acceptance/loss."""
+    if not settings.WORKFLOW_DURABLE_DISPATCH_ENABLED:
+        return {"status": "disabled", "reconciled": 0, "candidates": 0}
+    repository = get_workflow_repository()
+    result = repository.reconcile_capacity_deferred_stages(
+        limit=100,
+        publish_loss_grace_seconds=60,
+    )
+    return {"status": "reconciled", **result}
 
 
 @celery_app.task(

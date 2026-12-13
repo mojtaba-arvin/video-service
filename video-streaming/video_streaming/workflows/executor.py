@@ -6,11 +6,16 @@ executor can be constructed. Each adapter receives a deterministic idempotency
 key and is responsible for applying it to every external side effect.
 """
 
+import base64
+import hashlib
+import json
+import os
 import re
 from contextlib import nullcontext
 from dataclasses import dataclass
 
 from video_streaming.execution.attempt_scope import attempt_cgroup_scope
+from video_streaming.execution.cgroup_v2 import CgroupV2CleanupError
 
 from video_streaming.workflows.domain import (
     AttemptLeaseLost,
@@ -183,6 +188,9 @@ class WorkflowNodeExecutor:
                 ),
                 "node_id": node_id,
                 "stage_version": getattr(exc, "stage_version", None),
+                "admission_window_marker": getattr(
+                    exc, "admission_window_marker", None
+                ),
                 "reason_codes": reason_codes,
                 "retry_after_seconds": (
                     exc.retry_after_seconds if retryable else None
@@ -254,8 +262,56 @@ class WorkflowNodeExecutor:
                     lease_token=token,
                 )
                 return {"status": "cancelled", "node_id": node_id}
+            def persist_termination_receipt(envelope):
+                public_keys_json = os.environ.get(
+                    "ATTEMPT_TERMINATION_RECEIPT_PUBLIC_KEYS_JSON"
+                )
+                if not public_keys_json:
+                    raise RuntimeError("trusted termination receipt keys are unavailable")
+                parsed_keys = json.loads(public_keys_json)
+                if not isinstance(parsed_keys, dict) or not parsed_keys:
+                    raise RuntimeError("trusted termination receipt key ring is invalid")
+                trusted_keys = {
+                    key: base64.b64decode(value, validate=True)
+                    for key, value in parsed_keys.items()
+                }
+                self.repository.record_supervisor_termination_receipt(
+                    envelope, trusted_keys
+                )
+
+            receipt_context = {
+                "job_id": job_id,
+                "workflow_id": snapshot["workflow_id"],
+                "stage_id": stage["id"],
+                "lease_identity_sha256": hashlib.sha256(
+                    token.encode("utf-8")
+                ).hexdigest(),
+                "worker_id": self.worker_id,
+            }
+            def register_scope(identity):
+                return self.repository.register_attempt_scope(
+                    attempt_id, receipt_context, identity
+                )
+
+            def mark_scope_cleanup_pending(reason):
+                return self.repository.mark_attempt_scope_cleanup_pending(
+                    attempt_id, reason=reason
+                )
+
+            def mark_scope_cleanup_complete():
+                return self.repository.mark_supervisor_scope_cleanup_complete(
+                    attempt_id
+                )
+
             scope = (
-                attempt_cgroup_scope(attempt_id)
+                attempt_cgroup_scope(
+                    attempt_id,
+                    receipt_context=receipt_context,
+                    receipt_sink=persist_termination_receipt,
+                    scope_register=register_scope,
+                    scope_mark_cleanup_pending=mark_scope_cleanup_pending,
+                    scope_mark_cleanup_complete=mark_scope_cleanup_complete,
+                )
                 if self._uses_cgroup(operation) else nullcontext(None)
             )
             with scope as cgroup:
@@ -320,6 +376,24 @@ class WorkflowNodeExecutor:
                     "status": "terminal",
                     "node_id": node_id,
                     "job_status": current["status"],
+                }
+            return {"status": "lease_lost", "node_id": node_id}
+        except CgroupV2CleanupError as exc:
+            try:
+                quarantined = self.repository.mark_attempt_termination_unverified(
+                    job_id,
+                    stage_key,
+                    attempt_id,
+                    lease_token=token,
+                    reason=type(exc).__name__,
+                )
+            except AttemptLeaseLost:
+                return {"status": "lease_lost", "node_id": node_id}
+            if quarantined:
+                return {
+                    "status": "termination_unverified",
+                    "node_id": node_id,
+                    "attempt_id": attempt_id,
                 }
             return {"status": "lease_lost", "node_id": node_id}
         except Exception as exc:
