@@ -164,8 +164,36 @@ worker smoke tests, and the complete VOD path inside that exact Python 3.12
 image before retiring the legacy lane.
 
 
-## Execution refresh — 2026-12-12
+## Execution refresh — 2026-12-13
 
-- Incremental-ingestion foundation and downstream Stage activation are merged in PR #300/#344. Issue #301 remains open for licensed fixed-corpus performance and multi-worker backpressure evidence; the implementation does not claim a performance improvement.
-- Capacity-deferred wake-up reconciliation and per-host Attempt termination supervision merged in PR #422 (`c7b880d`); #338, #375, and #426 are closed.
-- Deployed cgroup-v2 acceptance remains separate in #369. Durable dispatch, cgroup-v2 enforcement and their related rollout flags remain disabled until #212, #214, #215, #238 and #369 are accepted.
+### Merged repository implementation
+
+- Durable Job cancellation, shared typed MCP submit/status/cancel, transactional Outbox suppression and claim/cancel fencing are implemented by PR #316; PR #335 closes the post-Job-lock stale-lease validation race. Per-output revoke no longer cancels sibling outputs (PR #334). See [the cancellation runbook](../operations/durable-job-cancellation-and-mcp.md). Production activation remains separately gated.
+- Attempt termination receipts, cgroup-v2 supervisor recovery and capacity-deferred wake-up reconciliation are merged in PR #422 (`c7b880d`); #338, #375 and #426 are closed.
+- The AV1 VMAF decoder path is fixed in PR #429 (`068e256`). Licensed Sintel run [#49057303248](https://github.com/mojtaba-arvin/video-service/actions/runs/49057303248) passed. The verified artifact digest is `sha256:264dcd16634a317ab42bf5e2ce02a7de0edffbc931a2611614295c33ffb3ede8`.
+
+### Measurement boundary
+
+The first licensed pilot used one 52.25-second 1080p Sintel trailer and three repetitions per codec at matched VMAF target 93:
+
+| Codec | Median VMAF | Median wall time | Median output bytes |
+|---|---:|---:|---:|
+| H.264 / libx264 | 93.013418 | 23.71 s | 9,764,666 |
+| HEVC / libx265 | 93.740070 | 52.52 s | 5,782,525 |
+| AV1 / libsvtav1 | 93.207840 | 150.37 s | 3,285,226 |
+
+This is a single-source CPU/software-encoder pilot, not representative corpus or provider-cost acceptance. GPU telemetry, scratch-disk peak, queue wait, network egress, provider billing and invoice reconciliation remain unmeasured. Keep #75/#262 open for broader corpus, compatibility and hardware evidence; keep #301 open for progressive-ingestion p50/p95 and multi-worker backpressure measurements.
+
+### Remaining release and operational gates
+
+- #212/#214/#215/#238 still require deployed staging broker/worker acceptance, live KMS/STS/IAM/S3 identity and secret cutover, alert delivery, measured baselines and rollback. Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`.
+- #369 requires actual deployed worker cgroup-v2 delegation and signed termination-receipt acceptance. #72 has been reopened because Attempt-owned scratch-disk accounting and filesystem-boundary quota enforcement are not implemented. Keep `ATTEMPT_CGROUP_V2_ENABLED=false`.
+- #73 remains open for production OIDC/JWKS and tenant-policy provisioning/reconciliation; #315 requires receiver-side atomic Delivery-ID deduplication evidence.
+- #261 requires product/legal/data-owner retention approval. #83/#309 do not yet prove separate edge hardware or real-network economics.
+- No product-version contract, OCI image-publishing workflow, GitHub Release or release tag exists. [#430](https://github.com/mojtaba-arvin/video-service/issues/430) tracks the separate product version, image tag/digest, provenance and GitHub Release contracts.
+
+### Branch lifecycle
+
+The live inventory contains 70 non-default refs; all 70 exact SHAs match Issue #409. Forty-five are deletion candidates pending explicit exact-ref/SHA and GH-005 race acknowledgement; 25 are preserved. No open PRs or active/queued workflows remain. No branch was deleted. The default branch remains `develop`.
+
+Exact develop CI run [#49057303244](https://github.com/mojtaba-arvin/video-service/actions/runs/49057303244) passed Quality gates, Python 3.9/3.12 regression, both gRPC-to-storage VOD integration lanes, PostgreSQL durable-workflow tests, Linux cgroup-v2 kernel acceptance and the Python 3.12 container build. The AWS-free dispatch and synthetic JIT CMAF jobs were skipped by change detection in this run and are not represented as passes.
