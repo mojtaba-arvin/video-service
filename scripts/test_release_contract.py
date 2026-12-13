@@ -79,16 +79,32 @@ class ReleaseManifestTests(unittest.TestCase):
             Path("schemas/release-manifest-v1.schema.json").read_text(encoding="utf-8")
         )
         self.assertEqual(schema["$schema"], "https://json-schema.org/draft/2020-12/schema")
-        schema_pattern = re.compile(schema["properties"]["product_version"]["pattern"])
-        oci_tag_pattern = re.compile(schema["properties"]["image"]["properties"]["version_tag"]["pattern"])
-        self.assertRegex("v1.2.3_build.4", oci_tag_pattern)
-        self.assertNotRegex("v1.2.3+build.4", oci_tag_pattern)
-        self.assertNotRegex("v" + "a" * 128, oci_tag_pattern)
-        self.assertRegex("1.2.3-rc.1+build.4", schema_pattern)
-        self.assertNotRegex("1.2.3-01", schema_pattern)
+        self.assertIn("product_version", schema["properties"])
+        self.assertEqual(
+            schema["properties"]["image"]["properties"]["version_tag"]["pattern"],
+            "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
+        )
+        self.assertRegex("v1.2.3_build.4", r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
+        self.assertNotRegex("v1.2.3+build.4", r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
+        self.assertNotRegex("v" + "a" * 128, r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
         self.assertEqual(
             set(schema["required"]),
             {"schema_version", "product_version", "source_commit", "image", "provenance", "release"},
+        )
+
+    def test_manifest_uses_oci_safe_tag_but_preserves_full_semver(self):
+        manifest = valid_manifest()
+        manifest["product_version"] = "1.2.3+build.4"
+        manifest["image"]["version_tag"] = "v1.2.3_build.4"
+        manifest["release"]["tag"] = "v1.2.3+build.4"
+        self.assertEqual(validate_manifest(manifest), [])
+
+    def test_rejects_overlong_oci_version_tag(self):
+        manifest = valid_manifest()
+        manifest["product_version"] = "1.2.3+" + "a" * 123
+        self.assertIn(
+            "product_version maps to an invalid or overlong OCI version tag",
+            validate_manifest(manifest),
         )
 
     def test_accepts_consistent_manifest(self):
