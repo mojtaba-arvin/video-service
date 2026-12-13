@@ -12,7 +12,6 @@ import os
 import re
 import stat
 import sys
-import tempfile
 
 
 _OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
@@ -60,6 +59,23 @@ def _contains(parent, child):
         return os.path.commonpath((parent, child)) == parent
     except ValueError:
         return False
+
+
+def _mount_id_for_path(path):
+    """Read the kernel mount ID attached to an open descriptor for path."""
+    path_flag = getattr(os, "O_PATH", os.O_RDONLY)
+    flags = path_flag | getattr(os, "O_CLOEXEC", 0)
+    descriptor = os.open(path, flags)
+    try:
+        fdinfo_path = "/proc/self/fdinfo/{}".format(descriptor)
+        with open(fdinfo_path, "r", encoding="ascii") as stream:
+            for line in stream:
+                key, separator, value = line.partition(":")
+                if separator and key == "mnt_id":
+                    return int(value.strip())
+    finally:
+        os.close(descriptor)
+    raise ValueError("open descriptor did not expose a mount ID")
 
 
 def _read_capabilities(status_path):
@@ -146,15 +162,28 @@ def inspect_scratch_path(path, mountinfo_path="/proc/self/mountinfo",
         return report
 
     partial = False
+    try:
+        writable_and_searchable = os.access(
+            resolved_path, os.W_OK | os.X_OK, effective_ids=True
+        )
+        permission_check_identity = "effective"
+    except (NotImplementedError, OSError, TypeError) as exc:
+        writable_and_searchable = None
+        permission_check_identity = "unavailable"
+        partial = True
+        report["warnings"].append(
+            "effective-ID permission check unavailable: {}: {}".format(
+                type(exc).__name__, str(exc)
+            )
+        )
     report["directory"] = {
         "owner_uid": info.st_uid,
         "owner_gid": info.st_gid,
         "mode": stat.S_IMODE(info.st_mode),
         "worker_uid": os.geteuid(),
         "worker_gid": os.getegid(),
-        "writable_and_searchable": os.access(
-            resolved_path, os.W_OK | os.X_OK
-        ),
+        "permission_check_identity": permission_check_identity,
+        "writable_and_searchable": writable_and_searchable,
     }
     try:
         usage = os.statvfs(resolved_path)
@@ -183,18 +212,31 @@ def inspect_scratch_path(path, mountinfo_path="/proc/self/mountinfo",
         )
         mounts = []
 
+    try:
+        visible_mount_id = _mount_id_for_path(resolved_path)
+    except (OSError, ValueError) as exc:
+        visible_mount_id = None
+        partial = True
+        report["warnings"].append(
+            "visible mount identity unavailable: {}: {}".format(
+                type(exc).__name__, str(exc)
+            )
+        )
+
     matching = [
         mount for mount in mounts
-        if _contains(os.path.normpath(mount["mount_point"]), resolved_path)
+        if visible_mount_id is not None
+        and mount["mount_id"] == visible_mount_id
+        and _contains(os.path.normpath(mount["mount_point"]), resolved_path)
     ]
-    if matching:
-        mount = max(matching, key=lambda item: len(item["mount_point"]))
+    if len(matching) == 1:
+        mount = matching[0]
         report["mount"] = mount
         report["quota"] = _quota_observation(mount)
     else:
         partial = True
         report["warnings"].append(
-            "No containing mount was resolved from the supplied mountinfo."
+            "The visible mount ID could not be matched uniquely to mountinfo."
         )
 
     try:
@@ -214,19 +256,19 @@ def inspect_scratch_path(path, mountinfo_path="/proc/self/mountinfo",
         )
 
     report["status"] = "PARTIAL" if partial else "INSPECTED"
-    if not report["directory"]["writable_and_searchable"]:
+    if report["directory"]["writable_and_searchable"] is False:
         report["warnings"].append(
-            "The current worker identity cannot write and search this directory."
+            "The effective worker identity cannot write and search this directory."
         )
     return report
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--path",
-        default=os.environ.get("WORKFLOW_ATTEMPT_SCRATCH_ROOT") or tempfile.gettempdir(),
-        help="Existing worker scratch directory to inspect (default: configured root or /tmp).",
+        default=os.environ.get("WORKFLOW_ATTEMPT_SCRATCH_ROOT") or None,
+        help="Existing worker scratch directory to inspect (required if no configured root exists).",
     )
     parser.add_argument(
         "--mountinfo",
@@ -238,7 +280,9 @@ def main():
         default="/proc/self/status",
         help=argparse.SUPPRESS,
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if not args.path:
+        parser.error("--path is required when WORKFLOW_ATTEMPT_SCRATCH_ROOT is unset")
     report = inspect_scratch_path(
         args.path, mountinfo_path=args.mountinfo, status_path=args.proc_status
     )
