@@ -15,6 +15,7 @@ from ffmpeg_streaming import Bitrate, Representation, Size
 from ffmpeg_streaming._command_builder import command_builder
 
 from video_streaming import settings
+from video_streaming.execution.attempt_scratch import attempt_temporary_directory
 from video_streaming.execution.media_probe import probe_media
 from video_streaming.execution.process_control import (
     ProcessUsageAccumulator,
@@ -135,9 +136,11 @@ def _auto_representations(metadata, format_instance):
     return representations
 
 
-def _read_manifest(artifact_store, context):
+def _read_manifest(artifact_store, context, scratch_directory):
     manifest_artifact = _find_artifact(context, "inputs.manifest")
-    descriptor, path = tempfile.mkstemp(prefix="workflow-media-", suffix=".json")
+    descriptor, path = tempfile.mkstemp(
+        prefix="manifest-", suffix=".json", dir=scratch_directory
+    )
     os.close(descriptor)
     try:
         artifact_store.download_file(
@@ -235,14 +238,14 @@ def build_media_handlers(
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise PermanentOperationError("{} is invalid".format(name))
         usage = ProcessUsageAccumulator()
-        with tempfile.TemporaryDirectory(prefix="workflow-thumbnail-") as directory:
+        with attempt_temporary_directory(context, "thumbnail") as directory:
             if params.get("use_watermark"):
                 source = _find_artifact(context, "watermark.video")
                 video_path, source = _download_dependency_artifact(
                     artifact_store, context, source, "watermarked-video", directory
                 )
             else:
-                manifest = _read_manifest(artifact_store, context)
+                manifest = _read_manifest(artifact_store, context, directory)
                 video_path, source = _download_input(
                     artifact_store, context, manifest, "video", directory
                 )
@@ -330,7 +333,7 @@ def build_media_handlers(
                 )
             )
         usage = ProcessUsageAccumulator()
-        with tempfile.TemporaryDirectory(prefix="workflow-package-") as directory:
+        with attempt_temporary_directory(context, "package") as directory:
             package_directory = os.path.join(directory, "package")
             os.makedirs(package_directory)
             if params.get("use_watermark"):
@@ -536,9 +539,9 @@ def build_media_handlers(
 
     def apply_watermark(node, context):
         params = _parameters(node)
-        manifest = _read_manifest(artifact_store, context)
         usage = ProcessUsageAccumulator()
-        with tempfile.TemporaryDirectory(prefix="workflow-watermark-") as directory:
+        with attempt_temporary_directory(context, "watermark") as directory:
+            manifest = _read_manifest(artifact_store, context, directory)
             video_path, video_artifact = _download_input(
                 artifact_store, context, manifest, "video", directory
             )
