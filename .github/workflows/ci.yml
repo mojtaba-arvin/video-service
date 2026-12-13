@@ -917,6 +917,14 @@ jobs:
           cache-from: type=gha,scope=video-service-runtime
           cache-to: type=gha,scope=video-service-runtime,mode=max
 
+      - name: Verify OCI source identity labels
+        env:
+          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
+          VCS_REF: ${{ github.sha }}
+        run: |
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' video-service-runtime-ci)" = "$PRODUCT_VERSION"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' video-service-runtime-ci)" = "$VCS_REF"
+
       - name: Smoke-test runtime, native extensions and media tools
         run: |
           docker run --rm --entrypoint /bin/sh video-service-runtime-ci -ec '
