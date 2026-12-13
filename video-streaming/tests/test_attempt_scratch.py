@@ -178,6 +178,15 @@ class AttemptScratchTests(unittest.TestCase):
                     ):
                         pass
 
+    def test_rejects_percent_in_scratch_root_before_creation(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "scratch%d")
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with self.assertRaisesRegex(ValueError, "must not contain '%'"):
+                    with attempt_temporary_directory(_Context("attempt-a"), "package"):
+                        pass
+            self.assertFalse(os.path.exists(root))
+
     def test_rejects_relative_configured_root(self):
         with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", "relative/path"):
             with self.assertRaisesRegex(ValueError, "absolute path"):
