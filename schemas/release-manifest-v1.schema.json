@@ -30,7 +30,7 @@
       "properties": {
         "registry": {"type": "string", "minLength": 1},
         "repository": {"type": "string", "minLength": 1},
-        "version_tag": {"type": "string", "minLength": 1},
+        "version_tag": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"},
         "source_tag": {"type": "string", "minLength": 1},
         "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
       }
