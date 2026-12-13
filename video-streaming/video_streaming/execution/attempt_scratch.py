@@ -8,10 +8,12 @@ work and require the deployed host's filesystem/cgroup evidence.
 from contextlib import contextmanager
 import os
 import re
+import shutil
 import stat
 import tempfile
 
 from video_streaming import settings
+from video_streaming.execution.process_control import ProcessTreeTerminationError
 
 
 _ATTEMPT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -83,7 +85,9 @@ def attempt_temporary_directory(context, purpose):
     root = _ensure_safe_root(root)
 
     prefix = "attempt-{}-{}-".format(attempt_id, purpose)
-    with tempfile.TemporaryDirectory(prefix=prefix, dir=root) as directory:
+    directory = tempfile.mkdtemp(prefix=prefix, dir=root)
+    defer_cleanup = False
+    try:
         directory_info = os.lstat(directory)
         resolved_directory = os.path.realpath(directory)
         try:
@@ -103,4 +107,17 @@ def attempt_temporary_directory(context, purpose):
         # untrusted owners are rejected even when the sticky bit is set.
         if _ensure_safe_root(root) != root:
             raise RuntimeError("Attempt scratch root changed during creation")
-        yield directory
+        try:
+            yield directory
+        except ProcessTreeTerminationError:
+            # Do not unlink scratch files while an FFmpeg descendant may still
+            # hold them open or continue writing. A later worker-side recovery
+            # path must reap this orphan only after the Attempt scope is empty.
+            defer_cleanup = True
+            raise
+    finally:
+        if not defer_cleanup:
+            try:
+                shutil.rmtree(directory)
+            except FileNotFoundError:
+                pass
