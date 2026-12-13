@@ -383,25 +383,26 @@ def build_publication_handlers(
         directory_record = _artifact_metadata(
             _find_artifact(context, "package.directory_manifest")
         )
-        descriptor, manifest_path = tempfile.mkstemp(
-            prefix="workflow-package-manifest-", suffix=".json"
-        )
-        os.close(descriptor)
-        try:
-            artifact_store.download_file(
-                directory_record["uri"], manifest_path,
-                expected_sha256=directory_record["checksum_sha256"],
-                on_chunk=lambda _size: _check_active(context),
+        with attempt_temporary_directory(context, "upload-manifest") as manifest_directory:
+            descriptor, manifest_path = tempfile.mkstemp(
+                prefix="package-manifest-", suffix=".json", dir=manifest_directory
             )
-            with open(manifest_path, "rb") as source:
-                package_manifest = json.loads(source.read().decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise PermanentOperationError("package directory manifest is invalid") from exc
-        finally:
+            os.close(descriptor)
             try:
-                os.unlink(manifest_path)
-            except OSError:
-                pass
+                artifact_store.download_file(
+                    directory_record["uri"], manifest_path,
+                    expected_sha256=directory_record["checksum_sha256"],
+                    on_chunk=lambda _size: _check_active(context),
+                )
+                with open(manifest_path, "rb") as source:
+                    package_manifest = json.loads(source.read().decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise PermanentOperationError("package directory manifest is invalid") from exc
+            finally:
+                try:
+                    os.unlink(manifest_path)
+                except OSError:
+                    pass
         if (
             not isinstance(package_manifest, dict)
             or package_manifest.get("schema_version") != 1
