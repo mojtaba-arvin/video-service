@@ -410,6 +410,140 @@ class DurableMediaHandlerTests(unittest.TestCase):
             for call in probe_calls
         ))
 
+    def test_package_preserves_unverified_process_termination_failure(self):
+        store = _ArtifactStore()
+        context = _context_with_manifest(store)
+
+        class _Representation:
+            class _Size:
+                height = 720
+            size = _Size()
+
+        class _Protocol:
+            def __init__(self):
+                self.reps = [_Representation()]
+
+            def fragmented_mp4(self):
+                return None
+
+            def representations(self, *representations):
+                self.reps = list(representations)
+
+            def output(self, output_path, run_command=False):
+                with open(output_path, "wb") as target:
+                    target.write(b"master-manifest")
+                with open(
+                    os.path.join(os.path.dirname(output_path), "segment-1"), "wb"
+                ) as target:
+                    target.write(b"segment")
+                return self
+
+        class _Video:
+            def hls(self, _format):
+                return _Protocol()
+
+        class _Format:
+            def multiply(self):
+                return 2
+
+        class _FormatFactory:
+            def get_format_class(self, *_args, **_kwargs):
+                return _Format()
+
+        handlers = build_media_handlers(
+            store,
+            media_probe=lambda *_args, **_kwargs: {
+                "streams": [{
+                    "codec_type": "video", "width": 1920, "height": 1080,
+                    "bit_rate": "4000000",
+                }, {"codec_type": "audio", "bit_rate": "128000"}],
+                "format": {"bit_rate": "4128000"},
+            },
+        )
+        with tempfile.TemporaryDirectory() as parent:
+            scratch_root = os.path.join(parent, "scratch")
+            with patch.object(
+                settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
+            ), patch(
+                "video_streaming.workflows.media_handlers.ffmpeg_streaming.input",
+                return_value=_Video(),
+            ), patch(
+                "video_streaming.workflows.media_handlers.VideoEncodingFormats",
+                return_value=_FormatFactory(),
+            ), patch(
+                "video_streaming.workflows.media_handlers.input_args",
+                return_value=["-i", "video-source"],
+            ), patch(
+                "video_streaming.workflows.media_handlers.stream_args",
+                side_effect=lambda media: [media.output_],
+            ), patch(
+                "video_streaming.workflows.media_handlers.run_streaming_process",
+                side_effect=ProcessTreeTerminationError(
+                    "Attempt cgroup remained populated"
+                ),
+            ):
+                with self.assertRaises(ProcessTreeTerminationError):
+                    handlers["video.hls.package"](
+                        {"parameters": {
+                            "protocol": "hls",
+                            "key": "exports/master.m3u8",
+                            "quality_names": [],
+                            "custom_qualities": [],
+                            "use_watermark": False,
+                            "fragmented": True,
+                        }},
+                        context,
+                    )
+            remaining = os.listdir(scratch_root)
+            self.assertEqual(len(remaining), 1)
+            self.assertTrue(os.path.isdir(os.path.join(scratch_root, remaining[0])))
+
+    def test_watermark_preserves_unverified_process_termination_failure(self):
+        store = _ArtifactStore()
+        context = _context_with_manifest(store, include_watermark=True)
+        handlers = build_media_handlers(store)
+
+        class _Stream:
+            def __init__(self, path=None):
+                self.path = path
+
+            def output(self, path):
+                self.path = path
+                return self
+
+        class _Input:
+            audio = "source-audio-stream"
+
+        with tempfile.TemporaryDirectory() as parent:
+            scratch_root = os.path.join(parent, "scratch")
+            with patch.object(
+                settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
+            ), patch(
+                "video_streaming.workflows.media_handlers.ffmpeg.input",
+                side_effect=lambda *_args, **_kwargs: _Input(),
+            ), patch(
+                "video_streaming.workflows.media_handlers.ffmpeg.filter",
+                return_value=_Stream(),
+            ), patch(
+                "video_streaming.workflows.media_handlers.ffmpeg.output",
+                side_effect=lambda *_streams: _Stream(_streams[-1]),
+            ), patch(
+                "video_streaming.workflows.media_handlers.ffmpeg.compile",
+                side_effect=lambda stream, **_kwargs: ["ffmpeg", stream.path],
+            ), patch(
+                "video_streaming.workflows.media_handlers.run_cancellable_process",
+                side_effect=ProcessTreeTerminationError(
+                    "Attempt cgroup remained populated"
+                ),
+            ):
+                with self.assertRaises(ProcessTreeTerminationError):
+                    handlers["video.watermark.apply"](
+                        {"parameters": {}}, context
+                    )
+            remaining = os.listdir(scratch_root)
+            self.assertEqual(len(remaining), 1)
+            self.assertTrue(os.path.isdir(os.path.join(scratch_root, remaining[0])))
+
     def test_watermark_process_publishes_video_artifact_without_celery(self):
         store = _ArtifactStore()
         context = _context_with_manifest(store, include_watermark=True)
