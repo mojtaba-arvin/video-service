@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from check_release_manifest import validate_manifest
+from check_product_version import is_valid_semver, read_product_version\nfrom check_release_manifest import validate_manifest
 
 
 SOURCE = "a" * 40
@@ -33,7 +33,18 @@ def valid_manifest():
 
 
 class ReleaseManifestTests(unittest.TestCase):
-    def test_accepts_consistent_manifest(self):
+
+    def test_accepts_canonical_unreleased_version(self):
+        self.assertEqual(read_product_version(__import__("pathlib").Path("VERSION")), "0.0.0-dev")
+
+    def test_semver_parser_rejects_noncanonical_values(self):
+        for value in ("v1.2.3", "1.2", "01.2.3", "release-latest", " 1.2.3"):
+            with self.subTest(value=value):
+                self.assertFalse(is_valid_semver(value))
+
+    def test_semver_parser_accepts_release_candidates(self):
+        self.assertTrue(is_valid_semver("1.2.3-rc.1+build.4"))
+\n    def test_accepts_consistent_manifest(self):
         self.assertEqual(validate_manifest(valid_manifest()), [])
 
     def test_rejects_missing_source_identity(self):
