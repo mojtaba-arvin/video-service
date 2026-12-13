@@ -290,6 +290,9 @@ def discover_environment(ffmpeg_path, ffprobe_path, vmaf_model):
     encoders = run_command(
         [ffmpeg_path, "-hide_banner", "-encoders"], timeout_seconds=30
     ).stdout
+    decoders = run_command(
+        [ffmpeg_path, "-hide_banner", "-decoders"], timeout_seconds=30
+    ).stdout
     filters = run_command(
         [ffmpeg_path, "-hide_banner", "-filters"], timeout_seconds=30
     ).stdout
@@ -309,6 +312,12 @@ def discover_environment(ffmpeg_path, ffprobe_path, vmaf_model):
     if missing:
         raise BenchmarkError(
             "FFmpeg is missing required encoders: {}".format(", ".join(missing))
+        )
+    if "libdav1d" not in decoders:
+        raise BenchmarkError(
+            "FFmpeg is missing the required libdav1d AV1 decoder. "
+            "Use a pinned FFmpeg build compiled with libdav1d so AV1 output "
+            "can be decoded consistently for VMAF scoring."
         )
 
     gpu = None
@@ -332,6 +341,9 @@ def discover_environment(ffmpeg_path, ffprobe_path, vmaf_model):
         "ffmpeg_build_config_sha256": build_hash,
         "ffmpeg_encoder_registry_sha256": hashlib.sha256(
             encoders.encode("utf-8")
+        ).hexdigest(),
+        "ffmpeg_decoder_registry_sha256": hashlib.sha256(
+            decoders.encode("utf-8")
         ).hexdigest(),
         "ffmpeg_filter_registry_sha256": hashlib.sha256(
             filters.encode("utf-8")
@@ -385,22 +397,26 @@ def probe_media(ffprobe_path, media_path, timeout_seconds):
 
 
 def measure_vmaf(ffmpeg_path, distorted_path, reference_path,
-                 vmaf_model, output_log, timeout_seconds):
+                 vmaf_model, output_log, timeout_seconds,
+                 distorted_decoder=None):
     filter_graph = (
         "[0:v:0]setpts=PTS-STARTPTS[dist];"
         "[1:v:0]setpts=PTS-STARTPTS[ref];"
         "[dist][ref]libvmaf=model=version={}:log_fmt=json:log_path={}"
     ).format(vmaf_model, output_log)
-    run_command([
-        ffmpeg_path,
-        "-hide_banner",
-        "-nostats",
+    command = [ffmpeg_path, "-hide_banner", "-nostats"]
+    if distorted_decoder:
+        # Force the pinned software AV1 decoder for the encoded input. The
+        # reference input keeps FFmpeg's normal decoder selection.
+        command.extend(["-c:v", distorted_decoder])
+    command.extend([
         "-i", str(distorted_path),
         "-i", str(reference_path),
         "-lavfi", filter_graph,
         "-f", "null",
         "-",
-    ], timeout_seconds)
+    ])
+    run_command(command, timeout_seconds)
     try:
         document = json.loads(Path(output_log).read_text(encoding="utf-8"))
         metric = document["pooled_metrics"]["vmaf"]
@@ -461,6 +477,9 @@ def encode_and_score(source, source_info, codec, crf, ffmpeg_path,
         vmaf_model,
         vmaf_log,
         timeout_seconds,
+        distorted_decoder=(
+            "libdav1d" if codec["codec"] == "av1" else None
+        ),
     )
     resources = resource_measurement_fields(
         cpu_seconds, peak_memory_bytes, output_bytes, output_info.get("bit_rate")
