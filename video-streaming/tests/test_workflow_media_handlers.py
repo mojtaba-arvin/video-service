@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from video_streaming import settings
 from video_streaming.workflows.media_handlers import build_media_handlers
 from video_streaming.workflows.errors import PermanentOperationError
 
@@ -224,6 +225,7 @@ class DurableMediaHandlerTests(unittest.TestCase):
                 self.reps = list(representations)
 
             def output(self, output_path, run_command=False):
+                self.output_ = output_path
                 with open(output_path, "wb") as target:
                     target.write(b"master-manifest")
                 with open(os.path.join(os.path.dirname(output_path), "segment-1"), "wb") as target:
@@ -278,33 +280,53 @@ class DurableMediaHandlerTests(unittest.TestCase):
                 "format": {"bit_rate": "4128000"},
             }
 
-        handlers = build_media_handlers(store, media_probe=managed_probe)
-        for protocol in ("hls", "dash"):
-            with self.subTest(protocol=protocol), \
-                 patch("video_streaming.workflows.media_handlers.ffmpeg_streaming.input",
-                       return_value=_Video()), \
-                 patch("video_streaming.workflows.media_handlers.VideoEncodingFormats",
-                       return_value=_FormatFactory()), \
-                 patch("video_streaming.workflows.media_handlers.command_builder",
-                       return_value="ffmpeg -i input output"), \
-                 patch("video_streaming.workflows.media_handlers.run_streaming_process"), \
-                 patch("video_streaming.workflows.media_handlers.validate_package",
-                       return_value=_Validation()), \
-                 patch("video_streaming.workflows.media_handlers.ordered_package_files",
-                       side_effect=ordered_files):
-                result = handlers["video.{}.package".format(protocol)](
-                    {"parameters": {
-                        "protocol": protocol,
-                        "key": "exports/master.{}".format(
-                            "m3u8" if protocol == "hls" else "mpd"
-                        ),
-                        "quality_names": [],
-                        "custom_qualities": [],
-                        "use_watermark": False,
-                        "fragmented": protocol == "hls",
-                    }},
-                    context,
-                )
+        commands = []
+
+        def capture_command(command, **_kwargs):
+            commands.append(command)
+
+        with tempfile.TemporaryDirectory() as scratch_parent:
+            scratch_root = os.path.join(scratch_parent, "attempt'scratch")
+            with patch.object(
+                settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
+            ):
+                handlers = build_media_handlers(store, media_probe=managed_probe)
+                for protocol in ("hls", "dash"):
+                    with self.subTest(protocol=protocol), \
+                         patch("video_streaming.workflows.media_handlers.ffmpeg_streaming.input",
+                               return_value=_Video()), \
+                         patch("video_streaming.workflows.media_handlers.VideoEncodingFormats",
+                               return_value=_FormatFactory()), \
+                         patch("video_streaming.workflows.media_handlers.input_args",
+                               return_value=["-i", "input"]), \
+                         patch("video_streaming.workflows.media_handlers.stream_args",
+                               side_effect=lambda media: [media.output_]), \
+                         patch("video_streaming.workflows.media_handlers.run_streaming_process",
+                               side_effect=capture_command), \
+                         patch("video_streaming.workflows.media_handlers.validate_package",
+                               return_value=_Validation()), \
+                         patch("video_streaming.workflows.media_handlers.ordered_package_files",
+                               side_effect=ordered_files):
+                        result = handlers["video.{}.package".format(protocol)](
+                            {"parameters": {
+                                "protocol": protocol,
+                                "key": "exports/master.{}".format(
+                                    "m3u8" if protocol == "hls" else "mpd"
+                                ),
+                                "quality_names": [],
+                                "custom_qualities": [],
+                                "use_watermark": False,
+                                "fragmented": protocol == "hls",
+                            }},
+                            context,
+                        )
+            self.assertEqual(len(commands), 2)
+            for command in commands:
+                self.assertEqual(command[1:3], ["-i", "input"])
+                self.assertTrue(command[-1].startswith(scratch_root + os.sep))
+                self.assertIn("attempt'scratch", command[-1])
+                self.assertEqual(command[-1].count("'"), 1)
+                self.assertNotIn('"', command[-1])
             logical_names = {
                 artifact["logical_name"] for artifact in result["artifacts"]
             }
