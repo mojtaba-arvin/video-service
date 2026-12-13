@@ -8675,6 +8675,15 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
     def test_missing_scope_recovery_does_not_starve_eligible_attempts(self):
         now = utcnow()
+        with self.repository._session.begin() as session:
+            session.query(AttemptRecord).filter(
+                AttemptRecord.state == AttemptState.RUNNING.value,
+                AttemptRecord.lease_token_hash.is_not(None),
+                AttemptRecord.lease_expires_at <= now,
+            ).update(
+                {AttemptRecord.lease_expires_at: now + timedelta(days=1)},
+                synchronize_session=False,
+            )
         terminal_expiry = now - timedelta(minutes=6)
         blocked_expiry = now - timedelta(minutes=5)
         unreserved_expiry = now - timedelta(minutes=4)
@@ -8721,19 +8730,28 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 "missing-unreserved-worker", unreserved_expiry,
             ),
         ]
+        scope_metadata = []
+        for job_id, attempt_id, lease_token, worker_id, expiry in scope_cases:
+            snapshot = self.repository.get_job_snapshot(job_id)
+            stage = self.repository.get_stage_snapshot(job_id, "active")
+            scope_metadata.append((
+                job_id, attempt_id, lease_token, worker_id, expiry,
+                snapshot["workflow"]["id"], stage["id"],
+            ))
         with self.repository._session.begin() as session:
             session.get(JobRecord, terminal_job).state = JobState.FAILED.value
-            for job_id, attempt_id, lease_token, worker_id, expiry in scope_cases:
-                snapshot = self.repository.get_job_snapshot(job_id)
-                stage = self.repository.get_stage_snapshot(job_id, "active")
+            for (
+                job_id, attempt_id, lease_token, worker_id, expiry,
+                workflow_id, stage_id,
+            ) in scope_metadata:
                 attempt = session.get(AttemptRecord, attempt_id)
                 attempt.lease_expires_at = expiry
                 attempt.heartbeat_at = expiry
                 session.add(AttemptScopeOwnershipRecord(
                     id=str(uuid4()),
                     attempt_id=attempt_id,
-                    stage_id=stage["id"],
-                    workflow_id=snapshot["workflow"]["id"],
+                    stage_id=stage_id,
+                    workflow_id=workflow_id,
                     job_id=job_id,
                     worker_id=worker_id,
                     lease_identity_sha256=hashlib.sha256(
@@ -8796,6 +8814,15 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
     def test_operator_attestation_recovers_registered_missing_scope(self):
         now = utcnow()
+        with self.repository._session.begin() as session:
+            session.query(AttemptRecord).filter(
+                AttemptRecord.state == AttemptState.RUNNING.value,
+                AttemptRecord.lease_token_hash.is_not(None),
+                AttemptRecord.lease_expires_at <= now,
+            ).update(
+                {AttemptRecord.lease_expires_at: now + timedelta(days=1)},
+                synchronize_session=False,
+            )
         expired_at = now - timedelta(minutes=5)
         job_id, attempt_id, lease_token, tenant, _pool = (
             self.create_reserved_attempt(
