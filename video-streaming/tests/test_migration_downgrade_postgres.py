@@ -403,7 +403,8 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 "false, CURRENT_TIMESTAMP)",
                 "supervisor missing-scope scan history",
                 "DELETE FROM workflow_capacity_reservations",
-                "SELECT to_regclass('pg_temp.workflow_attempt_termination_receipts') IS NULL "
+                "SELECT to_regclass('pg_temp.workflow_capacity_reservations') IS NOT NULL "
+                "AND to_regclass('pg_temp.workflow_attempt_termination_receipts') IS NULL "
                 "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
                 "attrelid = to_regclass('pg_temp.workflow_capacity_reservations') "
                 "AND attname IN ('supervisor_scan_attempted_at', "
@@ -449,7 +450,8 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 "VALUES ('reservation-1', 'RECONCILE_REQUIRED', CURRENT_TIMESTAMP, true)",
                 "cgroup termination evidence is required",
                 "DELETE FROM workflow_capacity_reservations",
-                "SELECT to_regclass('pg_temp.workflow_attempt_termination_receipts') IS NULL "
+                "SELECT to_regclass('pg_temp.workflow_capacity_reservations') IS NOT NULL "
+                "AND to_regclass('pg_temp.workflow_attempt_termination_receipts') IS NULL "
                 "AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE "
                 "attrelid = to_regclass('pg_temp.workflow_capacity_reservations') "
                 "AND attname IN ('supervisor_scan_attempted_at', "
