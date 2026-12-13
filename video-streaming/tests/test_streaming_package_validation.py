@@ -5,8 +5,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
+from video_streaming.execution.process_control import ProcessTreeTerminationError
 from video_streaming.ffmpeg.package_validation import (
     PackageValidationReport,
     StreamingPackageValidationError,
@@ -107,6 +109,24 @@ class StreamingPackageValidationTests(unittest.TestCase):
         )
         self.assertEqual(result["renditions"], 2)
         self.assertGreaterEqual(result["segments"], 2)
+
+    def test_unverified_process_termination_is_not_a_validation_result(self):
+        directory = self.root / "hls-unverified-process-termination"
+        manifest = self.make_hls_package(directory)
+        with patch(
+            "video_streaming.ffmpeg.package_validation._probe_package_metadata",
+            side_effect=ProcessTreeTerminationError(
+                "Attempt cgroup remained populated"
+            ),
+        ):
+            with self.assertRaises(ProcessTreeTerminationError):
+                validate_package(
+                    str(directory),
+                    "hls",
+                    ["video_180p.m3u8", "video_90p.m3u8"],
+                    str(manifest),
+                    ffprobe_bin_path="ffprobe",
+                )
 
     def test_structured_report_captures_expected_rendition_mismatch(self):
         directory = self.root / "hls-expected-mismatch"
