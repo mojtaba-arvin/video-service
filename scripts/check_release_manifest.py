@@ -13,11 +13,20 @@ from typing import Any
 
 SEMVER = re.compile(
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-    r"(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?"
-    r"(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
+    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
 )
-COMMIT = re.compile(r"^[0-9a-f]{40}$")
-DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def is_valid_semver(value: str) -> bool:
+    match = SEMVER.fullmatch(value)
+    if match is None:
+        return False
+    prerelease = match.group(4)
+    return prerelease is None or all(
+        not (identifier.isdigit() and len(identifier) > 1 and identifier.startswith("0"))
+        for identifier in prerelease.split(".")
+    )
 
 
 def validate_manifest(manifest: Any) -> list[str]:
@@ -29,7 +38,7 @@ def validate_manifest(manifest: Any) -> list[str]:
         errors.append("schema_version must equal 1")
 
     version = manifest.get("product_version")
-    if not isinstance(version, str) or not SEMVER.fullmatch(version):
+    if not isinstance(version, str) or not is_valid_semver(version):
         errors.append("product_version must be valid SemVer 2.0.0")
 
     source = manifest.get("source_commit")
@@ -46,7 +55,7 @@ def validate_manifest(manifest: Any) -> list[str]:
     digest = image.get("digest")
     if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
         errors.append("image.digest must be an immutable sha256 digest")
-    if isinstance(version, str) and SEMVER.fullmatch(version):
+    if isinstance(version, str) and is_valid_semver(version):
         if image.get("version_tag") != f"v{version}":
             errors.append("image.version_tag must equal v<product_version>")
     if isinstance(source, str) and COMMIT.fullmatch(source):
@@ -68,7 +77,7 @@ def validate_manifest(manifest: Any) -> list[str]:
     if not isinstance(release, dict):
         errors.append("release must be an object")
         release = {}
-    if isinstance(version, str) and SEMVER.fullmatch(version):
+    if isinstance(version, str) and is_valid_semver(version):
         if release.get("tag") != f"v{version}":
             errors.append("release.tag must equal v<product_version>")
     if source and release.get("target_commit") != source:
