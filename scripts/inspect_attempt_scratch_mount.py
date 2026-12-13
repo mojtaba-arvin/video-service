@@ -12,6 +12,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 
 
 _OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
@@ -215,7 +216,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--path",
-        default=os.environ.get("WORKFLOW_ATTEMPT_SCRATCH_ROOT") or "/tmp",
+        default=os.environ.get("WORKFLOW_ATTEMPT_SCRATCH_ROOT") or tempfile.gettempdir(),
         help="Existing worker scratch directory to inspect (default: configured root or /tmp).",
     )
     parser.add_argument(
