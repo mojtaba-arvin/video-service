@@ -191,6 +191,11 @@ jobs:
           PYTHONPATH: video-streaming
         run: python -m unittest discover -s video-streaming/tests -v
 
+      - name: Validate product version and release manifest identity
+        run: |
+          python3 scripts/check_product_version.py
+          python3 -m unittest discover -s scripts -p 'test_release_contract.py' -v
+
   compatibility:
     name: Regression suite (Python 3.12)
     needs: [detect-changes]
@@ -885,12 +890,16 @@ jobs:
   container-runtime:
     name: Container runtime build (Python 3.12)
     needs: [detect-changes]
-    if: needs.detect-changes.outputs.runtime == 'true' && github.event_name != 'pull_request'
+    if: needs.detect-changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read canonical product version
+        id: release-identity
+        run: python3 scripts/check_product_version.py --github-output "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -902,8 +911,19 @@ jobs:
           load: true
           pull: true
           tags: video-service-runtime-ci
+          build-args: |
+            PRODUCT_VERSION=${{ steps.release-identity.outputs.product_version }}
+            VCS_REF=${{ github.sha }}
           cache-from: type=gha,scope=video-service-runtime
           cache-to: type=gha,scope=video-service-runtime,mode=max
+
+      - name: Verify OCI source identity labels
+        env:
+          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
+          VCS_REF: ${{ github.sha }}
+        run: |
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' video-service-runtime-ci)" = "$PRODUCT_VERSION"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' video-service-runtime-ci)" = "$VCS_REF"
 
       - name: Smoke-test runtime, native extensions and media tools
         run: |
@@ -1214,12 +1234,12 @@ jobs:
               [[ "$JIT_CMAF_RESULT" == "success" ]] || fail "Synthetic JIT CMAF benchmark did not pass."
             fi
 
-            # PRs receive fast deterministic/runtime/database gates. The complete
-            # media, broker/process, container and kernel acceptance remains
-            # mandatory on develop pushes and explicit integration dispatches.
+            # Build and smoke-test the exact candidate image before merge and
+            # again on develop. Full media/broker and privileged kernel
+            # acceptance remains post-merge.
+            [[ "$CONTAINER_RESULT" == "success" ]] || fail "Python 3.12 production container build and smoke test did not pass."
             if [[ "$IS_PULL_REQUEST" != "true" ]]; then
               [[ "$VOD_E2E_RESULT" == "success" ]] || fail "VOD end-to-end integration did not pass."
-              [[ "$CONTAINER_RESULT" == "success" ]] || fail "Python 3.12 production container build and smoke test did not pass."
               [[ "$CGROUP_RESULT" == "success" ]] || fail "Real Linux cgroup v2 kernel acceptance did not pass."
             fi
           fi

@@ -396,10 +396,14 @@ The prior note that external Job-level cancellation was unimplemented is superse
 - **Retention:** #261 requires product/legal/data-owner approval. No retention period or destructive deletion behavior is invented.
 - **Codec and ingestion measurement:** #262 remains open for a representative multi-source corpus and GPU/hardware telemetry. #301 remains open for fixed-corpus progressive-availability, multi-worker backpressure and p50/p95 evidence. The single-source Sintel pilot does not close either.
 - **Edge/cloud:** #83/#309 remain evidence work. The existing same-host pilot does not prove separately provisioned edge hardware or real-network economics.
-- **Release artifacts:** no product-version contract, container-image publishing workflow, GitHub Release or release tag currently exists. Issue #430 tracks the repository-owned product-version, OCI digest, provenance and GitHub Release contracts. No product release or container publication is claimed.
+- **Release artifacts:** PR #434 implements the canonical unreleased `VERSION` sentinel, SemVer validation, release-manifest schema/semantic checks, OCI image labels, and required pull-request candidate-image build/label/runtime smoke checks. Registry/package owner and visibility, cryptographically verified provenance, publication, immutable digest read-back, GitHub Release and release tag remain open. No image or product release is published.
 
 ### Branch lifecycle
 
-Issue #409 records the current 70 non-default refs and exact SHAs. All 70 live refs match the recorded SHA rows; 45 remain deletion candidates pending explicit exact-ref/SHA and GH-005 non-atomic race acknowledgement, while 25 are preserved. There are no open PRs or queued/in-progress workflows. No ref was deleted.
+The 2026-12-13 branch search snapshot contained 7 refs total: `develop` plus 6 non-default refs. The current dispositions and exact SHAs are recorded in the 2026-12-13 reconciliation comment on Issue #409:
+- PR #434 / `docs/issue-430-product-release-contract`: active integration vehicle at this snapshot; its exact head is tracked by the PR.
+- Bootstrap adoption is already merged by PR #413 at `87263a771daf66e8c766aca092dad8644355f884`; the superseded PR #398 was closed unmerged. The former adoption branches do not contain outstanding work.
+- `chore/issue-397-bootstrap-adoption-46101c07f463`, `chore/issue-398-rebuild-clean-history`, `chore/issue-252-enforce-branch-naming-current-develop`, `docs/issue-85-issue-title-contract`, and `docs/issue-202-issue-title-convention-current`: five cleanup candidates; their content is merged or superseded by `develop`. No ref is deleted until the operator explicitly confirms each exact ref/SHA and acknowledges GH-005's non-atomic delete race.
+- The configured public Gateway passed GH-022 qualification in [Gateway Issue #4906](https://github.com/mojtaba-arvin/github-agent-gateway/issues/4906); target App installation and GH-005 permissions were verified.
 
-The default branch remains `develop`. No protected-branch write, force-push, required-check bypass, feature-flag activation or release action was performed.
+No legacy ref was deleted in this snapshot. The default branch remains `develop`; no protected-branch write, force-push, required-check bypass, feature-flag activation or release publication was performed.
