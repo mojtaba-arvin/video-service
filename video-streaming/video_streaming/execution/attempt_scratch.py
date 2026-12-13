@@ -41,6 +41,10 @@ def _ensure_safe_root(configured_root):
 
         if not stat.S_ISDIR(info.st_mode):
             raise ValueError("Attempt scratch path components must be real directories")
+        if info.st_uid not in {os.geteuid(), 0}:
+            raise ValueError(
+                "Attempt scratch root and ancestors must be owned by the worker or root"
+            )
 
         mode = info.st_mode
         if mode & (stat.S_IWGRP | stat.S_IWOTH) and not mode & stat.S_ISVTX:
@@ -88,10 +92,10 @@ def attempt_temporary_directory(context, purpose):
             or stat.S_IMODE(directory_info.st_mode) != 0o700
         ):
             raise RuntimeError("Attempt scratch directory escaped its private root")
-        # Revalidate after creation. The validated ancestor chain has no
-        # non-sticky group/other-writable directory, so other users cannot
-        # rename the root or this worker-owned 0700 Attempt directory while
-        # the handler is using its path.
+        # Revalidate after creation. Every ancestor is owned by the worker or
+        # trusted root, and non-sticky ancestors are not group/other-writable.
+        # A sticky directory's owner can still rename children, which is why
+        # untrusted owners are rejected even when the sticky bit is set.
         if _ensure_safe_root(root) != root:
             raise RuntimeError("Attempt scratch root changed during creation")
         yield directory
