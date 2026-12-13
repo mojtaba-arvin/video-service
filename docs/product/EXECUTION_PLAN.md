@@ -347,24 +347,57 @@ Cancellation remains intentionally incomplete. The existing revoke path sends Re
 
 ## 17. Codec benchmark output bitrate correction (Issue #75)
 
-**Merged:** PR #199, squash commit `9ebf8b495b5759e78cf5144651c756688a702136` (2026-11-26). The FFprobe media probe now returns container `format.bit_rate` when available; a regression test covers bitrate and duration. Quality gates and Dependency Review passed. This fixes a missing measurement field only. A legally approved representative corpus, repeated matched-quality runs, pinned hardware/toolchain and reconciled provider billing remain necessary before drawing codec or cost conclusions.
+**Merged:** PR #199, squash commit `9ebf8b495b5759e78cf5144651c756688a702136` (2026-11-26). FFprobe now returns container `format.bit_rate` when available; regression coverage includes bitrate and duration.
 
-**Licensed pilot merged:** PR #420, merge commit `d4e17782f25d47569fd3b8357af8f8bfd1d06ded`. The controlled CC BY 3.0 Sintel manifest and checksum-verified workflow are merged. Post-merge run `48980825924` failed at FFmpeg checkout because the prior pinned SHA was absent upstream. PR #424 now pins the verified n7.1.6 commit and a rerun is pending. The first run installed dependencies and built libvmaf, but produced no FFmpeg build or benchmark result. Broader corpus and GPU acceptance remain in #262.
+### Licensed matched-VMAF pilot — 2026-12-13
 
+The controlled CC BY 3.0 Sintel pilot is merged through PR #420; the immutable FFmpeg n7.1.6 pin (PR #424), SVT-AV1 development package/preflight (PR #425), and libdav1d decoder path for AV1 VMAF scoring (PR #429) are also merged. PR #427 was superseded and closed unmerged; the current decoder fix was recreated on current `develop` with maintainer-authored commits.
 
-## 18. Durable cancellation design boundary (Issue #76)
+Post-merge run [#49057303248](https://github.com/mojtaba-arvin/video-service/actions/runs/49057303248) passed on `068e2563e03cd284c4f3475b954c5208d0b999db`. Artifact `sintel-codec-pilot-49057303248-1` (ID `16654177276`) has digest `sha256:264dcd16634a317ab42bf5e2ce02a7de0edffbc931a2611614295c33ffb3ede8`; the downloaded archive digest was independently verified. Corpus manifest SHA-256: `ab45908edf7c6f5b7db5096e4baea65a34131724e13a2b495a7d7f8610fd8a61`.
 
-The repository already implements `WorkflowRepository.cancel_attempt()` as a lease-fenced worker acknowledgement for one active Stage/Attempt. It transitions that Stage and Attempt to CANCELLED, clears the Attempt lease, records `STAGE_CANCELLED`, and may transition the owning Job/Workflow to CANCELLED. The durable executor supplies `is_cancelled`/`is_terminal` checks to operation handlers.
+| Codec | Median VMAF | Median wall time | Median CPU time | Median output bytes |
+|---|---:|---:|---:|---:|
+| H.264 / libx264 | 93.013418 | 23.71 s | 86.65 s | 9,764,666 |
+| HEVC / libx265 | 93.740070 | 52.52 s | 198.27 s | 5,782,525 |
+| AV1 / libsvtav1 | 93.207840 | 150.37 s | 533.10 s | 3,285,226 |
 
-This is not an external Job-level cancellation request. The gRPC `revoke_jobs` adapter still sets the Redis force-stop marker and sends a Celery revoke signal; it does not invoke a durable request operation, fan out cancellation to pending Stages, or suppress pending outbox dispatch. Do not duplicate or bypass the lease-fenced worker acknowledgement. The next implementation must define and test the transactional Job-level request, concurrent claim/cancel ordering, pending Stage/outbox suppression, active Attempt cooperative termination, terminal event/idempotency semantics, and legacy Celery compatibility. MCP cancel remains deferred until these are verified.
+Each codec has three repetitions at matched target VMAF 93.0. All 21 observations fully measure encode wall time, CPU time, peak memory, output bitrate and output storage. The source is one 52.25-second 1080p animated trailer, authorized under CC BY 3.0 for this defined CI benchmark.
 
+This is a successful single-source CPU/software-encoder pilot, not representative corpus acceptance or a provider-cost result. GPU compute/utilization, scratch-disk peak, queue wait, network egress, provider storage/transcoding billing, idle/control-plane cost and invoice reconciliation remain unmeasured. No production codec default or general savings claim is selected. Keep #75 and #262 open for representative multi-source, compatibility and hardware/cost evidence.
 
-## 19. Execution status refresh (2026-12-12)
+## 18. Durable cancellation completion (Issues #76, #311 and #333)
 
-- **Incremental ingestion:** the durable chunk-ingestion foundation (#84, PR #300) and downstream Stage activation gated by provisional InputContracts (#302, PR #344) are merged. #301 remains open for legally approved fixed-corpus p50/p95 time-to-first-useful-output, final validation latency, resource use, and multi-worker backpressure evidence. No performance gain or production S3 semantics are claimed.
-- **Cost-aware scheduling:** the deterministic, explainable policy core merged in PR #80; it evaluates workload/pool compatibility, tenant budget snapshots, deadlines, locality/privacy and measured economics. It does not activate production dispatch or reserve capacity. #306 remains open for PostgreSQL-atomic per-Attempt reservations, bounded-starvation fairness and dispatcher integration; GPU/Spot remain disabled pending recovery and cost evidence.
-- **JIT packaging:** PR #80 also merged a synthetic CMAF benchmark harness. Request-time packaging is not implemented, and generated inputs are not representative licensed media. Issue #81 remains open for pre-encoded asset/cache/player trade-offs and a measured request-time prototype.
-- **Attempt termination and capacity recovery:** PR #422 merged as `c7b880dbef9e18188d65e119b289f4ffc5666abc`, closing #338, #375, and #426. Python 3.12/3.9 regression, PostgreSQL, documentation, legacy runtime, and AWS-free Docker acceptance passed; no bypass was used. Keep durable dispatch and cgroup-v2 enforcement disabled until their separate staging/Linux rollout gates pass.
-- **Codec pilot:** PR #420, the FFmpeg n7.1.6 pin in #424, and the SVT-AV1 package fix in #425 are merged. Run #48991445959 produced partial H.264/HEVC measurements but failed at AV1 VMAF because the pinned FFmpeg lacked `libdav1d`. PR #427 adds the decoder dependency and explicit `-c:v libdav1d`; its quality gates passed. Merge to develop will trigger a new licensed Sintel pilot. No full benchmark conclusion is available; #262 remains open for broader corpus/GPU acceptance.
-- **External release acceptance:** deployed broker/worker recovery, live KMS/STS/IAM, monitoring/exporter and cgroup-v2 host acceptance remain tracked by #212, #214, #215, #238 and #369. Repository CI and AWS-free Docker acceptance do not substitute for these deployed checks.
-- **Branch lifecycle:** #409 tracks the current 70-ref inventory, per-ref dispositions, and 33 manual-delete candidates pending exact-ref/SHA confirmation. PR #422 is merged; PR #423 is merged; PR #427 (libdav1d VMAF fix) is open and requires a base update after #422. The active `Protect develop` ruleset requires strict `Quality gates` and resolved review threads, permits merge/rebase, and has no bypass actor. No manual branch deletions have been performed; #83 pilot refs remain preserved under the explicit no-merge instruction.
+**Repository implementation is complete on `develop`.**
+
+- PR #316 merged at `9a6a53e9733d822a4416b77b279a6cfaa926b18c`. It adds the authenticated, idempotent Job-level cancellation request, shared application service, pending/in-flight Outbox suppression, claim/cancel fencing, lease-fenced active-Attempt acknowledgement, terminal event semantics, expired-Attempt recovery and legacy Celery compatibility. Issue #311 is closed as completed.
+- PR #335 merged at `a5a13c517f97f5c503576a2c9d8ad7204421b47f`; it rechecks the Attempt lease after waiting for the Job row lock, preventing a stale owner from persisting validation after lease expiry.
+- PR #334 merged at `90d41d1cff83030a9610511de7e224e08b9d9d72`; output-only revoke now cancels only the selected output and preserves sibling Stages/Job state. Issue #333 is closed as completed.
+
+The durable request remains distinct from process termination: a valid lease owner must terminate its process tree and acknowledge through the existing fenced Attempt path. Redis force-stop and Celery revoke are compatibility/acceleration signals, not authoritative state.
+
+The prior note that external Job-level cancellation was unimplemented is superseded by these merged changes. The implementation and protocol contract are documented in `docs/operations/durable-job-cancellation-and-mcp.md`. This does not authorize production activation: keep durable dispatch and MCP production exposure behind the separate staging, identity, quota and monitoring gates (#212, #214, #215 and #238).
+
+## 19. Execution status refresh (2026-12-13)
+
+### Verified repository implementation
+
+- **Durable dispatch and Attempt recovery:** the transactional Outbox, PostgreSQL leases, recovery, artifact handoff and capacity reservations are merged. PR #422 merged at `c7b880dbef9e18188d65e119b289f4ffc5666abc`, adding durable Attempt-scope ownership, authenticated termination receipts, supervisor reconciliation and capacity-deferred wake-up recovery; #338, #375 and #426 are closed.
+- **Durable cancellation:** PR #316, #335 and #334 complete Job-level cancellation, post-lock lease fencing and output-only revoke semantics (see Section 18).
+- **Codec/VMAF:** PR #429 merged at `068e2563e03cd284c4f3475b954c5208d0b999db`; licensed Sintel matched-VMAF run #49057303248 passed and its artifact is recorded in Section 17 and Issues #75/#262.
+- **Exact develop CI:** run [#49057303244](https://github.com/mojtaba-arvin/video-service/actions/runs/49057303244) passed Quality gates, Python 3.9/3.12 regression, gRPC-to-Celery-to-FFmpeg-to-storage integration on both Python versions, PostgreSQL durable-workflow tests, Linux cgroup-v2 kernel acceptance, and the Python 3.12 container runtime build. The AWS-free durable-dispatch acceptance and synthetic JIT CMAF benchmark were skipped by change detection in this run; they are not counted as passes here.
+
+### Remaining product and release gates
+
+- **Staging/dispatch:** #212, #214, #215 and #238 still require a real staging broker/worker topology, KMS/STS/IAM/S3 workload identity, legacy Job/callback reconciliation, deployed broker redelivery, alert delivery, measured baselines and rollback evidence. Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`.
+- **Process isolation:** the Linux CI job proves CPU, memory/OOM, PID admission, descendant termination and cgroup cleanup on its runner. #369 still requires the actual deployed worker's delegated cgroup-v2 and signing-key acceptance. Issue #72 has been reopened for missing Attempt-owned scratch-disk accounting and filesystem-boundary quota enforcement; cgroup v2 does not supply a disk-capacity quota. Keep `ATTEMPT_CGROUP_V2_ENABLED=false`.
+- **Security:** #73 remains open for production OIDC issuer/audience/JWKS and tenant quota-policy provisioning/reconciliation. #315 is receiver-owned atomic Delivery-ID deduplication evidence; sender-side signatures/history do not prove receiver-side replay suppression.
+- **Retention:** #261 requires product/legal/data-owner approval. No retention period or destructive deletion behavior is invented.
+- **Codec and ingestion measurement:** #262 remains open for a representative multi-source corpus and GPU/hardware telemetry. #301 remains open for fixed-corpus progressive-availability, multi-worker backpressure and p50/p95 evidence. The single-source Sintel pilot does not close either.
+- **Edge/cloud:** #83/#309 remain evidence work. The existing same-host pilot does not prove separately provisioned edge hardware or real-network economics.
+- **Release artifacts:** no product-version contract, container-image publishing workflow, GitHub Release or release tag currently exists. Issue #430 tracks the repository-owned product-version, OCI digest, provenance and GitHub Release contracts. No product release or container publication is claimed.
+
+### Branch lifecycle
+
+Issue #409 records the current 70 non-default refs and exact SHAs. All 70 live refs match the recorded SHA rows; 45 remain deletion candidates pending explicit exact-ref/SHA and GH-005 non-atomic race acknowledgement, while 25 are preserved. There are no open PRs or queued/in-progress workflows. No ref was deleted.
+
+The default branch remains `develop`. No protected-branch write, force-push, required-check bypass, feature-flag activation or release action was performed.
