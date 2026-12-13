@@ -10846,16 +10846,10 @@ class WorkflowRepository:
                 operation for operation, contract in OPERATION_CONTRACTS.items()
                 if contract.cancellation == "process_group_termination"
             )
-            scope_registration_required_sql = or_(
-                and_(
-                    CapacityReservationRecord.attempt_id.is_(None),
-                    settings.ATTEMPT_CGROUP_V2_ENABLED,
-                    StageRecord.operation.in_(scope_required_operations),
-                ),
-                and_(
-                    CapacityReservationRecord.attempt_id.is_not(None),
-                    CapacityReservationRecord.termination_evidence_required.is_(True),
-                ),
+            scope_registration_required_without_reservation_sql = and_(
+                CapacityReservationRecord.attempt_id.is_(None),
+                settings.ATTEMPT_CGROUP_V2_ENABLED,
+                StageRecord.operation.in_(scope_required_operations),
             )
             scope_eligible_query = (
                 candidate_query
@@ -10877,9 +10871,9 @@ class WorkflowRepository:
                         and_(
                             AttemptScopeOwnershipRecord.attempt_id.is_(None),
                             or_(
-                                ~scope_registration_required_sql,
+                                ~scope_registration_required_without_reservation_sql,
+                                CapacityReservationRecord.attempt_id.is_not(None),
                                 AttemptTerminationReceiptRecord.attempt_id.is_not(None),
-                                manual_evidence_sql,
                             ),
                         ),
                     ),
