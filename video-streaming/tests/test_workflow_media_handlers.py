@@ -430,6 +430,7 @@ class DurableMediaHandlerTests(unittest.TestCase):
                 self.reps = list(representations)
 
             def output(self, output_path, run_command=False):
+                self.output_ = output_path
                 with open(output_path, "wb") as target:
                     target.write(b"master-manifest")
                 with open(
@@ -501,7 +502,15 @@ class DurableMediaHandlerTests(unittest.TestCase):
     def test_watermark_preserves_unverified_process_termination_failure(self):
         store = _ArtifactStore()
         context = _context_with_manifest(store, include_watermark=True)
-        handlers = build_media_handlers(store)
+        handlers = build_media_handlers(
+            store,
+            media_probe=lambda *_args, **_kwargs: {
+                "streams": [
+                    {"codec_type": "video", "width": 1920, "height": 1080},
+                    {"codec_type": "audio"},
+                ]
+            },
+        )
 
         class _Stream:
             def __init__(self, path=None):
