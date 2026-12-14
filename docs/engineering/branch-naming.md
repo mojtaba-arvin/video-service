@@ -5,19 +5,20 @@
 Every new human-authored task branch and pull-request head MUST match this exact full-string pattern:
 
 ```regex
-^(main|(feat|fix|test|docs|refactor|perf|ci|build|chore|audit|quality)/issue-[0-9]+-[a-z0-9]+(-[a-z0-9]+)*)$
+^(main|work/issue-[0-9]+-execution|(feat|fix|test|docs|refactor|perf|ci|build|chore|audit|quality)/issue-[0-9]+-[a-z0-9]+(-[a-z0-9]+)*)$
 ```
 
-Allowed prefixes are exactly: `feat`, `fix`, `test`, `docs`, `refactor`, `perf`, `ci`, `build`, `chore`, `audit`, and `quality`. The only human-authored exception is exactly `main`, which is also the required repository default branch.
+Allowed prefixes are exactly: `feat`, `fix`, `test`, `docs`, `refactor`, `perf`, `ci`, `build`, `chore`, `audit`, and `quality`. The exact reserved Issue-execution ref `work/issue-N-execution` is also allowed for the atomic Issue-claim procedure. The only other human-authored exception is exactly `main`, which is also the required repository default branch.
 
 Examples:
 - `main`
+- `work/issue-123-execution` (reserved stable ref for Issue-backed execution)
 - `feat/issue-123-add-audio-ingestion`
 - `fix/issue-124-handle-empty-transcript`
 - `docs/issue-125-update-contributor-guide`
 - `chore/issue-126-refresh-ci-cache`
 
-Invalid for new human work: `develop`, `master`, `feature/*`, `experiment/*`, `ops/*`, `work/*`, `agent/*`, `release/*`, missing Issue IDs, uppercase, underscores, whitespace, empty/repeated separators, or extra path segments.
+Invalid for new human work: `develop`, `master`, `feature/*`, `experiment/*`, `ops/*`, every `work/*` ref except the exact `work/issue-N-execution` form, `agent/*`, `release/*`, missing Issue IDs, uppercase, underscores, whitespace, empty/repeated separators, or extra path segments.
 
 ## Issue linkage and slug
 
