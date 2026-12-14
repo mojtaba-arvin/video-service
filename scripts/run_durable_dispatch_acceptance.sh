@@ -80,6 +80,7 @@ manifest = {
     "failed_phase": phase,
     "exit_code": int(exit_status),
     "feature_gate_environment": "false",
+    "acceptance_scope": os.environ.get("DURABLE_ACCEPTANCE_SCOPE", "full"),
     "aws_account_required": False,
     "aws_credentials_used": False,
     "test_suites": [],
@@ -108,6 +109,7 @@ from pathlib import Path
 
 output, py39_path, py312_path = sys.argv[1:]
 lanes = {}
+scopes = set()
 failures = []
 test_suites = []
 commands = []
@@ -118,7 +120,10 @@ for name, filename in (("python-3.9", py39_path), ("python-3.12", py312_path)):
         failures.append({"lane": name, "type": "MissingLaneManifest"})
         continue
     manifest = json.loads(path.read_text(encoding="utf-8"))
+    scope = manifest.get("acceptance_scope", "unknown")
+    scopes.add(scope)
     lanes[name] = {
+      "acceptance_scope": scope,
         "result": manifest.get("result", "unknown"),
         "python": manifest.get("runtime", {}).get("python"),
         "acceptance_image_id": manifest.get("runtime", {}).get("acceptance_image_id"),
@@ -135,7 +140,7 @@ for name, filename in (("python-3.9", py39_path), ("python-3.12", py312_path)):
     if manifest.get("result") != "passed":
         failures.append({"lane": name, "type": "LaneAcceptanceFailed"})
 
-passed = len(lanes) == 2 and all(item.get("result") == "passed" for item in lanes.values())
+passed = len(lanes) == 2 and len(scopes) == 1 and all(item.get("result") == "passed" for item in lanes.values())
 combined = {
     "classification": "AWS_FREE_EPHEMERAL_INTEGRATION_NOT_STAGING",
     "result": "passed" if passed else "failed",
@@ -148,6 +153,7 @@ combined = {
     "run_id": __import__("os").environ.get("DURABLE_RUN_ID", "local"),
     "run_attempt": __import__("os").environ.get("DURABLE_RUN_ATTEMPT", "1"),
     "feature_gate_environment": "false",
+    "acceptance_scope": next(iter(scopes)) if len(scopes) == 1 else "mixed" if scopes else "unknown",
     "aws_account_required": False,
     "aws_credentials_used": False,
     "python_lanes": lanes,
@@ -186,6 +192,7 @@ record = {
     "run_attempt": os.environ.get("DURABLE_RUN_ATTEMPT", "1"),
     "source_sha": os.environ.get("DURABLE_SOURCE_SHA", "unknown"),
     "checkout_sha": os.environ.get("DURABLE_CHECKOUT_SHA", "unknown"),
+    "acceptance_scope": os.environ.get("DURABLE_ACCEPTANCE_SCOPE", "full"),
     "failed_phase": phase,
     "exit_code": int(exit_status),
 }
