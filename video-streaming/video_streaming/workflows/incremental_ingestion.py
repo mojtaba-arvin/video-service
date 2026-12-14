@@ -22,6 +22,12 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import sessionmaker
 
+from video_streaming import settings
+from video_streaming.scratch_paths import (
+    ensure_private_scratch_directory,
+    ensure_safe_scratch_root,
+)
+
 from .artifact_store import parse_artifact_uri
 from .repository import (
     ArtifactRecord, Base, JobRecord, OutboxRecord, StageRecord,
@@ -706,6 +712,10 @@ class IncrementalIngestionService:
         return True
 
     def finalize(self, ingestion_id):
+        configured_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT or tempfile.gettempdir()
+        scratch_root = ensure_safe_scratch_root(
+            configured_root, create=False, reject_percent=False
+        )
         with self._sessions.begin() as session:
             row = session.query(IngestionSessionRecord).filter_by(
                 id=ingestion_id
@@ -741,7 +751,16 @@ class IncrementalIngestionService:
                 "size": c.size_bytes,
             } for c in chunks]
 
-        with tempfile.TemporaryDirectory(prefix="video-ingestion-") as directory:
+        # Ingestion sessions are not Workflow Attempts. Keep assembly scratch
+        # in its own optional, pre-provisioned root and use a stable opaque
+        # session prefix so interrupted directories can be identified without
+        # exposing caller-supplied ingestion IDs in filesystem names.
+        session_key = hashlib.sha256(str(ingestion_id).encode("utf-8")).hexdigest()[:16]
+        with tempfile.TemporaryDirectory(
+            prefix="video-ingestion-{}-".format(session_key),
+            dir=scratch_root,
+        ) as directory:
+            ensure_private_scratch_directory(directory, scratch_root)
             assembled = os.path.join(directory, "source")
             digest = hashlib.sha256()
             total = 0

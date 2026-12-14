@@ -23,6 +23,7 @@ from video_streaming.workflows.repository import (
     ArtifactRecord, AttemptRecord, JobRecord, OutboxRecord, StageRecord, WorkflowRecord, WorkflowRepository,
 )
 from video_streaming.workflows.domain import InvalidStateTransition
+from video_streaming import settings
 
 
 class _Body(io.BytesIO):
@@ -135,6 +136,87 @@ class IncrementalIngestionTests(unittest.TestCase):
                 self.assertEqual(stream.read(), source)
         self.assertEqual(restarted.finalize(ingestion_id)["final_artifact_uri"], result["final_artifact_uri"])
         restarted.close()
+
+    def test_finalize_uses_configured_session_scratch_root_and_cleans_it(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT
+        with tempfile.TemporaryDirectory() as scratch_root:
+            observed_paths = []
+            original_put_file = self.store.put_file
+
+            def inspect_put_file(path, *args, **kwargs):
+                observed_paths.append(os.path.realpath(path))
+                self.assertEqual(
+                    os.path.commonpath((scratch_root, observed_paths[-1])),
+                    os.path.realpath(scratch_root),
+                )
+                return original_put_file(path, *args, **kwargs)
+
+            settings.WORKFLOW_INGESTION_SCRATCH_ROOT = scratch_root
+            self.store.put_file = inspect_put_file
+            try:
+                result = self.service.finalize(ingestion_id)
+            finally:
+                self.store.put_file = original_put_file
+                settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_root
+
+            self.assertEqual(result["state"], "COMPLETE")
+            self.assertEqual(len(observed_paths), 1)
+            self.assertFalse(os.listdir(scratch_root))
+
+    def test_finalize_rejects_untrusted_session_scratch_root_before_state_change(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT
+        with tempfile.TemporaryDirectory() as parent:
+            scratch_root = os.path.join(parent, "world-writable")
+            os.mkdir(scratch_root)
+            os.chmod(scratch_root, 0o777)
+            settings.WORKFLOW_INGESTION_SCRATCH_ROOT = scratch_root
+            try:
+                with self.assertRaises(ValueError):
+                    self.service.finalize(ingestion_id)
+            finally:
+                settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_root
+        self.assertEqual(self.service.get(ingestion_id)["state"], "OPEN")
+
+    def test_finalize_requires_configured_session_scratch_root_to_exist(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT
+        with tempfile.TemporaryDirectory() as parent:
+            settings.WORKFLOW_INGESTION_SCRATCH_ROOT = os.path.join(parent, "missing")
+            try:
+                with self.assertRaises(ValueError):
+                    self.service.finalize(ingestion_id)
+            finally:
+                settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_root
+        self.assertEqual(self.service.get(ingestion_id)["state"], "OPEN")
+
+    def test_finalize_cleans_session_scratch_when_artifact_publication_fails(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT
+        original_put_file = self.store.put_file
+        with tempfile.TemporaryDirectory() as scratch_root:
+            settings.WORKFLOW_INGESTION_SCRATCH_ROOT = scratch_root
+
+            def fail_put_file(path, *args, **kwargs):
+                raise RuntimeError("simulated publication failure")
+
+            self.store.put_file = fail_put_file
+            try:
+                with self.assertRaisesRegex(RuntimeError, "simulated publication failure"):
+                    self.service.finalize(ingestion_id)
+            finally:
+                self.store.put_file = original_put_file
+                settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_root
+            self.assertFalse(os.listdir(scratch_root))
 
     def test_duplicate_chunk_replay_is_idempotent_but_conflict_is_rejected(self):
         ingestion_id = self.create(b"abcdefgh")
