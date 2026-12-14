@@ -53,6 +53,31 @@ class QualityGatesCommitStatusTests(unittest.TestCase):
             aggregate,
         )
 
+    def test_automatic_compose_acceptance_uses_smoke_scope_and_manual_keeps_full(self):
+        workflow = (
+            REPOSITORY_ROOT / ".github/workflows/ci.yml"
+        ).read_text(encoding="utf-8")
+        integration = workflow.split("  durable-dispatch-integration:", 1)[1].split(
+            "  quality-gates:", 1
+        )[0]
+        self.assertIn("DURABLE_ACCEPTANCE_SCOPE: compose-smoke", integration)
+
+        manual = (
+            REPOSITORY_ROOT / ".github/workflows/durable-dispatch-acceptance.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("DURABLE_ACCEPTANCE_SCOPE: full", manual)
+
+    def test_compose_smoke_scope_keeps_migration_broker_and_worker_recovery(self):
+        runner = (
+            REPOSITORY_ROOT / "scripts/run_durable_dispatch_acceptance.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn('"acceptance_scope": scope', runner)
+        self.assertIn('"migration_history_rollback_forward_preservation"', runner)
+        self.assertIn('"real_redis_celery_smoke"', runner)
+        self.assertIn('"test_worker_executes_durable_dispatch_with_real_redis_and_postgres"', runner)
+        self.assertIn('"test_worker_reclaims_expired_dispatch_lease_after_process_crash"', runner)
+        self.assertIn('"real_worker_process_recovery"', runner)
+
     def test_quality_gates_publishes_exact_pr_head_status_after_aggregate(self):
         workflow = (
             REPOSITORY_ROOT / ".github/workflows/ci.yml"
