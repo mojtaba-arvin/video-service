@@ -293,8 +293,11 @@ jobs:
             ffmpeg -version | head -n 1
             ffprobe -version | head -n 1
           else
-            sudo apt-get update
-            sudo apt-get install --no-install-recommends -y ffmpeg
+            timeout 180s sudo apt-get update \
+              -o Acquire::Retries=2 \
+              -o Acquire::http::Timeout=20 \
+              -o Acquire::https::Timeout=20
+            timeout 180s sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y ffmpeg
           fi
 
       - name: Install isolated integration dependencies
