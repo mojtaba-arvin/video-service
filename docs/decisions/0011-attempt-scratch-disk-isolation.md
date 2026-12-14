@@ -109,3 +109,10 @@ Incremental-ingestion sessions are not Workflow Attempts and have no `WorkflowNo
 - Regression tests cover configured-root containment, rejection of untrusted/missing roots before state transition, and cleanup after publication failure.
 
 This does not persist the generated path in the database, recover/reap directories after abrupt worker loss, enforce a filesystem quota, or provide current/high-water allocated-byte accounting. Those remain Issue #72 work. Do not equate normal-lifecycle cleanup with crash recovery or hard disk isolation.
+
+
+## Point-in-time allocated-byte observation (Issue #72; 2026-12-14)
+
+The repository now has `video_streaming.scratch_accounting.allocated_bytes(root)`, a read-only observation helper for a trusted scratch root. It sums filesystem-allocated blocks (`st_blocks * 512`) rather than logical file lengths, includes directory metadata, deduplicates hard-linked regular files, counts symlink entries without following their targets, refuses symlinked root paths and cross-device traversal, and fails closed if a directory cannot be opened without following links or an entry changes/becomes unreadable during the walk.
+
+This is a point-in-time measurement only. It is not a reservation, continuous high-water collector, persisted metric, filesystem quota, or race-free enforcement boundary. Concurrent writers can change usage immediately after the observation. It must not be used to enable disk enforcement or represented as a hard limit. Persisted Attempt/session identity, durable high-water history, filesystem-boundary quota enforcement and privileged backend acceptance remain separate work.
