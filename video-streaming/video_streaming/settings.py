@@ -239,6 +239,15 @@ WORKFLOW_ATTEMPT_SCRATCH_ROOT = env_config.get(
 if WORKFLOW_ATTEMPT_SCRATCH_ROOT and not os.path.isabs(WORKFLOW_ATTEMPT_SCRATCH_ROOT):
     raise ValueError("WORKFLOW_ATTEMPT_SCRATCH_ROOT must be an absolute path")
 
+# Optional dedicated root for session-owned incremental-ingestion assembly.
+# This is separate from Attempt scratch because ingestion sessions have no
+# WorkflowNodeContext.attempt_id. The directory must be provisioned in advance.
+WORKFLOW_INGESTION_SCRATCH_ROOT = env_config.get(
+    "WORKFLOW_INGESTION_SCRATCH_ROOT", default="", cast=str
+).strip()
+if WORKFLOW_INGESTION_SCRATCH_ROOT and not os.path.isabs(WORKFLOW_INGESTION_SCRATCH_ROOT):
+    raise ValueError("WORKFLOW_INGESTION_SCRATCH_ROOT must be an absolute path")
+
 ##################################################
 #    FFmpeg                                      #
 ##################################################
