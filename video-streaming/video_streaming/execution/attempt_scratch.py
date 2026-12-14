@@ -10,10 +10,13 @@ from contextlib import contextmanager
 import os
 import re
 import shutil
-import stat
 import tempfile
 
 from video_streaming import settings
+from video_streaming.scratch_paths import (
+    ensure_private_scratch_directory,
+    ensure_safe_scratch_root,
+)
 from video_streaming.execution.errors import ProcessTreeTerminationError
 
 
@@ -22,49 +25,10 @@ _PURPOSE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 
 
 def _ensure_safe_root(configured_root):
-    """Create and validate a scratch root with non-replaceable ancestors."""
-    root = os.path.realpath(os.path.abspath(configured_root))
-    if root == os.path.abspath(os.sep):
-        raise ValueError("Attempt scratch root must not be the filesystem root")
-    if "%" in root:
-        raise ValueError(
-            "Attempt scratch root must not contain '%' because FFmpeg HLS "
-            "expands percent placeholders in segment output paths"
-        )
-
-    current = os.path.abspath(os.sep)
-    for component in root.split(os.path.sep):
-        if not component:
-            continue
-        current = os.path.join(current, component)
-        try:
-            info = os.lstat(current)
-        except FileNotFoundError:
-            try:
-                os.mkdir(current, 0o700)
-            except FileExistsError:
-                # Another creator won the race; validate what now exists.
-                pass
-            info = os.lstat(current)
-
-        if not stat.S_ISDIR(info.st_mode):
-            raise ValueError("Attempt scratch path components must be real directories")
-        if info.st_uid not in {os.geteuid(), 0}:
-            raise ValueError(
-                "Attempt scratch root and ancestors must be owned by the worker or root"
-            )
-
-        mode = info.st_mode
-        if mode & (stat.S_IWGRP | stat.S_IWOTH) and not mode & stat.S_ISVTX:
-            raise ValueError(
-                "Attempt scratch root and ancestors must not be writable by "
-                "other users unless protected by the sticky bit"
-            )
-
-    if not os.access(root, os.W_OK | os.X_OK):
-        raise ValueError("Attempt scratch root must be writable by the worker")
-    return root
-
+    """Preserve the Attempt helper contract while sharing root validation."""
+    return ensure_safe_scratch_root(
+        configured_root, create=True, reject_percent=True
+    )
 
 @contextmanager
 def attempt_temporary_directory(context, purpose):
@@ -89,25 +53,8 @@ def attempt_temporary_directory(context, purpose):
     directory = tempfile.mkdtemp(prefix=prefix, dir=root)
     defer_cleanup = False
     try:
-        directory_info = os.lstat(directory)
-        resolved_directory = os.path.realpath(directory)
-        try:
-            contained = os.path.commonpath((root, resolved_directory)) == root
-        except ValueError:
-            contained = False
-        if (
-            not contained
-            or not stat.S_ISDIR(directory_info.st_mode)
-            or directory_info.st_uid != os.geteuid()
-            or stat.S_IMODE(directory_info.st_mode) != 0o700
-        ):
-            raise RuntimeError("Attempt scratch directory escaped its private root")
-        # Revalidate after creation. Every ancestor is owned by the worker or
-        # trusted root, and non-sticky ancestors are not group/other-writable.
-        # A sticky directory's owner can still rename children, which is why
-        # untrusted owners are rejected even when the sticky bit is set.
-        if _ensure_safe_root(root) != root:
-            raise RuntimeError("Attempt scratch root changed during creation")
+        # Revalidate both the root and newly created child after creation.
+        ensure_private_scratch_directory(directory, root)
         try:
             yield directory
         except ProcessTreeTerminationError:

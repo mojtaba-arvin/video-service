@@ -23,6 +23,10 @@ from sqlalchemy import (
 from sqlalchemy.orm import sessionmaker
 
 from video_streaming import settings
+from video_streaming.scratch_paths import (
+    ensure_private_scratch_directory,
+    ensure_safe_scratch_root,
+)
 
 from .artifact_store import parse_artifact_uri
 from .repository import (
@@ -708,6 +712,10 @@ class IncrementalIngestionService:
         return True
 
     def finalize(self, ingestion_id):
+        configured_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT or tempfile.gettempdir()
+        scratch_root = ensure_safe_scratch_root(
+            configured_root, create=False, reject_percent=False
+        )
         with self._sessions.begin() as session:
             row = session.query(IngestionSessionRecord).filter_by(
                 id=ingestion_id
@@ -750,8 +758,9 @@ class IncrementalIngestionService:
         session_key = hashlib.sha256(str(ingestion_id).encode("utf-8")).hexdigest()[:16]
         with tempfile.TemporaryDirectory(
             prefix="video-ingestion-{}-".format(session_key),
-            dir=settings.WORKFLOW_INGESTION_SCRATCH_ROOT or None,
+            dir=scratch_root,
         ) as directory:
+            ensure_private_scratch_directory(directory, scratch_root)
             assembled = os.path.join(directory, "source")
             digest = hashlib.sha256()
             total = 0
