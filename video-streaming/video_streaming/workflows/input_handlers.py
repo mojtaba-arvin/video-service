@@ -9,6 +9,7 @@ import os
 import tempfile
 
 from video_streaming import settings
+from video_streaming.execution.attempt_scratch import attempt_temporary_directory
 from video_streaming.execution.media_probe import probe_media
 from video_streaming.execution.process_control import ProcessUsageAccumulator
 from video_streaming.workflows.domain import AttemptLeaseLost
@@ -93,27 +94,28 @@ def _find_dependency_artifact(context, logical_name):
     )
 
 
-def _read_json_artifact(artifact_store, artifact, suffix, on_chunk=None):
-    descriptor, path = tempfile.mkstemp(prefix="workflow-input-", suffix=suffix)
-    os.close(descriptor)
-    try:
+def _read_json_artifact(
+        artifact_store, artifact, suffix, context, on_chunk=None):
+    with attempt_temporary_directory(context, "input-reference") as directory:
+        descriptor, path = tempfile.mkstemp(
+            prefix="workflow-input-", suffix=suffix, dir=directory
+        )
+        os.close(descriptor)
         artifact_store.download_file(
             artifact["uri"], path,
             expected_sha256=artifact.get("checksum_sha256"),
             on_chunk=on_chunk,
         )
-        with open(path, "rb") as source:
-            value = json.loads(source.read().decode("utf-8"))
+        try:
+            with open(path, "rb") as source:
+                value = json.loads(source.read().decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise PermanentOperationError(
+                "dependency artifact JSON is invalid"
+            ) from exc
         if not isinstance(value, dict):
             raise PermanentOperationError("dependency artifact JSON is invalid")
         return value
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise PermanentOperationError("dependency artifact JSON is invalid") from exc
-    finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
 
 
 def build_input_handlers(
@@ -188,7 +190,7 @@ def build_input_handlers(
             context, "input.{}.object_ref".format(name)
         )
         reference = _read_json_artifact(
-            artifact_store, reference_artifact, ".json",
+            artifact_store, reference_artifact, ".json", context,
             on_chunk=lambda _size: _check_active(context),
         )
         if (
@@ -197,58 +199,59 @@ def build_input_handlers(
             or reference.get("key") != key
         ):
             raise PermanentOperationError("input object reference does not match the plan")
-        descriptor, local_path = tempfile.mkstemp(prefix="workflow-source-")
-        try:
-            digest_size = 0
-            body = None
-            try:
-                get_args = {"Bucket": bucket, "Key": key}
-                version_id = reference.get("version_id")
-                if version_id not in (None, "", "null"):
-                    get_args["VersionId"] = version_id
-                else:
-                    etag = reference.get("etag")
-                    if not isinstance(etag, str) or not etag:
-                        raise PermanentOperationError(
-                            "input object reference has no stable download validator"
-                        )
-                    get_args["IfMatch"] = etag
-                response = s3_client.get_object(**get_args)
-                body = response["Body"]
-                with os.fdopen(descriptor, "wb") as target:
-                    descriptor = None
-                    while True:
-                        _check_active(context)
-                        chunk = body.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        target.write(chunk)
-                        digest_size += len(chunk)
-            except AttemptLeaseLost:
-                raise
-            except Exception as exc:
-                _provider_error(exc)
-            finally:
-                close = getattr(body, "close", None)
-                if close:
-                    close()
-            if digest_size != reference["size_bytes"]:
-                raise RetryableOperationError("downloaded input size changed during transfer")
-            _check_active(context)
-            stored = artifact_store.put_file(
-                local_path,
-                "inputs/{}/source.bin".format(name),
-                context.attempt_id,
-                media_type=reference.get("content_type") or "application/octet-stream",
-                on_chunk=lambda _size: _check_active(context),
+        with attempt_temporary_directory(context, "input-download") as directory:
+            descriptor, local_path = tempfile.mkstemp(
+                prefix="workflow-source-", dir=directory
             )
-        finally:
-            if descriptor is not None:
-                os.close(descriptor)
             try:
-                os.unlink(local_path)
-            except OSError:
-                pass
+                digest_size = 0
+                body = None
+                try:
+                    get_args = {"Bucket": bucket, "Key": key}
+                    version_id = reference.get("version_id")
+                    if version_id not in (None, "", "null"):
+                        get_args["VersionId"] = version_id
+                    else:
+                        etag = reference.get("etag")
+                        if not isinstance(etag, str) or not etag:
+                            raise PermanentOperationError(
+                                "input object reference has no stable download validator"
+                            )
+                        get_args["IfMatch"] = etag
+                    response = s3_client.get_object(**get_args)
+                    body = response["Body"]
+                    with os.fdopen(descriptor, "wb") as target:
+                        descriptor = None
+                        while True:
+                            _check_active(context)
+                            chunk = body.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            target.write(chunk)
+                            digest_size += len(chunk)
+                except AttemptLeaseLost:
+                    raise
+                except Exception as exc:
+                    _provider_error(exc)
+                finally:
+                    close = getattr(body, "close", None)
+                    if close:
+                        close()
+                if digest_size != reference["size_bytes"]:
+                    raise RetryableOperationError(
+                        "downloaded input size changed during transfer"
+                    )
+                _check_active(context)
+                stored = artifact_store.put_file(
+                    local_path,
+                    "inputs/{}/source.bin".format(name),
+                    context.attempt_id,
+                    media_type=reference.get("content_type") or "application/octet-stream",
+                    on_chunk=lambda _size: _check_active(context),
+                )
+            finally:
+                if descriptor is not None:
+                    os.close(descriptor)
         return {
             "validation_report": dict(_VALIDATION),
             "artifacts": [_artifact_record(
@@ -265,14 +268,16 @@ def build_input_handlers(
         )
         usage = ProcessUsageAccumulator()
         if name == "video":
-            descriptor, local_path = tempfile.mkstemp(prefix="workflow-probe-")
-            os.close(descriptor)
+            with attempt_temporary_directory(context, "input-probe") as directory:
+                descriptor, local_path = tempfile.mkstemp(
+                    prefix="workflow-probe-", dir=directory
+                )
+                os.close(descriptor)
 
-            def on_usage(sample):
-                usage.record(sample)
-                _check_active(context)
+                def on_usage(sample):
+                    usage.record(sample)
+                    _check_active(context)
 
-            try:
                 artifact_store.download_file(
                     source["uri"], local_path,
                     expected_sha256=source.get("checksum_sha256"),
@@ -293,11 +298,6 @@ def build_input_handlers(
                     raise PermanentOperationError(
                         "primary input contains no video stream"
                     )
-            finally:
-                try:
-                    os.unlink(local_path)
-                except OSError:
-                    pass
         elif name == "watermark":
             # The legacy pipeline intentionally defers watermark validation
             # (including SVG handling) to the FFmpeg watermark operation.
@@ -345,7 +345,7 @@ def build_input_handlers(
                 if name in inputs:
                     raise PermanentOperationError("duplicate input probe metadata")
                 metadata = _read_json_artifact(
-                    artifact_store, artifact, ".json",
+                    artifact_store, artifact, ".json", context,
                     on_chunk=lambda _size: _check_active(context),
                 )
                 file_artifact = _find_dependency_artifact(

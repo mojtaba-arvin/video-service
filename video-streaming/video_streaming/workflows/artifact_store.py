@@ -10,7 +10,9 @@ import os
 import re
 from urllib.parse import quote, unquote, urlparse
 import tempfile
+from types import SimpleNamespace
 
+from video_streaming.execution.attempt_scratch import attempt_temporary_directory
 from video_streaming.workflows.artifacts import attempt_scoped_object_key
 
 
@@ -87,67 +89,68 @@ class S3ArtifactStore:
         if not isinstance(local_path, str) or not os.path.isfile(local_path):
             raise ValueError("local_path must identify an existing regular file")
         key = attempt_scoped_object_key(logical_key, attempt_id)
-        # Hash and upload one private snapshot. Reading the source twice would
-        # allow a producer to replace or mutate it between digest and upload.
-        descriptor, snapshot_path = tempfile.mkstemp(prefix="workflow-artifact-")
-        try:
-            digest = hashlib.sha256()
-            size = 0
-            with os.fdopen(descriptor, "wb") as snapshot:
-                with open(local_path, "rb") as source:
-                    while True:
-                        chunk = source.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        snapshot.write(chunk)
-                        digest.update(chunk)
-                        size += len(chunk)
-                        if on_chunk is not None:
-                            on_chunk(len(chunk))
-            checksum = digest.hexdigest()
-            metadata = {"sha256": checksum, "attempt_id": attempt_id}
-            extra = {"Metadata": metadata, "IfNoneMatch": "*"}
-            if media_type:
-                extra["ContentType"] = media_type
+        scratch_context = SimpleNamespace(attempt_id=attempt_id)
+        with attempt_temporary_directory(
+                scratch_context, "artifact-snapshot") as scratch_directory:
+            descriptor, snapshot_path = tempfile.mkstemp(
+                prefix="workflow-artifact-", dir=scratch_directory
+            )
             try:
-                with open(snapshot_path, "rb") as source:
-                    self._client.put_object(
-                        Bucket=self._default_bucket,
-                        Key=key,
-                        Body=_ProgressReader(source, on_chunk),
-                        **extra
+                digest = hashlib.sha256()
+                size = 0
+                with os.fdopen(descriptor, "wb") as snapshot:
+                    with open(local_path, "rb") as source:
+                        while True:
+                            chunk = source.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            snapshot.write(chunk)
+                            digest.update(chunk)
+                            size += len(chunk)
+                            if on_chunk is not None:
+                                on_chunk(len(chunk))
+                checksum = digest.hexdigest()
+                metadata = {"sha256": checksum, "attempt_id": attempt_id}
+                extra = {"Metadata": metadata, "IfNoneMatch": "*"}
+                if media_type:
+                    extra["ContentType"] = media_type
+                try:
+                    with open(snapshot_path, "rb") as source:
+                        self._client.put_object(
+                            Bucket=self._default_bucket,
+                            Key=key,
+                            Body=_ProgressReader(source, on_chunk),
+                            **extra
+                        )
+                except Exception as exc:
+                    response = getattr(exc, "response", {}) or {}
+                    status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                    code = response.get("Error", {}).get("Code")
+                    if status != 412 and code != "PreconditionFailed":
+                        raise
+                    existing = self._client.head_object(
+                        Bucket=self._default_bucket, Key=key
                     )
-            except Exception as exc:
-                response = getattr(exc, "response", {}) or {}
-                status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-                code = response.get("Error", {}).get("Code")
-                if status != 412 and code != "PreconditionFailed":
-                    raise
-                # A retry of the same immutable Attempt/key is safe only when
-                # the object already stored is byte-for-byte equivalent.
-                existing = self._client.head_object(
-                    Bucket=self._default_bucket, Key=key
-                )
-                existing_metadata = existing.get("Metadata", {})
-                if (
-                    existing.get("ContentLength") != size
-                    or existing_metadata.get("sha256") != checksum
-                    or existing_metadata.get("attempt_id") != attempt_id
-                ):
-                    raise ArtifactStoreError(
-                        "immutable artifact key already contains different content"
-                    ) from exc
-            return {
-                "uri": artifact_uri(self._default_bucket, key),
-                "size_bytes": size,
-                "checksum_sha256": checksum,
-                "media_type": media_type,
-            }
-        finally:
-            try:
-                os.unlink(snapshot_path)
-            except OSError:
-                pass
+                    existing_metadata = existing.get("Metadata", {})
+                    if (
+                        existing.get("ContentLength") != size
+                        or existing_metadata.get("sha256") != checksum
+                        or existing_metadata.get("attempt_id") != attempt_id
+                    ):
+                        raise ArtifactStoreError(
+                            "immutable artifact key already contains different content"
+                        ) from exc
+                return {
+                    "uri": artifact_uri(self._default_bucket, key),
+                    "size_bytes": size,
+                    "checksum_sha256": checksum,
+                    "media_type": media_type,
+                }
+            finally:
+                try:
+                    os.unlink(snapshot_path)
+                except OSError:
+                    pass
 
     def put_bytes(
             self, payload, logical_key, attempt_id, media_type=None,
@@ -155,25 +158,27 @@ class S3ArtifactStore:
         """Persist a bounded in-memory payload as an immutable S3 Artifact."""
         if not isinstance(payload, bytes):
             raise TypeError("payload must be bytes")
-        import tempfile
-        descriptor, temporary_path = tempfile.mkstemp(
-            prefix="workflow-artifact-"
-        )
-        try:
-            with os.fdopen(descriptor, "wb") as target:
-                target.write(payload)
-            return self.put_file(
-                temporary_path,
-                logical_key,
-                attempt_id,
-                media_type=media_type,
-                on_chunk=on_chunk,
+        scratch_context = SimpleNamespace(attempt_id=attempt_id)
+        with attempt_temporary_directory(
+                scratch_context, "artifact-payload") as scratch_directory:
+            descriptor, temporary_path = tempfile.mkstemp(
+                prefix="workflow-artifact-", dir=scratch_directory
             )
-        finally:
             try:
-                os.unlink(temporary_path)
-            except OSError:
-                pass
+                with os.fdopen(descriptor, "wb") as target:
+                    target.write(payload)
+                return self.put_file(
+                    temporary_path,
+                    logical_key,
+                    attempt_id,
+                    media_type=media_type,
+                    on_chunk=on_chunk,
+                )
+            finally:
+                try:
+                    os.unlink(temporary_path)
+                except OSError:
+                    pass
 
     def download_file(self, uri, destination_path, expected_sha256=None, on_chunk=None):
         bucket, key = parse_artifact_uri(uri)

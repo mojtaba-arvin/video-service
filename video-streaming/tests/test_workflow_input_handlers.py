@@ -1,7 +1,13 @@
 """Contract tests for durable input handlers and cross-worker artifact handoff."""
 import hashlib
 import json
+import os
+import tempfile
 import unittest
+from unittest.mock import patch
+
+from video_streaming import settings
+from video_streaming.execution.process_control import ProcessTreeTerminationError
 
 from video_streaming.workflows.domain import AttemptLeaseLost
 from video_streaming.workflows.errors import PermanentOperationError
@@ -46,6 +52,8 @@ class _S3:
 class _ArtifactStore:
     def __init__(self):
         self.objects = {}
+        self.local_paths = []
+        self.download_paths = []
 
     def _store(self, payload, logical_key, attempt_id, media_type):
         digest = hashlib.sha256(payload).hexdigest()
@@ -68,6 +76,7 @@ class _ArtifactStore:
     def put_file(
             self, local_path, logical_key, attempt_id, media_type=None,
             on_chunk=None):
+        self.local_paths.append(local_path)
         with open(local_path, "rb") as source:
             payload = source.read()
         if on_chunk is not None and payload:
@@ -76,6 +85,7 @@ class _ArtifactStore:
 
     def download_file(
             self, uri, destination_path, expected_sha256=None, on_chunk=None):
+        self.download_paths.append(destination_path)
         payload = self.objects[uri]
         digest = hashlib.sha256(payload).hexdigest()
         if expected_sha256 is not None and digest != expected_sha256:
@@ -117,9 +127,11 @@ class DurableInputHandlerTests(unittest.TestCase):
         self.s3 = _S3()
         self.store = _ArtifactStore()
         self.probe_calls = []
+        self.probe_paths = []
 
         def probe(path, binary, timeout, should_cancel=None, on_usage=None):
             self.probe_calls.append((path, binary, timeout))
+            self.probe_paths.append(path)
             if on_usage:
                 on_usage({
                     "process_id": "ffprobe-1",
@@ -212,6 +224,85 @@ class DurableInputHandlerTests(unittest.TestCase):
         # snapshot/upload, not only the initial source download.
         self.assertGreaterEqual(download_context.heartbeat_calls, 3)
         self.assertGreaterEqual(analyze_context.heartbeat_calls, 3)
+
+    def test_input_temporary_files_use_private_attempt_scratch_and_are_cleaned(self):
+        with tempfile.TemporaryDirectory() as parent:
+            scratch_root = os.path.join(parent, "scratch")
+            with patch.object(
+                settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
+            ):
+                checked = self.handlers["video.input.check"](
+                    self._node("check", {
+                        "input_name": "video", "bucket": "source-bucket",
+                        "key": "uploads/source.mp4",
+                    }),
+                    _Context("input-check"),
+                )
+                downloaded = self.handlers["video.input.download"](
+                    self._node("download", {
+                        "input_name": "video", "bucket": "source-bucket",
+                        "key": "uploads/source.mp4",
+                    }),
+                    _Context("download", {"check": checked["artifacts"]}),
+                )
+                analyzed = self.handlers["video.input.analyze"](
+                    self._node("analyze", {"input_name": "video"}),
+                    _Context("analyze", {"download": downloaded["artifacts"]}),
+                )
+                self.handlers["video.inputs.funnel"](
+                    self._node("funnel", {}),
+                    _Context("funnel", {"analyze": analyzed["artifacts"]}),
+                )
+                paths = self.store.local_paths + self.store.download_paths
+                self.assertGreaterEqual(len(paths), 4)
+                for path in paths:
+                    self.assertEqual(
+                        os.path.commonpath((scratch_root, os.path.realpath(path))),
+                        scratch_root,
+                    )
+                    self.assertFalse(os.path.exists(path))
+                self.assertEqual(os.listdir(scratch_root), [])
+
+    def test_unverified_probe_termination_preserves_attempt_scratch(self):
+        def unverified_probe(path, *_args, **_kwargs):
+            self.probe_paths.append(path)
+            raise ProcessTreeTerminationError(
+                "FFprobe process tree termination is unverified"
+            )
+
+        handlers = build_input_handlers(
+            self.s3,
+            self.store,
+            ffprobe_bin_path="/usr/bin/ffprobe",
+            probe_timeout_seconds=15,
+            probe=unverified_probe,
+        )
+        source = self.store.put_bytes(
+            b"video-bytes",
+            "inputs/video/source.bin",
+            "prior-attempt",
+            media_type="video/mp4",
+        )
+        context = _Context("analyze-unverified", {
+            "download": [{
+                "logical_name": "input.video.file_artifact",
+                "artifact_type": "media_file",
+                **source,
+            }],
+        })
+        with tempfile.TemporaryDirectory() as parent:
+            scratch_root = os.path.join(parent, "scratch")
+            with patch.object(
+                settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
+            ):
+                with self.assertRaises(ProcessTreeTerminationError):
+                    handlers["video.input.analyze"](
+                        self._node("analyze", {"input_name": "video"}),
+                        context,
+                    )
+                self.assertEqual(len(self.probe_paths), 1)
+                self.assertTrue(os.path.isfile(self.probe_paths[0]))
+                self.assertTrue(os.path.isdir(os.path.dirname(self.probe_paths[0])))
 
     def test_null_version_download_is_pinned_by_etag(self):
         class NullVersionS3(_S3):
