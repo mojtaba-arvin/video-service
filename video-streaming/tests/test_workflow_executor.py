@@ -269,6 +269,37 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 ))
         return pool_id
 
+    def test_executor_persists_attempt_scratch_before_handler_payload_and_cleans_it(self):
+        with tempfile.TemporaryDirectory() as parent:
+            scratch_root = os.path.join(parent, "attempt-scratch")
+
+            def handler(_node, context):
+                with patch.object(
+                    settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
+                ):
+                    with attempt_temporary_directory(
+                        context, "ownership-test"
+                    ) as directory:
+                        with open(os.path.join(directory, "payload.bin"), "wb") as target:
+                            target.write(b"attempt-owned")
+                return {"validation_report": VALID, "artifacts": [], "metrics": {}}
+
+            result = self.executor(handler).execute(self.job_id, "check")
+            self.assertEqual(result["status"], "completed")
+            with self.repository._session() as session:
+                records = session.query(AttemptScratchOwnershipRecord).filter_by(
+                    purpose="ownership-test"
+                ).all()
+                self.assertEqual(len(records), 1)
+                record = records[0]
+                self.assertEqual(record.state, "CLEANED")
+                self.assertIsNotNone(record.child_device)
+                self.assertIsNotNone(record.child_inode)
+                self.assertEqual(record.root_path, os.path.realpath(scratch_root))
+                self.assertFalse(os.path.exists(
+                    os.path.join(record.root_path, record.child_name)
+                ))
+
     def test_capacity_deferrals_are_bounded_and_terminally_audited(self):
         tenant = "capacity-deferral-bound-" + str(uuid4())
         job_id = self._create_tenant_job(tenant)
