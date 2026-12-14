@@ -11,6 +11,7 @@ SCRIPT = Path(__file__).with_name("validate_branch_name.py")
 class BranchNamePolicyTests(unittest.TestCase):
     def test_main_is_the_only_human_exception(self):
         self.assertTrue(is_valid_branch_name("main"))
+        self.assertTrue(is_valid_branch_name("work/issue-123-execution"))
         for name in ("develop", "master", "trunk"):
             with self.subTest(name=name):
                 self.assertFalse(is_valid_branch_name(name))
@@ -21,7 +22,7 @@ class BranchNamePolicyTests(unittest.TestCase):
                 self.assertTrue(is_valid_branch_name(f"{prefix}/issue-123-add-audio-ingestion"))
 
     def test_unsupported_and_legacy_prefixes_are_rejected(self):
-        for name in ("feature/issue-123-new-feature", "experiment/issue-81-prototype", "ops/issue-239-harness", "work/issue-123-implementation", "agent/issue-123-run", "release/issue-123-release", "dependabot/pip/example-1.2.3"):
+        for name in ("feature/issue-123-new-feature", "experiment/issue-81-prototype", "ops/issue-239-harness", "work/issue-123-implementation", "work/issue-123-execution-extra", "agent/issue-123-run", "release/issue-123-release", "dependabot/pip/example-1.2.3"):
             with self.subTest(name=name):
                 self.assertFalse(is_valid_branch_name(name))
 
