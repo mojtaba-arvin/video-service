@@ -27,6 +27,7 @@ from urllib.parse import unquote, urlsplit
 
 from video_streaming.execution.process_control import run_cancellable_process
 from video_streaming.workflows.domain import AttemptLeaseLost
+from video_streaming.execution.process_control import ProcessTreeTerminationError
 
 
 class StreamingPackageValidationError(ValueError):
@@ -754,8 +755,9 @@ def validate_package(
                 should_cancel=should_cancel,
                 on_usage=on_usage,
             ))
-    except AttemptLeaseLost:
-        # Lease loss is an ownership failure, not a media-validation result.
+    except (AttemptLeaseLost, ProcessTreeTerminationError):
+        # Ownership loss and unverified process termination are control-plane
+        # failures, not media-validation results.
         raise
     except Exception as exc:
         message = str(exc)

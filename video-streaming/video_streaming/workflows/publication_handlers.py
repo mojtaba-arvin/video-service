@@ -15,6 +15,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 from video_streaming import settings
+from video_streaming.execution.attempt_scratch import attempt_temporary_directory
 from video_streaming.ffmpeg.webhook_transport import (
     WebhookDestinationError,
     WebhookTransportError,
@@ -323,7 +324,7 @@ def build_publication_handlers(
                 "file upload requires exactly one thumbnail or watermark artifact"
             )
         source = _artifact_metadata(_find_artifact(context, candidates[0]))
-        with tempfile.TemporaryDirectory(prefix="workflow-upload-file-") as directory:
+        with attempt_temporary_directory(context, "upload-file") as directory:
             path = os.path.join(directory, "source")
             artifact_store.download_file(
                 source["uri"], path,
@@ -382,25 +383,48 @@ def build_publication_handlers(
         directory_record = _artifact_metadata(
             _find_artifact(context, "package.directory_manifest")
         )
-        descriptor, manifest_path = tempfile.mkstemp(
-            prefix="workflow-package-manifest-", suffix=".json"
-        )
-        os.close(descriptor)
-        try:
-            artifact_store.download_file(
-                directory_record["uri"], manifest_path,
-                expected_sha256=directory_record["checksum_sha256"],
-                on_chunk=lambda _size: _check_active(context),
+        with attempt_temporary_directory(context, "upload-manifest") as manifest_directory:
+            descriptor, manifest_path = tempfile.mkstemp(
+                prefix="package-manifest-", suffix=".json", dir=manifest_directory
             )
-            with open(manifest_path, "rb") as source:
-                package_manifest = json.loads(source.read().decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise PermanentOperationError("package directory manifest is invalid") from exc
-        finally:
+            os.close(descriptor)
             try:
-                os.unlink(manifest_path)
-            except OSError:
-                pass
+                artifact_store.download_file(
+                    directory_record["uri"], manifest_path,
+                    expected_sha256=directory_record["checksum_sha256"],
+                    on_chunk=lambda _size: _check_active(context),
+                )
+                manifest_root = os.path.realpath(manifest_directory)
+                if os.path.dirname(os.path.abspath(manifest_path)) != manifest_root:
+                    raise PermanentOperationError(
+                        "package directory manifest escaped Attempt scratch"
+                    )
+                directory_fd = os.open(
+                    manifest_root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                )
+                manifest_fd = None
+                try:
+                    manifest_fd = os.open(
+                        os.path.basename(manifest_path),
+                        os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                        dir_fd=directory_fd,
+                    )
+                    with os.fdopen(manifest_fd, "rb") as source:
+                        manifest_fd = None
+                        package_manifest = json.loads(
+                            source.read().decode("utf-8")
+                        )
+                finally:
+                    if manifest_fd is not None:
+                        os.close(manifest_fd)
+                    os.close(directory_fd)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise PermanentOperationError("package directory manifest is invalid") from exc
+            finally:
+                try:
+                    os.unlink(manifest_path)
+                except OSError:
+                    pass
         if (
             not isinstance(package_manifest, dict)
             or package_manifest.get("schema_version") != 1
@@ -455,7 +479,7 @@ def build_publication_handlers(
         uploaded = []
         total_bytes = 0
         input_bytes = 0
-        with tempfile.TemporaryDirectory(prefix="workflow-upload-directory-") as directory:
+        with attempt_temporary_directory(context, "upload-directory") as directory:
             for item in package_manifest["files"]:
                 if not isinstance(item, dict):
                     raise PermanentOperationError("package file entry is invalid")

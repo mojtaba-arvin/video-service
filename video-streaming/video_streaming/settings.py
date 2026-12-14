@@ -231,6 +231,14 @@ TMP_PROCESSED_DIR = env_config.get(
     default="",
     cast=str)
 
+# Optional dedicated filesystem root for private durable-workflow Attempt scratch.
+# An empty value uses the system temporary directory; this does not enforce quota.
+WORKFLOW_ATTEMPT_SCRATCH_ROOT = env_config.get(
+    "WORKFLOW_ATTEMPT_SCRATCH_ROOT", default="", cast=str
+).strip()
+if WORKFLOW_ATTEMPT_SCRATCH_ROOT and not os.path.isabs(WORKFLOW_ATTEMPT_SCRATCH_ROOT):
+    raise ValueError("WORKFLOW_ATTEMPT_SCRATCH_ROOT must be an absolute path")
+
 ##################################################
 #    FFmpeg                                      #
 ##################################################
