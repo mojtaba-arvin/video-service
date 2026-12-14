@@ -274,19 +274,27 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as parent:
             scratch_root = os.path.join(parent, "attempt-scratch")
 
+            handler_errors = []
+
             def handler(_node, context):
-                with patch.object(
-                    settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
-                ):
-                    with attempt_temporary_directory(
-                        context, "ownership-test"
-                    ) as directory:
-                        with open(os.path.join(directory, "payload.bin"), "wb") as target:
-                            target.write(b"attempt-owned")
+                try:
+                    with patch.object(
+                        settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
+                    ):
+                        with attempt_temporary_directory(
+                            context, "ownership-test"
+                        ) as directory:
+                            with open(os.path.join(directory, "payload.bin"), "wb") as target:
+                                target.write(b"attempt-owned")
+                except Exception as exc:
+                    handler_errors.append("{}: {}".format(type(exc).__name__, exc))
+                    raise
                 return {"validation_report": VALID, "artifacts": [], "metrics": {}}
 
             result = self.executor(handler).execute(self.job_id, "check")
-            self.assertEqual(result["status"], "completed", result)
+            self.assertEqual(result["status"], "completed", {
+                "result": result, "handler_errors": handler_errors,
+            })
             with self.repository._session() as session:
                 records = session.query(AttemptScratchOwnershipRecord).filter_by(
                     purpose="ownership-test"
