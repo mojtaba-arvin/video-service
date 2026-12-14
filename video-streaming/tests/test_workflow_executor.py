@@ -286,7 +286,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 return {"validation_report": VALID, "artifacts": [], "metrics": {}}
 
             result = self.executor(handler).execute(self.job_id, "check")
-            self.assertEqual(result["status"], "completed")
+            self.assertEqual(result["status"], "completed", result)
             with self.repository._session() as session:
                 records = session.query(AttemptScratchOwnershipRecord).filter_by(
                     purpose="ownership-test"
