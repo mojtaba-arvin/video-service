@@ -47,8 +47,13 @@ def allocated_bytes(root):
     canonical_root = ensure_safe_scratch_root(
         root, create=False, reject_percent=False
     )
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    flags |= getattr(os, "O_NOFOLLOW", 0)
+    directory_flag = getattr(os, "O_DIRECTORY", None)
+    nofollow_flag = getattr(os, "O_NOFOLLOW", None)
+    if directory_flag is None or nofollow_flag is None:
+        raise ScratchAccountingError(
+            "platform lacks no-follow directory-open support"
+        )
+    flags = os.O_RDONLY | directory_flag | nofollow_flag
     try:
         root_fd = os.open(canonical_root, flags)
     except OSError as exc:
