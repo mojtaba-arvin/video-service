@@ -1151,6 +1151,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SHA: ${{ github.sha }}
           DURABLE_SOURCE_SHA: ${{ github.sha }}
+          DURABLE_ACCEPTANCE_SCOPE: compose-smoke
           DURABLE_CHECKOUT_SHA: ${{ github.sha }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
