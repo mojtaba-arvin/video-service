@@ -9,8 +9,9 @@ from test_workflow_redis_celery import DurableWorkflowRedisCeleryTests
 
 
 SMOKE_TEST_NAMES = (
-    "test_worker_executes_durable_dispatch_with_real_redis_and_postgres",
-    "test_worker_reclaims_expired_dispatch_lease_after_process_crash",
+    "test_relay_process_crash_after_real_broker_acceptance_republishes_same_task_id",
+    "test_broker_connection_outage_retries_then_recovers_to_real_redis",
+    "test_redelivery_recovers_an_expired_attempt_after_worker_loss",
 )
 
 
