@@ -7,7 +7,7 @@ go/no-go decisions are maintained in the
 [Product execution plan](../product/EXECUTION_PLAN.md). This roadmap remains
 the issue-level outcome index and current implementation status.
 
-## Strategic-goal alignment (2026-12-12)
+## Strategic-goal alignment (2026-12-14)
 
 The six ratings are engineering estimates on a 0–5 maturity scale based on
 merged code and verified CI evidence. They are not delivery percentages or
@@ -20,7 +20,7 @@ production-readiness claims.
 | 3. Edge–cloud collaboration | 0.5/5 | Research and target architecture only | Real workload baseline, edge preprocessing prototype, secure leases, cloud fallback and measured benefit |
 | 4. Portable MCP server | 3/5 | Typed MCP server and operations are implemented; shared submit/status/cancel services, scoped authorization and bounded tool schemas are merged (PR #276/#316/#335/#334) | Real MCP client contract tests, production OIDC/JWKS and tenant-policy provisioning, then staging exposure through #212/#214/#215/#238 |
 | 5. Observability and QoE | 2.5/5 | Merged manifest-bound playback sessions, idempotent player events, queryable QoE report and public gRPC cost-coverage fields (PR #96) | Player client/SDK, CDN adapter, delivery correlation, query/aggregation APIs, cohorts and percentiles |
-| 6. FFmpeg scale and isolation | 2/5 | Package validation/publication safety; bounded process-tree cancellation/deadlines for Thumbnail and Watermark, direct process-group metering, and Attempt-scoped cgroup v2 CPU/memory integration across playlist, watermark and thumbnail task paths (PR #156/#159) | Real delegated-Linux kernel acceptance for CPU throttling, memory/OOM, descendants, cancellation and cleanup; atomic PID admission, disk quota strategy and production activation remain open |
+| 6. FFmpeg scale and isolation | 2/5 | Package validation/publication safety; bounded process-tree cancellation/deadlines, direct process-group metering, Attempt-scoped cgroup v2 CPU/memory integration, private Attempt scratch roots for durable input/media/publication paths and artifact-store staging, and read-only worker mount diagnostics (PR #156/#159/#435/#440/#442; #435/#440/#442 merged 2026-12-14) | Hard filesystem-boundary byte quota and current/high-water accounting, persisted scratch identity and orphan recovery, remaining legacy Celery and ingestion-session scratch migration, deployed worker filesystem/cgroup acceptance, and production activation remain open |
 
 The simple mean is approximately 1.7/5. It is a planning signal only; the six
 outcomes have different dependencies and should not be treated as one linear
@@ -58,9 +58,10 @@ Do not delay an independently useful capability just because another outcome lan
 
 The canonical engineering work queue is tracked in
 [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54). Status
-below reflects evidence on `develop` as of 2026-12-12, including PR #300
-(incremental-ingestion foundation) and PR #160 (migration downgrade
-data-loss guards); open PR work is not counted as merged.
+below reflects evidence on `develop` as of 2026-12-14, including PR #300
+(incremental-ingestion foundation), PR #160 (migration downgrade data-loss
+guards), and the Attempt scratch isolation increments in PR #435, #440 and
+#442. Open PR work is not counted as merged.
 
 | Priority | Outcome lane | Verified state | Next acceptance evidence |
 |---|---|---|---|
@@ -70,7 +71,7 @@ data-loss guards); open PR work is not counted as merged.
 | P0 | HLS/DASH correctness and publication | **Done** — package graph validation, expected rendition checks, bounded metadata probing, storage readback and manifest-last publication (PR #62/#64) | Add adversarial tests for cleanup/partial failure as the package contract evolves |
 | P0 | Durable orchestration | **Foundation merged (PR #100/#104/#106/#151/#153)** — Job/Workflow/immutable plan/version/fingerprint/Stage projections/events, transactional outbox, durable node claims/leases, recovery and artifact handoff are in `develop`. Capacity-deferred wake-up reconciliation and per-host termination-receipt supervision merged in PR #422 (`c7b880d`); #338, #375, and #426 are closed. `WORKFLOW_DURABLE_DISPATCH_ENABLED` remains false | Verify deployed broker redelivery/worker-loss recovery, reconcile legacy Jobs and validate live KMS/STS/IAM; keep the feature flag false until #212/#214/#215/#238 staging gates pass |
 | P0 | End-to-end VOD reliability | **Partial** — deterministic gRPC → Celery → FFmpeg → storage integration and Redis/Celery recovery tests are merged (PR #151/#157); deployed broker redelivery, live worker-loss topology and staging cutover acceptance remain unverified | Verify deployed broker redelivery and worker-loss recovery, including non-zero FFmpeg exit, retry, cancellation and watermark output |
-| P0 | FFmpeg execution isolation | **Partial — PR #87/#92/#95/#156/#159/#168/#171 merged** — Attempt-scoped CPU/memory limits and atomic PID admission via `clone3(CLONE_INTO_CGROUP)` are wired into durable media processing; real Linux CI verifies CPU, memory/OOM, PID rejection, descendants and cleanup. Supervisor termination receipts merged in PR #422; cgroup policy remains disabled by default until #369 deployed Linux cgroup-v2 acceptance | Finish deployed delegated-cgroup-v2 acceptance in #369, disk quota/high-water controls and rollback evidence; keep `ATTEMPT_CGROUP_V2_ENABLED=false` until operational acceptance |
+| P0 | FFmpeg execution isolation | **Partial — PR #87/#92/#95/#156/#159/#168/#171/#435/#440/#442 merged** — Attempt-scoped CPU/memory limits and atomic PID admission via `clone3(CLONE_INTO_CGROUP)`; private Attempt scratch for durable input/media/publication and artifact-store staging; read-only worker mount diagnostics. PR #435/#440/#442 are merged, with exact-head and post-merge CI evidence. cgroup policy remains disabled by default | Finish deployed delegated-cgroup-v2 acceptance in #369, hard filesystem-boundary byte quotas/current-high-water accounting, persisted scratch identity/orphan recovery, remaining legacy Celery and ingestion-session scratch paths, and rollback evidence; keep `ATTEMPT_CGROUP_V2_ENABLED=false` and disk enforcement disabled until operational acceptance |
 | P0 | Security boundary | **Code-level foundations merged** — OIDC gRPC authentication and Job/Project ownership/scope checks; DNS-pinned SSRF-resistant webhook transport; redacted sensitive logging; separate encrypted callback/signing secrets; HMAC-SHA256 signatures with stable Delivery IDs; bounded sender delivery history; atomic tenant quotas with audited operator provisioning and history (PR #85/#117/#122/#166/#170/#175/#178/#180); native Keycloak organization-claim parsing (PR #192) | Production Keycloak issuer/audience/JWKS, TLS and key-rotation evidence; least-privilege operator grant; active-tenant policy and legacy-Job ownership reconciliation before enabling quota enforcement; receiver-side atomic Delivery-ID deduplication and crash/concurrency proof in the receiving system; live KMS/STS/IAM and staging recovery evidence. Sender signatures and timestamp checks alone do not prevent replay. |
 | P0 | Runtime and image maintenance | **PR #154/#157/#160 merged** — Python 3.12.11 production image, full VOD + Redis/Celery recovery matrix on Python 3.9 and 3.12, and fail-closed downgrade guards for migrations 0006–0010. PR #160's complete required CI matrix passed | Run migration upgrade/downgrade rehearsal and full broker-backed VOD path inside the exact production image; define Python 3.9 retirement date and verify deployment rollback before retiring the compatibility lane |
 | P1 | QoE and delivery intelligence | **Foundation merged — PR #69/#96** — manifest-bound sessions, idempotent events, active-buffering reports and public gRPC cost-coverage fields; Issue #82 adds normalized CDN ingestion, durable correlation, authorized query/aggregation and bounded retention; provider-specific source export remains unselected | Connect a concrete CDN export only after deployment privacy/retention approval; verify live source coverage and measured end-to-end QoE |
@@ -164,7 +165,7 @@ worker smoke tests, and the complete VOD path inside that exact Python 3.12
 image before retiring the legacy lane.
 
 
-## Execution refresh — 2026-12-13
+## Execution refresh — 2026-12-14
 
 ### Merged repository implementation
 
@@ -193,21 +194,29 @@ This is a single-source CPU/software-encoder pilot, not representative corpus or
 - PR #434 merged the canonical product-version sentinel, OCI labels, release-manifest schema/validation, and pull-request candidate-image checks at `12105620e17307e082edf0170f91099bac54f368`. Registry/visibility selection, signed provenance verification, publication, immutable digest read-back and GitHub Release/tag remain open. [#430](https://github.com/mojtaba-arvin/video-service/issues/430) remains open until those gates are satisfied.
 - PR #437 merged the consumer Gateway pin/lock repair at `b415b6f4e1a58dbecacace67fa3915e1e5459f0c`; the repository now pins the reviewed Gateway GH-005 contract at `19c20055587afee0e006904f4a136afd73aba090` (`0.1.0-rc.2`).
 
-### Branch lifecycle — verified live inventory (2026-12-13)
+### Historical branch snapshot
 
-The live GitHub read-back at this snapshot contains exactly **2 refs** (branch search returned both refs and no continuation cursor; the open-PR search returned one result):
+The 2026-12-13 branch inventory below is superseded by the verified 2026-12-14 merge and branch inventory in the final section of this document. It is not a current branch disposition.
 
-This is the pre-correction-PR baseline captured immediately before opening PR #439. Opening PR #439 adds the temporary branch `docs/issue-54-correct-branch-lifecycle-snapshot` at `b54680dfba82ab3a27b36dc18169a22ecf6b4a4f` and a second open PR; repository `delete_branch_on_merge` is enabled, so the documentation branch is expected to retire automatically after a verified merge.
+## Live branch lifecycle and Issue #72 update — 2026-12-14 (verified snapshot 09:55 UTC)
 
-- Protected default `develop`: `3d8ed55c556f00714c9153ec55a3fc47419fe7b6`.
-- Active PR #435 head `fix/issue-72-attempt-scoped-scratch-roots`: `afd58fd423dec74b152600ff122bd0f9fa8e2e41`.
+- Protected default branch: `develop` at `6f67efa2ead2708e387c5511d7f5ee7f0f708f66`.
+- [PR #435](https://github.com/mojtaba-arvin/video-service/pull/435) merged Attempt-scoped scratch ownership for durable workflow media/publication paths at `9435eb66c24fb2532cbeb5240a09909fbf532e84`; its source branch was automatically deleted.
+- [PR #440](https://github.com/mojtaba-arvin/video-service/pull/440) merged the read-only worker mount diagnostic at `0896918abe5069faa6b14fe83d3ddc4241ba855c`; its source branch was automatically deleted. Exact-head Quality gates and Dependency Review passed, as did post-merge `develop` validation and AWS-free Compose acceptance.
+- [PR #442](https://github.com/mojtaba-arvin/video-service/pull/442) merged at `6f67efa2ead2708e387c5511d7f5ee7f0f708f66`. It extends Attempt-scoped scratch to durable input reference/source/probe files and artifact-store upload staging; preserves scratch if FFprobe process-tree termination is unverified; and moves `ProcessTreeTerminationError` into a dependency-light module so storage imports do not require optional `psutil`. The CI path classifier now schedules both full runtime regression/PostgreSQL checks and AWS-free Compose acceptance for these paths. Its exact-head Quality gates [#49256950143](https://github.com/mojtaba-arvin/video-service/actions/runs/49256950143) and Dependency Review [#49256432389](https://github.com/mojtaba-arvin/video-service/actions/runs/49256432389) passed.
+- PR #442's sealed AWS-free acceptance artifact [#16735234187](https://github.com/mojtaba-arvin/video-service/actions/runs/49256950143) reports `result=passed`, zero failed suites/commands, and 10 suites passed on each of Python 3.9 and 3.12. Its classification is explicitly `AWS_FREE_EPHEMERAL_INTEGRATION_NOT_STAGING`; it does not prove deployed staging/production topology, AWS IAM/STS/KMS/S3 identity, exactly-once delivery, or production readiness.
+- Post-merge `develop` validation [#49258431348](https://github.com/mojtaba-arvin/video-service/actions/runs/49258431348): Python 3.9/3.12 regression, PostgreSQL durable-workflow, Linux cgroup-v2 kernel acceptance, gRPC/Celery/FFmpeg/storage on Python 3.12, and container build passed. The Python 3.9 gRPC/Celery/FFmpeg/storage lane was still in progress at this snapshot; do not claim full post-merge integration until it completes.
+- [PR #441](https://github.com/mojtaba-arvin/video-service/pull/441) is the sole remaining open PR and carries this roadmap refresh. Its synchronized head at this snapshot was `8dfd30ba60864fc8c05bc3a736725a0ba0baeef1`; exact-head Quality gates [#49258738966](https://github.com/mojtaba-arvin/video-service/actions/runs/49258738966) and Dependency Review [#49258738969](https://github.com/mojtaba-arvin/video-service/actions/runs/49258738969) passed. This final documentation-only refresh commit is revalidated separately; no pre-refresh check is substituted for its exact head.
+- Complete branch and open-PR inventory: page 1 returned 2 branches / 1 open PR; page 2 returned 0 for both. Exactly two refs exist: protected `develop` and the PR #441 documentation branch. The #435, #440 and #442 implementation refs are verified absent after merge. No unrelated branch was deleted or rewritten.
 
-The earlier SHA values `b415b6f4e1a58dbecacace67fa3915e1e5459f0c` (develop) and `6c0cc07e648d0ccfd50d8f0175448f98c8cd87c8` (PR head) in this section were stale and are superseded by the exact ref read-backs above. The PR head directly resolves in the target repository and is **25 commits ahead / 0 behind** the current `develop` base. Do not delete or recreate it: it contains the unique implementation for Issue #72 and is the head of the only open PR.
+### Issue #72 remaining work
 
-All five explicitly authorized historical refs were deleted through GH-005 and preserved by annotated archive tags under `archive/branch-cleanup/2026-12-13/`. The terminal operation records are Gateway Issues #5087, #5089, #5091, #5093 and #5095; each returned `status: ok`, `unique_content_discarded: false`, and independent read-back confirmed ref absence and exact tag-to-commit binding. The initial unarchived deletion attempt was correctly rejected by the tree-content guard; no bypass or destructive discard was used.
+- Collect redacted diagnostic output from the actual worker/container.
+- Select and verify a filesystem-boundary quota backend from actual mount/filesystem/privilege evidence.
+- Implement hard byte enforcement, typed quota-exceeded behavior, and current/high-water allocated-byte accounting.
+- Persist Attempt scratch-root identity and implement safe orphan recovery/reaping after abrupt worker loss.
+- Migrate remaining legacy Celery task scratch/download/processed paths where required.
+- Define a separate session-owned scratch-root lifecycle for `IncrementalIngestionService`, which has no workflow Attempt identity, then migrate its assembly scratch paths.
+- Complete privileged Linux acceptance against the selected backend.
 
-Gateway qualification for the current pin and full GH-005 permission set is recorded in [Gateway Issue #5080](https://github.com/mojtaba-arvin/github-agent-gateway/issues/5080). PR #437 merged the pin/lock update; PR #434 is already merged and is not an active branch.
-
-PR #435 remains the only open PR. Its current exact-head check inventory on `afd58fd423dec74b152600ff122bd0f9fa8e2e41` reports 30 checks: `Quality gates`, Python 3.9/3.12 regression, PostgreSQL acceptance, container build/smoke, AWS-free Docker Compose acceptance, Dependency Review, documentation links, branch-name, commit identity and commit-message checks succeeded. The gRPC→Celery→FFmpeg→storage matrix, Linux cgroup-v2 kernel acceptance and synthetic JIT CMAF benchmark were skipped, not passed. The only outstanding PR gate is the formal pre-fix CodeRabbit `CHANGES_REQUESTED` review at `a005749367c64730bcab13839aa876a0f636186e`; later CodeRabbit reviews on the current head are `COMMENTED`, which does not itself supersede that formal review. No review was dismissed and no bypass was used. Branch disposition: **REPAIR_THEN_REVIEW / PRESERVE_ACTIVE** until a legitimate fresh review clears the formal gate; repository auto-delete-after-merge handles the head after a verified merge.
-
-The latest merged `develop` CI run [#49057303244](https://github.com/mojtaba-arvin/video-service/actions/runs/49057303244) passed Quality gates, Python 3.9/3.12 regression, both gRPC-to-storage VOD integration lanes, PostgreSQL durable-workflow tests, Linux cgroup-v2 kernel acceptance and the Python 3.12 container build. The AWS-free dispatch and synthetic JIT CMAF jobs were skipped by change detection in that run and are not represented as passes.
+Keep `ATTEMPT_CGROUP_V2_ENABLED=false` and disk enforcement disabled until deployed-host acceptance passes. The diagnostic only narrows the backend candidate; it does not prove hard quota enforcement.
