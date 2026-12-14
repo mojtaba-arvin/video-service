@@ -2191,6 +2191,13 @@ class WorkflowRepository:
         ):
             raise ValueError("Attempt scratch child identity is invalid")
         with self._session.begin() as session:
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                raise InvalidStateTransition("Attempt scratch owner was not found")
             record = session.execute(
                 select(AttemptScratchOwnershipRecord).where(
                     AttemptScratchOwnershipRecord.id == record_id,
@@ -2199,8 +2206,19 @@ class WorkflowRepository:
             ).scalar_one_or_none()
             if record is None:
                 raise InvalidStateTransition("Attempt scratch registration was not found")
-            if not hmac.compare_digest(record.lease_identity_sha256, lease_identity_sha256):
-                raise AttemptLeaseLost("Attempt scratch registration is fenced")
+            expiry = attempt.lease_expires_at
+            if expiry is not None and (expiry.tzinfo is None or expiry.utcoffset() is None):
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if (
+                not hmac.compare_digest(record.lease_identity_sha256, lease_identity_sha256)
+                or attempt.state != AttemptState.RUNNING.value
+                or attempt.lease_owner != record.worker_id
+                or attempt.lease_token_hash is None
+                or not hmac.compare_digest(attempt.lease_token_hash, lease_identity_sha256)
+                or expiry is None
+                or expiry <= utcnow()
+            ):
+                raise AttemptLeaseLost("Attempt scratch registration is fenced or expired")
             if record.state == "ACTIVE":
                 if (record.child_device, record.child_inode) == (child_device, child_inode):
                     return True
@@ -2226,6 +2244,13 @@ class WorkflowRepository:
             raise ValueError("Attempt scratch lease identity is invalid")
         now = now or utcnow()
         with self._session.begin() as session:
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                return False
             record = session.execute(
                 select(AttemptScratchOwnershipRecord).where(
                     AttemptScratchOwnershipRecord.id == record_id,
@@ -2234,8 +2259,19 @@ class WorkflowRepository:
             ).scalar_one_or_none()
             if record is None:
                 return False
-            if not hmac.compare_digest(record.lease_identity_sha256, lease_identity_sha256):
-                raise AttemptLeaseLost("Attempt scratch cleanup is fenced")
+            expiry = attempt.lease_expires_at
+            if expiry is not None and (expiry.tzinfo is None or expiry.utcoffset() is None):
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if (
+                not hmac.compare_digest(record.lease_identity_sha256, lease_identity_sha256)
+                or attempt.state != AttemptState.RUNNING.value
+                or attempt.lease_owner != record.worker_id
+                or attempt.lease_token_hash is None
+                or not hmac.compare_digest(attempt.lease_token_hash, lease_identity_sha256)
+                or expiry is None
+                or expiry <= now
+            ):
+                raise AttemptLeaseLost("Attempt scratch cleanup is fenced or expired")
             if record.state == "CLEANED":
                 return state == "CLEANED"
             if record.state not in ("ACTIVE", "CLEANUP_PENDING"):
