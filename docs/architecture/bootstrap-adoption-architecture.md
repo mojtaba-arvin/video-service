@@ -89,7 +89,7 @@ Applying a ready plan creates one issue-linked destination branch and pull reque
 5. Read back the exact PR head, parent/base, manifest, and every changed file digest before reporting success.
 6. On retry, reuse an Issue/branch/PR only when the exact plan, parent SHA, source SHA, and contents match. Never overwrite a divergent partial branch.
 
-No default-branch writes, force pushes, ruleset bypass, automatic merge, permission changes, secret changes, branch-protection changes, or weakening of destination checks are allowed.
+The adoption Apply transaction performs no default-branch writes, force pushes, ruleset bypass, direct merge, repository-setting/permission/secret changes, branch-protection changes, or weakening of destination checks. It does not enable per-PR Auto-merge as part of the transaction. After exact PR read-back, the invoking agent may enable Auto-merge on that PR only under the separate policy and only when all destination-required gates remain enforced.
 
 ### Bootstrap-to-sync handoff
 
