@@ -84,8 +84,9 @@ class QualityGatesCommitStatusTests(unittest.TestCase):
         self.assertIn('"acceptance_scope": scope', runner)
         self.assertIn('"migration_history_rollback_forward_preservation"', runner)
         self.assertIn('"real_redis_celery_smoke"', runner)
-        self.assertIn('"test_worker_executes_durable_dispatch_with_real_redis_and_postgres"', runner)
-        self.assertIn('"test_worker_reclaims_expired_dispatch_lease_after_process_crash"', runner)
+        self.assertIn('"test_relay_process_crash_after_real_broker_acceptance_republishes_same_task_id"', runner)
+        self.assertIn('"test_broker_connection_outage_retries_then_recovers_to_real_redis"', runner)
+        self.assertIn('"test_redelivery_recovers_an_expired_attempt_after_worker_loss"', runner)
         self.assertIn('"real_worker_process_recovery"', runner)
 
     def test_ffmpeg_install_is_bounded_and_retries_transient_network_failures(self):
