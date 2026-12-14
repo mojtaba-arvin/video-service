@@ -747,7 +747,7 @@ class IncrementalIngestionService:
         # in its own optional, pre-provisioned root and use a stable opaque
         # session prefix so interrupted directories can be identified without
         # exposing caller-supplied ingestion IDs in filesystem names.
-        session_key = hashlib.sha256(ingestion_id.encode("utf-8")).hexdigest()[:16]
+        session_key = hashlib.sha256(str(ingestion_id).encode("utf-8")).hexdigest()[:16]
         with tempfile.TemporaryDirectory(
             prefix="video-ingestion-{}-".format(session_key),
             dir=settings.WORKFLOW_INGESTION_SCRATCH_ROOT or None,
