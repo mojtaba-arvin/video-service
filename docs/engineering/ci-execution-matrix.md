@@ -32,14 +32,14 @@ source, test, fixture or other unknown path trigger the runtime checks.
 | Change class | PR jobs | Develop push/manual jobs | Why |
 |---|---|---|---|
 | Docs-only | Detect changes → Documentation links → Quality gates | Same | Validate changed repository-local Markdown targets without provisioning Python, FFmpeg, PostgreSQL or Redis |
-| Runtime-only | Detect changes → Python 3.9 regression; Python 3.12 regression; PostgreSQL repository tests (Python 3.12); production-container smoke/import → Quality gates | All PR runtime checks plus VOD/media integration and cgroup-v2 acceptance → Quality gates | Keep fast correctness gates before merge; run full media and kernel acceptance on the protected default branch |
+| Runtime-only | Detect changes → Python 3.9 regression; Python 3.12 regression; PostgreSQL repository tests (Python 3.12) → Quality gates | All PR runtime checks plus production-container build/smoke, VOD/media integration and cgroup-v2 acceptance → Quality gates | Keep fast correctness gates before merge; run full media and kernel acceptance on the protected default branch |
 | Durable-dispatch change | PR runtime checks above; no duplicate Docker Compose acceptance | Dedicated Docker Compose PostgreSQL + Redis/Celery acceptance on both Python versions, in parallel | Preserve real broker/worker fault recovery without making every durable PR wait for a second full PostgreSQL-backed matrix |
 | Runtime + docs | All applicable runtime checks plus Documentation links → Quality gates | Same, with default-branch integration lanes | A Markdown change does not suppress runtime checks when code/configuration also changed |
 | Unknown/empty diff | Conservative full validation | Conservative full validation | Avoid accidentally skipping required checks |
 
 ### Runtime checks
 
-The full AWS-free durable-dispatch Docker Compose acceptance is intentionally not a PR job. PRs retain the Python 3.9/3.12 regression suites and the dedicated PostgreSQL repository/migration gate. After a merge to `develop`, the path-scoped `Durable dispatch AWS-free acceptance` workflow runs the real PostgreSQL + Redis/Celery fault-recovery matrix on both Python runtimes. Its two isolated runtime lanes execute concurrently and upload redacted manifests/checksums. Manual dispatch remains available for deliberate re-acceptance.
+The full production-container build/smoke, VOD/media integration, cgroup-v2 kernel acceptance and AWS-free durable-dispatch Docker Compose acceptance are intentionally not PR jobs. PRs retain the Python 3.9/3.12 regression suites and the dedicated PostgreSQL repository/migration gate. Production-container validation remains on develop/manual integration runs. After a merge to `develop`, the path-scoped `Durable dispatch AWS-free acceptance` workflow runs the real PostgreSQL + Redis/Celery fault-recovery matrix on both Python runtimes. Its two isolated runtime lanes execute concurrently and upload redacted manifests/checksums. Manual dispatch remains available for deliberate re-acceptance.
 
 **Legacy runtime regression — Python 3.9**
 
