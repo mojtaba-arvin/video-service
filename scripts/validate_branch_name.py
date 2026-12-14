@@ -6,7 +6,7 @@ import re
 import sys
 
 BRANCH_NAME_PATTERN = re.compile(
-    r"^(main|(feat|fix|test|docs|refactor|perf|ci|build|chore|audit|quality)/"
+    r"^(main|work/issue-[0-9]+-execution|(feat|fix|test|docs|refactor|perf|ci|build|chore|audit|quality)/"
     r"issue-[0-9]+-[a-z0-9]+(-[a-z0-9]+)*)$"
 )
 
@@ -16,7 +16,7 @@ def is_valid_branch_name(branch_name: str) -> bool:
 
 def self_test() -> int:
     allowed = ("feat", "fix", "test", "docs", "refactor", "perf", "ci", "build", "chore", "audit", "quality")
-    valid = ["main"] + [f"{prefix}/issue-123-add-audio-ingestion" for prefix in allowed]
+    valid = ["main", "work/issue-123-execution"] + [f"{prefix}/issue-123-add-audio-ingestion" for prefix in allowed]
     invalid = [
         "develop", "master", "feature/issue-123-new-feature", "experiment/issue-81-prototype",
         "ops/issue-239-harness", "work/issue-123-implementation", "agent/issue-123-run",
@@ -49,7 +49,7 @@ def main() -> int:
     if is_valid_branch_name(args.branch_name):
         print(f"valid branch name: {args.branch_name}")
         return 0
-    print("invalid branch name: expected 'main' or '<allowed-type>/issue-<number>-<lowercase-kebab-slug>'", file=sys.stderr)
+    print("invalid branch name: expected 'main', 'work/issue-<number>-execution', or '<allowed-type>/issue-<number>-<lowercase-kebab-slug>'", file=sys.stderr)
     return 1
 
 if __name__ == "__main__":
