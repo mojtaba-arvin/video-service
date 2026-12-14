@@ -14,7 +14,7 @@ import stat
 import tempfile
 
 from video_streaming import settings
-from video_streaming.execution.process_control import ProcessTreeTerminationError
+from video_streaming.execution.errors import ProcessTreeTerminationError
 
 
 _ATTEMPT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
