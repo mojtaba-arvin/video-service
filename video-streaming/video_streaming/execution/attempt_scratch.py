@@ -9,7 +9,9 @@ filesystem/cgroup evidence.
 from contextlib import contextmanager
 import os
 import re
+import secrets
 import shutil
+import stat
 import tempfile
 
 from video_streaming import settings
@@ -50,7 +52,51 @@ def attempt_temporary_directory(context, purpose):
     root = _ensure_safe_root(root)
 
     prefix = "attempt-{}-{}-".format(attempt_id, purpose)
-    directory = tempfile.mkdtemp(prefix=prefix, dir=root)
+    register = getattr(context, "register_scratch", None)
+    activate = getattr(context, "activate_scratch", None)
+    finish = getattr(context, "finish_scratch", None)
+    persistent = any(callable(callback) for callback in (register, activate, finish))
+    if persistent and not all(callable(callback) for callback in (register, activate, finish)):
+        raise ValueError("Attempt scratch persistence callbacks are incomplete")
+
+    record_id = None
+    if persistent:
+        try:
+            with open("/proc/sys/kernel/random/boot_id", "r", encoding="ascii") as source:
+                boot_id = source.read(128).strip()
+        except OSError as exc:
+            raise RuntimeError("host boot identity is required for durable Attempt scratch") from exc
+        if not re.fullmatch(r"[0-9a-fA-F-]{16,64}", boot_id):
+            raise RuntimeError("host boot identity is invalid")
+        root_info = os.stat(root, follow_symlinks=False)
+        child_name = prefix + secrets.token_hex(16)
+        # Commit ownership before creating the directory. A crash after this
+        # point leaves an ALLOCATING record that recovery can inspect safely.
+        record_id = register(purpose, root, child_name, root_info, boot_id)
+        directory = os.path.join(root, child_name)
+        os.mkdir(directory, 0o700)
+        directory_fd = None
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+            if not getattr(os, "O_DIRECTORY", 0) or not getattr(os, "O_NOFOLLOW", 0):
+                raise RuntimeError("platform lacks no-follow scratch directory opens")
+            directory_fd = os.open(directory, flags)
+            child_info = os.fstat(directory_fd)
+            if (
+                not stat.S_ISDIR(child_info.st_mode)
+                or child_info.st_dev != root_info.st_dev
+                or child_info.st_uid != os.geteuid()
+                or stat.S_IMODE(child_info.st_mode) != 0o700
+            ):
+                raise ValueError("Attempt scratch directory identity is unsafe")
+            ensure_private_scratch_directory(directory, root)
+            activate(record_id, child_info)
+        finally:
+            if directory_fd is not None:
+                os.close(directory_fd)
+    else:
+        directory = tempfile.mkdtemp(prefix=prefix, dir=root)
+
     defer_cleanup = False
     try:
         # Revalidate both the root and newly created child after creation.
@@ -59,9 +105,11 @@ def attempt_temporary_directory(context, purpose):
             yield directory
         except ProcessTreeTerminationError:
             # Do not unlink scratch files while an FFmpeg descendant may still
-            # hold them open or continue writing. A later worker-side recovery
-            # path must reap this orphan only after the Attempt scope is empty.
+            # hold them open or continue writing. Preserve the durable record
+            # for a host-local reaper after process-scope termination is proven.
             defer_cleanup = True
+            if persistent:
+                finish(record_id, "CLEANUP_PENDING", "process_termination_unverified")
             raise
     finally:
         if not defer_cleanup:
@@ -69,3 +117,10 @@ def attempt_temporary_directory(context, purpose):
                 shutil.rmtree(directory)
             except FileNotFoundError:
                 pass
+            except Exception:
+                if persistent:
+                    finish(record_id, "CLEANUP_PENDING", "directory_cleanup_failed")
+                raise
+            else:
+                if persistent:
+                    finish(record_id, "CLEANED")
