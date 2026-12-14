@@ -44,6 +44,20 @@ SUITES = (
 )
 
 
+SMOKE_SUITES = (
+    (
+        "real_redis_celery_smoke",
+        "test_workflow_redis_celery_smoke.py",
+        2,
+        (
+            "test_worker_executes_durable_dispatch_with_real_redis_and_postgres",
+            "test_worker_reclaims_expired_dispatch_lease_after_process_crash",
+        ),
+    ),
+    ("real_worker_process_recovery", "test_workflow_worker_process_recovery.py", 1, ()),
+)
+
+
 def _terminate_process_group(process):
     try:
         os.killpg(process.pid, signal.SIGTERM)
@@ -631,8 +645,11 @@ def main():
     suites = []
     failures = []
     gate = env.get("WORKFLOW_DURABLE_DISPATCH_ENABLED")
+    scope = env.get("DURABLE_ACCEPTANCE_SCOPE", "full")
+    selected_suites = SMOKE_SUITES if scope == "compose-smoke" else SUITES
     manifest = {
         "classification": "AWS_FREE_EPHEMERAL_INTEGRATION_NOT_STAGING",
+        "acceptance_scope": scope,
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
         "repository": env.get("GITHUB_REPOSITORY", "local"),
         "source_sha": env.get("DURABLE_SOURCE_SHA", "unknown"),
@@ -663,6 +680,8 @@ def main():
     }
 
     try:
+        if scope not in ("full", "compose-smoke"):
+            raise RuntimeError("DURABLE_ACCEPTANCE_SCOPE must be full or compose-smoke")
         if gate != "false":
             raise RuntimeError(
                 "WORKFLOW_DURABLE_DISPATCH_ENABLED must remain the literal string false"
@@ -679,7 +698,7 @@ def main():
             )
 
         migration_rehearsal(env, commands, suites)
-        for name, pattern, minimum, required_tests in SUITES:
+        for name, pattern, minimum, required_tests in selected_suites:
             run_suite(name, pattern, minimum, required_tests, env, suites)
 
     except Exception as exc:
