@@ -12251,8 +12251,8 @@ class WorkflowRepository:
             name="ck_workflow_attempt_scratch_state",
         ),
         CheckConstraint(
-            "(state = 'ALLOCATING' AND child_device IS NULL AND child_inode IS NULL) OR "
-            "(state != 'ALLOCATING' AND child_device IS NOT NULL AND child_inode IS NOT NULL)",
+            "(state IN ('ALLOCATING', 'QUARANTINED') AND child_device IS NULL AND child_inode IS NULL) OR "
+            "(state IN ('ACTIVE', 'CLEANUP_PENDING', 'CLEANED') AND child_device IS NOT NULL AND child_inode IS NOT NULL)",
             name="ck_workflow_attempt_scratch_child_identity",
         ),
         CheckConstraint(
