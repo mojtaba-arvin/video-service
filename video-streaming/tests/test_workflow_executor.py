@@ -16,6 +16,8 @@ from uuid import uuid4
 from sqlalchemy import create_engine, delete, event, text, update, select, func, or_
 from sqlalchemy.exc import DBAPIError
 
+from video_streaming import settings
+from video_streaming.execution.attempt_scratch import attempt_temporary_directory
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
 from video_streaming.workflows.domain import (
     ALLOWED_STAGE_TRANSITIONS,
@@ -30,6 +32,7 @@ from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.errors import PermanentOperationError
 from video_streaming.workflows.repository import (
     AttemptRecord,
+    AttemptScratchOwnershipRecord,
     AttemptScopeOwnershipRecord,
     CapacityPoolAuditRecord,
     CapacityPoolRecord,
