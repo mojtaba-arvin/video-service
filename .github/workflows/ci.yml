@@ -148,6 +148,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Validate durable-dispatch runner and Compose model
+        run: |
+          bash -n scripts/run_durable_dispatch_acceptance.sh
+          docker compose -f docker-compose.durable-dispatch.yml config --quiet
+
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
