@@ -1,10 +1,10 @@
 """Private temporary scratch directories owned by one durable workflow Attempt.
 
 This helper provides per-Attempt path isolation for the lifetime of a handler.
-It does not enforce filesystem quotas, persist scratch paths, or reap directories
-left behind by abrupt worker loss or an unverified process-tree termination.
-Those remain separate Issue #72 acceptance work and require the deployed host's
-filesystem/cgroup evidence.
+When invoked with a durable WorkflowNodeExecutor context, it registers the intended
+child before creation and persists the verified device/inode before yielding it.
+It still does not reap directories after abrupt worker loss or enforce filesystem
+quotas; those remain separate Issue #72 acceptance work requiring deployed-host evidence.
 """
 from contextlib import contextmanager
 import os
