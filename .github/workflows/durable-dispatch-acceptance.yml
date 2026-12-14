@@ -37,7 +37,7 @@ concurrency:
 
 jobs:
   durable-dispatch:
-    name: Docker Compose PostgreSQL + Redis/Celery fault-recovery integration
+    name: Docker Compose PostgreSQL + Redis/Celery fault-recovery (Python 3.9 + 3.12 parallel)
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
