@@ -73,8 +73,8 @@ class QualityGatesCommitStatusTests(unittest.TestCase):
         smoke = (
             REPOSITORY_ROOT / "video-streaming/tests/test_workflow_redis_celery_smoke.py"
         ).read_text(encoding="utf-8")
-        self.assertIn("test_worker_executes_durable_dispatch_with_real_redis_and_postgres", smoke)
-        self.assertIn("test_worker_reclaims_expired_dispatch_lease_after_process_crash", smoke)
+        self.assertIn("test_relay_process_crash_after_real_broker_acceptance_republishes_same_task_id", smoke)
+        self.assertIn("test_broker_connection_outage_retries_then_recovers_to_real_redis", smoke)
 
     def test_compose_smoke_scope_keeps_migration_broker_and_worker_recovery(self):
         runner = (
