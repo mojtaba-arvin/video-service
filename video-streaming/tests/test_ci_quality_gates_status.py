@@ -61,11 +61,20 @@ class QualityGatesCommitStatusTests(unittest.TestCase):
             "  quality-gates:", 1
         )[0]
         self.assertIn("DURABLE_ACCEPTANCE_SCOPE: compose-smoke", integration)
+        compose = (
+            REPOSITORY_ROOT / "docker-compose.durable-dispatch.yml"
+        ).read_text(encoding="utf-8")
+        self.assertEqual(compose.count("DURABLE_ACCEPTANCE_SCOPE: ${DURABLE_ACCEPTANCE_SCOPE:-full}"), 2)
 
         manual = (
             REPOSITORY_ROOT / ".github/workflows/durable-dispatch-acceptance.yml"
         ).read_text(encoding="utf-8")
         self.assertIn("DURABLE_ACCEPTANCE_SCOPE: full", manual)
+        smoke = (
+            REPOSITORY_ROOT / "video-streaming/tests/test_workflow_redis_celery_smoke.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("test_worker_executes_durable_dispatch_with_real_redis_and_postgres", smoke)
+        self.assertIn("test_worker_reclaims_expired_dispatch_lease_after_process_crash", smoke)
 
     def test_compose_smoke_scope_keeps_migration_broker_and_worker_recovery(self):
         runner = (
