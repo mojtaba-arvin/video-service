@@ -250,7 +250,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 FAILED_PHASE="pull"
-"${compose[@]}" pull postgres redis
+"${compose[@]}" pull postgres redis postgres-py312 redis-py312
 
 image_id() {
   docker image inspect --format '{{.Id}}' "$1"
