@@ -96,11 +96,14 @@ class QualityGatesCommitStatusTests(unittest.TestCase):
         ffmpeg = workflow.split("      - name: Ensure FFmpeg is available", 1)[1].split(
             "      - name:", 1
         )[0]
+        self.assertIn("actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809", workflow)
+        self.assertIn("path: /var/cache/apt/archives", workflow)
+        self.assertIn("ffmpeg-apt-ubuntu-24.04-", workflow)
         self.assertIn("timeout 180s sudo apt-get update", ffmpeg)
         self.assertIn("Acquire::Retries=2", ffmpeg)
         self.assertIn("Acquire::http::Timeout=20", ffmpeg)
         self.assertIn("Acquire::https::Timeout=20", ffmpeg)
-        self.assertIn("timeout 180s sudo env DEBIAN_FRONTEND=noninteractive apt-get install", ffmpeg)
+        self.assertIn("timeout 1200s sudo env DEBIAN_FRONTEND=noninteractive apt-get install", ffmpeg)
 
     def test_quality_gates_publishes_exact_pr_head_status_after_aggregate(self):
         workflow = (
