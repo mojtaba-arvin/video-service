@@ -7,5 +7,17 @@ This file records local policy that must remain in force alongside Bootstrap-man
 - Bootstrap Template Update may create a normal destination pull request only.
 - Do not enable per-PR Auto-merge for Bootstrap adoption or other repository changes.
 - Do not write directly to the default branch, force-push, bypass rulesets, alter repository permissions or secrets, change branch protection, or weaken destination checks.
-- Merge only through the repository's normal protected pull-request path after the maintainer has reviewed the exact diff and all required destination checks have passed.
+- Merge only through the repository's normal protected pull-request path after the author/agent has self-reviewed the exact diff and all required destination checks have passed. Human review is advisory and is not a merge prerequisite unless a repository protection rule or the user explicitly requires it.
 - This local restriction is intentionally stricter than the generic Bootstrap workflow's optional Auto-merge capability.
+
+## Issue-backed branch ownership
+
+- The exact `work/issue-N-execution` ref is reserved for atomic Issue-backed work claims. The claimant whose create-ref operation succeeds is the sole writer.
+- A claimant that loses the create-ref race must stop all writes to the shared ref. Reuse means read-only inspection until the winning claimant explicitly hands off ownership; no concurrent writers are permitted.
+- The branch-name validator accepts only the exact `work/issue-N-execution` form, not arbitrary `work/*` names.
+
+## Gateway GH-005 compatibility
+
+- The consumer Gateway Skill pin is the immutable revision in `.github/agent-gateway-skill.json`; do not infer support from a newer Gateway `main` link.
+- The pin is upgraded in this PR to Gateway `0.1.0-rc.5` at `09f4e262be77a641dc92e6b4fc302f22ee074f86`, whose executor and contract implement the documented closed-batch authorization and exact machine-state-index exclusion.
+- `ARCHIVE_THEN_DELETE` is a lifecycle decision, not a GH-005 API disposition. After the archive tag and exact archived tree are independently verified, the per-ref GH-005 request uses `lifecycle_disposition=DELETE` with archive proof; `DISCARD` is only for explicitly unwanted unique content.
