@@ -38,7 +38,10 @@ def allocated_bytes(root):
         if not component:
             continue
         current = os.path.join(current, component)
-        info = os.lstat(current)
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError as exc:
+            raise ValueError("scratch accounting root must already exist") from exc
         if stat.S_ISLNK(info.st_mode):
             raise ValueError("scratch accounting root path must not contain symlinks")
         if not stat.S_ISDIR(info.st_mode):
