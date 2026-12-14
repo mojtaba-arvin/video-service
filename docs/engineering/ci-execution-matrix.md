@@ -29,12 +29,13 @@ source, test, fixture or other unknown path trigger the runtime checks.
 
 ## Execution matrix
 
-| Change class | Jobs that run | Why |
-|---|---|---|
-| Docs-only | Detect changes → Documentation links → Quality gates | Validate changed repository-local Markdown targets without provisioning Python, FFmpeg, PostgreSQL or Redis |
-| Runtime-only | Detect changes → Python 3.9 regression; Python 3.12 regression; VOD integration (Python 3.9); PostgreSQL repository tests (Python 3.12) → Quality gates | Preserve both Python test lanes and verify real media, persistence and integration behavior |
-| Runtime + docs | All runtime checks plus Documentation links → Quality gates | A Markdown change does not suppress runtime checks when code/configuration also changed |
-| Unknown/empty diff | Both change classes | Avoid accidentally skipping required checks |
+| Change class | PR jobs | Develop push/manual jobs | Why |
+|---|---|---|---|
+| Docs-only | Detect changes → Documentation links → Quality gates | Same | Validate changed repository-local Markdown targets without provisioning Python, FFmpeg, PostgreSQL or Redis |
+| Runtime-only | Detect changes → Python 3.9 regression; Python 3.12 regression; PostgreSQL repository tests (Python 3.12); production-container smoke/import → Quality gates | All PR runtime checks plus VOD/media integration and cgroup-v2 acceptance → Quality gates | Keep fast correctness gates before merge; run full media and kernel acceptance on the protected default branch |
+| Durable-dispatch change | PR runtime checks above; no duplicate Docker Compose acceptance | Dedicated Docker Compose PostgreSQL + Redis/Celery acceptance on both Python versions, in parallel | Preserve real broker/worker fault recovery without making every durable PR wait for a second full PostgreSQL-backed matrix |
+| Runtime + docs | All applicable runtime checks plus Documentation links → Quality gates | Same, with default-branch integration lanes | A Markdown change does not suppress runtime checks when code/configuration also changed |
+| Unknown/empty diff | Conservative full validation | Conservative full validation | Avoid accidentally skipping required checks |
 
 ### Runtime checks
 
