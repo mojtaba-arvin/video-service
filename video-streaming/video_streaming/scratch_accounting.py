@@ -22,13 +22,31 @@ def _allocated_bytes(info):
     return blocks * 512
 
 
+def _same_entry(left, right):
+    """Compare metadata that identifies the same observed directory entry."""
+    return (
+        left.st_dev,
+        left.st_ino,
+        stat.S_IFMT(left.st_mode),
+        left.st_size,
+        getattr(left, "st_blocks", None),
+    ) == (
+        right.st_dev,
+        right.st_ino,
+        stat.S_IFMT(right.st_mode),
+        right.st_size,
+        getattr(right, "st_blocks", None),
+    )
+
+
 def allocated_bytes(root):
     """Return a point-in-time allocated-byte count beneath one trusted root.
 
-    The walk never follows symlinks, deduplicates hard-linked inodes, and
-    refuses to cross filesystem devices. Concurrent mutation or an unreadable
-    entry fails the observation rather than silently reporting an
-    under-count. Directory metadata allocation is included.
+    The walk never follows symlinks, pins regular-file identity with a
+    no-follow descriptor before counting it, deduplicates hard-linked inodes,
+    and refuses to cross filesystem devices. Concurrent mutation or an
+    unreadable/replaced entry fails the observation rather than silently
+    reporting an under-count. Directory metadata allocation is included.
     """
     if not isinstance(root, str) or not os.path.isabs(root):
         raise ValueError("scratch accounting root must be an absolute path")
@@ -123,9 +141,54 @@ def allocated_bytes(root):
             if stat.S_ISREG(info.st_mode):
                 if identity in seen_files:
                     continue
-                seen_files.add(identity)
-            # Symlinks are accounted as directory entries but never followed.
-            total += _allocated_bytes(info)
+                # O_PATH pins an inode without requiring read permission on
+                # Linux. Other platforms fall back to a no-follow read-only
+                # open; failure is safer than silently under-counting.
+                file_flags = getattr(os, "O_PATH", os.O_RDONLY)
+                file_flags |= nofollow_flag
+                file_flags |= getattr(os, "O_CLOEXEC", 0)
+                file_flags |= getattr(os, "O_NONBLOCK", 0)
+                file_fd = None
+                try:
+                    file_fd = os.open(name, file_flags, dir_fd=directory_fd)
+                    opened = os.fstat(file_fd)
+                    if (
+                        not stat.S_ISREG(opened.st_mode)
+                        or opened.st_dev != info.st_dev
+                        or opened.st_ino != info.st_ino
+                    ):
+                        raise ScratchAccountingError(
+                            "scratch file changed during accounting"
+                        )
+                    total += _allocated_bytes(opened)
+                    seen_files.add(identity)
+                except ScratchAccountingError:
+                    raise
+                except OSError as exc:
+                    raise ScratchAccountingError(
+                        "could not pin a scratch file without following links"
+                    ) from exc
+                finally:
+                    if file_fd is not None:
+                        os.close(file_fd)
+                continue
+
+            # Symlinks and other non-regular entries are never opened. Re-read
+            # their no-follow metadata so a replaced entry cannot be counted
+            # using a stale identity or allocation value.
+            try:
+                current_info = os.stat(
+                    name, dir_fd=directory_fd, follow_symlinks=False
+                )
+            except OSError as exc:
+                raise ScratchAccountingError(
+                    "scratch entry changed or became unreadable during accounting"
+                ) from exc
+            if not _same_entry(info, current_info):
+                raise ScratchAccountingError(
+                    "scratch entry changed during accounting"
+                )
+            total += _allocated_bytes(current_info)
 
     try:
         walk(root_fd)
