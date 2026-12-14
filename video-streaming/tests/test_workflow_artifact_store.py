@@ -3,6 +3,9 @@ import io
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from video_streaming import settings
 
 from video_streaming.workflows.artifact_store import (
     ArtifactStoreError,
@@ -19,6 +22,7 @@ class _Body(io.BytesIO):
 class _S3:
     def __init__(self):
         self.objects = {}
+        self.upload_paths = []
 
     def put_object(self, Bucket, Key, Body, **kwargs):
         if kwargs.get("IfNoneMatch") == "*" and (Bucket, Key) in self.objects:
@@ -28,6 +32,7 @@ class _S3:
                 "Error": {"Code": "PreconditionFailed"},
             }
             raise error
+        self.upload_paths.append(getattr(Body, "name", None))
         data = Body.read()
         self.objects[(Bucket, Key)] = {
             "body": data,
@@ -65,6 +70,33 @@ class ArtifactStoreTests(unittest.TestCase):
         ):
             with self.subTest(uri=value), self.assertRaises(ValueError):
                 parse_artifact_uri(value)
+
+    def test_upload_snapshots_use_attempt_scratch_and_are_removed(self):
+        s3 = _S3()
+        store = S3ArtifactStore(s3, "media-output")
+        with tempfile.TemporaryDirectory() as parent:
+            scratch_root = os.path.join(parent, "scratch")
+            source = os.path.join(parent, "source.bin")
+            with open(source, "wb") as stream:
+                stream.write(b"attempt-owned-payload")
+            with patch.object(
+                settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
+            ):
+                store.put_file(source, "jobs/j1/output.bin", "attempt-file")
+                store.put_bytes(
+                    b"attempt-owned-json",
+                    "jobs/j1/metadata.json",
+                    "attempt-bytes",
+                    media_type="application/json",
+                )
+                self.assertEqual(len(s3.upload_paths), 2)
+                for path in s3.upload_paths:
+                    self.assertEqual(
+                        os.path.commonpath((scratch_root, os.path.realpath(path))),
+                        scratch_root,
+                    )
+                    self.assertFalse(os.path.exists(path))
+                self.assertEqual(os.listdir(scratch_root), [])
 
     def test_attempt_scoped_upload_and_verified_cross_worker_download(self):
         s3 = _S3()

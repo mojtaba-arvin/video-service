@@ -9,9 +9,7 @@ import uuid
 
 import psutil
 
-
-class ProcessTreeTerminationError(RuntimeError):
-    """Raised when one or more descendants survive forced termination."""
+from video_streaming.execution.errors import ProcessTreeTerminationError
 
 
 class ProcessUsageAccumulator:
