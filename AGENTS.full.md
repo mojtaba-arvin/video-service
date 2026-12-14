@@ -61,7 +61,7 @@ runtime through a dedicated dependency/container compatibility increment.
 
 ## Agent operating standard
 
-Follow `docs/engineering/agent-engineering-standard.md` for role selection, task lifecycle, handoffs, file ownership, parallelism, automated validation gates, GitHub change management, and runtime capability boundaries. Do not wait for human code review; preserve required automated checks and record self-review evidence. Use `.agents/skills/agent-task-orchestration/SKILL.md` when coordinating multi-role work. A profile is not a running subagent; never claim delegation or hook enforcement unless the active runtime demonstrably supports it.
+Follow `docs/engineering/agent-engineering-standard.md` for role selection, task lifecycle, handoffs, file ownership, parallelism, automated validation gates, GitHub change management, and runtime capability boundaries. Do not wait for human code review; preserve required automated checks and record self-review evidence. For Issue-backed execution, the claimant that wins creation of the exact `work/issue-N-execution` ref is the sole writer; a claimant that loses the create-ref race must stop writing to that shared branch until an explicit handoff authorizes takeover. Use `.agents/skills/agent-task-orchestration/SKILL.md` when coordinating multi-role work. Read `agent-customizations/README.md` before Bootstrap adoption or template-update work; its repository-specific no-auto-merge restriction is authoritative. A profile is not a running subagent; never claim delegation or hook enforcement unless the active runtime demonstrably supports it.
 
 ## Task-specific skills
 

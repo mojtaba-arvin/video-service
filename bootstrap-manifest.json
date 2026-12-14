@@ -10,7 +10,7 @@
   "bootstrap": {},
   "gateway": {
     "repository": "mojtaba-arvin/github-agent-gateway",
-    "commit": "c62ece165bd211888192e6f3bed0569536b40568",
+    "commit": "72b81a9ec8310aa73dbd326dd56f411b64bac384",
     "enabled_task_types": [
       "inspect",
       "test",
@@ -30,7 +30,11 @@
         "gateway_requester_login"
       ],
       "permission_freshness_seconds": 900
-    }
+    },
+    "repository_id": 1485549376,
+    "app_id": 6081322,
+    "visibility": "public",
+    "skill_version": "0.1.0-rc.5"
   },
   "identity": {
     "trusted_actor_ids": []
@@ -216,7 +220,7 @@
       },
       ".agents/skills/repository-engineering-governance/references/governance-repair.md": {
         "owner": "bootstrap-managed",
-        "sha256": "0edd126cc7a500aa5b746c4d99a63cf29b399d359d3adfaf985e662706894bae",
+        "sha256": "ef4f1b2b04822ebe19b161451854427cdb6ce7db20a129565ca6429a742dec61",
         "source_path": ".agents/skills/repository-engineering-governance/references/governance-repair.md"
       },
       ".github/ISSUE_TEMPLATE/bug_report.yml": {
@@ -352,12 +356,12 @@
       },
       ".agents/skills/branch-lifecycle/SKILL.md": {
         "owner": "bootstrap-managed",
-        "sha256": "0be408b605407b140022089d3d7d7a7a4532c199d84618aed89af4d409bd5f4b",
+        "sha256": "02b2a830bfe38534acb40c1fa60560f1705446c8668b879ec4c40e90ac137cfb",
         "source_path": ".agents/skills/branch-lifecycle/SKILL.md"
       },
       ".agents/skills/branch-lifecycle/references/branch-disposition-playbook.md": {
         "owner": "bootstrap-managed",
-        "sha256": "5f76521a2ec046cfc0d38292d0b2d4c72bef19211c1fad225a9a45fca443583d",
+        "sha256": "05f11889f9442007a6f09d0354dc3d339c481bd618f5be30706a69a0019f61d2",
         "source_path": ".agents/skills/branch-lifecycle/references/branch-disposition-playbook.md"
       },
       ".agents/skills/ci-optimization/SKILL.md": {
