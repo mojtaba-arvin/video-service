@@ -287,6 +287,11 @@ jobs:
           cache: pip
           cache-dependency-path: ${{ matrix.requirements }}
 
+      - name: Restore FFmpeg apt package cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: /var/cache/apt/archives
+          key: ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-py${{ matrix.python-version }}-v1
       - name: Ensure FFmpeg is available
         run: |
           if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
@@ -297,7 +302,7 @@ jobs:
               -o Acquire::Retries=2 \
               -o Acquire::http::Timeout=20 \
               -o Acquire::https::Timeout=20
-            timeout 180s sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y ffmpeg
+            timeout 1200s sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y ffmpeg
           fi
 
       - name: Install isolated integration dependencies
