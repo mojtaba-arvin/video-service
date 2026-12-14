@@ -1,4 +1,4 @@
-name: Durable dispatch AWS-free acceptance
+name: Durable dispatch AWS-free acceptance (parallel Python lanes)
 run-name: Durable dispatch AWS-free acceptance / ${{ inputs.gateway_request_id || github.run_id }}
 
 on:
@@ -46,7 +46,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Run the same isolated Docker acceptance used by PR CI
+      - name: Run isolated Python 3.9 and 3.12 Docker acceptance lanes concurrently
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SHA: ${{ github.sha }}
