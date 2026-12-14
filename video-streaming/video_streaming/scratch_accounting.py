@@ -30,6 +30,20 @@ def allocated_bytes(root):
     entry fails the observation rather than silently reporting an
     under-count. Directory metadata allocation is included.
     """
+    if not isinstance(root, str) or not os.path.isabs(root):
+        raise ValueError("scratch accounting root must be an absolute path")
+    original = os.path.abspath(root)
+    current = os.path.abspath(os.sep)
+    for component in original.split(os.path.sep):
+        if not component:
+            continue
+        current = os.path.join(current, component)
+        info = os.lstat(current)
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError("scratch accounting root path must not contain symlinks")
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("scratch accounting root path components must be directories")
+
     canonical_root = ensure_safe_scratch_root(
         root, create=False, reject_percent=False
     )
