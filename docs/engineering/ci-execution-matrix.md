@@ -38,6 +38,8 @@ source, test, fixture or other unknown path trigger the runtime checks.
 
 ### Runtime checks
 
+The full AWS-free durable-dispatch Docker Compose acceptance is intentionally not a PR job. PRs retain the Python 3.9/3.12 regression suites and the dedicated PostgreSQL repository/migration gate. After a merge to `develop`, the path-scoped `Durable dispatch AWS-free acceptance` workflow runs the real PostgreSQL + Redis/Celery fault-recovery matrix on both Python runtimes. Its two isolated runtime lanes execute concurrently and upload redacted manifests/checksums. Manual dispatch remains available for deliberate re-acceptance.
+
 **Legacy runtime regression — Python 3.9**
 
 Runs the full standard-library test discovery and repository hygiene checks.
