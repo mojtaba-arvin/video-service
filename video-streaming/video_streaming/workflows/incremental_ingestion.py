@@ -22,6 +22,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import sessionmaker
 
+from video_streaming import settings
+
 from .artifact_store import parse_artifact_uri
 from .repository import (
     ArtifactRecord, Base, JobRecord, OutboxRecord, StageRecord,
@@ -741,7 +743,15 @@ class IncrementalIngestionService:
                 "size": c.size_bytes,
             } for c in chunks]
 
-        with tempfile.TemporaryDirectory(prefix="video-ingestion-") as directory:
+        # Ingestion sessions are not Workflow Attempts. Keep assembly scratch
+        # in its own optional, pre-provisioned root and use a stable opaque
+        # session prefix so interrupted directories can be identified without
+        # exposing caller-supplied ingestion IDs in filesystem names.
+        session_key = hashlib.sha256(ingestion_id.encode("utf-8")).hexdigest()[:16]
+        with tempfile.TemporaryDirectory(
+            prefix="video-ingestion-{}-".format(session_key),
+            dir=settings.WORKFLOW_INGESTION_SCRATCH_ROOT or None,
+        ) as directory:
             assembled = os.path.join(directory, "source")
             digest = hashlib.sha256()
             total = 0
