@@ -96,3 +96,16 @@ not proof that project quotas are enabled, assigned, writable, or enforced.
 The probe does not mutate mounts, configure quotas, or replace privileged
 acceptance on the deployed worker. Attach its output (with host identifiers
 redacted as appropriate) to Issue #72 before selecting the runtime backend.
+
+
+## Session-owned incremental-ingestion assembly scratch (PR #443; 2026-12-14)
+
+Incremental-ingestion sessions are not Workflow Attempts and have no `WorkflowNodeContext.attempt_id`; their assembly scratch therefore has a separate owner and lifecycle. PR #443 implements the repository-owned normal-lifecycle slice:
+
+- `WORKFLOW_INGESTION_SCRATCH_ROOT` optionally selects an absolute, pre-provisioned private root. When unset, the system temporary directory is used.
+- The root and every ancestor are checked for canonical directory identity, trusted ownership and safe permissions. Configured ingestion roots are not created implicitly.
+- Each finalization gets a unique private temporary directory with a short SHA-256-derived session prefix; caller-supplied ingestion IDs are not placed in filesystem names.
+- Chunk downloads, source assembly and publication readback stay within that directory. The directory is cleaned on normal completion and ordinary exceptions.
+- Regression tests cover configured-root containment, rejection of untrusted/missing roots before state transition, and cleanup after publication failure.
+
+This does not persist the generated path in the database, recover/reap directories after abrupt worker loss, enforce a filesystem quota, or provide current/high-water allocated-byte accounting. Those remain Issue #72 work. Do not equate normal-lifecycle cleanup with crash recovery or hard disk isolation.
