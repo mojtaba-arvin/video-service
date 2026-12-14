@@ -2229,6 +2229,20 @@ class WorkflowRepository:
             record.child_inode = child_inode
             record.state = "ACTIVE"
             record.updated_at = utcnow()
+            stage = session.get(StageRecord, attempt.stage_id)
+            workflow = session.get(WorkflowRecord, stage.workflow_id) if stage else None
+            if workflow is not None:
+                _record_event(
+                    session, workflow.job_id, workflow.id,
+                    "ATTEMPT_SCRATCH_ACTIVE",
+                    stage_id=attempt.stage_id, attempt_id=attempt.id,
+                    payload={
+                        "purpose": record.purpose,
+                        "worker_id": record.worker_id,
+                        "child_device": child_device,
+                        "child_inode": child_inode,
+                    },
+                )
             return True
 
     def mark_attempt_scratch_cleanup(
@@ -2286,6 +2300,20 @@ class WorkflowRepository:
                 )[:128]
             record.state = state
             record.updated_at = now
+            stage = session.get(StageRecord, attempt.stage_id)
+            workflow = session.get(WorkflowRecord, stage.workflow_id) if stage else None
+            if workflow is not None:
+                _record_event(
+                    session, workflow.job_id, workflow.id,
+                    "ATTEMPT_SCRATCH_" + state,
+                    stage_id=attempt.stage_id, attempt_id=attempt.id,
+                    payload={
+                        "purpose": record.purpose,
+                        "worker_id": record.worker_id,
+                        "cleanup_attempts": record.cleanup_attempts,
+                        "reason": record.last_error_code,
+                    },
+                )
             return True
 
     def mark_attempt_scope_cleanup_pending(self, attempt_id, reason=None, now=None):
