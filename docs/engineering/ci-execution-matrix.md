@@ -111,6 +111,8 @@ leaf job as an additional required check.
 - Workflow permissions default to read-only and are scoped per workflow.
 - Same-PR superseded runs are cancelled; unrelated PRs have separate concurrency
   groups and must not cancel each other.
+- CI runs on PR open, code synchronization, reopen and ready-for-review events;
+  title/body-only edits do not restart expensive runtime jobs.
 - Pip caches are keyed by the corresponding pinned requirement files.
 - FFmpeg is installed only in the media integration job and only when the
   runner does not already have both FFmpeg and FFprobe.
