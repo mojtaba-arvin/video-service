@@ -87,6 +87,19 @@ class QualityGatesCommitStatusTests(unittest.TestCase):
         self.assertIn('"test_worker_reclaims_expired_dispatch_lease_after_process_crash"', runner)
         self.assertIn('"real_worker_process_recovery"', runner)
 
+    def test_ffmpeg_install_is_bounded_and_retries_transient_network_failures(self):
+        workflow = (
+            REPOSITORY_ROOT / ".github/workflows/ci.yml"
+        ).read_text(encoding="utf-8")
+        ffmpeg = workflow.split("      - name: Ensure FFmpeg is available", 1)[1].split(
+            "      - name:", 1
+        )[0]
+        self.assertIn("timeout 180s sudo apt-get update", ffmpeg)
+        self.assertIn("Acquire::Retries=2", ffmpeg)
+        self.assertIn("Acquire::http::Timeout=20", ffmpeg)
+        self.assertIn("Acquire::https::Timeout=20", ffmpeg)
+        self.assertIn("timeout 180s sudo env DEBIAN_FRONTEND=noninteractive apt-get install", ffmpeg)
+
     def test_quality_gates_publishes_exact_pr_head_status_after_aggregate(self):
         workflow = (
             REPOSITORY_ROOT / ".github/workflows/ci.yml"
