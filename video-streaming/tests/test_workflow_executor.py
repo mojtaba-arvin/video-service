@@ -1,6 +1,7 @@
 """Durable node-claim, dependency, cancellation and idempotency tests."""
 
 import os
+import tempfile
 import unittest
 import hashlib
 import threading
