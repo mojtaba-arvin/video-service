@@ -75,6 +75,7 @@ class QualityGatesCommitStatusTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("test_relay_process_crash_after_real_broker_acceptance_republishes_same_task_id", smoke)
         self.assertIn("test_broker_connection_outage_retries_then_recovers_to_real_redis", smoke)
+        self.assertIn("test_redelivery_recovers_an_expired_attempt_after_worker_loss", smoke)
 
     def test_compose_smoke_scope_keeps_migration_broker_and_worker_recovery(self):
         runner = (
