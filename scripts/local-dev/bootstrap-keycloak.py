@@ -142,6 +142,37 @@ def provision():
     if not organization_scope or not organization_scope.get("id"):
         raise RuntimeError("Keycloak built-in organization client scope is missing")
     scope_id = organization_scope["id"]
+
+    # Imported clients are not guaranteed to have the built-in optional
+    # Organization scope linked. Ensure the local client can request
+    # organization:<alias> before the smoke test asks Keycloak for a token.
+    clients = get_json(
+        f"/admin/realms/{REALM}/clients?clientId=video-service-local",
+        token,
+    )
+    client = next(
+        (item for item in clients if item.get("clientId") == "video-service-local"),
+        None,
+    )
+    if not client or not client.get("id"):
+        raise RuntimeError("Local Keycloak OIDC client was not imported")
+    client_id = client["id"]
+    optional_scopes_path = (
+        f"/admin/realms/{REALM}/clients/{client_id}/optional-client-scopes"
+    )
+    optional_scopes = get_json(optional_scopes_path, token)
+    if not any(item.get("id") == scope_id for item in optional_scopes):
+        status, _, payload = request(
+            "PUT",
+            f"{optional_scopes_path}/{scope_id}",
+            token=token,
+        )
+        if status not in (204, 409):
+            raise RuntimeError(
+                f"Could not attach the local Organization scope to the client: "
+                f"HTTP {status}: {payload[:500]!r}"
+            )
+
     mappers_path = f"/admin/realms/{REALM}/client-scopes/{scope_id}/protocol-mappers/models"
     mappers = get_json(mappers_path, token)
     mapper = next(
