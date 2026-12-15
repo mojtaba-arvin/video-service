@@ -1,5 +1,7 @@
 # Workflow outbox relay operations
 
+**Current status (2026-12-15):** the relay, plan dispatcher, and consumer implementation are merged in `develop` (baseline `41b30f06ca6f716621dbe97c26bf0c2ce4451e4d`, PR #463). Production dispatch remains inactive while `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`; this runbook is not an activation authorization. Use the [staging acceptance record](durable-dispatch-staging-acceptance.md) for deployment gates.
+
 ## Current delivery contract
 
 The outbox is the durable source of dispatch intent. The relay claims rows with
