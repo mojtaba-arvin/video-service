@@ -2463,15 +2463,6 @@ class WorkflowRepository:
                     AttemptRecord,
                     WorkflowScratchOwnershipRecord.attempt_id == AttemptRecord.id,
                 )
-                .outerjoin(
-                    AttemptScopeOwnershipRecord,
-                    and_(
-                        AttemptScopeOwnershipRecord.attempt_id == WorkflowScratchOwnershipRecord.attempt_id,
-                        AttemptScopeOwnershipRecord.worker_id == WorkflowScratchOwnershipRecord.worker_id,
-                        AttemptScopeOwnershipRecord.boot_id == WorkflowScratchOwnershipRecord.boot_id,
-                        AttemptScopeOwnershipRecord.lease_identity_sha256 == WorkflowScratchOwnershipRecord.lease_identity_sha256,
-                    ),
-                )
                 .where(
                     AttemptRecord.state.in_(
                         (
@@ -2486,10 +2477,15 @@ class WorkflowRepository:
                     AttemptRecord.lease_token_hash.is_(None),
                     AttemptRecord.lease_expires_at.is_(None),
                     AttemptRecord.heartbeat_at.is_(None),
-                    or_(
-                        AttemptScopeOwnershipRecord.id.is_(None),
-                        AttemptScopeOwnershipRecord.state == "CLEANED",
-                    ),
+                    ~select(AttemptScopeOwnershipRecord.id).where(
+                        and_(
+                            AttemptScopeOwnershipRecord.attempt_id == WorkflowScratchOwnershipRecord.attempt_id,
+                            AttemptScopeOwnershipRecord.worker_id == WorkflowScratchOwnershipRecord.worker_id,
+                            AttemptScopeOwnershipRecord.boot_id == WorkflowScratchOwnershipRecord.boot_id,
+                            AttemptScopeOwnershipRecord.lease_identity_sha256 == WorkflowScratchOwnershipRecord.lease_identity_sha256,
+                            AttemptScopeOwnershipRecord.state != "CLEANED",
+                        )
+                    ).exists(),
                     WorkflowScratchOwnershipRecord.owner_kind == "ATTEMPT",
                     WorkflowScratchOwnershipRecord.root_path == root_path,
                     WorkflowScratchOwnershipRecord.worker_id == worker_id,
