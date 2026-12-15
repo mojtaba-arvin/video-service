@@ -242,7 +242,9 @@ jobs:
               roles_claim=settings.OIDC_ROLES_CLAIM,
           )
           principal = authenticator.authenticate(os.environ["LOCAL_ACCESS_TOKEN"])
-          import json\n          policy = json.loads(settings.TENANT_STORAGE_NAMESPACE_MAP)\n          assert principal.tenant_id in policy
+          import json
+          policy = json.loads(settings.TENANT_STORAGE_NAMESPACE_MAP)
+          assert principal.tenant_id in policy
           ca = open("/run/local-oidc/ca.crt", "rb").read()
           channel = grpc.secure_channel(
               "localhost:9999", grpc.ssl_channel_credentials(root_certificates=ca)
