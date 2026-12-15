@@ -154,3 +154,6 @@ dmypy.json
 
 # transcoded or downloaded files from the cloud
 /tmp
+
+# Generated local development identity and TLS material
+/scripts/local-dev/certs/

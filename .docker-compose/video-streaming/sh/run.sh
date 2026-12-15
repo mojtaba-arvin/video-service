@@ -1,33 +1,33 @@
 #!/bin/sh
 
-# WAIT_FOR is a list of <hostname>:<port> that seprated by comma
+# WAIT_FOR is a comma-separated list of <hostname>:<port> endpoints.
+set -eu
 
-WAIT_FOR=$(sh -c 'echo "${WAIT_FOR?false}"')
-printf "\033[0;32m > Wait for server ${WAIT_FOR} to ready ...\n"
-services=`echo $WAIT_FOR | awk -F ',' '{ s = $1; for (i = 2; i <= NF; i++) s = s "\n"$i; print s; }'`
+WAIT_FOR="${WAIT_FOR:-}"
+printf "\033[0;32m > Wait for server endpoints: %s ...\n" "$WAIT_FOR"
 
-for service in $services
-do
-  count=100;
-  while [[ $count -ne 0 ]] ; do
-      echo "."
-      ping -c 1 "${service}" &> /dev/null
-      rc=$?
-      if [[ $rc -eq 0 ]] ; then
-          break
-      else
-          sleep 5
-      fi
-      count=$((count - 1));
-  done
-done
-
-set -e
-if [[ $rc -eq 0 ]] || [[ ${#services[*]} -eq 0 ]]; then
-    printf "\033[0;32m > ${WAIT_FOR} is ready. \n"
-else
-    printf "\033[0;31m > ${WAIT_FOR} not ready!! \n"
-    exit 1
+if [ -n "$WAIT_FOR" ]; then
+    old_ifs=$IFS
+    IFS=,
+    for endpoint in $WAIT_FOR; do
+        host=${endpoint%:*}
+        port=${endpoint##*:}
+        if [ "$host" = "$endpoint" ] || [ -z "$host" ] || [ "$port" = "$endpoint" ]; then
+            printf "\033[0;31m > Invalid WAIT_FOR endpoint: %s\n" "$endpoint" >&2
+            exit 1
+        fi
+        count=120
+        until python -c 'import socket,sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=2).close()' "$host" "$port" 2>/dev/null; do
+            count=$((count - 1))
+            if [ "$count" -le 0 ]; then
+                printf "\033[0;31m > Timed out waiting for %s:%s\n" "$host" "$port" >&2
+                exit 1
+            fi
+            sleep 2
+        done
+        printf "\033[0;32m > %s:%s is ready.\n" "$host" "$port"
+    done
+    IFS=$old_ifs
 fi
 
 # Generate the gRPC modules from the checked-in proto before either

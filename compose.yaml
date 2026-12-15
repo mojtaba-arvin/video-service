@@ -1,0 +1,212 @@
+name: video-service
+
+x-video-build: &video-build
+  context: ./.docker-compose/video-streaming
+  dockerfile: Dockerfile
+
+x-video-environment: &video-environment
+  WORKFLOW_DATABASE_URL: postgresql+psycopg2://video:video-local@workflow-db:5432/video_workflows
+  WORKFLOW_DATABASE_POOL_SIZE: "5"
+  WORKFLOW_DATABASE_MAX_OVERFLOW: "5"
+  CELERY_BROKER_URL: amqp://video:video-local@rabbitmq:5672//
+  CELERY_RESULT_BACKEND: redis://redis:6379/0
+  REDIS_URL: redis://redis:6379/0
+  S3_ENDPOINT_URL: http://s3mock:9090
+  S3_ACCESS_KEY_ID: local-video
+  S3_SECRET_ACCESS_KEY: local-video-secret
+  S3_REGION_NAME: us-east-1
+  S3_IS_SECURE: "false"
+  S3_DEFAULT_BUCKET: video-input
+  S3_DEFAULT_INPUT_BUCKET_NAME: video-input
+  S3_DEFAULT_OUTPUT_BUCKET_NAME: video-output
+  TMP_DOWNLOADED_DIR: /tmp/downloaded_videos/
+  TMP_PROCESSED_DIR: /tmp/transcoded_videos/
+  GRPC_AUTH_MODE: oidc
+  OIDC_ISSUER: https://keycloak:8443/realms/video-local
+  OIDC_AUDIENCE: video-service-local
+  OIDC_JWKS_URI: https://keycloak:8443/realms/video-local/protocol/openid-connect/certs
+  OIDC_ALLOWED_ALGORITHMS: RS256
+  OIDC_TENANT_CLAIM: organization
+  OIDC_SUBJECT_CLAIM: sub
+  OIDC_SCOPES_CLAIM: scope
+  OIDC_ROLES_CLAIM: roles
+  SSL_CERT_FILE: /run/local-oidc/ca.crt
+  WORKFLOW_DURABLE_DISPATCH_ENABLED: "false"
+  ATTEMPT_CGROUP_V2_ENABLED: "false"
+  WEBHOOK_ALLOW_LOOPBACK_CALLBACKS: "false"
+  WAIT_FOR: workflow-db:5432,redis:6379,rabbitmq:5672,s3mock:9090,keycloak:8443
+
+services:
+  workflow-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: video_workflows
+      POSTGRES_USER: video
+      POSTGRES_PASSWORD: video-local
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - workflow-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U video -d video_workflows"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:4.1-management
+    environment:
+      RABBITMQ_DEFAULT_USER: video
+      RABBITMQ_DEFAULT_PASS: video-local
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  s3mock:
+    image: adobe/s3mock:5.2.3
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: video-input,video-output
+      COM_ADOBE_TESTING_S3MOCK_STORE_ROOT: /s3mockroot
+      COM_ADOBE_TESTING_S3MOCK_STORE_RETAIN_FILES_ON_EXIT: "true"
+      COM_ADOBE_TESTING_S3MOCK_STORE_REGION: us-east-1
+    ports:
+      - "127.0.0.1:9090:9090"
+      - "127.0.0.1:9191:9191"
+    volumes:
+      - s3mock-data:/s3mockroot
+    restart: unless-stopped
+
+  s3mock-ready:
+    image: python:3.12-alpine
+    depends_on:
+      - s3mock
+    volumes:
+      - ./scripts/local-dev/wait-for-s3mock.py:/scripts/wait-for-s3mock.py:ro
+    entrypoint: ["python", "/scripts/wait-for-s3mock.py"]
+    restart: "no"
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: local-admin-password
+      KC_HTTPS_CERTIFICATE_FILE: /opt/keycloak/conf/server.crt
+      KC_HTTPS_CERTIFICATE_KEY_FILE: /opt/keycloak/conf/server.key
+      KC_HTTPS_PORT: "8443"
+      KC_HTTP_ENABLED: "false"
+      KC_HOSTNAME: https://keycloak:8443
+      KC_HOSTNAME_STRICT: "false"
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "127.0.0.1:8443:8443"
+    group_add:
+      - "${LOCAL_GID:-1000}"
+    volumes:
+      - ./scripts/local-dev/certs/keycloak.crt:/opt/keycloak/conf/server.crt:ro
+      - ./scripts/local-dev/certs/keycloak.key:/opt/keycloak/conf/server.key:ro
+      - ./scripts/local-dev/keycloak:/opt/keycloak/data/import:ro
+      - keycloak-data:/opt/keycloak/data
+    restart: unless-stopped
+
+  keycloak-init:
+    image: python:3.12-alpine
+    depends_on:
+      - keycloak
+    environment:
+      KEYCLOAK_ADMIN_USERNAME: admin
+      KEYCLOAK_ADMIN_PASSWORD: local-admin-password
+      KEYCLOAK_URL: https://keycloak:8443
+      KEYCLOAK_REALM: video-local
+      SSL_CERT_FILE: /run/local-oidc/ca.crt
+    volumes:
+      - ./scripts/local-dev/bootstrap-keycloak.py:/scripts/bootstrap-keycloak.py:ro
+      - ./scripts/local-dev/certs/ca.crt:/run/local-oidc/ca.crt:ro
+      - ./video-streaming/video_streaming/.env:/run/local/.env
+    entrypoint: ["python", "/scripts/bootstrap-keycloak.py"]
+    restart: "no"
+
+  workflow-migrate:
+    image: video-service-local:dev
+    build: *video-build
+    environment:
+      <<: *video-environment
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["alembic -c video-streaming/alembic.ini upgrade head"]
+    volumes:
+      - ./video-streaming:/opt/workdir/video-streaming
+    depends_on:
+      workflow-db:
+        condition: service_healthy
+    restart: "no"
+
+  video-streaming:
+    image: video-service-local:dev
+    build: *video-build
+    environment:
+      <<: *video-environment
+    ports:
+      - "127.0.0.1:8081:9999"
+    volumes:
+      - ./video-streaming:/opt/workdir/video-streaming
+      - ./scripts/local-dev/circus.local.ini:/etc/circus.ini:ro
+      - ./scripts/local-dev/certs/grpc-server.crt:/run/local-grpc/server.crt:ro
+      - ./scripts/local-dev/certs/grpc-server.key:/run/local-grpc/server.key:ro
+      - ./tmp/downloaded_videos:/tmp/downloaded_videos
+      - ./tmp/transcoded_videos:/tmp/transcoded_videos
+      - ./scripts/local-dev/certs/ca.crt:/run/local-oidc/ca.crt:ro
+    depends_on:
+      workflow-db:
+        condition: service_healthy
+      workflow-migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      s3mock-ready:
+        condition: service_completed_successfully
+      keycloak-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket; socket.create_connection(('127.0.0.1', 9999), timeout=2).close()"
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+    init: true
+    restart: unless-stopped
+
+volumes:
+  workflow-db-data:
+  redis-data:
+  rabbitmq-data:
+  s3mock-data:
+  keycloak-data:

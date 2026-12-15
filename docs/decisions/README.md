@@ -1,0 +1,42 @@
+# Architecture Decision Records
+
+This is the canonical index of accepted and proposed architecture decisions for the video-service product. ADR identifiers are unique; do not reuse an identifier. Status describes the repository decision/implementation boundary, not production readiness.
+
+## Product and runtime decisions
+
+| ADR | Decision | Current status |
+|---|---|---|
+| [0001](0001-vod-package-validation-and-publication.md) | VOD package validation and publication invariants | Accepted |
+| [0002](0002-durable-workflow-state-and-typed-operations.md) | Durable workflow state and typed operations | Accepted |
+| [0003](0003-session-scoped-playback-qoe-telemetry.md) | Session-scoped playback QoE telemetry | Accepted; provider/player integration remains roadmap work |
+| [0004](0004-transactional-dispatch-outbox-and-idempotent-execution.md) | Transactional dispatch outbox and idempotent execution | Accepted; repository implementation merged; production dispatch disabled pending acceptance |
+| [0005](0005-modular-core-and-replaceable-adapters.md) | Modular core and replaceable adapters | Accepted architectural direction; implementation incremental |
+| [0006](0006-reliability-and-observability-as-cross-cutting-constraints.md) | Reliability and observability constraints | Accepted |
+| [0007](0007-immutable-execution-plan-persistence.md) | Immutable execution-plan persistence | Accepted |
+| [0008](0008-job-scoped-encrypted-secret-references.md) | Job-scoped encrypted secret references | Accepted; core implementation present; production activation gated |
+| [0009](0009-provider-neutral-grpc-identity-and-resource-authorization.md) | Provider-neutral gRPC identity and resource authorization | Implemented in repository; production rollout and receiver-side acceptance pending |
+| [0010](0010-atomic-tenant-admission-and-quota-reservations.md) | Atomic tenant admission and Job quota reservations | Implemented; enforcement default-off pending tenant provisioning and rollout evidence |
+| [0011](0011-attempt-scratch-disk-isolation.md) | Attempt-scoped scratch disk isolation | Accepted constraints; deployed cgroup and hard disk-quota acceptance pending |
+| [0012](0012-creative-project-continuity-and-provenance.md) | Tenant-owned creative project continuity and provenance | Accepted and implemented; customer/legal retention policy remains open |
+| [0014](0014-atomic-workflow-capacity-reservations.md) | Atomic workflow capacity reservations | Implemented in develop; production activation gated |
+| [0015](0015-provisional-input-contract-dispatch.md) | Versioned provisional-input gates for durable Stage dispatch | Implemented in develop; fixed-corpus performance acceptance remains open |
+| [0016](0016-tenant-head-fair-dispatch.md) | Tenant-head discovery for bounded outbox fairness | Implemented in develop; sustained-load starvation-bound acceptance remains open and production durable dispatch remains disabled |
+
+## Identity, execution, and integration decisions
+
+| ADR | Decision | Current status |
+|---|---|---|
+| [0013](0013-transparent-commit-identity-and-attribution.md) | Transparent commit identity and attribution | Accepted engineering governance |
+| [0017](0017-celery-attempt-lease-worker-integration.md) | Celery worker integration for durable Attempt leases | Implemented and CI-verified; deployment/rollout pending |
+| [0018](0018-keycloak-reference-oidc-provider.md) | Keycloak as the reference OIDC provider | Accepted reference profile; production deployment not authorized |
+| [0019](0019-explainable-workload-scheduling.md) | Explainable workload admission and capacity selection | Accepted policy contract; runtime activation pending durable reservation and operational evidence |
+| [0020](0020-durable-job-cancellation-and-mcp-boundary.md) | Durable Job cancellation and MCP operation boundary | Implemented in develop; production rollout gates remain open |
+| [0021](0021-provider-neutral-cdn-delivery-event-contract.md) | Provider-neutral CDN delivery event contract | Normalized persistence/query path implemented; provider source integration deferred |
+
+## Status rules
+
+- **Accepted** means the decision is authoritative; it does not mean every adapter or deployment is complete.
+- **Implemented in repository** means merged code and tests exist. It does not imply production activation.
+- **Pending acceptance** means the exact environment/workload/owner evidence is still required.
+- **Superseded** decisions remain linked for history but must point to the replacing ADR.
+- Use [verified current state](../architecture/current-state.md) for implementation facts, [roadmap](../roadmap/README.md) for outcome maturity, and [execution plan](../product/EXECUTION_PLAN.md) for sequencing and release gates.

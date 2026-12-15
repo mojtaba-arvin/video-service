@@ -55,14 +55,17 @@ def _build_artifact_store():
     bucket = settings.S3_DEFAULT_OUTPUT_BUCKET_NAME
     if not bucket:
         raise RuntimeError("S3_DEFAULT_OUTPUT_BUCKET_NAME is required")
-    client = boto3.client(
-        "s3",
-        endpoint_url=settings.S3_ENDPOINT_URL or None,
-        aws_access_key_id=settings.S3_ACCESS_KEY_ID or None,
-        aws_secret_access_key=settings.S3_SECRET_ACCESS_KEY or None,
-        region_name=settings.S3_REGION_NAME or None,
-        use_ssl=settings.S3_IS_SECURE,
-    )
+    client_kwargs = {
+        "endpoint_url": settings.S3_ENDPOINT_URL or None,
+        "aws_access_key_id": settings.S3_ACCESS_KEY_ID or None,
+        "aws_secret_access_key": settings.S3_SECRET_ACCESS_KEY or None,
+        "region_name": settings.S3_REGION_NAME or None,
+        "use_ssl": settings.S3_IS_SECURE,
+    }
+    if settings.S3_ENDPOINT_URL:
+        from botocore.config import Config
+        client_kwargs["config"] = Config(s3={"addressing_style": "path"})
+    client = boto3.client("s3", **client_kwargs)
     from video_streaming.workflows.artifact_store import S3ArtifactStore
     return S3ArtifactStore(client, bucket)
 

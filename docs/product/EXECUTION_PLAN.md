@@ -2,9 +2,10 @@
 
 - **Status:** Active product plan
 - **Baseline:** `dc93324abc8f8ee6e70489764c06f1ab1ddbc20a` (merged PR #173)
-- **Last reviewed:** 2026-12-13
+- **Last reviewed:** 2026-12-15
 - **Parent backlog:** [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54)
 - **Planning rule:** Sequence by dependency and risk; execute independent workstreams in parallel.
+- **Status precedence:** Sections 1–5 are strategic constraints. The latest dated execution-status section is authoritative; earlier dated checkpoints are retained as history and must not override later verified state. The [verified current-state document](../architecture/current-state.md) is the implementation inventory, and the [roadmap](../roadmap/README.md) is the outcome-status index.
 
 This plan turns the repository's six strategic outcomes into an executable, evidence-led delivery system. It is not a date-based promise: no delivery dates or percentage estimates are invented without throughput, capacity, or representative workload data.
 
@@ -294,7 +295,7 @@ This checkpoint incorporates the merges completed after the earlier baseline abo
 - **PR #184 — creative Asset provenance:** immutable source lineage, exact Job ProjectRevision pins and sealed database-enforced parent relationships.
 - **PR #187 — public creative Project API:** authenticated tenant-scoped Project/Revision and typed Scene/Shot/Character/Asset gRPC operations. No deletion API or retention automation.
 - **PR #189 — runtime configuration boundary:** OIDC issuer/audience/JWKS are supplied by the deployed identity provider; the repository has no deployment workflow or declared GitHub Environment. Do not use `gh variable set` as a substitute for configuring the running service.
-- **PR #190 — Keycloak reference IdP decision:** ADR 0010 selects Keycloak 26.6+ Organizations for the reference deployment profile. This is a provider selection only, not a provisioned IdP or production-ready trust configuration. Never use `organization:*` for tenant-scoped API tokens.
+- **PR #190 — Keycloak reference IdP decision:** ADR 0018 selects Keycloak 26.6+ Organizations for the reference deployment profile. This is a provider selection only, not a provisioned IdP or production-ready trust configuration. Never use `organization:*` for tenant-scoped API tokens.
 - **PR #192 — native Keycloak organization tenant claims:** the OIDC verifier accepts `OIDC_TENANT_CLAIM=organization`, derives the principal's tenant ID from the immutable `id` in exactly one selected organization, and rejects missing, malformed, ID-less or multi-organization claims. Configure the Organization Membership mapper's Add organization id option; no custom mapper/SPI is required. Quota-admin authorization uses the exact `video.tenant.quota.admin` scope, not the informational `roles` claim. PR #192 merged as `31795c5e3b8b584b093bc689d16890e7a1d4f5a3`; CI and Dependency Review passed.
 - **PR #194 — provider-neutral CDN delivery event contract:** adds a validated, UTC-normalized event model bound to an immutable manifest Artifact, optional opaque playback session, coarse edge region, normalized cache outcome and bounded HTTP/response/byte metrics. Canonical SHA-256 fingerprints define replay/conflict identity. No raw viewer/request data is accepted, and no persistence/provider integration is enabled pending an approved retention policy and concrete CDN source. PR #194 merged as `137a3d9dccc2b71a77af82c0de3633dc715f01d1`; full CI and Dependency Review passed.
 
@@ -422,3 +423,17 @@ The 2026-12-13 branch inventory is superseded by the verified 2026-12-14 merge a
 ## 21. Incremental-ingestion scratch lifecycle correction (2026-12-14)
 
 PR [#443](https://github.com/mojtaba-arvin/video-service/pull/443) is merged on `develop`. `IncrementalIngestionService.finalize` already has private session-owned assembly scratch: it validates the configured pre-provisioned root, creates a unique directory with a hashed session prefix, verifies containment/private permissions, and cleans on normal and exception exits. The remaining Issue #72 work is persistence of the session scratch identity and safe orphan recovery after abrupt worker loss; do not describe the basic session-owned lifecycle as unimplemented. This does not establish a filesystem quota or high-water accounting.
+
+
+## 22. Documentation and local development refresh (2026-12-15)
+
+The repository documentation and developer entry point are being reconciled against the merged `develop` implementation and the six-outcome roadmap under Issue [#464](https://github.com/mojtaba-arvin/video-service/issues/464) and PR [#465](https://github.com/mojtaba-arvin/video-service/pull/465).
+
+- The root README is the product landing page; it no longer describes the original external-network Compose overlays or separate service repositories.
+- The [documentation index](../README.md) separates product architecture, operations, accepted ADRs, engineering references, and historical research.
+- The [verified current-state document](../architecture/current-state.md) replaces the 2021-era static architecture review and distinguishes merged code from disabled rollout paths and external acceptance.
+- The supported local environment is the root [`compose.yaml`](../../compose.yaml), with PostgreSQL migrations, Redis, RabbitMQ, S3Mock, local HTTPS Keycloak Organizations-based OIDC, and TLS-protected gRPC. The local profile uses development-only credentials and keeps `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` and `ATTEMPT_CGROUP_V2_ENABLED=false`.
+- Local Compose startup and smoke acceptance are repository-owned CI work. They do not prove staging/production KMS/STS/IAM, deployed broker redelivery, cgroup delegation, hard disk quotas, backups, or production readiness.
+- Repository-bootstrap policy documents remain under their declared Bootstrap ownership and are indexed separately from product architecture; they are not deployment or product-roadmap requirements.
+
+This section supersedes earlier README setup instructions and older documentation snapshots where they conflict with the current local Compose entry point or the verified implementation inventory. The PR is not considered accepted until its exact-head required CI checks pass.

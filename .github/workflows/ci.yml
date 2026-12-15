@@ -28,6 +28,7 @@ jobs:
     outputs:
       runtime: ${{ steps.classify.outputs.runtime }}
       docs: ${{ steps.classify.outputs.docs }}
+      local_compose: ${{ steps.classify.outputs.local_compose }}
       durable_dispatch: ${{ steps.classify.outputs.durable_dispatch }}
       jit_cmaf: ${{ steps.classify.outputs.jit_cmaf }}
       base_sha: ${{ steps.classify.outputs.base_sha }}
@@ -53,6 +54,7 @@ jobs:
             echo "Unable to determine a safe diff base; running all checks."
             echo "runtime=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "local_compose=true" >> "$GITHUB_OUTPUT"
             echo "durable_dispatch=true" >> "$GITHUB_OUTPUT"
             echo "jit_cmaf=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -63,12 +65,14 @@ jobs:
             echo "No changed paths were returned; running all checks defensively."
             echo "runtime=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "local_compose=true" >> "$GITHUB_OUTPUT"
             echo "durable_dispatch=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           runtime_changed=false
           docs_changed=false
+          local_compose_changed=false
           durable_dispatch_changed=false
           jit_cmaf_changed=false
           while IFS= read -r -d '' path; do
@@ -82,9 +86,24 @@ jobs:
                 durable_dispatch_changed=true
                 ;;
               .github/workflows/ci.yml)
-                # Workflow routing changes require both the fast PR gates and
-                # the full default-branch durable-dispatch acceptance.
+                # Workflow routing changes require the fast PR gates, local
+                # Compose smoke, and default-branch durable-dispatch acceptance.
                 runtime_changed=true
+                local_compose_changed=true
+                durable_dispatch_changed=true
+                ;;
+              video-streaming/video_streaming/workflows/tasks.py)
+                runtime_changed=true
+                local_compose_changed=true
+                durable_dispatch_changed=true
+                ;;
+              compose.yaml|scripts/local-dev/*|.docker-compose/video-streaming/*|video-streaming/video_streaming/.env.example|video-streaming/video_streaming/grpc/*|video-streaming/video_streaming/core/commands/grpc_server_base.py|video-streaming/video_streaming/security/oidc.py|video-streaming/video_streaming/settings.py|video-streaming/video_streaming/env_config/*)
+                runtime_changed=true
+                local_compose_changed=true
+                ;;
+              video-streaming/alembic.ini|video-streaming/migrations/*)
+                runtime_changed=true
+                local_compose_changed=true
                 durable_dispatch_changed=true
                 ;;
               video-streaming/video_streaming/workflows/input_handlers.py|video-streaming/video_streaming/workflows/artifact_store.py|video-streaming/tests/test_workflow_input_handlers.py|video-streaming/tests/test_workflow_artifact_store.py)
@@ -112,6 +131,7 @@ jobs:
 
           echo "runtime=$runtime_changed" >> "$GITHUB_OUTPUT"
           echo "docs=$docs_changed" >> "$GITHUB_OUTPUT"
+          echo "local_compose=$local_compose_changed" >> "$GITHUB_OUTPUT"
           echo "durable_dispatch=$durable_dispatch_changed" >> "$GITHUB_OUTPUT"
           echo "jit_cmaf=$jit_cmaf_changed" >> "$GITHUB_OUTPUT"
           echo "Runtime checks required: $runtime_changed"
@@ -143,10 +163,163 @@ jobs:
             python3 scripts/check_markdown_links.py --all
           fi
 
+      - name: Validate the self-contained local Compose environment
+        run: |
+          sh scripts/local-dev/prepare.sh
+          docker compose -f compose.yaml config --quiet
+
       - name: Validate Prometheus rules and alert behavior
         run: |
           docker run --rm --pull=always --volume "$GITHUB_WORKSPACE:/work:ro" --entrypoint=/bin/promtool prom/prometheus:v3.0.1 check rules /work/docs/operations/alerts/durable-dispatch.rules.yml
           docker run --rm --pull=always --volume "$GITHUB_WORKSPACE:/work:ro" --entrypoint=/bin/promtool prom/prometheus:v3.0.1 test rules /work/docs/operations/alerts/durable-dispatch.test.yml
+
+  local-compose:
+    name: Local Docker Compose smoke
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.local_compose == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare local-only environment and TLS material
+        run: |
+          sh scripts/local-dev/prepare.sh
+          docker compose -f compose.yaml config --quiet
+
+      - name: Build and start the complete local stack
+        run: LOCAL_GID="$(id -g)" docker compose -f compose.yaml up --build --detach
+
+      - name: Capture local stack startup logs on failure
+        if: failure()
+        run: |
+          docker compose -f compose.yaml ps --all
+          docker compose -f compose.yaml logs --no-color --timestamps workflow-migrate keycloak-init keycloak workflow-db
+
+      - name: Wait for the gRPC application health check
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_id="$(docker compose -f compose.yaml ps -q video-streaming)"
+          if [[ -z "$app_id" ]]; then
+            docker compose -f compose.yaml ps
+            docker compose -f compose.yaml logs
+            exit 1
+          fi
+          for attempt in $(seq 1 90); do
+            health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$app_id")"
+            echo "video-streaming health: $health (attempt $attempt/90)"
+            if [[ "$health" == "healthy" ]]; then
+              exit 0
+            fi
+            if [[ "$health" == "unhealthy" || "$health" == "exited" ]]; then
+              docker compose -f compose.yaml ps
+              docker compose -f compose.yaml logs
+              exit 1
+            fi
+            sleep 10
+          done
+          docker compose -f compose.yaml ps
+          docker compose -f compose.yaml logs
+          exit 1
+
+      - name: Verify local OIDC authentication and gRPC TLS
+        shell: bash
+        run: |
+          set -euo pipefail
+          oidc_ready=false
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --show-error \
+              --cacert scripts/local-dev/certs/ca.crt \
+              https://localhost:8443/realms/video-local/.well-known/openid-configuration >/dev/null; then
+              oidc_ready=true
+              break
+            fi
+            sleep 5
+          done
+          [[ "$oidc_ready" == "true" ]]
+          token_http_status="$(curl --silent --show-error \
+            --output "$RUNNER_TEMP/local-keycloak-token.json" \
+            --write-out '%{http_code}' \
+            --cacert scripts/local-dev/certs/ca.crt \
+            --request POST \
+            --data-urlencode 'client_id=video-service-local' \
+            --data-urlencode 'grant_type=password' \
+            --data-urlencode 'username=local-dev' \
+            --data-urlencode 'password=local-dev-password' \
+            --data-urlencode 'scope=openid organization:local-tenant' \
+            https://localhost:8443/realms/video-local/protocol/openid-connect/token)"
+          if [[ "$token_http_status" != "200" ]]; then
+            token_error="$(jq -c '{error, error_description}' "$RUNNER_TEMP/local-keycloak-token.json")"
+            echo "Local Keycloak token request failed (HTTP $token_http_status): $token_error" >&2
+            docker compose -f compose.yaml logs --no-color --timestamps keycloak
+            exit 1
+          fi
+          token_response="$(cat "$RUNNER_TEMP/local-keycloak-token.json")"
+          access_token="$(jq -r '.access_token // empty' <<< "$token_response")"
+          test -n "$access_token"
+          docker compose -f compose.yaml exec -T --workdir /opt/workdir/video-streaming -e LOCAL_ACCESS_TOKEN="$access_token" video-streaming python -c '
+          import os
+          import grpc
+          import boto3
+          import time
+          from botocore.config import Config
+          from grpc_health.v1 import health_pb2, health_pb2_grpc
+          from video_streaming import settings
+          from video_streaming.security.oidc import OIDCAuthenticator
+
+          authenticator = OIDCAuthenticator(
+              issuer=settings.OIDC_ISSUER,
+              audience=settings.OIDC_AUDIENCE,
+              jwks_uri=settings.OIDC_JWKS_URI,
+              algorithms=settings.OIDC_ALLOWED_ALGORITHMS,
+              tenant_claim=settings.OIDC_TENANT_CLAIM,
+              subject_claim=settings.OIDC_SUBJECT_CLAIM,
+              scopes_claim=settings.OIDC_SCOPES_CLAIM,
+              roles_claim=settings.OIDC_ROLES_CLAIM,
+          )
+          principal = authenticator.authenticate(os.environ["LOCAL_ACCESS_TOKEN"])
+          import json
+          policy = json.loads(settings.TENANT_STORAGE_NAMESPACE_MAP)
+          assert principal.tenant_id in policy
+          s3 = boto3.client(
+              "s3",
+              endpoint_url="http://s3mock:9090",
+              aws_access_key_id="local-video",
+              aws_secret_access_key="local-video-secret",
+              region_name="us-east-1",
+              config=Config(s3={"addressing_style": "path"}),
+          )
+          buckets = set()
+          for _ in range(60):
+              try:
+                  buckets = {item["Name"] for item in s3.list_buckets()["Buckets"]}
+                  if {"video-input", "video-output"} <= buckets:
+                      break
+              except Exception:
+                  pass
+              time.sleep(2)
+          assert {"video-input", "video-output"} <= buckets
+          s3.put_object(Bucket="video-input", Key="local-tenant/compose-smoke.txt", Body=b"ok")
+          assert s3.get_object(Bucket="video-input", Key="local-tenant/compose-smoke.txt")["Body"].read() == b"ok"
+          s3.delete_object(Bucket="video-input", Key="local-tenant/compose-smoke.txt")
+          ca = open("/run/local-oidc/ca.crt", "rb").read()
+          channel = grpc.secure_channel(
+              "localhost:9999", grpc.ssl_channel_credentials(root_certificates=ca)
+          )
+          health_pb2_grpc.HealthStub(channel).Check(
+              health_pb2.HealthCheckRequest(service=""), timeout=5
+          )
+          channel.close()
+          print("local OIDC validation and gRPC TLS health check passed")
+          '
+
+      - name: Stop the local stack and remove test data
+        if: always()
+        run: docker compose -f compose.yaml down --volumes --remove-orphans
 
   unit-tests:
     name: Legacy runtime regression (Python 3.9)
@@ -1188,6 +1361,7 @@ jobs:
       - durable-dispatch-integration
       - jit-cmaf-benchmark
       - container-runtime
+      - local-compose
       - cgroup-v2-linux-acceptance
       - commit-identity
       - commit-message
@@ -1200,6 +1374,7 @@ jobs:
       CHANGES_RESULT: ${{ needs.detect-changes.result }}
       RUNTIME_CHANGED: ${{ needs.detect-changes.outputs.runtime }}
       DOCS_CHANGED: ${{ needs.detect-changes.outputs.docs }}
+      LOCAL_COMPOSE_CHANGED: ${{ needs.detect-changes.outputs.local_compose }}
       DOCS_RESULT: ${{ needs.documentation.result }}
       IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
       PY39_RESULT: ${{ needs.unit-tests.result }}
@@ -1211,6 +1386,7 @@ jobs:
       JIT_CMAF_CHANGED: ${{ needs.detect-changes.outputs.jit_cmaf }}
       JIT_CMAF_RESULT: ${{ needs.jit-cmaf-benchmark.result }}
       CONTAINER_RESULT: ${{ needs.container-runtime.result }}
+      LOCAL_COMPOSE_RESULT: ${{ needs.local-compose.result }}
       CGROUP_RESULT: ${{ needs.cgroup-v2-linux-acceptance.result }}
       IDENTITY_RESULT: ${{ needs.commit-identity.result }}
       MESSAGE_RESULT: ${{ needs.commit-message.result }}
@@ -1242,6 +1418,10 @@ jobs:
 
           if [[ "$IS_PULL_REQUEST" != "true" && "$DURABLE_DISPATCH_CHANGED" == "true" ]]; then
             [[ "$DURABLE_DISPATCH_RESULT" == "success" ]] || fail "AWS-free durable dispatch acceptance did not pass."
+          fi
+
+          if [[ "$LOCAL_COMPOSE_CHANGED" == "true" ]]; then
+            [[ "$LOCAL_COMPOSE_RESULT" == "success" ]] || fail "The self-contained local Docker Compose smoke test did not pass."
           fi
 
           if [[ "$RUNTIME_CHANGED" == "true" ]]; then

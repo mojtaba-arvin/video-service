@@ -8,7 +8,7 @@ PostgreSQL is authoritative for outbox state and append-only workflow events. Ce
 
 ## Repository implementation
 
-This branch implements a dependency-free Prometheus text exporter served at `/metrics` and `/healthz`:
+The repository implements a dependency-free Prometheus text exporter served at `/metrics` and `/healthz`. The current `develop` baseline is `41b30f06ca6f716621dbe97c26bf0c2ce4451e4d` (PR #463); the deployment evidence ledger below remains NOT RUN:
 
 - Loopback bind (`127.0.0.1:9108`) by default. Non-loopback binding requires explicit `WORKFLOW_OUTBOX_METRICS_ALLOW_REMOTE=true` and must remain behind an internal network policy.
 - Fixed bounded labels only: outbox state and relay outcome. No Job, Workflow, Outbox, tenant, operator, URL, filename, plan fingerprint, task ID, or arbitrary exception labels.
@@ -103,7 +103,7 @@ Manual replay is restricted to inspected DEAD rows after root cause correction a
 | Rollback / forward recovery | Before/after inventory and compatibility evidence | NOT RUN |
 | Responsible operator / service owner | Explicit operational sign-off | NOT RUN |
 
-## Latest repository evidence (2026-12-02)
+## Latest recorded repository evidence (2026-12-02)
 
 The AWS-free acceptance workflow passed on
 [`c1d36d404931e8c30b12a5ab66dca8ea180a8dc2`](https://github.com/mojtaba-arvin/video-service/commit/c1d36d404931e8c30b12a5ab66dca8ea180a8dc2):
@@ -117,7 +117,7 @@ This verifies the exporter and its PostgreSQL observation path inside the
 ephemeral AWS-free integration topology. It does not establish a deployed
 Prometheus scrape target, live dashboard datasource, Alertmanager receiver,
 notification acknowledgement, baseline-derived thresholds or on-call route.
-The deployment-only evidence ledger above therefore remains NOT RUN; do not
+The run below is historical repository evidence on its recorded SHA, not evidence for the current `develop` baseline or a deployed environment. The deployment-only evidence ledger above therefore remains NOT RUN; do not
 mark Issue #215 accepted from this artifact.
 
 ## Related

@@ -1,4 +1,4 @@
-# ADR 0010: Celery worker integration for durable Attempt leases
+# ADR 0017: Celery worker integration for durable Attempt leases
 
 - **Status:** Implemented and CI-verified in PR #127; deployment/rollout pending
 - **Date:** 2026-11-19

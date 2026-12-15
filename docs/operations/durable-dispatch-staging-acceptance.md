@@ -3,10 +3,10 @@
 - **Issue:** [#212 — verify durable dispatch rollout in staging](https://github.com/mojtaba-arvin/video-service/issues/212)
 - **AWS-free harness implementation:** [#239 — complete AWS-free durable dispatch acceptance and local fault harness](https://github.com/mojtaba-arvin/video-service/issues/239)
 - **Parent:** [#71 — durable Job-to-Celery dispatch](https://github.com/mojtaba-arvin/video-service/issues/71)
-- **Implementation:** [PR #151](https://github.com/mojtaba-arvin/video-service/pull/151)
-- **Cancellation hardening:** merged into `develop` as commit `c60ef43ac03d3ec80c07597f59aae1130e9e4b7c`; this candidate must include the additive `CANCELLED` outbox state and relay-side suppression.
-- **Status:** **BLOCKED — staging acceptance NOT RUN**
-- **Preparation baseline:** `develop` at `68eb623191c396863d0df544f8e32108737435bf`
+- **Initial implementation:** [PR #151](https://github.com/mojtaba-arvin/video-service/pull/151)
+- **Merged follow-up implementation:** durable cancellation and typed operations in [PR #316](https://github.com/mojtaba-arvin/video-service/pull/316), correctness fixes in [PR #334](https://github.com/mojtaba-arvin/video-service/pull/334) and [PR #335](https://github.com/mojtaba-arvin/video-service/pull/335), capacity/fair-dispatch implementation in [PR #339](https://github.com/mojtaba-arvin/video-service/pull/339), and authenticated Attempt termination receipts in [PR #422](https://github.com/mojtaba-arvin/video-service/pull/422).
+- **Status:** **BLOCKED — deployed staging acceptance NOT RUN**
+- **Preparation baseline:** `develop` at `41b30f06ca6f716621dbe97c26bf0c2ce4451e4d` ([latest merged PR #463](https://github.com/mojtaba-arvin/video-service/pull/463))
 - **Acceptance candidate SHA:** not supplied / not established
 - **Staging deployment and image digest:** not supplied / not established
 - **Operator identity and execution timestamps:** not supplied / not established
@@ -25,14 +25,14 @@ The current implementation and operational docs establish:
 - Celery dispatch and node tasks use late acknowledgement and `reject_on_worker_lost=True`; the actual broker's requeue/visibility behavior still requires deployment verification.
 - Outbox retry is bounded (relay defaults: 20 attempts, exponential delay starting at 2 seconds and capped at 300 seconds); exhausted rows become `DEAD`.
 - Manual replay accepts only a `DEAD` row and records operator identity and reason in a durable event.
-- Cancellation and publication cannot share one atomic transaction across PostgreSQL and the broker. The consumer must re-check Job state. The merged cancellation hardening in `develop` commit `c60ef43ac03d3ec80c07597f59aae1130e9e4b7c` adds the `CANCELLED` outbox state, relay-side suppression, and a durable cancellation event; the pinned staging candidate must include this commit.
+- Cancellation and publication cannot share one atomic transaction across PostgreSQL and the broker. The consumer must re-check Job state. The merged cancellation implementation in [PR #316](https://github.com/mojtaba-arvin/video-service/pull/316), [PR #334](https://github.com/mojtaba-arvin/video-service/pull/334), and [PR #335](https://github.com/mojtaba-arvin/video-service/pull/335) adds the `CANCELLED` outbox state, relay-side suppression, and a durable cancellation event; the pinned staging candidate must include these changes.
 - The deployed workflow feature gate defaults to false. The release runbook explicitly says green CI does not authorize activation.
 
 Relevant implementation references:
 - `docs/operations/workflow-outbox-relay.md`
 - `docs/operations/durable-vod-release-runbook.md`
 - `docs/operations/transactional-outbox-foundation.md`
-- `docs/decisions/0010-celery-attempt-lease-worker-integration.md`
+- `docs/decisions/0017-celery-attempt-lease-worker-integration.md`
 - `video-streaming/video_streaming/workflows/relay.py`
 - `video-streaming/video_streaming/workflows/tasks.py`
 - `video-streaming/video_streaming/workflows/outbox_admin.py`
@@ -73,7 +73,7 @@ Each test must use isolated synthetic Jobs and unique correlation IDs. Record th
 | Relay crash after broker acceptance, before PostgreSQL ack | Instrument a one-shot fault after broker publisher confirmation and before `mark_outbox_published`. Kill only that relay process. Allow real broker redelivery/retry and observe the duplicate logical dispatch. | Broker confirmation and process-exit timestamps; outbox lease expiry/reclaim; two or more broker deliveries where expected; same stable Job/Workflow/plan identity; one logical node Attempt owner; no duplicate Artifact/publication. Prove behavior from broker and PostgreSQL evidence, not mocked publisher calls. | NOT RUN |
 | Worker crash after Attempt claim | Start a canary node and terminate its worker process after PostgreSQL Attempt claim but before completion. Do not acknowledge the delivery. Observe the actual broker's worker-loss behavior and Attempt lease expiry/reconciliation. | Worker termination timestamp, broker unacked/requeued/redelivered evidence, Attempt lease and owner transitions, recovery dispatch, exactly one active logical Attempt, and one validated/published Artifact. If broker does not redeliver automatically, document that fact and demonstrate the explicitly designed recovery mechanism. | NOT RUN |
 | Multiple relays and lease fencing | Run at least two relay replicas against the same staging PostgreSQL and broker. Make both poll concurrently for a batch containing canary rows. Pause one relay past lease expiry, let the other reclaim, then resume the stale relay. | Replica identities, overlapping poll timestamps, database lease-owner/expiry snapshots, broker publish records, stale-owner fenced update result, and proof no stale acknowledgement overwrites the current lease owner. | NOT RUN |
-| Cancellation before dispatch | Cancel a canary Job before its outbox row is eligible for publication. Exercise the relay on the deployed candidate including develop commit `c60ef43ac03d3ec80c07597f59aae1130e9e4b7c`. | Job cancellation event, outbox CANCELLED state/event, no broker publication for that intent, and no Attempt or Artifact created. | NOT RUN |
+| Cancellation before dispatch | Cancel a canary Job before its outbox row is eligible for publication. Exercise the relay on the deployed candidate including the merged cancellation implementation from PRs #316, #334, and #335. | Job cancellation event, outbox CANCELLED state/event, no broker publication for that intent, and no Attempt or Artifact created. | NOT RUN |
 | Cancellation racing broker publication | Pause a canary relay after its authoritative cancellation check but before broker publish; cancel the Job, then release the relay. Allow the message to reach the deployed worker. | Timestamped interleaving, broker message evidence (if publication won the race), consumer authoritative Job re-check, no new Attempt/side effect for cancelled Job, durable cancellation outcome, and no false success. A broker message may exist in this race; consumer suppression is the safety boundary. | NOT RUN |
 | Poison isolation and audited replay | Inject a permanently invalid canary dispatch (for example unsupported event/plan identity) and a healthy unrelated canary. Let bounded retries exhaust. Inspect with `dead`, `inspect`, and `stats`. Replay only after recording an incident/change reason and operator identity. | Poison row reaches DEAD with safe error code and bounded attempts; healthy Job progresses; only an operator principal with approved host/container access and staging database credentials can invoke the CLI (a principal lacking those controls is denied). The CLI's `--operator-id` is operator-supplied audit metadata, not an authenticated identity; independently verify the operator through the change record and access logs. Replay creates `OUTBOX_MANUAL_REPLAY_REQUESTED` and only the selected DEAD row is requeued; final outcome is inspected. | NOT RUN |
 | Rollback / forward recovery | Rehearse application rollback with pre-existing PENDING, LEASED, PUBLISHED and DEAD outbox history. Retain schema, rows, immutable plans, Attempts and Artifact identities. Verify old compatible workers/API do not misinterpret in-flight plans. | Before/after image digests, migration revisions, row counts/state snapshots, rollback/forward-recovery commands and outputs, no deleted outbox history, no lost accepted Job, and explicit operator sign-off. | NOT RUN |
@@ -145,8 +145,8 @@ Stop the rehearsal and keep production dispatch disabled if any of the following
 A paid AWS account is **not a prerequisite** for the repository-level durable-dispatch integration rehearsal. Use the dedicated manual workflow:
 
 - Workflow: [Durable dispatch AWS-free acceptance](../../.github/workflows/durable-dispatch-acceptance.yml)
-- Relevant pull requests also run the `AWS-free durable dispatch acceptance (PostgreSQL + Redis/Celery)` job in the existing required CI workflow. After this PR is merged, the dedicated workflow can also be started manually from `Actions → Durable dispatch AWS-free acceptance → Run workflow`.
-- Select the `ops/issue-212-staging-acceptance` branch while reviewing this PR, or the accepted target branch after merge.
+- Relevant pull requests also run the `AWS-free durable dispatch acceptance (PostgreSQL + Redis/Celery)` job in the existing required CI workflow. The dedicated workflow can be started manually from `Actions → Durable dispatch AWS-free acceptance → Run workflow`.
+- Before merge, select the PR's candidate branch and verify the workflow run's `head_sha` equals the current PR head SHA. After merge, use the target branch only while its head is still the merge commit; if it has advanced, select a branch or tag pinned to the exact merge commit. In every case, verify the workflow run's `head_sha` equals the commit being accepted.
 - The runner provisions ephemeral PostgreSQL 17 and Redis 7 service containers. It installs the repository's pinned Python 3.9 integration requirements, applies Alembic migrations, and runs the existing repository/outbox/relay/admin tests, real Redis/Celery duplicate/retry tests, and real OS-process worker-kill/recovery test.
 - The workflow uses no AWS account, AWS credentials, OIDC role, paid hosted database, Neon, Upstash, or Render service. Its environment explicitly keeps `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`; test-only code may explicitly patch the in-process setting inside an isolated test fixture. It cannot change a production or separately deployed staging flag.
 - A redacted evidence artifact includes the exact commit, workflow run/attempt, ephemeral service versions, executed scope and explicit non-claims. Retain the artifact with the Issue's acceptance record.
@@ -201,7 +201,7 @@ Do not use Render Free Postgres or Key Value as the durability evidence source: 
 For reproducible local execution, the same integration tests can be run with Docker Engine and local PostgreSQL/Redis containers using the environment variables and commands in `.github/workflows/durable-dispatch-acceptance.yml`. Do not expose local databases/brokers publicly; use synthetic data and isolated networks.
 
 
-## 8. Latest AWS-free execution result (2026-12-02)
+## 8. Latest recorded AWS-free execution result (2026-12-02)
 
 **AWS-FREE EPHEMERAL INTEGRATION: PASSED. DEPLOYED STAGING ACCEPTANCE: BLOCKED — NOT RUN.**
 

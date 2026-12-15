@@ -1,13 +1,19 @@
 # ADR 0014: Atomic workflow capacity reservations
 
-- Status: Proposed for implementation under issue #306
+- Status: Implemented in develop; production activation and external capacity-pool provisioning remain gated
 - Date: 2026-12-01
 - Scope: PostgreSQL-authoritative durable workflow dispatch
 - Non-goals: enabling GPU/Spot adapters, changing production worker providers, or treating Redis/Celery counters as authoritative
 
+## Implementation status (2026-12-15)
+
+Parent Issue [#306](https://github.com/mojtaba-arvin/video-service/issues/306) is closed. The PostgreSQL-authoritative reservation and fair-dispatch implementation was merged in [PR #339](https://github.com/mojtaba-arvin/video-service/pull/339); subsequent race and recovery hardening was delivered through related scheduler/workflow follow-ups. Repository tests cover atomic reservation, fencing, lease recovery, tenant admission, and bounded tenant-head discovery.
+
+This does not authorize production activation. Durable dispatch remains disabled pending the staging and identity/observability gates tracked by #212, #214, #215, and #238. GPU/Spot provider adapters remain disabled until their independent recovery and idempotency contracts are accepted.
+
 ## Context
 
-The scheduler policy in ADR 0011 is deterministic and explainable, but it does not reserve capacity. PR #316 adds an atomic per-tenant active-Job quota; that is not an Attempt-level CPU reservation and does not prevent global CPU overcommit. A durable reservation must be created before an Attempt begins work, survive duplicate delivery, and be released only by the lease owner or a fenced recovery transaction.
+The scheduler policy in [ADR 0019](0019-explainable-workload-scheduling.md) is deterministic and explainable, but it does not reserve capacity. PR #339 adds the atomic PostgreSQL capacity-reservation, per-tenant policy, and fair-dispatch implementation; that is not an Attempt-level CPU reservation and does not prevent global CPU overcommit. A durable reservation must be created before an Attempt begins work, survive duplicate delivery, and be released only by the lease owner or a fenced recovery transaction.
 
 ## Decision
 

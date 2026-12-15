@@ -1,195 +1,66 @@
-# **[Python Video Streaming Microservice](https://github.com/mojtaba-arvin/video-service)**
+# Video Service
 
-> **Project direction:** evolve the legacy VOD service into a portable, AI-native, cost-aware video orchestration layer. The repository currently contains the original gRPC/Celery/FFmpeg pipeline; durable orchestration, MCP, edge execution, cost intelligence, and player QoE are target capabilities, not claims about the current implementation.
+A self-hostable asynchronous video-on-demand (VOD) processing service. It accepts video work through gRPC, schedules processing with Celery, executes media operations with FFmpeg/FFprobe, and stores source and published artifacts in S3-compatible object storage.
 
-**Architecture and delivery docs:** [Product vision](docs/architecture/vision.md) · [Verified current state](docs/architecture/current-state.md) · [Outcome backlog](docs/roadmap/README.md) · [Documentation index](docs/README.md)
+The product is evolving from its original VOD pipeline toward six roadmap outcomes: durable AI-native orchestration, cost intelligence, edge/cloud collaboration, a portable MCP interface, end-to-end observability and QoE, and isolated FFmpeg execution at scale. **Roadmap targets are not claims that those capabilities are production-ready.**
 
-![video-service](https://user-images.githubusercontent.com/6056661/110987240-0d7ab780-8384-11eb-8e20-05a0a9144d35.png)
+## Start locally
 
-Python video streaming microservice, allows you to change the number of qualities or formats,
-to reduce processing and storage space costs.
+The supported local development environment is Docker Compose. It provisions the application and its dependencies in one project; no separate infrastructure repositories are required.
 
-For some delivery profiles, HLS with fragmented MP4 (fMP4/CMAF) can reduce duplicated packaging or storage compared with maintaining separate HLS and DASH outputs. Actual savings depend on player compatibility, encoding strategy, storage, and delivery configuration; no fixed percentage is guaranteed.
+Requirements: Docker Engine/Desktop with the Docker Compose v2 plugin, Git, and OpenSSL.
 
-The production image uses `Python 3.12.11` on Alpine 3.22 and installs FFmpeg/FFprobe from the same Alpine base to keep the runtime ABI consistent. The supported HLS/DASH packaging behavior is covered by the repository's integration tests.
-
-Features:
-* Supports multi outputs with custom encode formats, codecs and qualities
-* Supports HLS, MPEG-DASH and HLS with fmp4 segments (CMAF)
-* Supports any S3-compatible object storage like Minio object storage
-* Supports **[gRPC](https://grpc.io/)** protocol for low latency and high throughput communication
-* No use of web frameworks to avoid unnecessary abstractions and dependencies
-* Supports tracking of outputs status and returns progress details of each input or output, including **checking, processing and uploading progress**
-* Supports force stop a list of jobs, to kill processes and delete all local files of every job. or revoke one output of a job
-* All tasks are separate to manage and retry each part again in some exceptions
-* Supports webhook callback when all outputs uploaded
-* Returns input video file details to client (using FFprobe), before video processing starting. ( client can use this information to show to the end user)
-* Returns **CPU and memory usage** with spent time of every output for the financial purposes when a video is being processed to create a playlist 
-* Supports to generate different thumbnails from the input video by list of times, to choose one of them by user as a player poster or other purpose such as screenshots for demo 
-* Supports to add watermark
-
-## Project status and delivery backlog
-
-This repository is the legacy asynchronous VOD implementation being evolved incrementally. See the [outcome backlog](docs/roadmap/README.md) for current priorities and evidence. Planned capabilities must not be interpreted as supported features.
-
-## Setup
-
-### 1. Requirements
-
- * a **[Redis](https://redis.io/)** service ( to cache result and as a backend for celery )
- * a message broker ( e.g. **[RabbitMQ](https://www.rabbitmq.com/)** or Redis )
- * an S3-compatible object storage ( e.g. **[Minio](https://min.io/)** )
-
-
-if you have not already, a Redis, a broker and an S3 object storage,
-you can `clone` these repositories:
-
-* Redis: **[Simple Redis service](https://github.com/mojtaba-arvin/redis)**
-  ```
-  git clone https://github.com/mojtaba-arvin/redis.git
-  ```
-* RabbitMQ: **[Simple RabbitMQ service](https://github.com/mojtaba-arvin/rabbitmq)**
-  ```
-  git clone https://github.com/mojtaba-arvin/rabbitmq.git
-  ```
-* Minio: **[Simple S3-compatible object storage service using Minio](https://github.com/mojtaba-arvin/minio)**
-  ```
-  git clone https://github.com/mojtaba-arvin/minio.git
-  ```
-
-
-#### up workflow
-
-![build-workflow](https://user-images.githubusercontent.com/6056661/111037785-f64ad100-843a-11eb-9450-3197e05fc696.png)
-
-
-### 2. Setup video service project environments
-
-Create the runtime `.env` file at `video-streaming/video_streaming` from the tracked, non-secret template:
 ```sh
-cp video-streaming/video_streaming/.env.example video-streaming/video_streaming/.env
+git clone https://github.com/mojtaba-arvin/video-service.git
+cd video-service
+git switch develop
+sh scripts/local-dev/prepare.sh
+LOCAL_GID="$(id -g)" docker compose up --build -d
+docker compose ps
+docker compose logs -f video-streaming
 ```
-Replace the placeholder storage credentials and endpoint with values for your own environment. The generated `.env` file is ignored by Git and must never be committed. The project uses `python-decouple`; additional variables can be declared and cast in `settings.py` or read through `RepositoryEnv`.
 
-|    | VARIABLE                         | DESCRIPTION                                                                 |
-|----|----------------------------------|-----------------------------------------------------------------------------|
-| 1  | CELERY_BROKER_URL                | Celery needs a message broker url, e.g. RabbitMQ url                        |
-| 2  | CELERY_RESULT_BACKEND            | To keep track of Celery tasks results, e.g. Redis url                       |
-| 3  | TASK_RETRY_BACKOFF_MAX           |                                                                             |
-| 4  | TASK_RETRY_FFMPEG_COMMAND_MAX    |                                                                             |
-| 5  | S3_ENDPOINT_URL                  |                                                                             |
-| 6  | S3_ACCESS_KEY_ID                 |                                                                             |
-| 7  | S3_SECRET_ACCESS_KEY             |                                                                             |
-| 8  | S3_REGION_NAME                   |                                                                             |
-| 9  | S3_IS_SECURE                     | Default is False but note that not all services support non-ssl connections.|
-| 10 | S3_DEFAULT_BUCKET                | Default bucket name                                                         |
-| 11 | S3_DEFAULT_INPUT_BUCKET_NAME     | Default bucket name of S3 storage to download videos                        |
-| 12 | S3_DEFAULT_OUTPUT_BUCKET_NAME    | Default bucket name of S3 storage to upload videos                          |
-| 13 | S3_TRANSFER_MULTIPART_THRESHOLD  |                                                                             |
-| 14 | S3_TRANSFER_MAX_CONCURRENCY      |                                                                             |
-| 15 | S3_TRANSFER_MULTIPART_CHUNKSIZE  |                                                                             |
-| 16 | S3_TRANSFER_NUM_DOWNLOAD_ATTEMPTS|                                                                             |
-| 17 | S3_TRANSFER_MAX_IO_QUEUE         |                                                                             |
-| 18 | S3_TRANSFER_IO_CHUNKSIZE         |                                                                             |
-| 19 | S3_TRANSFER_USE_THREADS          |                                                                             |
-| 20 | TMP_DOWNLOADED_DIR               | Directory for temporary downloaded videos (should be volume on compose file)|                                                                             |
-| 21 | TMP_TRANSCODED_DIR               | Directory for temporary transcoded videos (should be volume on compose file)|
-| 22 | FFPROBE_BIN_PATH                 |                                                                             |
-| 23 | FFMPEG_BIN_PATH                  |                                                                             |
-| 24 | REDIS_TIMEOUT_SECOND             |                                                                             |
-| 25 | REDIS_URL                        | Redis url                                                                   |
+The TLS-protected gRPC endpoint is `localhost:8081`. The local stack includes PostgreSQL, Redis, RabbitMQ, S3Mock, and a local HTTPS Keycloak Organizations realm for development OIDC. The preparation script creates a local-only environment file and self-signed development certificates without overwriting existing configuration; the one-shot identity bootstrap updates only the generated local tenant-storage mapping.
 
+See the complete [Local development guide](docs/local-development.md) for credentials, ports, token acquisition, data persistence, troubleshooting, and reset commands.
 
-### 3. Generate Certificates to use by gRPC
-TODO
+## What is implemented
 
-### 4. Config circus
+The current repository includes:
 
-This project uses `circusd`, to manage processes, 
+- gRPC video operations protected by configured OIDC bearer-token validation.
+- Celery-based asynchronous execution and FFmpeg/FFprobe media processing.
+- HLS and MPEG-DASH packaging, including fMP4/CMAF paths, with package validation and guarded publication.
+- PostgreSQL-backed Job, Workflow, Stage, Attempt, Artifact, Event, and transactional outbox foundations.
+- Attempt leases/recovery, cancellation handling, artifact handoff, and incremental-ingestion foundations.
+- A typed MCP adapter and workflow/cost/QoE data contracts.
+- Python regression lanes, synthetic VOD fixtures, real FFmpeg integration tests, container smoke tests, and Linux cgroup-v2 CI acceptance.
 
-`.circus.ini` file is git ignored, you need have a `.circus.ini` at `.docker-compose/video-streaming/circus/` directory. 
+Implementation does not imply production activation. In particular, durable dispatch remains disabled until its staging, identity/secret, monitoring, and broker/worker acceptance gates are satisfied. Deployed cgroup-v2 acceptance and hard filesystem-boundary scratch quotas are also incomplete.
 
-for local development you can use the sample by following command:
-```
-cp .docker-compose/video-streaming/circus/circus.local.ini .docker-compose/video-streaming/circus/circus.ini
-```
-there are some variables in the `[env]` section:
+## Product status
 
-* `WORKING_DIR`: The path on the container that main module is located.
-* `MODULE_NAME`: The name of main module of project.
-* `CELERY_APP`: The name of celery instance in the main module.
-* `BIN_PATH`: Python installed at `/usr/local/bin/` in the Python Docker Official Image.
-* `GRPC_PORT`: The gRPC port, if you change it, make sure it's exposed on your network.
-  
-after any change in `.circus.ini` you need to build image again.
+The canonical [roadmap](docs/roadmap/README.md) tracks the six outcome areas and their remaining evidence. The [verified current-state architecture](docs/architecture/current-state.md) distinguishes merged implementation from disabled rollout paths and external acceptance. The [execution plan](docs/product/EXECUTION_PLAN.md) owns delivery sequencing and release gates.
 
-### 5. Docker composes
+Current high-level boundaries:
 
-in the first time, before up using `docker-compose.join.*` files, create external networks by build **[Redis](https://github.com/mojtaba-arvin/redis)**, **[RabbitMQ](https://github.com/mojtaba-arvin/rabbitmq)** and **[Minio](https://github.com/mojtaba-arvin/minio)** projects.
+- **Implemented foundations:** VOD processing, validated HLS/DASH publication, durable workflow persistence and recovery primitives, cancellation, incremental ingestion, and typed MCP operations.
+- **Not production-enabled:** durable dispatch activation, deployed workload identity/KMS cutover, production alert thresholds, deployed cgroup delegation, and disk-quota enforcement.
+- **Research/acceptance still open:** representative codec/GPU economics, real edge hardware/network economics, player/CDN QoE integration, and receiver-side webhook replay suppression.
 
-|    | Compose file                     | Description                                                                 |
-|----|----------------------------------|-----------------------------------------------------------------------------|
-| 1  | docker-compose.yml               | includes `video-streaming` service that has `WAIT_FOR` environment variable |
-| 2  | docker-compose.local.yml         | for local development, maps exposed gRPC port to `8081` as your host port   |
-| 3  | docker-compose.join.redis.yml    | to join the Redis service network as an external network. see : **[Redis service](https://github.com/mojtaba-arvin/redis)**|
-| 4  | docker-compose.join.rabbitmq.yml | to join the RabbitMQ service network as an external network. see : **[RabbitMQ service](https://github.com/mojtaba-arvin/rabbitmq)**|
-| 5  | docker-compose.join.minio.yml    | to join the Minio service network as an external network. see : **[Minio service](https://github.com/mojtaba-arvin/minio)**|
+Do not infer production readiness from a green unit test, a container build, or a skipped CI job. Each evidence source proves only the checks it actually executed.
 
-there are some `sh` scripts in the root directory of this repository, that you can use them:
+## Documentation
 
-* Services are built once
-  ```
-  bash ./build.sh
-  ```
-* Builds, (re)creates, starts, and attaches to containers for a service.
-  ```
-  bash ./up.sh
-  ```
-* like `up.sh` but for local development, if you are not using a reverse proxy, you can use `up.local.sh`
-  that maps exposed grpc port to `8081` as your host port
-  ```
-  bash ./up.local.sh
-  ```
-* Shows services states
-  ```
-  bash ./ps.sh
-  ```
-* Displays log output from services.
-  ```
-  bash ./logs.sh
-  ```
-* To get an interactive prompt in `video-streaming` service
-  ```
-  bash ./exec.sh
-  ```
-* Stops containers and removes containers, networks, volumes, and images created by `up`.
-  ```
-  bash ./down.sh
-  ```
+- [Documentation index](docs/README.md)
+- [Local development with Docker Compose](docs/local-development.md)
+- [Product vision](docs/architecture/vision.md)
+- [Verified current-state architecture](docs/architecture/current-state.md)
+- [Outcome roadmap](docs/roadmap/README.md)
+- [Product execution plan](docs/product/EXECUTION_PLAN.md)
+- [Product release contract](docs/release/product-release-contract.md)
+- [Contributing](CONTRIBUTING.md)
 
-### 6. Generate gRPC modules
+## License
 
-generated grpc modules are added to `.gitignore`, to generate them again, you can use the following command:
-```
-bash ./exec.codegen.sh
-```
-it runs `generate_grpc_codes.sh` inside `video-streaming` container that also will change import statement to fix `ModuleNotFoundError`. 
-
-* after any changes on the gRPC proto file, you need run the script again.
-
-### APPs
-
-apps located at `video-streaming/video_streaming/`
-
-
-|    | APP_NAME    | DESCRIPTION                         |
-|----|-------------|-------------------------------------|
-| 1  | core        | base classes and common modules     |
-| 2  | grpc        | the inclusion root of gRPC          |
-| 3  | ffmpeg      | video processing tasks using ffmpeg |
-
-after create a new app, to discover celery tasks, add the app to `AUTO_DISCOVER_TASKS` in `settings.py`.
-
-### celery job workflow
-
-![celery tasks](https://user-images.githubusercontent.com/6056661/111865295-7f05c780-897b-11eb-9b34-5bc3bbf0662a.png)
+MIT. See [LICENSE](LICENSE).

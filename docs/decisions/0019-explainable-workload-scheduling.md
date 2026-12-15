@@ -1,4 +1,4 @@
-# ADR 0011: Explainable workload admission and capacity selection
+# ADR 0019: Explainable workload admission and capacity selection
 
 - **Status:** Accepted policy contract; runtime activation pending durable reservation and operational evidence
 - **Date:** 2026-11-28

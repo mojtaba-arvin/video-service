@@ -27,7 +27,7 @@ class S3BaseException(ServiceBaseException):
 
         """
         sample response object
-        {'Error': {'Code': '404', 'Message': 'Not Found'}, 'ResponseMetadata': {'RequestId': '1667D46AF1D56DF6', 'HostId': '', 'HTTPStatusCode': 404, 'HTTPHeaders': {'accept-ranges': 'bytes', 'content-length': '0', 'content-security-policy': 'block-all-mixed-content', 'server': 'MinIO/RELEASE.2020-03-25T07-03-04Z', 'vary': 'Origin', 'x-amz-request-id': '1667D46AF1D56DF6', 'x-xss-protection': '1; mode=block', 'date': 'Sun, 28 Feb 2021 06:09:07 GMT'}, 'RetryAttempts': 0}}
+        {'Error': {'Code': '404', 'Message': 'Not Found'}, 'ResponseMetadata': {'RequestId': '1667D46AF1D56DF6', 'HostId': '', 'HTTPStatusCode': 404, 'HTTPHeaders': {'accept-ranges': 'bytes', 'content-length': '0', 'content-security-policy': 'block-all-mixed-content', 'server': 'S3-compatible-object-store', 'vary': 'Origin', 'x-amz-request-id': '1667D46AF1D56DF6', 'x-xss-protection': '1; mode=block', 'date': 'Sun, 28 Feb 2021 06:09:07 GMT'}, 'RetryAttempts': 0}}
         """
         super().__init__(self.message)
 
