@@ -172,18 +172,112 @@ def upgrade():
     )
 
 
+    # Keep the pre-0027 table contract available to rolling/rollback workers.
+    # The simple view exposes only Attempt-owned rows; its trigger supplies the
+    # generalized owner identity when an older worker inserts a record.
+    op.execute("""
+    CREATE VIEW workflow_attempt_scratch_ownership AS
+    SELECT
+        id, attempt_id, purpose, root_path, root_device, root_inode,
+        child_name, child_device, child_inode, worker_id, boot_id,
+        lease_identity_sha256, state, cleanup_attempts, last_error_code,
+        registered_at, updated_at, cleanup_completed_at
+    FROM workflow_scratch_ownership
+    WHERE owner_kind = 'ATTEMPT'
+    """)
+    op.execute("""
+    CREATE FUNCTION workflow_attempt_scratch_ownership_compat()
+    RETURNS trigger AS $$
+    DECLARE
+        resolved_stage_id varchar(36);
+    BEGIN
+        IF TG_OP = 'INSERT' THEN
+            SELECT stage_id INTO resolved_stage_id
+            FROM workflow_attempts
+            WHERE id = NEW.attempt_id;
+            IF resolved_stage_id IS NULL THEN
+                RAISE EXCEPTION 'Attempt scratch owner % has no Stage identity',
+                    NEW.attempt_id;
+            END IF;
+            INSERT INTO workflow_scratch_ownership (
+                id, owner_kind, owner_id, attempt_id, stage_id, ingestion_id,
+                purpose, root_path, root_device, root_inode, child_name,
+                child_device, child_inode, worker_id, boot_id,
+                lease_identity_sha256, state, cleanup_attempts,
+                last_error_code, registered_at, updated_at, cleanup_completed_at
+            ) VALUES (
+                NEW.id, 'ATTEMPT', NEW.attempt_id, NEW.attempt_id,
+                resolved_stage_id, NULL, NEW.purpose, NEW.root_path,
+                NEW.root_device, NEW.root_inode, NEW.child_name,
+                NEW.child_device, NEW.child_inode, NEW.worker_id, NEW.boot_id,
+                NEW.lease_identity_sha256, NEW.state,
+                COALESCE(NEW.cleanup_attempts, 0), NEW.last_error_code,
+                NEW.registered_at, NEW.updated_at, NEW.cleanup_completed_at
+            );
+            RETURN NEW;
+        ELSIF TG_OP = 'UPDATE' THEN
+            UPDATE workflow_scratch_ownership
+            SET attempt_id = NEW.attempt_id,
+                owner_id = NEW.attempt_id,
+                purpose = NEW.purpose,
+                root_path = NEW.root_path,
+                root_device = NEW.root_device,
+                root_inode = NEW.root_inode,
+                child_name = NEW.child_name,
+                child_device = NEW.child_device,
+                child_inode = NEW.child_inode,
+                worker_id = NEW.worker_id,
+                boot_id = NEW.boot_id,
+                lease_identity_sha256 = NEW.lease_identity_sha256,
+                state = NEW.state,
+                cleanup_attempts = NEW.cleanup_attempts,
+                last_error_code = NEW.last_error_code,
+                registered_at = NEW.registered_at,
+                updated_at = NEW.updated_at,
+                cleanup_completed_at = NEW.cleanup_completed_at
+            WHERE id = OLD.id AND owner_kind = 'ATTEMPT';
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'Attempt scratch record % no longer exists', OLD.id;
+            END IF;
+            RETURN NEW;
+        ELSIF TG_OP = 'DELETE' THEN
+            DELETE FROM workflow_scratch_ownership
+            WHERE id = OLD.id AND owner_kind = 'ATTEMPT';
+            RETURN OLD;
+        END IF;
+        RETURN NULL;
+    END;
+    $$ LANGUAGE plpgsql
+    """)
+    op.execute("""
+    CREATE TRIGGER workflow_attempt_scratch_ownership_compat_trigger
+    INSTEAD OF INSERT OR UPDATE OR DELETE
+    ON workflow_attempt_scratch_ownership
+    FOR EACH ROW
+    EXECUTE FUNCTION workflow_attempt_scratch_ownership_compat()
+    """)
+
+
 def downgrade():
     bind = op.get_bind()
     bind.execute(sa.text(
         "LOCK TABLE workflow_scratch_ownership IN ACCESS EXCLUSIVE MODE"
     ))
-    count = bind.execute(sa.text(
-        "SELECT COUNT(*) FROM workflow_scratch_ownership"
+    ingestion_count = bind.execute(sa.text(
+        "SELECT COUNT(*) FROM workflow_scratch_ownership "
+        "WHERE owner_kind != 'ATTEMPT'"
     )).scalar_one()
-    if count:
+    if ingestion_count:
         raise RuntimeError(
-            "cannot downgrade while durable scratch ownership history exists"
+            "cannot downgrade while ingestion-owned scratch records exist"
         )
+
+    op.execute(
+        "DROP TRIGGER workflow_attempt_scratch_ownership_compat_trigger "
+        "ON workflow_attempt_scratch_ownership"
+    )
+    op.execute("DROP FUNCTION workflow_attempt_scratch_ownership_compat()")
+    op.execute("DROP VIEW workflow_attempt_scratch_ownership")
 
     op.drop_index("ix_workflow_scratch_reaper", table_name=_TABLE)
     op.drop_constraint("fk_workflow_scratch_ingestion", _TABLE, type_="foreignkey")
