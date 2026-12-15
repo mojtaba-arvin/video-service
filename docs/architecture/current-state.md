@@ -12,7 +12,7 @@ The repository currently combines a Python service and a set of replaceable infr
 
 | Concern | Current implementation | Boundary |
 |---|---|---|
-| Request interface | gRPC server and typed request/response contracts | OIDC bearer authentication is required; issuer, audience, and JWKS trust anchors are deployment configuration |
+| Request interface | gRPC server and typed request/response contracts | OIDC bearer authentication protects application RPCs; the registered `Health/Check` and `Health/Watch` RPCs bypass the OIDC interceptor and remain unauthenticated, so expose them only over required TLS and account for their public status surface |
 | Asynchronous execution | Celery worker and Beat processes managed by Circus | RabbitMQ is the broker; Redis is used for result/cache behavior |
 | Media processing | FFmpeg and FFprobe subprocesses | Process supervision, deadlines, cancellation, and resource controls are implemented in repository code |
 | Durable workflow state | PostgreSQL Job/Workflow/Stage/Attempt/Artifact/Event records and transactional outbox | PostgreSQL is authoritative workflow state; broker delivery is not authoritative. Current Alembic head on `develop` is `0026_attempt_scratch_ownership`. |
