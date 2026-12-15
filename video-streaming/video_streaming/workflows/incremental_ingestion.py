@@ -749,6 +749,22 @@ class IncrementalIngestionService:
                     "finalization lease expired or was acquired by another worker"
                 )
 
+    def _release_finalization_lease(self, ingestion_id, token_hash):
+        now = utcnow()
+        with self._sessions.begin() as session:
+            session.query(IngestionSessionRecord).filter(
+                IngestionSessionRecord.id == ingestion_id,
+                IngestionSessionRecord.state == "FINALIZING",
+                IngestionSessionRecord.finalization_token_sha256 == token_hash,
+            ).update({
+                IngestionSessionRecord.state: "OPEN",
+                IngestionSessionRecord.finalization_token_sha256: None,
+                IngestionSessionRecord.finalization_lease_expires_at: None,
+                IngestionSessionRecord.revision:
+                    IngestionSessionRecord.revision + 1,
+                IngestionSessionRecord.updated_at: now,
+            }, synchronize_session=False)
+
     def finalize(self, ingestion_id):
         configured_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT or tempfile.gettempdir()
         scratch_root = ensure_safe_scratch_root(
@@ -838,8 +854,10 @@ class IncrementalIngestionService:
                 os.unlink(path)
             final_hash = digest.hexdigest()
             if total != expected_size:
+                self._release_finalization_lease(ingestion_id, token_hash)
                 raise IngestionConflict("assembled source size does not match the declared size")
             if expected_hash is not None and final_hash != expected_hash:
+                self._release_finalization_lease(ingestion_id, token_hash)
                 raise IngestionConflict("assembled source checksum mismatch")
 
             self._renew_finalization_lease(ingestion_id, token_hash)
