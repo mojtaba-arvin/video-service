@@ -20,7 +20,7 @@ docker compose ps
 docker compose logs -f video-streaming
 ```
 
-The TLS-protected gRPC endpoint is `localhost:8081`. The local stack includes PostgreSQL, Redis, RabbitMQ, S3Mock, and a local HTTPS Keycloak realm used for development authentication. The setup script creates a local-only environment file and self-signed development certificates; it never overwrites existing local configuration.
+The TLS-protected gRPC endpoint is `localhost:8081`. The local stack includes PostgreSQL, Redis, RabbitMQ, S3Mock, and a local HTTPS Keycloak Organizations realm for development OIDC. The preparation script creates a local-only environment file and self-signed development certificates without overwriting existing configuration; the one-shot identity bootstrap updates only the generated local tenant-storage mapping.
 
 See the complete [Local development guide](docs/local-development.md) for credentials, ports, token acquisition, data persistence, troubleshooting, and reset commands.
 
