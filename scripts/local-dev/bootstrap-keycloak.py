@@ -40,6 +40,8 @@ def request(method, path, *, token=None, body=None, form=None):
             return response.status, response.headers, payload
     except urllib.error.HTTPError as error:
         return error.code, error.headers, error.read()
+    except urllib.error.URLError as error:
+        return 0, {}, str(error).encode("utf-8")
 
 
 def get_json(path, token):

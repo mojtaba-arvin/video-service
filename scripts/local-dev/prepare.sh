@@ -7,7 +7,7 @@ ENV_FILE="$ROOT_DIR/video-streaming/video_streaming/.env"
 CERT_DIR="$ROOT_DIR/scripts/local-dev/certs"
 
 if ! command -v openssl >/dev/null 2>&1; then
-    echo "OpenSSL is required to create the local Keycloak HTTPS certificate." >&2
+    echo "OpenSSL is required to create the local Keycloak HTTPS and gRPC TLS certificates." >&2
     exit 1
 fi
 
