@@ -92,7 +92,12 @@ jobs:
                 local_compose_changed=true
                 durable_dispatch_changed=true
                 ;;
-              compose.yaml|scripts/local-dev/*|.docker-compose/video-streaming/*|video-streaming/video_streaming/.env.example|video-streaming/video_streaming/grpc/*|video-streaming/video_streaming/security/oidc.py|video-streaming/video_streaming/settings.py|video-streaming/video_streaming/env_config/*|video-streaming/video_streaming/workflows/tasks.py)
+              video-streaming/video_streaming/workflows/tasks.py)
+                runtime_changed=true
+                local_compose_changed=true
+                durable_dispatch_changed=true
+                ;;
+              compose.yaml|scripts/local-dev/*|.docker-compose/video-streaming/*|video-streaming/video_streaming/.env.example|video-streaming/video_streaming/grpc/*|video-streaming/video_streaming/security/oidc.py|video-streaming/video_streaming/settings.py|video-streaming/video_streaming/env_config/*)
                 runtime_changed=true
                 local_compose_changed=true
                 ;;
@@ -177,6 +182,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Prepare local-only environment and TLS material
         run: |
@@ -184,7 +191,7 @@ jobs:
           docker compose -f compose.yaml config --quiet
 
       - name: Build and start the complete local stack
-        run: docker compose -f compose.yaml up --build --detach
+        run: LOCAL_GID="$(id -g)" docker compose -f compose.yaml up --build --detach
 
       - name: Capture local stack startup logs on failure
         if: failure()
@@ -245,7 +252,7 @@ jobs:
             https://localhost:8443/realms/video-local/protocol/openid-connect/token)"
           access_token="$(jq -r '.access_token // empty' <<< "$token_response")"
           test -n "$access_token"
-          docker compose -f compose.yaml exec -T -e LOCAL_ACCESS_TOKEN="$access_token" video-streaming python -c '
+          docker compose -f compose.yaml exec -T --workdir /opt/workdir/video-streaming -e LOCAL_ACCESS_TOKEN="$access_token" video-streaming python -c '
           import os
           import grpc
           import boto3
