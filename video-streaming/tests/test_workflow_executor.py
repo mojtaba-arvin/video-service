@@ -40,6 +40,8 @@ from video_streaming.workflows.repository import (
     AttemptScratchOwnershipRecord,
     AttemptScopeOwnershipRecord,
     AttemptTerminationReceiptRecord,
+    StageRecord,
+    WorkflowRecord,
     CapacityPoolAuditRecord,
     CapacityPoolRecord,
     CapacityReservationRecord,
@@ -342,8 +344,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             ).one()
             attempt = session.get(AttemptRecord, record.attempt_id)
             stage = session.get(StageRecord, attempt.stage_id)
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
             workflow_id = stage.workflow_id
-            job_id = attempt.job_id
+            job_id = workflow.job_id
             attempt.state = AttemptState.FAILED.value
             attempt.lease_owner = None
             attempt.lease_token_hash = None
