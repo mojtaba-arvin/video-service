@@ -2454,6 +2454,7 @@ class WorkflowRepository:
 
         now = now or utcnow()
         claims = []
+        quarantined_count = 0
         with self._session.begin() as session:
             records = session.execute(
                 select(WorkflowScratchOwnershipRecord)
@@ -2482,12 +2483,29 @@ class WorkflowRepository:
 
             for record in records:
                 def quarantine(code):
+                    nonlocal quarantined_count
                     record.state = "QUARANTINED"
                     record.last_error_code = code
                     record.claim_token_sha256 = None
                     record.claim_expires_at = None
                     record.next_retry_at = None
                     record.updated_at = now
+                    quarantined_count += 1
+                    stage = session.get(StageRecord, record.stage_id)
+                    workflow = session.get(WorkflowRecord, stage.workflow_id) if stage else None
+                    if workflow is not None:
+                        _record_event(
+                            session, workflow.job_id, workflow.id,
+                            "ATTEMPT_SCRATCH_QUARANTINED",
+                            stage_id=record.stage_id,
+                            attempt_id=record.attempt_id,
+                            payload={
+                                "purpose": record.purpose,
+                                "worker_id": record.worker_id,
+                                "boot_id": record.boot_id,
+                                "reason": code,
+                            },
+                        )
 
                 if (
                     record.root_device != root_device
@@ -2572,6 +2590,21 @@ class WorkflowRepository:
                     seconds=int(claim_ttl_seconds)
                 )
                 record.updated_at = now
+                stage = session.get(StageRecord, record.stage_id)
+                workflow = session.get(WorkflowRecord, stage.workflow_id) if stage else None
+                if workflow is not None:
+                    _record_event(
+                        session, workflow.job_id, workflow.id,
+                        "ATTEMPT_SCRATCH_REAPER_CLAIMED",
+                        stage_id=record.stage_id,
+                        attempt_id=record.attempt_id,
+                        payload={
+                            "purpose": record.purpose,
+                            "worker_id": record.worker_id,
+                            "boot_id": record.boot_id,
+                            "cleanup_attempts": record.cleanup_attempts,
+                        },
+                    )
                 claims.append({
                     "record_id": record.id,
                     "attempt_id": record.attempt_id,
@@ -2588,7 +2621,7 @@ class WorkflowRepository:
                     "state": record.state,
                     "claim_token": claim_token,
                 })
-        return claims
+        return {"claims": claims, "quarantined": quarantined_count}
 
     def complete_attempt_scratch_cleanup(
             self, record_id, claim_token, outcome, reason=None,
@@ -2649,6 +2682,22 @@ class WorkflowRepository:
             record.claim_token_sha256 = None
             record.claim_expires_at = None
             record.updated_at = now
+            stage = session.get(StageRecord, record.stage_id)
+            workflow = session.get(WorkflowRecord, stage.workflow_id) if stage else None
+            if workflow is not None:
+                _record_event(
+                    session, workflow.job_id, workflow.id,
+                    "ATTEMPT_SCRATCH_REAPER_" + record.state,
+                    stage_id=record.stage_id,
+                    attempt_id=record.attempt_id,
+                    payload={
+                        "purpose": record.purpose,
+                        "worker_id": record.worker_id,
+                        "boot_id": record.boot_id,
+                        "cleanup_attempts": record.cleanup_attempts,
+                        "reason": record.last_error_code,
+                    },
+                )
             return record.state
 
     def mark_attempt_scope_cleanup_pending(self, attempt_id, reason=None, now=None):
