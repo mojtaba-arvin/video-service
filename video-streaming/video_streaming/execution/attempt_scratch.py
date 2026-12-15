@@ -40,6 +40,26 @@ def _ensure_safe_root(configured_root):
     )
 
 
+def _root_identity_is_current(root, root_info):
+    """Return whether the configured path still names the recorded root."""
+    try:
+        current_root, current_fd, current_info = open_safe_scratch_root(
+            root,
+            expected_device=root_info.st_dev,
+            expected_inode=root_info.st_ino,
+        )
+    except (OSError, ScratchPathIdentityError):
+        return False
+    try:
+        return (
+            current_root == root
+            and current_info.st_dev == root_info.st_dev
+            and current_info.st_ino == root_info.st_ino
+        )
+    finally:
+        os.close(current_fd)
+
+
 @contextmanager
 def attempt_temporary_directory(context, purpose):
     """Yield a private temporary directory whose name identifies its Attempt."""
@@ -158,13 +178,26 @@ def attempt_temporary_directory(context, purpose):
                     child_info.st_ino,
                 )
             except FileNotFoundError:
-                if persistent:
+                root_matches = _root_identity_is_current(root, root_info)
+                if persistent and record_id is not None:
+                    final_state = "MISSING" if root_matches else "QUARANTINED"
+                    reason = (
+                        "scratch_child_missing"
+                        if root_matches else "scratch_root_identity_unavailable"
+                    )
                     try:
-                        finish(record_id, "MISSING", "scratch_child_missing")
+                        finish(record_id, final_state, reason)
                     except AttemptLeaseLost:
                         _LOG.debug(
-                            "scratch child was already absent after the Attempt lease expired"
+                            "scratch ownership changed before missing/root state could be recorded"
                         )
+                    else:
+                        if final_state == "QUARANTINED":
+                            _LOG.warning(
+                                "scratch ownership quarantined because its root identity is unavailable"
+                            )
+                elif not root_matches:
+                    raise
             except ScratchPathIdentityError as exc:
                 if persistent and exc.code == "scratch_tree_entry_limit_exceeded":
                     try:

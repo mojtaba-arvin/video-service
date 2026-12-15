@@ -198,7 +198,7 @@ class AttemptScratchReaper:
                 result["missing"] += 1
             elif final_state == "QUARANTINED":
                 result["quarantined"] += 1
-            elif final_state == "CLEANUP_PENDING":
+            elif final_state in ("CLEANUP_PENDING", "ALLOCATING"):
                 result["retry"] += 1
             else:
                 result["claim_lost"] += 1

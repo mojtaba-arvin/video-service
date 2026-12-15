@@ -13,6 +13,18 @@ branch_labels = None
 depends_on = None
 
 
+_MISSING_DOWNGRADE_SQL = """
+UPDATE workflow_scratch_ownership
+SET state = CASE
+    WHEN child_device IS NULL OR child_inode IS NULL THEN 'QUARANTINED'
+    ELSE 'CLEANED'
+END,
+last_error_code = COALESCE(last_error_code, 'scratch_child_missing')
+WHERE owner_kind = 'ATTEMPT'
+  AND state = 'MISSING'
+"""
+
+
 _OLD_TABLE = "workflow_attempt_scratch_ownership"
 _TABLE = "workflow_scratch_ownership"
 
@@ -271,6 +283,11 @@ def downgrade():
         raise RuntimeError(
             "cannot downgrade while ingestion-owned scratch records exist"
         )
+
+    # The legacy Attempt table has no MISSING state. Preserve the reason in
+    # last_error_code; only rows with a recorded child identity can safely map
+    # to CLEANED. An absent identity remains conservatively QUARANTINED.
+    op.execute(sa.text(_MISSING_DOWNGRADE_SQL))
 
     op.execute(
         "DROP TRIGGER workflow_attempt_scratch_ownership_compat_trigger "
