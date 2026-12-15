@@ -1,16 +1,25 @@
 #!/usr/bin/env python3
 """Idempotently provision the local Keycloak organization and tenant storage map."""
 
+import http.client
 import json
 import os
 import pathlib
 import ssl
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 
 BASE_URL = os.environ.get("KEYCLOAK_URL", "https://keycloak:8443").rstrip("/")
+BASE_URL_PARTS = urllib.parse.urlsplit(BASE_URL)
+if (
+    BASE_URL_PARTS.scheme != "https"
+    or BASE_URL_PARTS.hostname != "keycloak"
+    or BASE_URL_PARTS.port != 8443
+    or BASE_URL_PARTS.path not in ("", "/")
+    or BASE_URL_PARTS.username is not None
+    or BASE_URL_PARTS.password is not None
+):
+    raise ValueError("KEYCLOAK_URL must be the fixed HTTPS keycloak:8443 service endpoint")
 REALM = os.environ.get("KEYCLOAK_REALM", "video-local")
 ADMIN_USERNAME = os.environ["KEYCLOAK_ADMIN_USERNAME"]
 ADMIN_PASSWORD = os.environ["KEYCLOAK_ADMIN_PASSWORD"]
@@ -33,15 +42,21 @@ def request(method, path, *, token=None, body=None, form=None):
     elif form is not None:
         data = urllib.parse.urlencode(form).encode("utf-8")
         headers["Content-Type"] = "application/x-www-form-urlencoded"
-    req = urllib.request.Request(BASE_URL + path, data=data, headers=headers, method=method)
+    connection = http.client.HTTPSConnection(
+        BASE_URL_PARTS.hostname,
+        BASE_URL_PARTS.port,
+        context=TLS,
+        timeout=10,
+    )
     try:
-        with urllib.request.urlopen(req, context=TLS, timeout=10) as response:
-            payload = response.read()
-            return response.status, response.headers, payload
-    except urllib.error.HTTPError as error:
-        return error.code, error.headers, error.read()
-    except urllib.error.URLError as error:
+        connection.request(method, path, body=data, headers=headers)
+        response = connection.getresponse()
+        payload = response.read()
+        return response.status, response.headers, payload
+    except (OSError, http.client.HTTPException) as error:
         return 0, {}, str(error).encode("utf-8")
+    finally:
+        connection.close()
 
 
 def get_json(path, token):
