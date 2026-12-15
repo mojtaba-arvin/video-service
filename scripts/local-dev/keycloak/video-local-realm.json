@@ -83,7 +83,10 @@
         "video:read",
         "video:cancel"
       ],
-      "id": "a2d4f7b1-52d9-4df3-8d81-44e1f4a10d33"
+      "id": "a2d4f7b1-52d9-4df3-8d81-44e1f4a10d33",
+      "firstName": "Local",
+      "lastName": "Developer",
+      "requiredActions": []
     }
   ],
   "organizationsEnabled": true
