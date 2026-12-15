@@ -322,6 +322,50 @@ if ATTEMPT_CGROUP_V2_ENABLED:
             "ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS must be between 0 and 300"
         )
 
+# Host-local scratch cleanup is opt-in and requires authenticated cgroup
+# termination evidence. It never enables cgroup enforcement by itself.
+WORKFLOW_SCRATCH_REAPER_ENABLED = env_config.get(
+    "WORKFLOW_SCRATCH_REAPER_ENABLED", default=False, cast=bool
+)
+WORKFLOW_SCRATCH_REAPER_INTERVAL_SECONDS = env_config.get(
+    "WORKFLOW_SCRATCH_REAPER_INTERVAL_SECONDS", default=60, cast=int
+)
+WORKFLOW_SCRATCH_REAPER_BATCH_SIZE = env_config.get(
+    "WORKFLOW_SCRATCH_REAPER_BATCH_SIZE", default=100, cast=int
+)
+WORKFLOW_SCRATCH_REAPER_CLAIM_TTL_SECONDS = env_config.get(
+    "WORKFLOW_SCRATCH_REAPER_CLAIM_TTL_SECONDS", default=600, cast=int
+)
+WORKFLOW_SCRATCH_REAPER_MAX_ATTEMPTS = env_config.get(
+    "WORKFLOW_SCRATCH_REAPER_MAX_ATTEMPTS", default=3, cast=int
+)
+WORKFLOW_SCRATCH_REAPER_RETRY_DELAY_SECONDS = env_config.get(
+    "WORKFLOW_SCRATCH_REAPER_RETRY_DELAY_SECONDS", default=30, cast=int
+)
+if not 5 <= WORKFLOW_SCRATCH_REAPER_INTERVAL_SECONDS <= 3600:
+    raise ValueError("WORKFLOW_SCRATCH_REAPER_INTERVAL_SECONDS must be between 5 and 3600")
+if not 1 <= WORKFLOW_SCRATCH_REAPER_BATCH_SIZE <= 500:
+    raise ValueError("WORKFLOW_SCRATCH_REAPER_BATCH_SIZE must be between 1 and 500")
+if not 10 <= WORKFLOW_SCRATCH_REAPER_CLAIM_TTL_SECONDS <= 600:
+    raise ValueError("WORKFLOW_SCRATCH_REAPER_CLAIM_TTL_SECONDS must be between 10 and 600")
+if not 1 <= WORKFLOW_SCRATCH_REAPER_MAX_ATTEMPTS <= 10:
+    raise ValueError("WORKFLOW_SCRATCH_REAPER_MAX_ATTEMPTS must be between 1 and 10")
+if not 1 <= WORKFLOW_SCRATCH_REAPER_RETRY_DELAY_SECONDS <= 3600:
+    raise ValueError("WORKFLOW_SCRATCH_REAPER_RETRY_DELAY_SECONDS must be between 1 and 3600")
+if WORKFLOW_SCRATCH_REAPER_ENABLED:
+    if not ATTEMPT_CGROUP_V2_ENABLED:
+        raise ValueError(
+            "WORKFLOW_SCRATCH_REAPER_ENABLED requires authenticated cgroup v2 supervision"
+        )
+    if not WORKFLOW_ATTEMPT_SCRATCH_ROOT:
+        raise ValueError(
+            "WORKFLOW_ATTEMPT_SCRATCH_ROOT is required when the scratch reaper is enabled"
+        )
+    if not ATTEMPT_CGROUP_V2_WORKER_ID:
+        raise ValueError(
+            "ATTEMPT_CGROUP_V2_WORKER_ID is required when the scratch reaper is enabled"
+        )
+
 # Maximum wall time for one thumbnail render command.
 FFMPEG_THUMBNAIL_TIMEOUT_SECONDS = env_config.get(
     "FFMPEG_THUMBNAIL_TIMEOUT_SECONDS",
