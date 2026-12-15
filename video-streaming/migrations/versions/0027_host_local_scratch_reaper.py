@@ -71,9 +71,9 @@ def upgrade():
 
     duplicates = bind.execute(sa.text(
         """
-        SELECT attempt_id, purpose
+        SELECT attempt_id, purpose, child_name
         FROM workflow_scratch_ownership
-        GROUP BY attempt_id, purpose
+        GROUP BY attempt_id, purpose, child_name
         HAVING COUNT(*) > 1
         LIMIT 1
         """
@@ -92,7 +92,7 @@ def upgrade():
     op.create_unique_constraint(
         "uq_workflow_scratch_owner_purpose",
         _TABLE,
-        ["owner_kind", "owner_id", "purpose"],
+        ["owner_kind", "owner_id", "purpose", "child_name"],
     )
     op.create_check_constraint(
         "ck_workflow_scratch_owner_kind",
