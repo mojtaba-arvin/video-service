@@ -3,6 +3,7 @@ import io
 import os
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from sqlalchemy import create_engine
@@ -14,6 +15,7 @@ from video_streaming.workflows.incremental_ingestion import (
     IncompleteIngestion,
     IngestionBackpressure,
     IngestionCancelled,
+    IngestionFinalizationBusy,
     IngestionConflict,
     IncrementalIngestionService,
     InputContract,
@@ -136,6 +138,40 @@ class IncrementalIngestionTests(unittest.TestCase):
                 self.assertEqual(stream.read(), source)
         self.assertEqual(restarted.finalize(ingestion_id)["final_artifact_uri"], result["final_artifact_uri"])
         restarted.close()
+
+    def test_finalize_reclaims_expired_lease_after_worker_restart(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        with self.sessions.begin() as session:
+            row = session.get(IngestionSessionRecord, ingestion_id)
+            row.state = "FINALIZING"
+            row.finalization_token_sha256 = "a" * 64
+            row.finalization_lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            row.finalization_attempts = 1
+
+        result = self.service.finalize(ingestion_id)
+        self.assertEqual(result["state"], "COMPLETE")
+        with self.sessions() as session:
+            row = session.get(IngestionSessionRecord, ingestion_id)
+            self.assertEqual(row.finalization_attempts, 2)
+            self.assertIsNone(row.finalization_token_sha256)
+            self.assertIsNone(row.finalization_lease_expires_at)
+
+    def test_finalize_rejects_a_live_lease_owned_by_another_worker(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        with self.sessions.begin() as session:
+            row = session.get(IngestionSessionRecord, ingestion_id)
+            row.state = "FINALIZING"
+            row.finalization_token_sha256 = "b" * 64
+            row.finalization_lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+            row.finalization_attempts = 1
+
+        with self.assertRaises(IngestionFinalizationBusy):
+            self.service.finalize(ingestion_id)
+        self.assertEqual(self.service.get(ingestion_id)["state"], "FINALIZING")
 
     def test_finalize_uses_configured_session_scratch_root_and_cleans_it(self):
         ingestion_id = self.create(b"abcdefgh")
