@@ -325,8 +325,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as parent:
             scratch_root = os.path.join(parent, "attempt-scratch")
             directories = []
+            attempt_ids = []
 
             def handler(_node, context):
+                attempt_ids.append(context.attempt_id)
                 with patch.object(
                     settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
                 ):
@@ -346,7 +348,8 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             self.assertNotEqual(directories[0], directories[1])
             with self.repository._session() as session:
                 records = session.query(AttemptScratchOwnershipRecord).filter_by(
-                    purpose="input-reference"
+                    attempt_id=attempt_ids[0],
+                    purpose="input-reference",
                 ).all()
                 self.assertEqual(len(records), 2)
                 self.assertEqual({record.state for record in records}, {"CLEANED"})
