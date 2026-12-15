@@ -722,6 +722,31 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 self.assertEqual(record.last_error_code, "worker_or_boot_identity_mismatch")
             shutil.rmtree(orphan["path"])
 
+    def test_host_local_reaper_quarantines_worker_mismatch(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                "different-worker",
+                orphan["boot_id"],
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 0)
+            self.assertEqual(result["quarantined"], 1)
+            self.assertTrue(os.path.isdir(orphan["path"]))
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.state, "QUARANTINED")
+                self.assertEqual(
+                    record.last_error_code,
+                    "worker_or_boot_identity_mismatch",
+                )
+            shutil.rmtree(orphan["path"])
+
     def test_host_local_reaper_quarantines_root_inode_mismatch(self):
         with tempfile.TemporaryDirectory() as parent:
             root = os.path.join(parent, "attempt-scratch")
