@@ -20,7 +20,7 @@ This is the canonical index of accepted and proposed architecture decisions for 
 | [0012](0012-creative-project-continuity-and-provenance.md) | Tenant-owned creative project continuity and provenance | Accepted and implemented; customer/legal retention policy remains open |
 | [0014](0014-atomic-workflow-capacity-reservations.md) | Atomic workflow capacity reservations | Implemented in develop; production activation gated |
 | [0015](0015-provisional-input-contract-dispatch.md) | Versioned provisional-input gates for durable Stage dispatch | Implemented in develop; fixed-corpus performance acceptance remains open |
-| [0016](0016-tenant-head-fair-dispatch.md) | Tenant-head discovery for bounded outbox fairness | Implemented in develop; production durable dispatch remains disabled |
+| [0016](0016-tenant-head-fair-dispatch.md) | Tenant-head discovery for bounded outbox fairness | Implemented in develop; sustained-load starvation-bound acceptance remains open and production durable dispatch remains disabled |
 
 ## Identity, execution, and integration decisions
 

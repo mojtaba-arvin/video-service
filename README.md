@@ -6,7 +6,7 @@ The product is evolving from its original VOD pipeline toward six roadmap outcom
 
 ## Start locally
 
-The supported local development environment is Docker Compose. It provisions the application and its dependencies in one project; no separately cloned Redis, RabbitMQ, or MinIO repositories are required.
+The supported local development environment is Docker Compose. It provisions the application and its dependencies in one project; no separate infrastructure repositories are required.
 
 Requirements: Docker Engine/Desktop with the Docker Compose v2 plugin, Git, and OpenSSL.
 
