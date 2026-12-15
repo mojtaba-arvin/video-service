@@ -98,7 +98,7 @@ broker redelivery semantics in the deployed topology.
 ## Rollout gate
 
 The relay, plan dispatcher, node consumer, complete 13-operation handler
-registry, and test coverage are implemented in the branch. They are **not
+registry, and test coverage are implemented in `develop`. They are **not
 active in production**. The durable feature gate defaults to false, Beat only
 schedules the relay when the gate is enabled, and gRPC CreateJob remains on
 `legacy_celery` without inserting a durable dispatch intent.

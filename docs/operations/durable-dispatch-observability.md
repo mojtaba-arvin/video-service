@@ -8,7 +8,7 @@ PostgreSQL is authoritative for outbox state and append-only workflow events. Ce
 
 ## Repository implementation
 
-This branch implements a dependency-free Prometheus text exporter served at `/metrics` and `/healthz`:
+The repository implements a dependency-free Prometheus text exporter served at `/metrics` and `/healthz`. The current `develop` baseline is `41b30f06ca6f716621dbe97c26bf0c2ce4451e4d` (PR #463); the deployment evidence ledger below remains NOT RUN:
 
 - Loopback bind (`127.0.0.1:9108`) by default. Non-loopback binding requires explicit `WORKFLOW_OUTBOX_METRICS_ALLOW_REMOTE=true` and must remain behind an internal network policy.
 - Fixed bounded labels only: outbox state and relay outcome. No Job, Workflow, Outbox, tenant, operator, URL, filename, plan fingerprint, task ID, or arbitrary exception labels.

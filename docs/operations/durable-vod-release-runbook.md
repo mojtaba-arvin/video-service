@@ -57,7 +57,7 @@ deployed legacy API and workers.
 Do not downgrade by dropping workflow or outbox tables after any durable rows
 have been written. Migrations 0006–0010 now fail closed before removing tenant
 ownership, encrypted Job secrets, Attempt lease state, Outbox rows, or workflow
-dependency edges (PR #160). Migration `0016_cdn_delivery_telemetry` also
+the initial dependency-edge implementation (PR #160). Migration `0016_cdn_delivery_telemetry` is historical; later migration revisions are included in the current `develop` baseline. The current
 refuses to drop retained CDN delivery evidence; expire and purge rows before
 any reviewed downgrade. The PostgreSQL CI lane now also creates a separate,
 empty rehearsal database and executes the complete Alembic chain:
