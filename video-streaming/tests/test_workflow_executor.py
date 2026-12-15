@@ -321,6 +321,36 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     os.path.join(record.root_path, record.child_name)
                 ))
 
+    def test_same_attempt_can_register_distinct_directories_for_same_purpose(self):
+        with tempfile.TemporaryDirectory() as parent:
+            scratch_root = os.path.join(parent, "attempt-scratch")
+            directories = []
+
+            def handler(_node, context):
+                with patch.object(
+                    settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
+                ):
+                    for index in range(2):
+                        with attempt_temporary_directory(
+                            context, "input-reference"
+                        ) as directory:
+                            directories.append(directory)
+                            Path(directory, "probe-{}.json".format(index)).write_text(
+                                "{}", encoding="utf-8"
+                            )
+                return {"validation_report": VALID, "artifacts": [], "metrics": {}}
+
+            result = self.executor(handler).execute(self.job_id, "check")
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(len(directories), 2)
+            self.assertNotEqual(directories[0], directories[1])
+            with self.repository._session() as session:
+                records = session.query(AttemptScratchOwnershipRecord).filter_by(
+                    purpose="input-reference"
+                ).all()
+                self.assertEqual(len(records), 2)
+                self.assertEqual({record.state for record in records}, {"CLEANED"})
+
     def _create_orphaned_attempt_scratch(
             self, scratch_root, include_termination_receipt=True):
         directory_holder = {}
@@ -469,7 +499,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 self.assertEqual(record.last_error_code, "termination_scope_missing")
             shutil.rmtree(orphan["path"])
 
-    def test_host_local_reaper_quarantines_worker_or_boot_mismatch(self):
+    def test_host_local_reaper_skips_rows_owned_by_another_worker(self):
         with tempfile.TemporaryDirectory() as parent:
             root = os.path.join(parent, "attempt-scratch")
             orphan = self._create_orphaned_attempt_scratch(root)
@@ -481,17 +511,13 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             )
             result = reaper.run_once()
             self.assertEqual(result["claimed"], 0)
-            self.assertEqual(result["quarantined"], 1)
+            self.assertEqual(result["quarantined"], 0)
             self.assertTrue(os.path.isdir(orphan["path"]))
             with self.repository._session() as session:
                 record = session.get(
                     AttemptScratchOwnershipRecord, orphan["record_id"]
                 )
-                self.assertEqual(record.state, "QUARANTINED")
-                self.assertEqual(
-                    record.last_error_code,
-                    "worker_or_boot_identity_mismatch",
-                )
+                self.assertEqual(record.state, "CLEANUP_PENDING")
             shutil.rmtree(orphan["path"])
 
     def test_host_local_reaper_quarantines_boot_mismatch(self):
