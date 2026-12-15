@@ -22,10 +22,10 @@ docker compose logs -f video-streaming
 The preparation script is idempotent:
 
 - copies `video-streaming/video_streaming/.env.example` to `.env` only when the local file does not exist;
-- creates a local-only CA and Keycloak HTTPS certificate only when they are missing;
+- creates a local-only CA plus Keycloak HTTPS and gRPC server certificates only when they are missing;
 - creates host directories for downloaded and transcoded media.
 
-It does not overwrite existing `.env` values or existing certificates. Generated files and local credentials are ignored by Git.
+The preparation script does not overwrite existing `.env` values or existing certificates. The one-shot `keycloak-init` service updates only `TENANT_STORAGE_NAMESPACE_MAP` after it provisions the local Organization. Generated files and local credentials are ignored by Git.
 
 The application listens for gRPC over TLS on `localhost:8081`. The local CA in `scripts/local-dev/certs/ca.crt` signs both the Keycloak HTTPS certificate and the gRPC server certificate; configure your gRPC client to trust that CA.
 

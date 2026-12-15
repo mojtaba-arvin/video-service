@@ -86,20 +86,5 @@
       "id": "a2d4f7b1-52d9-4df3-8d81-44e1f4a10d33"
     }
   ],
-  "organizationsEnabled": true,
-  "organizations": [
-    {
-      "id": "a2d4f7b1-52d9-4df3-8d81-44e1f4a10d33",
-      "name": "Local Tenant",
-      "alias": "local-tenant",
-      "enabled": true,
-      "members": [
-        {
-          "id": "a2d4f7b1-52d9-4df3-8d81-44e1f4a10d33",
-          "username": "local-dev",
-          "membershipType": "UNMANAGED"
-        }
-      ]
-    }
-  ]
+  "organizationsEnabled": true
 }
