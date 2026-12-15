@@ -75,4 +75,8 @@ else
     echo "Keeping existing local HTTPS and gRPC TLS certificates."
 fi
 
-echo "Preparation complete. Start the stack with: docker compose up --build -d"
+chgrp "$(id -g)" "$CERT_DIR/keycloak.key"
+chmod 640 "$CERT_DIR/keycloak.key"
+
+echo "Keycloak certificate key is readable only by its owner and local Compose group."
+echo "Preparation complete. Start the stack with: LOCAL_GID=$(id -g) docker compose up --build -d"
