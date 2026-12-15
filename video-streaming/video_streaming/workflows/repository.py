@@ -2531,7 +2531,8 @@ class WorkflowRepository:
                 }:
                     continue
                 if (
-                    attempt.lease_owner is not None
+                    attempt.finished_at is None
+                    or attempt.lease_owner is not None
                     or attempt.lease_token_hash is not None
                     or attempt.lease_expires_at is not None
                     or attempt.heartbeat_at is not None
