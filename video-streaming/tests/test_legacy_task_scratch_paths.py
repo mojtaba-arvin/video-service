@@ -61,7 +61,7 @@ class LegacyTaskScratchPathTests(unittest.TestCase):
                     )
 
     def test_request_id_rejects_posix_windows_and_nul_path_syntax(self):
-        for value in ("../outside", "/absolute", r"..\\outside", r"C:\\outside", "bad\\x00id"):
+        for value in ("../outside", "/absolute", r"..\outside", r"C:\outside", "bad\x00id"):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(ValueError, "request_id"):
                     BaseStreamingTask._legacy_path_component(value, "request_id")
