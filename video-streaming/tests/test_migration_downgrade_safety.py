@@ -19,6 +19,9 @@ class _ScalarResult:
     def scalar_one(self):
         return self.count
 
+    def first(self):
+        return None if self.count == 0 else (self.count,)
+
 
 class _Connection:
     def __init__(self, count):
