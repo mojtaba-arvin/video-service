@@ -291,7 +291,13 @@ def _remove_directory_contents(directory_fd, expected_device, depth=0, budget=No
                     "nested_directory_identity_changed",
                     "nested scratch directory changed before removal",
                 )
-            os.rmdir(child_name, dir_fd=directory_fd)
+            try:
+                os.rmdir(child_name, dir_fd=directory_fd)
+            except FileNotFoundError as exc:
+                raise ScratchPathIdentityError(
+                    "nested_directory_disappeared",
+                    "a nested scratch directory disappeared during removal",
+                ) from exc
             continue
 
         if not stat.S_ISREG(child_info.st_mode) or child_info.st_nlink > 1:
@@ -300,11 +306,17 @@ def _remove_directory_contents(directory_fd, expected_device, depth=0, budget=No
                 "scratch tree contains a symlink, special file, or multiply-linked file",
             )
 
-        file_fd = os.open(
-            child_name,
-            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
-            dir_fd=directory_fd,
-        )
+        try:
+            file_fd = os.open(
+                child_name,
+                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
+                dir_fd=directory_fd,
+            )
+        except FileNotFoundError as exc:
+            raise ScratchPathIdentityError(
+                "nested_file_disappeared",
+                "a nested scratch file disappeared while it was opened",
+            ) from exc
         try:
             opened = os.fstat(file_fd)
             if (opened.st_dev, opened.st_ino) != (
@@ -337,7 +349,13 @@ def _remove_directory_contents(directory_fd, expected_device, depth=0, budget=No
                 "file_identity_changed",
                 "scratch file changed before unlink",
             )
-        os.unlink(child_name, dir_fd=directory_fd)
+        try:
+            os.unlink(child_name, dir_fd=directory_fd)
+        except FileNotFoundError as exc:
+            raise ScratchPathIdentityError(
+                "nested_file_disappeared",
+                "a nested scratch file disappeared during unlink",
+            ) from exc
 
 
 def remove_private_scratch_directory(
