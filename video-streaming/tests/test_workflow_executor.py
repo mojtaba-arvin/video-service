@@ -433,6 +433,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             )
             result = reaper.run_once()
             self.assertEqual(result["claimed"], 0)
+            self.assertEqual(result["quarantined"], 1)
             self.assertTrue(os.path.isdir(orphan["path"]))
             with self.repository._session() as session:
                 record = session.get(
@@ -454,6 +455,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             )
             result = reaper.run_once()
             self.assertEqual(result["claimed"], 0)
+            self.assertEqual(result["quarantined"], 1)
             self.assertTrue(os.path.isdir(orphan["path"]))
             with self.repository._session() as session:
                 record = session.get(
