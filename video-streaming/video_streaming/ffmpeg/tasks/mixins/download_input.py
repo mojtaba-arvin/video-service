@@ -89,7 +89,7 @@ class DownloadInputMixin(BaseInputMixin):
         # destination path of input on local machine
         input_path = os.path.join(
             self.get_inputs_root_directory(request_id),
-            str(input_number),
+            self._legacy_path_component(input_number, "input_number"),
             input_filename)
 
         return input_path
