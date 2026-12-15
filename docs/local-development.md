@@ -42,6 +42,18 @@ The application listens for gRPC over TLS on `localhost:8081`. The local CA in `
 | MinIO console | 9001 | Local object browser |
 | Keycloak HTTPS | 8443 | Development OIDC issuer and token endpoint |
 
+Development-only service credentials:
+
+| Service | Username | Password |
+|---|---|---|
+| PostgreSQL | `video` | `video-local` |
+| RabbitMQ / management UI | `video` | `video-local` |
+| MinIO / console | `local-video` | `local-video-secret` |
+| Keycloak administrator | `admin` | `local-admin-password` |
+| Keycloak development user | `local-dev` | `local-dev-password` |
+
+These values are public local fixtures, not secrets. Never use them in a shared, hosted, or production environment.
+
 PostgreSQL, Redis, RabbitMQ, and MinIO use named volumes so data survives a normal `docker compose down`. Downloaded and transcoded working files are stored under the repository's ignored `tmp/` directory.
 
 ## Development-only identity and storage

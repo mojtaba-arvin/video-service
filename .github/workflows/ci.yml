@@ -202,6 +202,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          oidc_ready=false
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --show-error \
+              --cacert scripts/local-dev/certs/ca.crt \
+              https://localhost:8443/realms/video-local/.well-known/openid-configuration >/dev/null; then
+              oidc_ready=true
+              break
+            fi
+            sleep 5
+          done
+          [[ "$oidc_ready" == "true" ]]
           token_response="$(curl --fail --silent --show-error \
             --cacert scripts/local-dev/certs/ca.crt \
             --request POST \
