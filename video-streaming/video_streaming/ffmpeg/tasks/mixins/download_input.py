@@ -84,7 +84,9 @@ class DownloadInputMixin(BaseInputMixin):
                             input_number):
         """set self.input_path"""
 
-        input_filename = s3_input_key.rpartition('/')[-1]
+        input_filename = self._legacy_path_component(
+            s3_input_key.rpartition('/')[-1], "s3_input_key filename"
+        )
 
         # destination path of input on local machine
         input_path = os.path.join(
