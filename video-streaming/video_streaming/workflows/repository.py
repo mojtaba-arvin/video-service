@@ -2431,6 +2431,226 @@ class WorkflowRepository:
                 )
             return True
 
+    def claim_attempt_scratch_cleanup(
+            self, root_path, root_device, root_inode, worker_id, boot_id,
+            limit=100, claim_ttl_seconds=60, now=None):
+        """Claim only terminal Attempt scratch with matching empty-scope evidence."""
+        if (
+            not isinstance(root_path, str)
+            or not os.path.isabs(root_path)
+            or os.path.normpath(root_path) != root_path
+            or any(
+                isinstance(value, bool) or not isinstance(value, int) or value <= 0
+                for value in (root_device, root_inode)
+            )
+            or not isinstance(worker_id, str)
+            or not worker_id.strip()
+            or not isinstance(boot_id, str)
+            or not boot_id.strip()
+            or not 1 <= int(limit) <= 500
+            or not 10 <= int(claim_ttl_seconds) <= 600
+        ):
+            raise ValueError("Attempt scratch reaper claim identity is invalid")
+
+        now = now or utcnow()
+        claims = []
+        with self._session.begin() as session:
+            records = session.execute(
+                select(WorkflowScratchOwnershipRecord)
+                .where(
+                    WorkflowScratchOwnershipRecord.owner_kind == "ATTEMPT",
+                    WorkflowScratchOwnershipRecord.root_path == root_path,
+                    WorkflowScratchOwnershipRecord.state.in_(
+                        ("ALLOCATING", "ACTIVE", "CLEANUP_PENDING")
+                    ),
+                    or_(
+                        WorkflowScratchOwnershipRecord.next_retry_at.is_(None),
+                        WorkflowScratchOwnershipRecord.next_retry_at <= now,
+                    ),
+                    or_(
+                        WorkflowScratchOwnershipRecord.claim_expires_at.is_(None),
+                        WorkflowScratchOwnershipRecord.claim_expires_at <= now,
+                    ),
+                )
+                .order_by(
+                    WorkflowScratchOwnershipRecord.registered_at,
+                    WorkflowScratchOwnershipRecord.updated_at,
+                )
+                .limit(int(limit))
+                .with_for_update(skip_locked=True)
+            ).scalars().all()
+
+            for record in records:
+                def quarantine(code):
+                    record.state = "QUARANTINED"
+                    record.last_error_code = code
+                    record.claim_token_sha256 = None
+                    record.claim_expires_at = None
+                    record.next_retry_at = None
+                    record.updated_at = now
+
+                if (
+                    record.root_device != root_device
+                    or record.root_inode != root_inode
+                ):
+                    quarantine("root_identity_mismatch")
+                    continue
+                if record.worker_id != worker_id or record.boot_id != boot_id:
+                    quarantine("worker_or_boot_identity_mismatch")
+                    continue
+
+                attempt = session.get(AttemptRecord, record.attempt_id)
+                if attempt is None:
+                    quarantine("attempt_owner_missing")
+                    continue
+                if attempt.state == AttemptState.RUNNING.value:
+                    continue
+                if attempt.state not in {
+                    AttemptState.SUCCEEDED.value,
+                    AttemptState.RETRYABLE.value,
+                    AttemptState.FAILED.value,
+                    AttemptState.CANCELLED.value,
+                }:
+                    continue
+                if (
+                    attempt.lease_owner is not None
+                    or attempt.lease_token_hash is not None
+                    or attempt.lease_expires_at is not None
+                    or attempt.heartbeat_at is not None
+                ):
+                    continue
+
+                scope = session.execute(
+                    select(AttemptScopeOwnershipRecord).where(
+                        AttemptScopeOwnershipRecord.attempt_id == attempt.id,
+                        AttemptScopeOwnershipRecord.worker_id == record.worker_id,
+                        AttemptScopeOwnershipRecord.boot_id == record.boot_id,
+                        AttemptScopeOwnershipRecord.lease_identity_sha256
+                        == record.lease_identity_sha256,
+                    )
+                ).scalar_one_or_none()
+                if scope is None:
+                    quarantine("termination_scope_missing")
+                    continue
+                if scope.state != "CLEANED":
+                    continue
+
+                receipt = session.execute(
+                    select(AttemptTerminationReceiptRecord).where(
+                        AttemptTerminationReceiptRecord.attempt_id == attempt.id,
+                        AttemptTerminationReceiptRecord.worker_id == record.worker_id,
+                        AttemptTerminationReceiptRecord.boot_id == record.boot_id,
+                        AttemptTerminationReceiptRecord.lease_identity_sha256
+                        == record.lease_identity_sha256,
+                    )
+                ).scalar_one_or_none()
+                if receipt is None:
+                    quarantine("termination_receipt_missing")
+                    continue
+                if (
+                    receipt.scope_id != scope.scope_id
+                    or receipt.scope_device != scope.scope_device
+                    or receipt.scope_inode != scope.scope_inode
+                    or receipt.outcome not in {
+                        "NATURAL_EXIT", "CGROUP_KILL", "SUPERVISOR_RESTART"
+                    }
+                ):
+                    quarantine("termination_receipt_identity_mismatch")
+                    continue
+
+                if record.state in ("ACTIVE", "CLEANUP_PENDING") and (
+                    record.child_device is None or record.child_inode is None
+                ):
+                    quarantine("child_identity_missing")
+                    continue
+
+                claim_token = secrets.token_urlsafe(32)
+                record.claim_token_sha256 = hashlib.sha256(
+                    claim_token.encode("utf-8")
+                ).hexdigest()
+                record.claim_expires_at = now + timedelta(
+                    seconds=int(claim_ttl_seconds)
+                )
+                record.updated_at = now
+                claims.append({
+                    "record_id": record.id,
+                    "attempt_id": record.attempt_id,
+                    "purpose": record.purpose,
+                    "root_path": record.root_path,
+                    "root_device": record.root_device,
+                    "root_inode": record.root_inode,
+                    "child_name": record.child_name,
+                    "child_device": record.child_device,
+                    "child_inode": record.child_inode,
+                    "worker_id": record.worker_id,
+                    "boot_id": record.boot_id,
+                    "lease_identity_sha256": record.lease_identity_sha256,
+                    "state": record.state,
+                    "claim_token": claim_token,
+                })
+        return claims
+
+    def complete_attempt_scratch_cleanup(
+            self, record_id, claim_token, outcome, reason=None,
+            retry_delay_seconds=30, max_attempts=3, now=None):
+        """Complete, quarantine, or bounded-retry one claimed scratch cleanup."""
+        if outcome not in ("CLEANED", "MISSING", "QUARANTINED", "RETRY"):
+            raise ValueError("Attempt scratch reaper outcome is invalid")
+        if not isinstance(claim_token, str) or len(claim_token) < 32:
+            raise ValueError("Attempt scratch reaper claim token is invalid")
+        if not 1 <= int(max_attempts) <= 10 or not 1 <= int(retry_delay_seconds) <= 3600:
+            raise ValueError("Attempt scratch reaper retry policy is invalid")
+
+        now = now or utcnow()
+        claim_hash = hashlib.sha256(claim_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            record = session.execute(
+                select(WorkflowScratchOwnershipRecord)
+                .where(WorkflowScratchOwnershipRecord.id == record_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if record is None:
+                return False
+            expiry = record.claim_expires_at
+            if expiry is not None and (expiry.tzinfo is None or expiry.utcoffset() is None):
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if (
+                record.claim_token_sha256 is None
+                or not hmac.compare_digest(record.claim_token_sha256, claim_hash)
+                or expiry is None
+                or expiry <= now
+            ):
+                raise InvalidStateTransition("Attempt scratch cleanup claim is fenced or expired")
+
+            safe_reason = re.sub(
+                r"[^A-Za-z0-9_.-]", "_", str(reason or outcome.lower())
+            )[:128]
+            if outcome in ("CLEANED", "MISSING"):
+                record.state = outcome
+                record.cleanup_completed_at = now
+                record.last_error_code = None if outcome == "CLEANED" else safe_reason
+                record.next_retry_at = None
+            elif outcome == "QUARANTINED":
+                record.state = "QUARANTINED"
+                record.last_error_code = safe_reason
+                record.next_retry_at = None
+            else:
+                record.cleanup_attempts += 1
+                record.last_error_code = safe_reason
+                if record.cleanup_attempts >= int(max_attempts):
+                    record.state = "QUARANTINED"
+                    record.last_error_code = "cleanup_retry_exhausted"
+                    record.next_retry_at = None
+                else:
+                    record.state = "CLEANUP_PENDING"
+                    record.next_retry_at = now + timedelta(
+                        seconds=int(retry_delay_seconds)
+                    )
+            record.claim_token_sha256 = None
+            record.claim_expires_at = None
+            record.updated_at = now
+            return record.state
+
     def mark_attempt_scope_cleanup_pending(self, attempt_id, reason=None, now=None):
         """Retain durable ownership when worker-side receipt or cleanup fails."""
         now = now or utcnow()
