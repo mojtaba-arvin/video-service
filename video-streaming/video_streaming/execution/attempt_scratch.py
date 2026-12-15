@@ -5,6 +5,7 @@ verified directory descriptors. Unverified process termination defers cleanup
 for the host-local reaper; no path-based recursive deletion is used.
 """
 from contextlib import contextmanager
+import logging
 import os
 import re
 import secrets
@@ -20,6 +21,10 @@ from video_streaming.scratch_paths import (
     remove_private_scratch_directory,
 )
 from video_streaming.execution.errors import ProcessTreeTerminationError
+from video_streaming.workflows.domain import AttemptLeaseLost
+
+
+_LOG = logging.getLogger(__name__)
 
 
 _ATTEMPT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -154,11 +159,28 @@ def attempt_temporary_directory(context, purpose):
                 )
             except FileNotFoundError:
                 if persistent:
-                    finish(record_id, "MISSING", "scratch_child_missing")
+                    try:
+                        finish(record_id, "MISSING", "scratch_child_missing")
+                    except AttemptLeaseLost:
+                        _LOG.debug(
+                            "scratch child was already absent after the Attempt lease expired"
+                        )
             except ScratchPathIdentityError as exc:
-                if persistent:
-                    finish(record_id, "QUARANTINED", exc.code)
-                raise
+                if persistent and exc.code == "scratch_tree_entry_limit_exceeded":
+                    try:
+                        finish(record_id, "QUARANTINED", exc.code)
+                    except AttemptLeaseLost:
+                        _LOG.warning(
+                            "scratch cleanup exceeded its entry budget after the Attempt lease expired"
+                        )
+                    else:
+                        _LOG.warning(
+                            "scratch directory quarantined after exceeding cleanup entry budget"
+                        )
+                else:
+                    if persistent:
+                        finish(record_id, "QUARANTINED", exc.code)
+                    raise
             except OSError:
                 if persistent:
                     finish(record_id, "CLEANUP_PENDING", "directory_cleanup_failed")
