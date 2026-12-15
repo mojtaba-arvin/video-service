@@ -15,7 +15,7 @@ git clone https://github.com/mojtaba-arvin/video-service.git
 cd video-service
 git switch develop
 sh scripts/local-dev/prepare.sh
-docker compose up --build -d
+LOCAL_GID="$(id -g)" docker compose up --build -d
 docker compose ps
 docker compose logs -f video-streaming
 ```
