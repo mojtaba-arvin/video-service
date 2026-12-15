@@ -437,3 +437,33 @@ The repository documentation and developer entry point are being reconciled agai
 - Repository-bootstrap policy documents remain under their declared Bootstrap ownership and are indexed separately from product architecture; they are not deployment or product-roadmap requirements.
 
 This section supersedes earlier README setup instructions and older documentation snapshots where they conflict with the current local Compose entry point or the verified implementation inventory. The PR is not considered accepted until its exact-head required CI checks pass.
+
+
+## 23. Issue #72 host-local scratch reaper repair — 2026-12-15
+
+PR [#467](https://github.com/mojtaba-arvin/video-service/pull/467) is the active Attempt-owned orphan-recovery increment. It adds a generalized scratch ownership ledger, legacy Attempt-table compatibility view/trigger, descriptor-relative no-follow path operations, and a host-local reaper. Deletion remains gated by terminal Attempt state, released lease fields, a matching cleaned process-scope record, and authenticated termination receipt. The reaper flag remains disabled by default.
+
+The 12 findings from the initial CodeRabbit review have maintainer replies and resolved inline threads. The pre-fix formal `CHANGES_REQUESTED` review remains active; fresh formal review is requested but not assumed. No review dismissal or bypass is used.
+
+The previous exact-head run on `b72e8357dbd3f6c32c5607562a84d80e02291dca` exposed two real failures: PostgreSQL disallowed `FOR UPDATE` over the nullable side of the scope outer join, and the migration unit-test result stub did not implement `first()`. Both were fixed in code commit `f2f7927392010e1a4b685c08ed5265ff4fa465a3` by replacing the outer join with a `NOT EXISTS` scope predicate and completing the migration-test stub. The exact-head runs [#49577641603](https://github.com/mojtaba-arvin/video-service/actions/runs/49577641603) and [#49577641357](https://github.com/mojtaba-arvin/video-service/actions/runs/49577641357) were queued when this execution-plan update was prepared. Any documentation commit after that code head requires its own exact-head validation; no earlier run is substituted.
+
+The old candidate branch `work/issue-72-execution` at `44e4745cedcf96a802206395d18577cd7de01d40` has no open PR and all 15 paths changed from `develop` are present in the replacement branch. Its guarded deletion is submitted as Gateway request [#6687](https://github.com/mojtaba-arvin/github-agent-gateway/issues/6687); deletion is pending Gateway preflight/read-back. The active PR branch is expected to auto-delete on merge because repository metadata reports `delete_branch_on_merge=true`.
+
+### Remaining Issue #72 gates
+
+1. Obtain redacted diagnostic output from the actual worker/container.
+2. Select the filesystem-boundary quota backend from actual mount, filesystem, and privilege evidence.
+3. Implement hard byte enforcement, typed quota-exceeded behavior, and current/high-water allocated-byte accounting.
+4. Verify Attempt-owned orphan recovery on the actual deployed worker; do not enable the reaper flag from CI evidence alone.
+5. Migrate remaining legacy Celery task scratch/download/processed paths.
+6. Persist incremental-ingestion session scratch identity and implement safe finalization fencing/orphan recovery.
+7. Complete privileged Linux acceptance against the selected backend.
+
+Keep `ATTEMPT_CGROUP_V2_ENABLED=false` and disk enforcement disabled until deployed-host acceptance passes. The reaper increment does not close #72 or imply filesystem quota enforcement.
+
+### Other active roadmap gates
+
+- #73: production OIDC/JWKS and tenant-policy provisioning/reconciliation, legacy unowned-Job reconciliation, approved secret migration, staging evidence, and receiver-owned replay suppression (#315).
+- #369: deployed cgroup-v2 delegation and signed termination-receipt acceptance.
+- #430: explicit registry/package ownership and visibility, publish workflow, immutable digest read-back, verifiable provenance, and matching GitHub Release/tag. No release is published.
+- #261, #262, #301, #309, #315: data-retention approval, licensed multi-source codec/GPU corpus, ingestion/backpressure measurement, real edge/network economics, and receiver-side webhook deduplication remain evidence/owner-dependent gates.
