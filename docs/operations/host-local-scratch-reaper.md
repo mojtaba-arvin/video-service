@@ -66,7 +66,9 @@ scope ownership are never deleted.
 
 Before removal, the process reopens the configured root and child using
 no-follow directory descriptors and verifies the recorded device/inode,
-ownership, mode, and filesystem boundary. Symlinks, special files, hard links,
+ownership, mode, and filesystem boundary. Recursive cleanup streams directory entries and is bounded to depth 32
+and 10,000 total entries per scratch tree; larger or ambiguous trees are
+quarantined rather than partially treated as complete. Symlinks, special files, hard links,
 foreign owners, changed identities, and unrecorded `ALLOCATING` children are
 quarantined. Transient cleanup errors use bounded retry; retry exhaustion is
 quarantined for inspection. A missing child is recorded as `MISSING`.
