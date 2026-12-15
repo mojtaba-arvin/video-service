@@ -70,6 +70,17 @@ class IngestionSessionRecord(Base):
     __tablename__ = "workflow_ingestions"
     __table_args__ = (
         CheckConstraint("revision >= 0", name="ck_workflow_ingestion_revision"),
+        CheckConstraint(
+            "(finalization_token_sha256 IS NULL AND finalization_lease_expires_at IS NULL) OR "
+            "(finalization_token_sha256 IS NOT NULL AND "
+            "length(finalization_token_sha256) = 64 AND "
+            "finalization_lease_expires_at IS NOT NULL)",
+            name="ck_workflow_ingestion_finalization_lease",
+        ),
+        CheckConstraint(
+            "finalization_attempts >= 0",
+            name="ck_workflow_ingestion_finalization_attempts",
+        ),
         CheckConstraint("chunk_size_bytes > 0", name="ck_workflow_ingestion_chunk_size"),
         CheckConstraint("max_pending_chunks > 0", name="ck_workflow_ingestion_pending_limit"),
         CheckConstraint(
