@@ -1,13 +1,13 @@
 """Add expiring ownership to incremental-ingestion finalization.
 
-Revision ID: 0028_ingestion_finalization_lease
+Revision ID: 0028_ingestion_finalize_lease
 Revises: 0027_host_local_scratch_reaper
 """
 from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0028_ingestion_finalization_lease"
+revision = "0028_ingestion_finalize_lease"
 down_revision = "0027_host_local_scratch_reaper"
 branch_labels = None
 depends_on = None
