@@ -432,7 +432,7 @@ The repository documentation and developer entry point are being reconciled agai
 - The root README is the product landing page; it no longer describes the original external-network Compose overlays or separate service repositories.
 - The [documentation index](../README.md) separates product architecture, operations, accepted ADRs, engineering references, and historical research.
 - The [verified current-state document](../architecture/current-state.md) replaces the 2021-era static architecture review and distinguishes merged code from disabled rollout paths and external acceptance.
-- The supported local environment is the root [`compose.yaml`](../../compose.yaml), with PostgreSQL migrations, Redis, RabbitMQ, S3Mock, local HTTPS Keycloak, and TLS-protected gRPC. The local profile uses development-only credentials and keeps `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` and `ATTEMPT_CGROUP_V2_ENABLED=false`.
+- The supported local environment is the root [`compose.yaml`](../../compose.yaml), with PostgreSQL migrations, Redis, RabbitMQ, S3Mock, local HTTPS Keycloak Organizations-based OIDC, and TLS-protected gRPC. The local profile uses development-only credentials and keeps `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` and `ATTEMPT_CGROUP_V2_ENABLED=false`.
 - Local Compose startup and smoke acceptance are repository-owned CI work. They do not prove staging/production KMS/STS/IAM, deployed broker redelivery, cgroup delegation, hard disk quotas, backups, or production readiness.
 - Repository-bootstrap policy documents remain under their declared Bootstrap ownership and are indexed separately from product architecture; they are not deployment or product-roadmap requirements.
 

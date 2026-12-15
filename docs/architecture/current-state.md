@@ -80,7 +80,7 @@ The supported local environment is defined by the root [`compose.yaml`](../../co
 - PostgreSQL and automatic schema migration;
 - Redis and RabbitMQ;
 - S3Mock with initialized input/output buckets;
-- a local HTTPS Keycloak realm for development-only OIDC tokens.
+- a local HTTPS Keycloak Organizations realm for development-only OIDC tokens, with the immutable Organization ID mapped to the verifier's tenant claim.
 
 The local profile uses development-only credentials, keeps durable dispatch and cgroup-v2 enforcement disabled, and does not simulate KMS/STS/IAM or production acceptance. It is a developer environment, not a production deployment blueprint.
 
