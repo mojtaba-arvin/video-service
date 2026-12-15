@@ -48,7 +48,6 @@ Development-only service credentials:
 |---|---|---|
 | PostgreSQL | `video` | `video-local` |
 | RabbitMQ / management UI | `video` | `video-local` |
-
 | Keycloak administrator | `admin` | `local-admin-password` |
 | Keycloak development user | `local-dev` | `local-dev-password` |
 
