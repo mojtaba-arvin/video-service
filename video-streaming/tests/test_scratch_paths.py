@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from video_streaming.scratch_paths import (
     ScratchPathIdentityError,
@@ -88,6 +89,24 @@ class ScratchPathSafetyTests(unittest.TestCase):
             os.symlink(actual, alias)
             with self.assertRaisesRegex(ValueError, "symlink component"):
                 ensure_safe_scratch_root(alias, create=False)
+
+    def test_partial_child_creation_is_removed_when_child_open_fails(self):
+        with tempfile.TemporaryDirectory() as root:
+            real_open = os.open
+
+            def fail_child_open(path, flags, *args, **kwargs):
+                if kwargs.get("dir_fd") is not None:
+                    raise OSError(24, "too many open files")
+                return real_open(path, flags, *args, **kwargs)
+
+            with patch("video_streaming.scratch_paths.os.open", side_effect=fail_child_open):
+                with self.assertRaises(OSError):
+                    create_private_scratch_directory(
+                        root,
+                        "partial-child",
+                    )
+
+            self.assertFalse(os.path.lexists(os.path.join(root, "partial-child")))
 
     def test_child_identity_is_required_for_deletion(self):
         with tempfile.TemporaryDirectory() as root:
