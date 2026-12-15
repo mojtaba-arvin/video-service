@@ -122,6 +122,31 @@ def provision():
     if not user or not user.get("id"):
         raise RuntimeError("Local Keycloak user was not imported")
     user_id = user["id"]
+    user_path = f"/admin/realms/{REALM}/users/{user_id}"
+    user_profile = get_json(user_path, token)
+    required_actions = user_profile.get("requiredActions") or []
+    profile_changed = (
+        bool(required_actions)
+        or not user_profile.get("firstName")
+        or not user_profile.get("lastName")
+        or not user_profile.get("emailVerified")
+    )
+    if profile_changed:
+        user_profile["firstName"] = user_profile.get("firstName") or "Local"
+        user_profile["lastName"] = user_profile.get("lastName") or "Developer"
+        user_profile["emailVerified"] = True
+        user_profile["requiredActions"] = []
+        status, _, payload = request(
+            "PUT",
+            user_path,
+            token=token,
+            body=user_profile,
+        )
+        if status not in (200, 204):
+            raise RuntimeError(
+                f"Could not complete the local Keycloak test account: "
+                f"HTTP {status}: {payload[:500]!r}"
+            )
 
     members = get_json(
         f"/admin/realms/{REALM}/organizations/{organization_id}/members?max=100",
