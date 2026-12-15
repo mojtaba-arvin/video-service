@@ -225,8 +225,21 @@ def create_private_scratch_directory(
         os.close(root_fd)
 
 
-def _remove_directory_contents(directory_fd, expected_device):
+def _remove_directory_contents(directory_fd, expected_device, depth=0, budget=None):
+    if budget is None:
+        budget = [0]
+    if depth > 64:
+        raise ScratchPathIdentityError(
+            "scratch_tree_depth_exceeded",
+            "scratch tree exceeds the safe recursion depth",
+        )
     for child_name in os.listdir(directory_fd):
+        budget[0] += 1
+        if budget[0] > 100000:
+            raise ScratchPathIdentityError(
+                "scratch_tree_entry_limit_exceeded",
+                "scratch tree exceeds the bounded cleanup entry limit",
+            )
         child_info = os.stat(
             child_name,
             dir_fd=directory_fd,
@@ -236,6 +249,11 @@ def _remove_directory_contents(directory_fd, expected_device):
             raise ScratchPathIdentityError(
                 "nested_device_mismatch",
                 "scratch tree contains a mount or device boundary",
+            )
+        if child_info.st_uid != os.geteuid():
+            raise ScratchPathIdentityError(
+                "nested_owner_mismatch",
+                "scratch tree contains an entry owned by another user",
             )
 
         if stat.S_ISDIR(child_info.st_mode):
@@ -254,7 +272,7 @@ def _remove_directory_contents(directory_fd, expected_device):
                         "nested_directory_identity_changed",
                         "nested scratch directory changed while it was opened",
                     )
-                _remove_directory_contents(child_fd, expected_device)
+                _remove_directory_contents(child_fd, expected_device, depth + 1, budget)
             finally:
                 os.close(child_fd)
 
