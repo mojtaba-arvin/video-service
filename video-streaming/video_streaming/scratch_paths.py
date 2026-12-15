@@ -49,7 +49,7 @@ def ensure_safe_scratch_root(configured_root, create=True, reject_percent=False)
     if not configured_root or not os.path.isabs(configured_root):
         raise ValueError("scratch root must be an absolute path")
     if reject_percent and "%" in configured_root:
-        raise ValueError("scratch root must not contain '%' ")
+        raise ValueError("scratch root must not contain '%'")
     root = os.path.normpath(configured_root)
     if root == os.path.sep:
         raise ValueError("filesystem root cannot be used as a scratch root")
