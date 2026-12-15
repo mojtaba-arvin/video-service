@@ -858,12 +858,13 @@ class IncrementalIngestionService:
                 if row.final_sha256 != final_hash or row.final_size_bytes != total:
                     raise IngestionConflict("completed ingestion differs from this finalization")
                 return self._snapshot(row, chunks)
-            if (
-                row.state != "FINALIZING"
-                or row.finalization_token_sha256 != token_hash
-                or row.finalization_lease_expires_at is None
-                or row.finalization_lease_expires_at <= utcnow()
-            ):
+            active_lease = session.query(IngestionSessionRecord.id).filter(
+                IngestionSessionRecord.id == ingestion_id,
+                IngestionSessionRecord.state == "FINALIZING",
+                IngestionSessionRecord.finalization_token_sha256 == token_hash,
+                IngestionSessionRecord.finalization_lease_expires_at > utcnow(),
+            ).first()
+            if active_lease is None:
                 raise IngestionFinalizationBusy(
                     "finalization lease expired or was acquired by another worker"
                 )
