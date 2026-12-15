@@ -225,7 +225,6 @@ def create_private_scratch_directory(
 
 def _remove_directory_contents(directory_fd, expected_device):
     for child_name in os.listdir(directory_fd):
-        _validate_child_name(child_name)
         child_info = os.stat(
             child_name,
             dir_fd=directory_fd,
