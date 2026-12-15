@@ -79,7 +79,7 @@ The supported local environment is defined by the root [`compose.yaml`](../../co
 - the gRPC/Celery/Beat application container;
 - PostgreSQL and automatic schema migration;
 - Redis and RabbitMQ;
-- MinIO with initialized input/output buckets;
+- S3Mock with initialized input/output buckets;
 - a local HTTPS Keycloak realm for development-only OIDC tokens.
 
 The local profile uses development-only credentials, keeps durable dispatch and cgroup-v2 enforcement disabled, and does not simulate KMS/STS/IAM or production acceptance. It is a developer environment, not a production deployment blueprint.

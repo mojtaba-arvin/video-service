@@ -233,6 +233,6 @@ This closes the missing *normal-lifecycle placement and cleanup* slice only. The
 
 ## Local developer environment
 
-The supported repository-local developer environment is the self-contained [Docker Compose profile](../local-development.md) defined in the root [compose.yaml](../../compose.yaml). It provisions PostgreSQL, Redis, RabbitMQ, MinIO, and a local HTTPS OIDC issuer alongside the application. This improves reproducibility for development and repository-owned tests; it does not change production readiness, staging acceptance, or any of the six strategic-goal maturity ratings.
+The supported repository-local developer environment is the self-contained [Docker Compose profile](../local-development.md) defined in the root [compose.yaml](../../compose.yaml). It provisions PostgreSQL, Redis, RabbitMQ, S3Mock, and a local HTTPS OIDC issuer alongside the application. This improves reproducibility for development and repository-owned tests; it does not change production readiness, staging acceptance, or any of the six strategic-goal maturity ratings.
 
 The local profile intentionally keeps durable dispatch and cgroup-v2 enforcement disabled. It is not evidence for production KMS/STS/IAM, deployed broker redelivery, deployed cgroup delegation, filesystem quotas, or real-world edge/codec economics.

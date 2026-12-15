@@ -38,8 +38,8 @@ The application listens for gRPC over TLS on `localhost:8081`. The local CA in `
 | Redis | 6379 | Celery result backend and cache |
 | RabbitMQ | 5672 | Celery broker |
 | RabbitMQ management | 15672 | Local broker administration UI |
-| MinIO S3 API | 9000 | Input/output object storage |
-| MinIO console | 9001 | Local object browser |
+| S3Mock API | 9090 | Local S3-compatible input/output storage |
+| S3Mock HTTPS | 9191 | Optional local HTTPS endpoint |
 | Keycloak HTTPS | 8443 | Development OIDC issuer and token endpoint |
 
 Development-only service credentials:
@@ -48,7 +48,7 @@ Development-only service credentials:
 |---|---|---|
 | PostgreSQL | `video` | `video-local` |
 | RabbitMQ / management UI | `video` | `video-local` |
-| MinIO / console | `local-video` | `local-video-secret` |
+| S3Mock | Uses the local test access key configured in Compose; it is not a production identity boundary |
 | Keycloak administrator | `admin` | `local-admin-password` |
 | Keycloak development user | `local-dev` | `local-dev-password` |
 
@@ -86,7 +86,7 @@ curl --silent --show-error \
 
 Use the returned `access_token` as the gRPC bearer token. Do not reuse these credentials, certificates, or tokens outside this local stack.
 
-MinIO is initialized with `video-input` and `video-output` buckets. The local Keycloak Organization's immutable ID is used as the authorization tenant key; the generated local policy restricts it to the `local-tenant/` prefix in those buckets. The development access key and secret are configured only inside Compose.
+S3Mock creates `video-input` and `video-output` on startup and persists objects in the `s3mock-data` named volume. The local Keycloak Organization's immutable ID is used as the authorization tenant key; the generated local policy restricts it to the `local-tenant/` prefix in those buckets. S3Mock implements a subset of S3 for local development and does not replace acceptance against the production object-store provider.
 
 ## Common operations
 

@@ -227,6 +227,8 @@ jobs:
           docker compose -f compose.yaml exec -T -e LOCAL_ACCESS_TOKEN="$access_token" video-streaming python -c '
           import os
           import grpc
+          import boto3
+          from botocore.config import Config
           from grpc_health.v1 import health_pb2, health_pb2_grpc
           from video_streaming import settings
           from video_streaming.security.oidc import OIDCAuthenticator
@@ -245,6 +247,19 @@ jobs:
           import json
           policy = json.loads(settings.TENANT_STORAGE_NAMESPACE_MAP)
           assert principal.tenant_id in policy
+          s3 = boto3.client(
+              "s3",
+              endpoint_url="http://s3mock:9090",
+              aws_access_key_id="local-video",
+              aws_secret_access_key="local-video-secret",
+              region_name="us-east-1",
+              config=Config(s3={"addressing_style": "path"}),
+          )
+          buckets = {item["Name"] for item in s3.list_buckets()["Buckets"]}
+          assert {"video-input", "video-output"} <= buckets
+          s3.put_object(Bucket="video-input", Key="local-tenant/compose-smoke.txt", Body=b"ok")
+          assert s3.get_object(Bucket="video-input", Key="local-tenant/compose-smoke.txt")["Body"].read() == b"ok"
+          s3.delete_object(Bucket="video-input", Key="local-tenant/compose-smoke.txt")
           ca = open("/run/local-oidc/ca.crt", "rb").read()
           channel = grpc.secure_channel(
               "localhost:9999", grpc.ssl_channel_credentials(root_certificates=ca)
