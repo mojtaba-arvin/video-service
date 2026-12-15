@@ -141,7 +141,7 @@ class AttemptScratchReaper:
         return "CLEANED", None
 
     def run_once(self):
-        claims = self.repository.claim_attempt_scratch_cleanup(
+        claim_result = self.repository.claim_attempt_scratch_cleanup(
             root_path=self.root_path,
             root_device=self.root_device,
             root_inode=self.root_inode,
@@ -150,11 +150,12 @@ class AttemptScratchReaper:
             limit=self.batch_size,
             claim_ttl_seconds=self.claim_ttl_seconds,
         )
+        claims = claim_result["claims"]
         result = {
             "claimed": len(claims),
             "cleaned": 0,
             "missing": 0,
-            "quarantined": 0,
+            "quarantined": claim_result["quarantined"],
             "retry": 0,
             "claim_lost": 0,
         }
