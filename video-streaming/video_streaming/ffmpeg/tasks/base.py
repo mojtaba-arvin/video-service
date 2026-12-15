@@ -216,19 +216,43 @@ class BaseStreamingTask(BaseTask, ABC):
                     current=current
                 )))
 
+    @staticmethod
+    def _legacy_path_component(value, name):
+        """Validate one caller-controlled component before joining legacy scratch paths."""
+        import ntpath
+
+        component = str(value) if value is not None else ""
+        drive, _ = ntpath.splitdrive(component)
+        if (
+                not component
+                or component in (".", "..")
+                or os.path.isabs(component)
+                or drive
+                or "/" in component
+                or "\\" in component
+                or "\x00" in component):
+            raise ValueError("{} must be a single safe path component".format(name))
+        return component
+
     def get_inputs_root_directory(self, request_id) -> None or str:
         if request_id is None:
             return None
+        request_component = self._legacy_path_component(
+            request_id, "request_id"
+        )
         return os.path.join(
             self.TMP_DOWNLOADED_DIR,
-            self.INPUTS_DIRECTORY_PREFIX + str(request_id))
+            self.INPUTS_DIRECTORY_PREFIX + request_component)
 
     def get_outputs_root_directory(self, request_id) -> None or str:
         if request_id is None:
             return None
+        request_component = self._legacy_path_component(
+            request_id, "request_id"
+        )
         return os.path.join(
             self.TMP_PROCESSED_DIR,
-            self.OUTPUTS_DIRECTORY_PREFIX + str(request_id))
+            self.OUTPUTS_DIRECTORY_PREFIX + request_component)
 
     def raise_revoke(self, request_id: str = None):
         if self.delete_inputs:
