@@ -228,7 +228,7 @@ Keep `ATTEMPT_CGROUP_V2_ENABLED=false` and disk enforcement disabled until deplo
 
 This closes the missing *normal-lifecycle placement and cleanup* slice only. The scratch path is not persisted in PostgreSQL, and abrupt worker loss can still leave an orphan directory. No hard filesystem quota, current/high-water accounting, or deployed-host acceptance is implied.
 
-**Live branch lifecycle:** direct GitHub read-back at this snapshot found exactly one branch ref: protected `develop` at `acf3d8e3e813949143689453aead541ec5017790`. The branch search was fully paginated (page 1: one branch; page 2: empty). The open pull-request endpoint returned an empty list. PR #443 merged normally and its source ref is absent. No other branch exists to merge or delete. The active `Protect develop` repository ruleset remains enabled.
+**Live branch lifecycle:** direct GitHub read-back at this snapshot found exactly one branch ref: protected `develop` at `41b30f06ca6f716621dbe97c26bf0c2ce4451e4d`. The branch search was fully paginated (page 1: one branch; page 2: empty). The open pull-request endpoint returned an empty list. PR #443 merged normally and its source ref is absent. No other branch exists to merge or delete. The active `Protect develop` repository ruleset remains enabled.
 
 
 ## Local developer environment

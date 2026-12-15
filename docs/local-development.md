@@ -27,7 +27,7 @@ The preparation script is idempotent:
 
 It does not overwrite existing `.env` values or existing certificates. Generated files and local credentials are ignored by Git.
 
-The application listens for gRPC on `localhost:8081`.
+The application listens for gRPC over TLS on `localhost:8081`. The local CA in `scripts/local-dev/certs/ca.crt` signs both the Keycloak HTTPS certificate and the gRPC server certificate; configure your gRPC client to trust that CA.
 
 ## Services and ports
 
@@ -53,7 +53,7 @@ The local Keycloak realm is imported from `scripts/local-dev/keycloak/video-loca
 - Tenant claim: `local-tenant`
 - Client/audience: `video-service-local`
 
-The local certificates are self-signed and trusted only by the application container and by clients that explicitly pass `scripts/local-dev/certs/ca.crt`. A browser may show a certificate warning until the local CA is trusted on that machine.
+The local development CA is self-signed and signs the Keycloak HTTPS and gRPC server certificates. It is trusted by the application container for JWKS retrieval and by clients that explicitly pass `scripts/local-dev/certs/ca.crt`. A browser may show a certificate warning until the local CA is trusted on that machine.
 
 To obtain a development access token:
 

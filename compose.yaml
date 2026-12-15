@@ -161,6 +161,9 @@ services:
       - "8081:9999"
     volumes:
       - ./video-streaming:/opt/workdir/video-streaming
+      - ./scripts/local-dev/circus.local.ini:/etc/circus.ini:ro
+      - ./scripts/local-dev/certs/grpc-server.crt:/run/local-grpc/server.crt:ro
+      - ./scripts/local-dev/certs/grpc-server.key:/run/local-grpc/server.key:ro
       - ./tmp/downloaded_videos:/tmp/downloaded_videos
       - ./tmp/transcoded_videos:/tmp/transcoded_videos
       - ./scripts/local-dev/certs/ca.crt:/run/local-oidc/ca.crt:ro
