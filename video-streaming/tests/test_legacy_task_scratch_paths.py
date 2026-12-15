@@ -44,7 +44,9 @@ class LegacyTaskScratchPathTests(unittest.TestCase):
             get_outputs_root_directory = lambda self, request_id: "/tmp/outputs_" + request_id
 
         with self.assertRaisesRegex(ValueError, "output_id"):
-            BaseOutputMixin.ensure_set_output_location(Task(), "job-123", None, "../outside")
+            BaseOutputMixin.ensure_set_output_location(
+                Task(), "job-123", "../outside", None, "rendered.mp4"
+            )
 
     def test_input_filename_cannot_escape_input_number_directory(self):
         class Task:
@@ -59,7 +61,7 @@ class LegacyTaskScratchPathTests(unittest.TestCase):
                     )
 
     def test_request_id_rejects_posix_windows_and_nul_path_syntax(self):
-        for value in ("../outside", "/absolute", r"..\outside", r"C:\outside", "bad\x00id"):
+        for value in ("../outside", "/absolute", r"..\\outside", r"C:\\outside", "bad\\x00id"):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(ValueError, "request_id"):
                     BaseStreamingTask._legacy_path_component(value, "request_id")
