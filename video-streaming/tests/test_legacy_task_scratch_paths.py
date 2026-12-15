@@ -2,6 +2,7 @@ import importlib.util
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 if importlib.util.find_spec("celery"):
     from video_streaming.ffmpeg.tasks.base import BaseStreamingTask
@@ -99,6 +100,25 @@ class LegacyTaskScratchPathTests(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(ValueError, "request_id"):
                     BaseStreamingTask._legacy_path_component(value, "request_id")
+
+    def test_failure_hook_reads_request_kwargs_mapping(self):
+        class Parent:
+            def on_failure(self, *args, **kwargs):
+                return "parent"
+
+        class Task(DownloadInputMixin, Parent):
+            def __init__(self):
+                self.request = SimpleNamespace(
+                    kwargs={"request_id": "job-123", "input_number": 2}
+                )
+                self.failed = None
+
+            def save_failed(self, request_id, input_number):
+                self.failed = (request_id, input_number)
+
+        task = Task()
+        self.assertEqual(task.on_failure(), "parent")
+        self.assertEqual(task.failed, ("job-123", 2))
 
     def test_plain_identifiers_are_preserved(self):
         for value in ("job-123", "550e8400-e29b-41d4-a716-446655440000", 42):
