@@ -254,7 +254,7 @@ Delivered:
 - Worker operation-contract mismatch fails the claimed Attempt before handler execution; it is non-retryable and auditable. A completed Stage remains idempotently readable after worker upgrades.
 - Migration downgrade acquires locks before safety counts; CHECK constraints reject NULL/unknown validation status and populated Job pins without tenant ownership.
 
-The nine actionable CodeRabbit threads were addressed and resolved; the stale review was dismissed after the final head passed CI. No retention/deletion automation or feature flag activation was added.
+The nine actionable CodeRabbit threads were addressed and resolved; the stale review was dismissed after the final head passed CI. No retention/deletion automation or feature flag activation was added. This is a historical Issue #79 record, not a current merge gate; the active external-review and fast-review fallback policy is documented in [repository agent customizations](../../agent-customizations/README.md).
 
 Remaining #79 work is the authenticated public Project/Revision/typed-entity gRPC surface, then a customer/legal-approved retention policy. Keep #79 open until both acceptance areas are resolved.
 
