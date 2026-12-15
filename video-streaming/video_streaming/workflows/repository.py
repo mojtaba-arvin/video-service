@@ -2487,7 +2487,6 @@ class WorkflowRepository:
                         )
                     ).exists(),
                     WorkflowScratchOwnershipRecord.owner_kind == "ATTEMPT",
-                    WorkflowScratchOwnershipRecord.root_path == root_path,
                     WorkflowScratchOwnershipRecord.worker_id == worker_id,
                     WorkflowScratchOwnershipRecord.state.in_(
                         ("ALLOCATING", "ACTIVE", "CLEANUP_PENDING")
@@ -2536,7 +2535,8 @@ class WorkflowRepository:
                         )
 
                 if (
-                    record.root_device != root_device
+                    record.root_path != root_path
+                    or record.root_device != root_device
                     or record.root_inode != root_inode
                 ):
                     quarantine("root_identity_mismatch")
