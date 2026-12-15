@@ -468,6 +468,108 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 )
             shutil.rmtree(orphan["path"])
 
+    def test_host_local_reaper_quarantines_boot_mismatch(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                orphan["worker_id"],
+                "00000000-0000-0000-0000-000000000000",
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 0)
+            self.assertEqual(result["quarantined"], 1)
+            self.assertTrue(os.path.isdir(orphan["path"]))
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.last_error_code, "worker_or_boot_identity_mismatch")
+            shutil.rmtree(orphan["path"])
+
+    def test_host_local_reaper_quarantines_root_inode_mismatch(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            with self.repository._session.begin() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                record.root_inode += 1
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                orphan["worker_id"],
+                orphan["boot_id"],
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 0)
+            self.assertEqual(result["quarantined"], 1)
+            self.assertTrue(os.path.isdir(orphan["path"]))
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.last_error_code, "root_identity_mismatch")
+            shutil.rmtree(orphan["path"])
+
+    def test_host_local_reaper_quarantines_allocating_child_without_inode(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            with self.repository._session.begin() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                record.state = "ALLOCATING"
+                record.child_device = None
+                record.child_inode = None
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                orphan["worker_id"],
+                orphan["boot_id"],
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 1)
+            self.assertEqual(result["quarantined"], 1)
+            self.assertTrue(os.path.isdir(orphan["path"]))
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.last_error_code, "allocating_child_identity_unrecorded")
+            shutil.rmtree(orphan["path"])
+
+    def test_host_local_reaper_marks_absent_allocating_child_missing(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            with self.repository._session.begin() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                record.state = "ALLOCATING"
+                record.child_device = None
+                record.child_inode = None
+            shutil.rmtree(orphan["path"])
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                orphan["worker_id"],
+                orphan["boot_id"],
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 1)
+            self.assertEqual(result["missing"], 1)
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.state, "MISSING")
+
     def test_host_local_reaper_does_not_clean_a_live_attempt(self):
         with tempfile.TemporaryDirectory() as parent:
             root = os.path.join(parent, "attempt-scratch")
