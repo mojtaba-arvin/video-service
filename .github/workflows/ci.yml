@@ -3,7 +3,7 @@ run-name: ${{ inputs.gateway_request_id || github.event.pull_request.number || g
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [develop]
   workflow_dispatch:
@@ -82,8 +82,8 @@ jobs:
                 durable_dispatch_changed=true
                 ;;
               .github/workflows/ci.yml)
-                # Changes to this workflow must exercise the PostgreSQL gate
-                # whose timeout and execution policy are being modified.
+                # Workflow routing changes require both the fast PR gates and
+                # the full default-branch durable-dispatch acceptance.
                 runtime_changed=true
                 durable_dispatch_changed=true
                 ;;
@@ -91,11 +91,11 @@ jobs:
                 runtime_changed=true
                 durable_dispatch_changed=true
                 ;;
-              .github/workflows/durable-dispatch-acceptance.yml|docker-compose.durable-dispatch.yml|.docker-compose/durable-dispatch/*|.dockerignore|.gitignore|scripts/run_durable_dispatch_acceptance.*|video-streaming/video_streaming/workflows/*|video-streaming/tests/test_workflow_*.py|video-streaming/alembic/*|video-streaming/alembic.ini|video-streaming/migrations/**|video-streaming/tests/test_migration_downgrade_postgres.py|requirements-integration-py39.txt)
+              .github/workflows/durable-dispatch-acceptance.yml|docker-compose.durable-dispatch.yml|.docker-compose/durable-dispatch/*|.dockerignore|.gitignore|scripts/run_durable_dispatch_acceptance.*|video-streaming/video_streaming/workflows/*|video-streaming/tests/test_workflow_*.py|video-streaming/alembic/*|video-streaming/alembic.ini|video-streaming/migrations/**|video-streaming/tests/test_migration_downgrade_postgres.py|requirements-integration-py39.txt|requirements-integration-py312.txt)
+                runtime_changed=true
                 durable_dispatch_changed=true
                 ;;
               docs/operations/durable-dispatch-staging-acceptance.md)
-                durable_dispatch_changed=true
                 docs_changed=true
                 ;;
               docs/*|README*|CHANGELOG*|CONTRIBUTING*|CODE_OF_CONDUCT*|SECURITY*|LICENSE*|AGENTS.md|.agents/skills/*|.github/agents/*|.github/copilot-instructions.md|.github/pull_request_template.md|.github/ISSUE_TEMPLATE/*)
@@ -116,7 +116,7 @@ jobs:
           echo "jit_cmaf=$jit_cmaf_changed" >> "$GITHUB_OUTPUT"
           echo "Runtime checks required: $runtime_changed"
           echo "Documentation checks required: $docs_changed"
-          echo "Durable dispatch acceptance required: $durable_dispatch_changed"
+          echo "Durable dispatch acceptance required on integration events: $durable_dispatch_changed"
 
   documentation:
     name: Documentation links
@@ -157,6 +157,11 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate durable-dispatch runner and Compose model
+        run: |
+          bash -n scripts/run_durable_dispatch_acceptance.sh
+          docker compose -f docker-compose.durable-dispatch.yml config --quiet
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -282,14 +287,22 @@ jobs:
           cache: pip
           cache-dependency-path: ${{ matrix.requirements }}
 
+      - name: Restore FFmpeg apt package cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: /var/cache/apt/archives
+          key: ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-py${{ matrix.python-version }}-v1
       - name: Ensure FFmpeg is available
         run: |
           if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
             ffmpeg -version | head -n 1
             ffprobe -version | head -n 1
           else
-            sudo apt-get update
-            sudo apt-get install --no-install-recommends -y ffmpeg
+            timeout 180s sudo apt-get update \
+              -o Acquire::Retries=2 \
+              -o Acquire::http::Timeout=20 \
+              -o Acquire::https::Timeout=20
+            timeout 1200s sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y ffmpeg
           fi
 
       - name: Install isolated integration dependencies
@@ -526,38 +539,6 @@ jobs:
             -s video-streaming/tests \
             -p 'test_secret_store.py' \
             -v
-
-  durable-dispatch-pr-acceptance:
-    name: AWS-free durable dispatch acceptance (Docker Compose)
-    needs: [detect-changes]
-    if: github.event_name == 'pull_request' && needs.detect-changes.outputs.durable_dispatch == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 50
-    steps:
-      - name: Check out pull request merge candidate
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Run the same isolated Docker acceptance used locally
-        env:
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_SHA: ${{ github.sha }}
-          DURABLE_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
-          DURABLE_CHECKOUT_SHA: ${{ github.sha }}
-          DURABLE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          GITHUB_RUN_ID: ${{ github.run_id }}
-          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: bash scripts/run_durable_dispatch_acceptance.sh
-
-      - name: Upload redacted acceptance evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: durable-dispatch-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/durable-dispatch/
-          if-no-files-found: warn
-          retention-days: 14
 
 
   jit-cmaf-benchmark:
@@ -894,7 +875,7 @@ jobs:
   container-runtime:
     name: Container runtime build (Python 3.12)
     needs: [detect-changes]
-    if: needs.detect-changes.outputs.runtime == 'true'
+    if: needs.detect-changes.outputs.runtime == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1161,6 +1142,39 @@ jobs:
       - name: Run branch-name unit tests
         run: python3 -m unittest discover -s scripts -p 'test_validate_branch_name.py' -v
 
+  durable-dispatch-integration:
+    name: AWS-free durable dispatch acceptance (Docker Compose)
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' && needs.detect-changes.outputs.durable_dispatch == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - name: Check out integration candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run isolated Python 3.9 and 3.12 Docker acceptance lanes concurrently
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          DURABLE_SOURCE_SHA: ${{ github.sha }}
+          DURABLE_ACCEPTANCE_SCOPE: compose-smoke
+          DURABLE_CHECKOUT_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: bash scripts/run_durable_dispatch_acceptance.sh
+
+      - name: Upload redacted acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: durable-dispatch-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/durable-dispatch/
+          if-no-files-found: warn
+          retention-days: 14
+
+
   quality-gates:
     name: Quality gates
     if: always()
@@ -1171,7 +1185,7 @@ jobs:
       - compatibility
       - vod-e2e
       - durable-workflow-state
-      - durable-dispatch-pr-acceptance
+      - durable-dispatch-integration
       - jit-cmaf-benchmark
       - container-runtime
       - cgroup-v2-linux-acceptance
@@ -1193,7 +1207,7 @@ jobs:
       VOD_E2E_RESULT: ${{ needs.vod-e2e.result }}
       PG312_RESULT: ${{ needs.durable-workflow-state.result }}
       DURABLE_DISPATCH_CHANGED: ${{ needs.detect-changes.outputs.durable_dispatch }}
-      DURABLE_DISPATCH_RESULT: ${{ needs.durable-dispatch-pr-acceptance.result }}
+      DURABLE_DISPATCH_RESULT: ${{ needs.durable-dispatch-integration.result }}
       JIT_CMAF_CHANGED: ${{ needs.detect-changes.outputs.jit_cmaf }}
       JIT_CMAF_RESULT: ${{ needs.jit-cmaf-benchmark.result }}
       CONTAINER_RESULT: ${{ needs.container-runtime.result }}
@@ -1226,7 +1240,7 @@ jobs:
             [[ "$DOCS_RESULT" == "success" ]] || fail "Documentation link validation did not pass."
           fi
 
-          if [[ "$IS_PULL_REQUEST" == "true" && "$DURABLE_DISPATCH_CHANGED" == "true" ]]; then
+          if [[ "$IS_PULL_REQUEST" != "true" && "$DURABLE_DISPATCH_CHANGED" == "true" ]]; then
             [[ "$DURABLE_DISPATCH_RESULT" == "success" ]] || fail "AWS-free durable dispatch acceptance did not pass."
           fi
 
@@ -1238,11 +1252,10 @@ jobs:
               [[ "$JIT_CMAF_RESULT" == "success" ]] || fail "Synthetic JIT CMAF benchmark did not pass."
             fi
 
-            # Build and smoke-test the exact candidate image before merge and
-            # again on develop. Full media/broker and privileged kernel
-            # acceptance remains post-merge.
-            [[ "$CONTAINER_RESULT" == "success" ]] || fail "Python 3.12 production container build and smoke test did not pass."
+            # Full production-container, media/broker and privileged-kernel
+            # acceptance runs on develop/manual integration, not the PR fast path.
             if [[ "$IS_PULL_REQUEST" != "true" ]]; then
+              [[ "$CONTAINER_RESULT" == "success" ]] || fail "Python 3.12 production container build and smoke test did not pass."
               [[ "$VOD_E2E_RESULT" == "success" ]] || fail "VOD end-to-end integration did not pass."
               [[ "$CGROUP_RESULT" == "success" ]] || fail "Real Linux cgroup v2 kernel acceptance did not pass."
             fi

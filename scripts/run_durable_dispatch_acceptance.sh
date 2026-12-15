@@ -80,6 +80,7 @@ manifest = {
     "failed_phase": phase,
     "exit_code": int(exit_status),
     "feature_gate_environment": "false",
+    "acceptance_scope": os.environ.get("DURABLE_ACCEPTANCE_SCOPE", "full"),
     "aws_account_required": False,
     "aws_credentials_used": False,
     "test_suites": [],
@@ -108,6 +109,7 @@ from pathlib import Path
 
 output, py39_path, py312_path = sys.argv[1:]
 lanes = {}
+scopes = set()
 failures = []
 test_suites = []
 commands = []
@@ -118,7 +120,10 @@ for name, filename in (("python-3.9", py39_path), ("python-3.12", py312_path)):
         failures.append({"lane": name, "type": "MissingLaneManifest"})
         continue
     manifest = json.loads(path.read_text(encoding="utf-8"))
+    scope = manifest.get("acceptance_scope", "unknown")
+    scopes.add(scope)
     lanes[name] = {
+      "acceptance_scope": scope,
         "result": manifest.get("result", "unknown"),
         "python": manifest.get("runtime", {}).get("python"),
         "acceptance_image_id": manifest.get("runtime", {}).get("acceptance_image_id"),
@@ -135,7 +140,7 @@ for name, filename in (("python-3.9", py39_path), ("python-3.12", py312_path)):
     if manifest.get("result") != "passed":
         failures.append({"lane": name, "type": "LaneAcceptanceFailed"})
 
-passed = len(lanes) == 2 and all(item.get("result") == "passed" for item in lanes.values())
+passed = len(lanes) == 2 and len(scopes) == 1 and all(item.get("result") == "passed" for item in lanes.values())
 combined = {
     "classification": "AWS_FREE_EPHEMERAL_INTEGRATION_NOT_STAGING",
     "result": "passed" if passed else "failed",
@@ -148,6 +153,7 @@ combined = {
     "run_id": __import__("os").environ.get("DURABLE_RUN_ID", "local"),
     "run_attempt": __import__("os").environ.get("DURABLE_RUN_ATTEMPT", "1"),
     "feature_gate_environment": "false",
+    "acceptance_scope": next(iter(scopes)) if len(scopes) == 1 else "mixed" if scopes else "unknown",
     "aws_account_required": False,
     "aws_credentials_used": False,
     "python_lanes": lanes,
@@ -186,6 +192,7 @@ record = {
     "run_attempt": os.environ.get("DURABLE_RUN_ATTEMPT", "1"),
     "source_sha": os.environ.get("DURABLE_SOURCE_SHA", "unknown"),
     "checkout_sha": os.environ.get("DURABLE_CHECKOUT_SHA", "unknown"),
+    "acceptance_scope": os.environ.get("DURABLE_ACCEPTANCE_SCOPE", "full"),
     "failed_phase": phase,
     "exit_code": int(exit_status),
 }
@@ -250,7 +257,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 FAILED_PHASE="pull"
-"${compose[@]}" pull postgres redis
+"${compose[@]}" pull postgres redis postgres-py312 redis-py312
 
 image_id() {
   docker image inspect --format '{{.Id}}' "$1"
@@ -278,7 +285,7 @@ export DURABLE_REDIS_IMAGE_ID="$REDIS_IMAGE_ID"
 export DURABLE_REDIS_IMAGE_DIGEST="$REDIS_IMAGE"
 
 FAILED_PHASE="build_acceptance_images"
-"${compose[@]}" build --pull acceptance acceptance-py312
+"${compose[@]}" --parallel 2 build --pull acceptance acceptance-py312
 
 FAILED_PHASE="inspect_python39_acceptance_image"
 PY39_ACCEPTANCE_IMAGE_ID="$(image_id "$DURABLE_ACCEPTANCE_IMAGE")"
@@ -299,23 +306,44 @@ echo "Running AWS-free durable dispatch acceptance on Python 3.9 and 3.12."
 echo "Source SHA: $SOURCE_SHA"
 echo "Evidence directory: $EVIDENCE_DIR"
 
-FAILED_PHASE="start_python39_dependencies"
-"${compose[@]}" up -d --wait postgres redis
-FAILED_PHASE="python39_acceptance"
-export DURABLE_EVIDENCE_DIR="$EVIDENCE_DIR/py39"
-export DURABLE_ACCEPTANCE_IMAGE_ID="$PY39_ACCEPTANCE_IMAGE_ID"
-"${compose[@]}" run --rm --no-deps acceptance
+FAILED_PHASE="start_isolated_runtime_dependencies"
+"${compose[@]}" up -d --wait postgres redis postgres-py312 redis-py312
 
-# Reset PostgreSQL and Redis so each runtime receives a clean, independent
-# migration rehearsal, broker namespace and result backend.
-FAILED_PHASE="reset_between_python_lanes"
-"${compose[@]}" down --volumes --remove-orphans
-FAILED_PHASE="start_python312_dependencies"
-"${compose[@]}" up -d --wait postgres redis
+mkdir -p "$EVIDENCE_DIR/py39" "$EVIDENCE_DIR/py312"
+echo "Starting isolated Python 3.9 and Python 3.12 acceptance lanes concurrently."
+
+FAILED_PHASE="python39_acceptance"
+DURABLE_EVIDENCE_DIR="$EVIDENCE_DIR/py39" \
+DURABLE_ACCEPTANCE_IMAGE_ID="$PY39_ACCEPTANCE_IMAGE_ID" \
+  "${compose[@]}" run --rm --no-deps acceptance >"$EVIDENCE_DIR/py39/compose.log" 2>&1 &
+PY39_PID=$!
+
 FAILED_PHASE="python312_acceptance"
-export DURABLE_EVIDENCE_DIR="$EVIDENCE_DIR/py312"
-export DURABLE_ACCEPTANCE_IMAGE_ID="$PY312_ACCEPTANCE_IMAGE_ID"
-"${compose[@]}" run --rm --no-deps acceptance-py312
+DURABLE_EVIDENCE_DIR="$EVIDENCE_DIR/py312" \
+DURABLE_ACCEPTANCE_IMAGE_ID="$PY312_ACCEPTANCE_IMAGE_ID" \
+  "${compose[@]}" run --rm --no-deps acceptance-py312 >"$EVIDENCE_DIR/py312/compose.log" 2>&1 &
+PY312_PID=$!
+
+set +e
+wait "$PY39_PID"
+PY39_STATUS=$?
+wait "$PY312_PID"
+PY312_STATUS=$?
+set -e
+
+if [[ "$PY39_STATUS" -ne 0 || "$PY312_STATUS" -ne 0 ]]; then
+  echo "Python 3.9 acceptance exit code: $PY39_STATUS"
+  echo "Python 3.12 acceptance exit code: $PY312_STATUS"
+  echo "Python 3.9 log: $EVIDENCE_DIR/py39/compose.log"
+  echo "Python 3.12 log: $EVIDENCE_DIR/py312/compose.log"
+  tail -n 100 "$EVIDENCE_DIR/py39/compose.log" || true
+  tail -n 100 "$EVIDENCE_DIR/py312/compose.log" || true
+  exit 1
+fi
+
+echo "Python 3.9 and Python 3.12 acceptance lanes passed."
+echo "Python 3.9 log: $EVIDENCE_DIR/py39/compose.log"
+echo "Python 3.12 log: $EVIDENCE_DIR/py312/compose.log"
 
 FAILED_PHASE="aggregate_python_lane_evidence"
 write_combined_manifest

@@ -29,14 +29,17 @@ source, test, fixture or other unknown path trigger the runtime checks.
 
 ## Execution matrix
 
-| Change class | Jobs that run | Why |
-|---|---|---|
-| Docs-only | Detect changes → Documentation links → Quality gates | Validate changed repository-local Markdown targets without provisioning Python, FFmpeg, PostgreSQL or Redis |
-| Runtime-only | Detect changes → Python 3.9 regression; Python 3.12 regression; VOD integration (Python 3.9); PostgreSQL repository tests (Python 3.12) → Quality gates | Preserve both Python test lanes and verify real media, persistence and integration behavior |
-| Runtime + docs | All runtime checks plus Documentation links → Quality gates | A Markdown change does not suppress runtime checks when code/configuration also changed |
-| Unknown/empty diff | Both change classes | Avoid accidentally skipping required checks |
+| Change class | PR jobs | Develop push/manual jobs | Why |
+|---|---|---|---|
+| Docs-only | Detect changes → Documentation links → Quality gates | Same | Validate changed repository-local Markdown targets without provisioning Python, FFmpeg, PostgreSQL or Redis |
+| Runtime-only | Detect changes → Python 3.9 regression; Python 3.12 regression; PostgreSQL repository tests (Python 3.12) → Quality gates | All PR runtime checks plus production-container build/smoke, VOD/media integration and cgroup-v2 acceptance → Quality gates | Keep fast correctness gates before merge; run full media and kernel acceptance on the protected default branch |
+| Durable-dispatch change | PR runtime checks above; no duplicate Docker Compose acceptance | CI Quality gates includes Docker Compose PostgreSQL + Redis/Celery acceptance on both Python versions, in parallel | Preserve real broker/worker fault recovery without making every durable PR wait for a second full PostgreSQL-backed matrix |
+| Runtime + docs | All applicable runtime checks plus Documentation links → Quality gates | Same, with default-branch integration lanes | A Markdown change does not suppress runtime checks when code/configuration also changed |
+| Unknown/empty diff | Conservative full validation | Conservative full validation | Avoid accidentally skipping required checks |
 
 ### Runtime checks
+
+The full production-container build/smoke, VOD/media integration, cgroup-v2 kernel acceptance and AWS-free durable-dispatch Docker Compose acceptance are intentionally not PR jobs. PRs retain the Python 3.9/3.12 regression suites and the dedicated PostgreSQL repository/migration gate. Production-container validation remains on develop/manual integration runs. After a merge to `develop`, the main CI workflow includes the real PostgreSQL + Redis/Celery fault-recovery matrix in `Quality gates`. The two isolated runtime lanes execute concurrently and upload redacted manifests/checksums. Each manifest records whether it used `compose-smoke` or `full` scope. The automatic develop job uses `compose-smoke`: migration rollback-forward rehearsal, two real Redis/PostgreSQL dispatch/recovery tests, and worker-process recovery. The dedicated `Durable dispatch AWS-free acceptance` workflow remains available in `full` mode for all 228 tests per runtime. Its two isolated runtime lanes execute concurrently and upload redacted manifests/checksums. Manual dispatch remains available for deliberate re-acceptance.
 
 **Legacy runtime regression — Python 3.9**
 
@@ -108,6 +111,8 @@ leaf job as an additional required check.
 - Workflow permissions default to read-only and are scoped per workflow.
 - Same-PR superseded runs are cancelled; unrelated PRs have separate concurrency
   groups and must not cancel each other.
+- CI runs on PR open, code synchronization, reopen and ready-for-review events;
+  title/body-only edits do not restart expensive runtime jobs.
 - Pip caches are keyed by the corresponding pinned requirement files.
 - FFmpeg is installed only in the media integration job and only when the
   runner does not already have both FFmpeg and FFprobe.
