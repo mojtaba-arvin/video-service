@@ -49,7 +49,7 @@ def ensure_safe_scratch_root(configured_root, create=True, reject_percent=False)
     if not configured_root or not os.path.isabs(configured_root):
         raise ValueError("scratch root must be an absolute path")
     if reject_percent and "%" in configured_root:
-        raise ValueError("scratch root must not contain percent-encoded path components")
+        raise ValueError("scratch root must not contain '%' ")
     root = os.path.normpath(configured_root)
     if root == os.path.sep:
         raise ValueError("filesystem root cannot be used as a scratch root")
@@ -71,38 +71,22 @@ def ensure_safe_scratch_root(configured_root, create=True, reject_percent=False)
             info = os.lstat(current)
 
         if stat.S_ISLNK(info.st_mode):
-            raise ScratchPathIdentityError(
-                "root_symlink_component",
-                "scratch root contains a symlink component",
-            )
+            raise ValueError("scratch root contains a symlink component")
         if not stat.S_ISDIR(info.st_mode):
-            raise ScratchPathIdentityError(
-                "root_component_not_directory",
-                "scratch root contains a non-directory component",
-            )
+            raise ValueError("scratch root contains a non-directory component")
 
-        sticky_root = info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX)
+        sticky_directory = bool(info.st_mode & stat.S_ISVTX)
         if info.st_uid not in (effective_uid, 0):
-            raise ScratchPathIdentityError(
-                "root_owner_mismatch",
-                "scratch root component is not owned by the worker or root",
-            )
-        if info.st_mode & 0o022 and not sticky_root:
-            raise ScratchPathIdentityError(
-                "root_permissions_unsafe",
-                "scratch root component is group- or world-writable",
-            )
+            raise ValueError("scratch root component is not owned by the worker or root")
+        if info.st_mode & 0o022 and not sticky_directory:
+            raise ValueError("scratch root is writable by other users")
         if index == len(components) - 1:
-            if info.st_uid != effective_uid and not sticky_root:
-                raise ScratchPathIdentityError(
-                    "root_owner_mismatch",
-                    "scratch root must be worker-owned or a root-owned sticky directory",
+            if info.st_uid == 0 and not sticky_directory:
+                raise ValueError(
+                    "scratch root must be worker-owned or a root-owned sticky directory"
                 )
             if not os.access(current, os.W_OK | os.X_OK):
-                raise ScratchPathIdentityError(
-                    "root_not_writable",
-                    "scratch root is not writable by the worker",
-                )
+                raise ValueError("scratch root is not writable by the worker")
     return root
 
 
