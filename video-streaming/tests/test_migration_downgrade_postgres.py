@@ -620,9 +620,15 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                     migration.upgrade()
 
                 lease_hash = "b" * 64
-                for record_id, child_name, child_device, child_inode in (
-                    ("missing-no-child", "missing-no-child", None, None),
-                    ("missing-with-child", "missing-with-child", 11, 22),
+                for (
+                    record_id, child_name, child_device, child_inode,
+                    last_error_code,
+                ) in (
+                    ("missing-no-child", "missing-no-child", None, None, None),
+                    (
+                        "missing-with-child", "missing-with-child", 11, 22,
+                        "scratch_child_missing",
+                    ),
                 ):
                     connection.execute(
                         text(
@@ -638,7 +644,7 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                                 'stage-1', NULL, 'input', '/tmp/scratch', 1, 2,
                                 :child_name, :child_device, :child_inode,
                                 'legacy-worker', 'legacy-boot', :lease_hash,
-                                'MISSING', 0, 'scratch_child_missing',
+                                'MISSING', 0, :last_error_code,
                                 CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
                                 CURRENT_TIMESTAMP
                             )"""
@@ -648,6 +654,7 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                             "child_name": child_name,
                             "child_device": child_device,
                             "child_inode": child_inode,
+                            "last_error_code": last_error_code,
                             "lease_hash": lease_hash,
                         },
                     )
