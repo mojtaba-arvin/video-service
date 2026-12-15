@@ -502,6 +502,31 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 self.assertEqual(record.last_error_code, "termination_scope_missing")
             shutil.rmtree(orphan["path"])
 
+    def test_host_local_reaper_quarantines_records_after_root_rename(self):
+        with tempfile.TemporaryDirectory() as parent:
+            original_root = os.path.join(parent, "attempt-scratch-old")
+            renamed_root = os.path.join(parent, "attempt-scratch-new")
+            orphan = self._create_orphaned_attempt_scratch(original_root)
+            os.rename(original_root, renamed_root)
+
+            reaper = AttemptScratchReaper(
+                self.repository,
+                renamed_root,
+                orphan["worker_id"],
+                orphan["boot_id"],
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 0)
+            self.assertEqual(result["quarantined"], 1)
+            self.assertTrue(os.path.isdir(os.path.join(renamed_root, os.path.basename(orphan["path"]))))
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.state, "QUARANTINED")
+                self.assertEqual(record.last_error_code, "root_identity_mismatch")
+            shutil.rmtree(os.path.join(renamed_root, os.path.basename(orphan["path"])))
+
     def test_host_local_reaper_skips_rows_owned_by_another_worker(self):
         with tempfile.TemporaryDirectory() as parent:
             root = os.path.join(parent, "attempt-scratch")
