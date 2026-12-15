@@ -1520,50 +1520,78 @@ class AttemptScopeOwnershipRecord(Base):
 
 
 
-class AttemptScratchOwnershipRecord(Base):
-    """Durable identity for one private scratch directory owned by an Attempt."""
+class WorkflowScratchOwnershipRecord(Base):
+    """Durable identity for one Attempt- or Ingestion-owned scratch directory."""
 
-    __tablename__ = "workflow_attempt_scratch_ownership"
+    __tablename__ = "workflow_scratch_ownership"
     __table_args__ = (
         UniqueConstraint(
-            "attempt_id", "purpose", "child_name",
-            name="uq_workflow_attempt_scratch_identity",
+            "owner_kind", "owner_id", "purpose",
+            name="uq_workflow_scratch_owner_purpose",
+        ),
+        CheckConstraint(
+            "owner_kind IN ('ATTEMPT', 'INGESTION')",
+            name="ck_workflow_scratch_owner_kind",
+        ),
+        CheckConstraint(
+            "(owner_kind = 'ATTEMPT' AND owner_id = attempt_id "
+            "AND attempt_id IS NOT NULL AND stage_id IS NOT NULL "
+            "AND ingestion_id IS NULL) OR "
+            "(owner_kind = 'INGESTION' AND owner_id = ingestion_id "
+            "AND attempt_id IS NULL AND stage_id IS NULL "
+            "AND ingestion_id IS NOT NULL)",
+            name="ck_workflow_scratch_owner_identity",
         ),
         CheckConstraint(
             "length(purpose) BETWEEN 1 AND 32",
-            name="ck_workflow_attempt_scratch_purpose",
+            name="ck_workflow_scratch_purpose",
         ),
         CheckConstraint(
-            "state IN ('ALLOCATING', 'ACTIVE', 'CLEANUP_PENDING', 'CLEANED', 'QUARANTINED')",
-            name="ck_workflow_attempt_scratch_state",
+            "state IN ('ALLOCATING', 'ACTIVE', 'CLEANUP_PENDING', "
+            "'CLEANED', 'QUARANTINED', 'MISSING')",
+            name="ck_workflow_scratch_state",
         ),
         CheckConstraint(
-            "(state IN ('ALLOCATING', 'QUARANTINED') AND child_device IS NULL AND child_inode IS NULL) OR "
-            "(state IN ('ACTIVE', 'CLEANUP_PENDING', 'CLEANED', 'QUARANTINED') AND child_device IS NOT NULL AND child_inode IS NOT NULL)",
-            name="ck_workflow_attempt_scratch_child_identity",
+            "(state IN ('ALLOCATING', 'QUARANTINED', 'MISSING') "
+            "AND child_device IS NULL AND child_inode IS NULL) OR "
+            "(state IN ('ACTIVE', 'CLEANUP_PENDING', 'CLEANED', "
+            "'QUARANTINED', 'MISSING') AND child_device IS NOT NULL "
+            "AND child_inode IS NOT NULL)",
+            name="ck_workflow_scratch_child_identity",
         ),
         CheckConstraint(
             "root_device > 0 AND root_inode > 0",
-            name="ck_workflow_attempt_scratch_root_identity",
+            name="ck_workflow_scratch_root_identity",
         ),
         CheckConstraint(
             "length(lease_identity_sha256) = 64",
-            name="ck_workflow_attempt_scratch_lease_hash",
+            name="ck_workflow_scratch_lease_hash",
+        ),
+        CheckConstraint(
+            "(claim_token_sha256 IS NULL AND claim_expires_at IS NULL) OR "
+            "(claim_token_sha256 IS NOT NULL AND "
+            "length(claim_token_sha256) = 64 AND claim_expires_at IS NOT NULL)",
+            name="ck_workflow_scratch_claim_identity",
         ),
         Index(
-            "ix_workflow_attempt_scratch_worker_state",
-            "worker_id", "state", "updated_at",
+            "ix_workflow_scratch_reaper",
+            "worker_id", "boot_id", "state", "next_retry_at",
+            "claim_expires_at", "updated_at",
         ),
         ForeignKeyConstraint(
-            ["attempt_id"],
-            ["workflow_attempts.id"],
+            ["attempt_id", "stage_id"],
+            ["workflow_attempts.id", "workflow_attempts.stage_id"],
             ondelete="RESTRICT",
-            name="fk_workflow_attempt_scratch_attempt",
+            name="fk_workflow_scratch_attempt_stage",
         ),
     )
 
     id = Column(String(36), primary_key=True)
-    attempt_id = Column(String(36), nullable=False)
+    owner_kind = Column(String(16), nullable=False)
+    owner_id = Column(String(36), nullable=False)
+    attempt_id = Column(String(36), nullable=True)
+    stage_id = Column(String(36), nullable=True)
+    ingestion_id = Column(String(36), nullable=True)
     purpose = Column(String(32), nullable=False)
     root_path = Column(Text, nullable=False)
     root_device = Column(BigInteger, nullable=False)
@@ -1577,9 +1605,16 @@ class AttemptScratchOwnershipRecord(Base):
     state = Column(String(24), nullable=False, default="ALLOCATING")
     cleanup_attempts = Column(Integer, nullable=False, default=0)
     last_error_code = Column(String(128), nullable=True)
+    next_retry_at = Column(DateTime(timezone=True), nullable=True)
+    claim_token_sha256 = Column(String(64), nullable=True)
+    claim_expires_at = Column(DateTime(timezone=True), nullable=True)
     registered_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     cleanup_completed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+# Compatibility name for existing Attempt scratch call sites and tests.
+AttemptScratchOwnershipRecord = WorkflowScratchOwnershipRecord
 
 
 
