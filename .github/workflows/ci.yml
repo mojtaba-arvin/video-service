@@ -153,6 +153,62 @@ jobs:
           docker run --rm --pull=always --volume "$GITHUB_WORKSPACE:/work:ro" --entrypoint=/bin/promtool prom/prometheus:v3.0.1 check rules /work/docs/operations/alerts/durable-dispatch.rules.yml
           docker run --rm --pull=always --volume "$GITHUB_WORKSPACE:/work:ro" --entrypoint=/bin/promtool prom/prometheus:v3.0.1 test rules /work/docs/operations/alerts/durable-dispatch.test.yml
 
+  local-compose:
+    name: Local Docker Compose smoke
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.runtime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Prepare local-only environment and TLS material
+        run: |
+          sh scripts/local-dev/prepare.sh
+          docker compose -f compose.yaml config --quiet
+
+      - name: Build and start the complete local stack
+        run: docker compose -f compose.yaml up --build --detach
+
+      - name: Wait for the gRPC application health check
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_id="$(docker compose -f compose.yaml ps -q video-streaming)"
+          if [[ -z "$app_id" ]]; then
+            docker compose -f compose.yaml ps
+            docker compose -f compose.yaml logs
+            exit 1
+          fi
+          for attempt in $(seq 1 90); do
+            health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$app_id")"
+            echo "video-streaming health: $health (attempt $attempt/90)"
+            if [[ "$health" == "healthy" ]]; then
+              exit 0
+            fi
+            if [[ "$health" == "unhealthy" || "$health" == "exited" ]]; then
+              docker compose -f compose.yaml ps
+              docker compose -f compose.yaml logs
+              exit 1
+            fi
+            sleep 10
+          done
+          docker compose -f compose.yaml ps
+          docker compose -f compose.yaml logs
+          exit 1
+
+      - name: Verify the local OIDC discovery endpoint and application imports
+        run: |
+          curl --fail --silent --show-error \
+            --cacert scripts/local-dev/certs/ca.crt \
+            https://localhost:8443/realms/video-local/.well-known/openid-configuration
+          docker compose -f compose.yaml exec -T video-streaming python -c "from video_streaming.grpc.server import GrpcServer; from video_streaming.celery import celery_app; from video_streaming.workflows.repository import WorkflowRepository; print('local application imports passed')"
+
+      - name: Stop the local stack and remove test data
+        if: always()
+        run: docker compose -f compose.yaml down --volumes --remove-orphans
+
   unit-tests:
     name: Legacy runtime regression (Python 3.9)
     needs: [detect-changes]
@@ -1193,6 +1249,7 @@ jobs:
       - durable-dispatch-integration
       - jit-cmaf-benchmark
       - container-runtime
+      - local-compose
       - cgroup-v2-linux-acceptance
       - commit-identity
       - commit-message
@@ -1216,6 +1273,7 @@ jobs:
       JIT_CMAF_CHANGED: ${{ needs.detect-changes.outputs.jit_cmaf }}
       JIT_CMAF_RESULT: ${{ needs.jit-cmaf-benchmark.result }}
       CONTAINER_RESULT: ${{ needs.container-runtime.result }}
+      LOCAL_COMPOSE_RESULT: ${{ needs.local-compose.result }}
       CGROUP_RESULT: ${{ needs.cgroup-v2-linux-acceptance.result }}
       IDENTITY_RESULT: ${{ needs.commit-identity.result }}
       MESSAGE_RESULT: ${{ needs.commit-message.result }}
@@ -1250,6 +1308,7 @@ jobs:
           fi
 
           if [[ "$RUNTIME_CHANGED" == "true" ]]; then
+            [[ "$LOCAL_COMPOSE_RESULT" == "success" ]] || fail "The self-contained local Docker Compose smoke test did not pass."
             [[ "$PY39_RESULT" == "success" ]] || fail "Python 3.9 regression suite did not pass."
             [[ "$PY312_RESULT" == "success" ]] || fail "Python 3.12 regression suite did not pass."
             [[ "$PG312_RESULT" == "success" ]] || fail "PostgreSQL compatibility tests on Python 3.12 did not pass."

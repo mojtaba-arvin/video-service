@@ -16,7 +16,7 @@ x-video-environment: &video-environment
   S3_SECRET_ACCESS_KEY: local-video-secret
   S3_REGION_NAME: us-east-1
   S3_IS_SECURE: "false"
-  S3_DEFAULT_BUCKET: video
+  S3_DEFAULT_BUCKET: video-input
   S3_DEFAULT_INPUT_BUCKET_NAME: video-input
   S3_DEFAULT_OUTPUT_BUCKET_NAME: video-output
   TENANT_STORAGE_NAMESPACE_MAP: '{"local-tenant":{"input":[{"bucket":"video-input","prefix":"local-tenant/"}],"output":[{"bucket":"video-output","prefix":"local-tenant/"}]}}'
