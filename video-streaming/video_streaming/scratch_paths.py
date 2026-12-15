@@ -61,9 +61,9 @@ def ensure_safe_scratch_root(configured_root, create=True, reject_percent=False)
         current = os.path.join(current, component)
         try:
             info = os.lstat(current)
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
             if not create:
-                raise
+                raise ValueError("scratch root must exist") from exc
             try:
                 os.mkdir(current, 0o700)
             except FileExistsError:
