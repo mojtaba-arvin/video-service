@@ -14,7 +14,7 @@ From the repository root:
 
 ```sh
 sh scripts/local-dev/prepare.sh
-docker compose up --build -d
+LOCAL_GID="$(id -g)" docker compose up --build -d
 docker compose ps
 docker compose logs -f video-streaming
 ```
@@ -22,10 +22,10 @@ docker compose logs -f video-streaming
 The preparation script is idempotent:
 
 - copies `video-streaming/video_streaming/.env.example` to `.env` only when the local file does not exist;
-- creates a local-only CA plus Keycloak HTTPS and gRPC server certificates only when they are missing;
+- creates a local-only CA plus Keycloak HTTPS and gRPC server certificates when the chain is incomplete; if any certificate or key is missing, the script regenerates the entire chain, including the CA, so clients must trust the new `ca.crt` and affected services must be restarted;
 - creates host directories for downloaded and transcoded media.
 
-The preparation script does not overwrite existing `.env` values or existing certificates. The one-shot `keycloak-init` service updates only `TENANT_STORAGE_NAMESPACE_MAP` after it provisions the local Organization. Generated files and local credentials are ignored by Git.
+The preparation script does not overwrite existing `.env` values. It preserves the certificate chain only when every expected certificate and key exists; otherwise it replaces the complete chain, including `ca.crt`. After such a repair, re-trust the new CA in clients and restart the affected services. The Keycloak leaf key is group-readable only by the local Compose group (`LOCAL_GID`); the CA private key remains owner-only. The one-shot `keycloak-init` service updates only `TENANT_STORAGE_NAMESPACE_MAP` after it provisions the local Organization. Generated files and local credentials are ignored by Git.
 
 The application listens for gRPC over TLS on `localhost:8081`. The local CA in `scripts/local-dev/certs/ca.crt` signs both the Keycloak HTTPS certificate and the gRPC server certificate; configure your gRPC client to trust that CA.
 
@@ -54,6 +54,8 @@ Development-only service credentials:
 The application supplies S3Mock with the local test access key and secret configured in Compose; S3Mock is not an authentication boundary. The Keycloak values are public local fixtures, not secrets. Never use them in a shared, hosted, or production environment.
 
 PostgreSQL, Redis, RabbitMQ, and S3Mock use named volumes so data survives a normal `docker compose down`. Downloaded and transcoded working files are stored under the repository's ignored `tmp/` directory.
+
+The published development ports bind to `127.0.0.1`; they are not exposed on the host's network interfaces. Keep `LOCAL_GID="$(id -g)"` in the Compose command so the Keycloak container can read its certificate key through the supplementary group without making the key world-readable.
 
 ## Development-only identity and storage
 
@@ -86,6 +88,10 @@ curl --silent --show-error \
 Use the returned `access_token` as the gRPC bearer token. Do not reuse these credentials, certificates, or tokens outside this local stack.
 
 S3Mock creates `video-input` and `video-output` on startup and persists objects in the `s3mock-data` named volume. The local Keycloak Organization's immutable ID is used as the authorization tenant key; the generated local policy restricts it to the `local-tenant/` prefix in those buckets. S3Mock implements a subset of S3 for local development and does not replace acceptance against the production object-store provider.
+
+## Identity and data reset
+
+Do not remove only the `keycloak-data` volume while retaining `workflow-db-data`. Recreating the local Keycloak Organization generates a new immutable tenant ID, while existing workflow rows keep the previous owner ID; the recreated tenant then cannot access those workflows. Preserve `keycloak-data` when retaining workflow data. If a complete disposable reset is intended, run `docker compose down --volumes` to remove Keycloak and workflow data together, then prepare and start the stack again. Selective tenant-ID migration is not implemented or supported by this local setup.
 
 ## Common operations
 
