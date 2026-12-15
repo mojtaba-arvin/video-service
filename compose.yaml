@@ -44,7 +44,7 @@ services:
       POSTGRES_USER: video
       POSTGRES_PASSWORD: video-local
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - workflow-db-data:/var/lib/postgresql/data
     healthcheck:
@@ -58,7 +58,7 @@ services:
     image: redis:7.4-alpine
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -74,8 +74,8 @@ services:
       RABBITMQ_DEFAULT_USER: video
       RABBITMQ_DEFAULT_PASS: video-local
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
     healthcheck:
@@ -93,8 +93,8 @@ services:
       COM_ADOBE_TESTING_S3MOCK_STORE_RETAIN_FILES_ON_EXIT: "true"
       COM_ADOBE_TESTING_S3MOCK_STORE_REGION: us-east-1
     ports:
-      - "9090:9090"
-      - "9191:9191"
+      - "127.0.0.1:9090:9090"
+      - "127.0.0.1:9191:9191"
     volumes:
       - s3mock-data:/s3mockroot
     restart: unless-stopped
@@ -122,7 +122,9 @@ services:
       KC_HOSTNAME_STRICT: "false"
       KC_HEALTH_ENABLED: "true"
     ports:
-      - "8443:8443"
+      - "127.0.0.1:8443:8443"
+    group_add:
+      - "${LOCAL_GID:-1000}"
     volumes:
       - ./scripts/local-dev/certs/keycloak.crt:/opt/keycloak/conf/server.crt:ro
       - ./scripts/local-dev/certs/keycloak.key:/opt/keycloak/conf/server.key:ro
@@ -153,7 +155,7 @@ services:
     environment:
       <<: *video-environment
     entrypoint: ["/bin/sh", "-ec"]
-    command: "alembic -c video-streaming/alembic.ini upgrade head"
+    command: ["alembic -c video-streaming/alembic.ini upgrade head"]
     volumes:
       - ./video-streaming:/opt/workdir/video-streaming
     depends_on:
@@ -167,7 +169,7 @@ services:
     environment:
       <<: *video-environment
     ports:
-      - "8081:9999"
+      - "127.0.0.1:8081:9999"
     volumes:
       - ./video-streaming:/opt/workdir/video-streaming
       - ./scripts/local-dev/circus.local.ini:/etc/circus.ini:ro
