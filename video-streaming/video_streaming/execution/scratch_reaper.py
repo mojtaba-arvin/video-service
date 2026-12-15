@@ -14,6 +14,7 @@ import time
 from video_streaming import settings
 from video_streaming.scratch_paths import (
     ScratchPathIdentityError,
+    ensure_safe_scratch_root,
     open_safe_scratch_root,
     read_boot_id,
     remove_private_scratch_directory,
@@ -60,6 +61,11 @@ class AttemptScratchReaper:
         if not 1 <= int(retry_delay_seconds) <= 3600:
             raise ValueError("retry_delay_seconds must be between 1 and 3600")
 
+        root_path = ensure_safe_scratch_root(
+            root_path,
+            create=False,
+            reject_percent=True,
+        )
         root, root_fd, root_info = open_safe_scratch_root(root_path)
         os.close(root_fd)
         self.repository = repository
