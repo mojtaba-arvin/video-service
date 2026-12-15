@@ -41,7 +41,7 @@ class AttemptScratchReaper:
         root_path,
         worker_id,
         boot_id,
-        batch_size=100,
+        batch_size=25,
         claim_ttl_seconds=600,
         max_attempts=3,
         retry_delay_seconds=30,
@@ -52,8 +52,8 @@ class AttemptScratchReaper:
             raise ValueError("stable host worker identity is required")
         if not isinstance(boot_id, str) or boot_id == "unknown":
             raise ValueError("known Linux boot identity is required")
-        if not 1 <= int(batch_size) <= 500:
-            raise ValueError("batch_size must be between 1 and 500")
+        if not 1 <= int(batch_size) <= 100:
+            raise ValueError("batch_size must be between 1 and 100")
         if not 10 <= int(claim_ttl_seconds) <= 600:
             raise ValueError("claim_ttl_seconds must be between 10 and 600")
         if not 1 <= int(max_attempts) <= 10:
