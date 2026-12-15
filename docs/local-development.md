@@ -59,7 +59,7 @@ The published development ports bind to `127.0.0.1`; they are not exposed on the
 
 ## Development-only identity and storage
 
-The local Keycloak realm is imported from `scripts/local-dev/keycloak/video-local-realm.json`. A one-shot `keycloak-init` service then creates/ensures the `local-tenant` Organization, adds the sample user as its member, configures the built-in Organization Membership mapper to include the immutable organization ID, and writes the matching tenant storage policy into the ignored local `.env` file. The gRPC verifier uses the native Keycloak `organization` claim, not a caller-supplied tenant attribute.
+The local Keycloak realm is imported from `scripts/local-dev/keycloak/video-local-realm.json`. A one-shot `keycloak-init` service then creates/ensures the `local-tenant` Organization, adds the sample user as its member, ensures the built-in `organization` client scope is linked to the local OIDC client, configures its Organization Membership mapper to include the immutable organization ID, and writes the matching tenant storage policy into the ignored local `.env` file. The gRPC verifier uses the native Keycloak `organization` claim, not a caller-supplied tenant attribute.
 
 Its sample user and credentials are intentionally public development fixtures:
 
