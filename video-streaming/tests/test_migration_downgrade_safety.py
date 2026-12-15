@@ -151,8 +151,8 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
             for name, args, _kwargs in operations.calls
             if name == "execute"
         ]
-        self.assertTrue(any("owner_kind != 'ATTEMPT'" in sql for sql in statements))
-        self.assertTrue(any("DROP VIEW workflow_attempt_scratch_ownership" in sql for sql in statements))
+        self.assertTrue(any("owner_kind != 'ATTEMPT'" in str(sql) for sql in statements))
+        self.assertTrue(any("DROP VIEW workflow_attempt_scratch_ownership" in str(sql) for sql in statements))
         self.assertTrue(any(name == "rename_table" for name, _args, _kwargs in operations.calls))
 
     def test_ingestion_revision_upgrade_retains_rolling_deploy_defaults(self):

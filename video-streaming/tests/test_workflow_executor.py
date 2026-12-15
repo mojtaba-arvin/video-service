@@ -479,14 +479,31 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             root = os.path.join(parent, "scratch-root")
             renamed_root = os.path.join(parent, "scratch-root-renamed")
             context = ScratchContext()
+            original_open = os.open
+            trigger = {"enabled": False, "done": False}
+
+            def race_open(path, flags, *args, **kwargs):
+                if (
+                    trigger["enabled"]
+                    and not trigger["done"]
+                    and os.fspath(path) == root
+                ):
+                    trigger["done"] = True
+                    os.rename(root, renamed_root)
+                return original_open(path, flags, *args, **kwargs)
+
             with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
                 with patch(
                     "video_streaming.execution.attempt_scratch.read_boot_id",
                     return_value="00000000-0000-0000-0000-000000000001",
                 ):
-                    with attempt_temporary_directory(context, "reaper") as directory:
-                        Path(directory, "payload.bin").write_bytes(b"root-race")
-                        os.rename(root, renamed_root)
+                    with patch("video_streaming.scratch_paths.os.open", new=race_open):
+                        with attempt_temporary_directory(context, "reaper") as directory:
+                            Path(directory, "payload.bin").write_bytes(b"root-race")
+                            # Rename only after safe-root validation, immediately
+                            # before the cleanup helper opens the root path.
+                            trigger["enabled"] = True
+            self.assertTrue(trigger["done"])
             self.assertEqual(
                 context.finished,
                 [(
@@ -564,6 +581,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 record = session.get(
                     AttemptScratchOwnershipRecord, orphan["record_id"]
                 )
+                initial_cleanup_attempts = record.cleanup_attempts
                 record.state = "ALLOCATING"
                 record.child_device = None
                 record.child_inode = None
@@ -588,7 +606,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     AttemptScratchOwnershipRecord, orphan["record_id"]
                 )
                 self.assertEqual(record.state, "ALLOCATING")
-                self.assertEqual(record.cleanup_attempts, 1)
+                self.assertEqual(record.cleanup_attempts, initial_cleanup_attempts + 1)
                 self.assertIsNotNone(record.next_retry_at)
             shutil.rmtree(orphan["path"])
 
