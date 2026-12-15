@@ -46,6 +46,18 @@ class LegacyTaskScratchPathTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "output_id"):
             BaseOutputMixin.ensure_set_output_location(Task(), "job-123", None, "../outside")
 
+    def test_input_filename_cannot_escape_input_number_directory(self):
+        class Task:
+            get_inputs_root_directory = lambda self, request_id: "/tmp/inputs_" + request_id
+            _legacy_path_component = staticmethod(BaseStreamingTask._legacy_path_component)
+
+        for key in ("folder/..", "folder/", r"folder\\.."):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, "s3_input_key filename"):
+                    DownloadInputMixin.generate_input_path(
+                        Task(), key, "job-123", 1
+                    )
+
     def test_request_id_rejects_posix_windows_and_nul_path_syntax(self):
         for value in ("../outside", "/absolute", r"..\outside", r"C:\outside", "bad\x00id"):
             with self.subTest(value=value):
