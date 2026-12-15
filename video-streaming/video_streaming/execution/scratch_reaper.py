@@ -114,6 +114,11 @@ class AttemptScratchReaper:
                 )
             except FileNotFoundError:
                 return "MISSING", "allocating_child_not_created"
+            except OSError as exc:
+                code = "io_{}".format(exc.errno or type(exc).__name__)
+                if exc.errno in _TRANSIENT_ERRNOS:
+                    return "RETRY", code
+                return "QUARANTINED", code
             return "QUARANTINED", "allocating_child_identity_unrecorded"
         finally:
             os.close(root_fd)
