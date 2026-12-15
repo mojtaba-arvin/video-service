@@ -2359,9 +2359,25 @@ class WorkflowRepository:
             raise ValueError("Attempt scratch lease identity is invalid")
         now = now or utcnow()
         with self._session.begin() as session:
+            # Match Job cancellation's Stage -> Attempt -> scratch lock order.
+            stage_id = session.execute(
+                select(AttemptRecord.stage_id).where(
+                    AttemptRecord.id == attempt_id
+                )
+            ).scalar_one_or_none()
+            if stage_id is None:
+                return False
+            stage = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if stage is None:
+                return False
             attempt = session.execute(
                 select(AttemptRecord).where(
-                    AttemptRecord.id == attempt_id
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
                 ).with_for_update()
             ).scalar_one_or_none()
             if attempt is None:
@@ -2370,7 +2386,7 @@ class WorkflowRepository:
                 select(AttemptScratchOwnershipRecord).where(
                     AttemptScratchOwnershipRecord.id == record_id,
                     AttemptScratchOwnershipRecord.attempt_id == attempt_id,
-                ).with_for_update()
+                ).with_for_update().execution_options(populate_existing=True)
             ).scalar_one_or_none()
             if record is None:
                 return False
@@ -2457,11 +2473,18 @@ class WorkflowRepository:
         claims = []
         quarantined_count = 0
         with self._session.begin() as session:
+            # Cancellation locks Stage rows before Attempt rows. Lock only the
+            # Stage rows here, then acquire Attempt and scratch locks explicitly
+            # in that same order below.
             records = session.execute(
                 select(WorkflowScratchOwnershipRecord)
                 .join(
                     AttemptRecord,
                     WorkflowScratchOwnershipRecord.attempt_id == AttemptRecord.id,
+                )
+                .join(
+                    StageRecord,
+                    WorkflowScratchOwnershipRecord.stage_id == StageRecord.id,
                 )
                 .where(
                     AttemptRecord.state.in_(
@@ -2501,14 +2524,50 @@ class WorkflowRepository:
                     ),
                 )
                 .order_by(
+                    StageRecord.ordinal,
+                    StageRecord.id,
+                    AttemptRecord.attempt_number,
+                    AttemptRecord.id,
                     WorkflowScratchOwnershipRecord.registered_at,
                     WorkflowScratchOwnershipRecord.updated_at,
                 )
                 .limit(int(limit))
-                .with_for_update(skip_locked=True)
+                .with_for_update(skip_locked=True, of=StageRecord)
             ).scalars().all()
 
-            for record in records:
+            for candidate in records:
+                attempt = session.execute(
+                    select(AttemptRecord).where(
+                        AttemptRecord.id == candidate.attempt_id,
+                        AttemptRecord.stage_id == candidate.stage_id,
+                    ).with_for_update(skip_locked=True)
+                    .execution_options(populate_existing=True)
+                ).scalar_one_or_none()
+                if attempt is None:
+                    continue
+                record = session.execute(
+                    select(WorkflowScratchOwnershipRecord).where(
+                        WorkflowScratchOwnershipRecord.id == candidate.id,
+                        WorkflowScratchOwnershipRecord.attempt_id == candidate.attempt_id,
+                        WorkflowScratchOwnershipRecord.stage_id == candidate.stage_id,
+                    ).with_for_update(skip_locked=True)
+                    .execution_options(populate_existing=True)
+                ).scalar_one_or_none()
+                if record is None:
+                    continue
+                if record.state not in ("ALLOCATING", "ACTIVE", "CLEANUP_PENDING"):
+                    continue
+                if (
+                    record.next_retry_at is not None
+                    and record.next_retry_at > now
+                ):
+                    continue
+                if (
+                    record.claim_expires_at is not None
+                    and record.claim_expires_at > now
+                ):
+                    continue
+
                 def quarantine(code):
                     nonlocal quarantined_count
                     record.state = "QUARANTINED"
@@ -2545,10 +2604,6 @@ class WorkflowRepository:
                     quarantine("worker_or_boot_identity_mismatch")
                     continue
 
-                attempt = session.get(AttemptRecord, record.attempt_id)
-                if attempt is None:
-                    quarantine("attempt_owner_missing")
-                    continue
                 if attempt.state == AttemptState.RUNNING.value:
                     continue
                 if attempt.state not in {
@@ -2666,10 +2721,37 @@ class WorkflowRepository:
         now = now or utcnow()
         claim_hash = hashlib.sha256(claim_token.encode("utf-8")).hexdigest()
         with self._session.begin() as session:
+            owner = session.execute(
+                select(
+                    WorkflowScratchOwnershipRecord.attempt_id,
+                    WorkflowScratchOwnershipRecord.stage_id,
+                ).where(WorkflowScratchOwnershipRecord.id == record_id)
+            ).first()
+            if owner is None:
+                return False
+            attempt_id, stage_id = owner
+            stage = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if stage is None:
+                return False
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                return False
             record = session.execute(
-                select(WorkflowScratchOwnershipRecord)
-                .where(WorkflowScratchOwnershipRecord.id == record_id)
-                .with_for_update()
+                select(WorkflowScratchOwnershipRecord).where(
+                    WorkflowScratchOwnershipRecord.id == record_id,
+                    WorkflowScratchOwnershipRecord.attempt_id == attempt.id,
+                    WorkflowScratchOwnershipRecord.stage_id == stage.id,
+                ).with_for_update()
+                .execution_options(populate_existing=True)
             ).scalar_one_or_none()
             if record is None:
                 return False
@@ -2704,15 +2786,18 @@ class WorkflowRepository:
                     record.last_error_code = "cleanup_retry_exhausted"
                     record.next_retry_at = None
                 else:
-                    record.state = "CLEANUP_PENDING"
+                    record.state = (
+                        "ALLOCATING"
+                        if record.state == "ALLOCATING"
+                        else "CLEANUP_PENDING"
+                    )
                     record.next_retry_at = now + timedelta(
                         seconds=int(retry_delay_seconds)
                     )
             record.claim_token_sha256 = None
             record.claim_expires_at = None
             record.updated_at = now
-            stage = session.get(StageRecord, record.stage_id)
-            workflow = session.get(WorkflowRecord, stage.workflow_id) if stage else None
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
             if workflow is not None:
                 _record_event(
                     session, workflow.job_id, workflow.id,
