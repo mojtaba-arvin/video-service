@@ -17,7 +17,7 @@ if [ -n "$WAIT_FOR" ]; then
             exit 1
         fi
         count=120
-        until python -c 'import socket,sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=2).close()' "$host" "$port"; do
+        until python -c 'import socket,sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=2).close()' "$host" "$port" 2>/dev/null; do
             count=$((count - 1))
             if [ "$count" -le 0 ]; then
                 printf "\033[0;31m > Timed out waiting for %s:%s\n" "$host" "$port" >&2
