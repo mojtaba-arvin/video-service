@@ -224,11 +224,17 @@ def _remove_directory_contents(directory_fd, expected_device, depth=0, budget=No
                 "scratch_tree_entry_limit_exceeded",
                 "scratch tree exceeds the bounded cleanup entry limit",
             )
-        child_info = os.stat(
-            child_name,
-            dir_fd=directory_fd,
-            follow_symlinks=False,
-        )
+        try:
+            child_info = os.stat(
+                child_name,
+                dir_fd=directory_fd,
+                follow_symlinks=False,
+            )
+        except FileNotFoundError as exc:
+            raise ScratchPathIdentityError(
+                "nested_entry_disappeared",
+                "a nested scratch entry disappeared during cleanup",
+            ) from exc
         if child_info.st_dev != expected_device:
             raise ScratchPathIdentityError(
                 "nested_device_mismatch",
@@ -241,11 +247,17 @@ def _remove_directory_contents(directory_fd, expected_device, depth=0, budget=No
             )
 
         if stat.S_ISDIR(child_info.st_mode):
-            child_fd = os.open(
-                child_name,
-                _directory_flags(),
-                dir_fd=directory_fd,
-            )
+            try:
+                child_fd = os.open(
+                    child_name,
+                    _directory_flags(),
+                    dir_fd=directory_fd,
+                )
+            except FileNotFoundError as exc:
+                raise ScratchPathIdentityError(
+                    "nested_directory_disappeared",
+                    "a nested scratch directory disappeared during cleanup",
+                ) from exc
             try:
                 opened = os.fstat(child_fd)
                 if (opened.st_dev, opened.st_ino) != (
@@ -260,11 +272,17 @@ def _remove_directory_contents(directory_fd, expected_device, depth=0, budget=No
             finally:
                 os.close(child_fd)
 
-            current = os.stat(
-                child_name,
-                dir_fd=directory_fd,
-                follow_symlinks=False,
-            )
+            try:
+                current = os.stat(
+                    child_name,
+                    dir_fd=directory_fd,
+                    follow_symlinks=False,
+                )
+            except FileNotFoundError as exc:
+                raise ScratchPathIdentityError(
+                    "nested_directory_disappeared",
+                    "a nested scratch directory disappeared before removal",
+                ) from exc
             if (current.st_dev, current.st_ino) != (
                 child_info.st_dev,
                 child_info.st_ino,
@@ -300,11 +318,17 @@ def _remove_directory_contents(directory_fd, expected_device, depth=0, budget=No
         finally:
             os.close(file_fd)
 
-        current = os.stat(
-            child_name,
-            dir_fd=directory_fd,
-            follow_symlinks=False,
-        )
+        try:
+            current = os.stat(
+                child_name,
+                dir_fd=directory_fd,
+                follow_symlinks=False,
+            )
+        except FileNotFoundError as exc:
+            raise ScratchPathIdentityError(
+                "nested_file_disappeared",
+                "a nested scratch file disappeared before unlink",
+            ) from exc
         if (current.st_dev, current.st_ino) != (
             child_info.st_dev,
             child_info.st_ino,
