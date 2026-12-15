@@ -12,7 +12,7 @@ import os
 import time
 
 from video_streaming import settings
-from video_streaming.execution.scratch_paths import (
+from video_streaming.scratch_paths import (
     ScratchPathIdentityError,
     open_safe_scratch_root,
     read_boot_id,
