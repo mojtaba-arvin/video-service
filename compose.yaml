@@ -103,18 +103,9 @@ services:
     image: python:3.12-alpine
     depends_on:
       - s3mock
-    entrypoint: ["python", "-c"]
-    command: |
-      import socket
-      import time
-      for attempt in range(90):
-          try:
-              with socket.create_connection(("s3mock", 9090), timeout=2):
-                  break
-          except OSError:
-              time.sleep(2)
-      else:
-          raise SystemExit("S3Mock did not open port 9090")
+    volumes:
+      - ./scripts/local-dev/wait-for-s3mock.py:/scripts/wait-for-s3mock.py:ro
+    entrypoint: ["python", "/scripts/wait-for-s3mock.py"]
     restart: "no"
 
   keycloak:
