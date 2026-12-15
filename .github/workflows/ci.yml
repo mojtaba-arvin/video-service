@@ -186,6 +186,12 @@ jobs:
       - name: Build and start the complete local stack
         run: docker compose -f compose.yaml up --build --detach
 
+      - name: Capture local stack startup logs on failure
+        if: failure()
+        run: |
+          docker compose -f compose.yaml ps --all
+          docker compose -f compose.yaml logs --no-color --timestamps workflow-migrate keycloak-init keycloak workflow-db
+
       - name: Wait for the gRPC application health check
         shell: bash
         run: |
