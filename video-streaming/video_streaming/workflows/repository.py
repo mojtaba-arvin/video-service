@@ -2227,30 +2227,37 @@ class WorkflowRepository:
             ):
                 raise AttemptLeaseLost("Attempt scratch lease identity is no longer current")
             existing = session.execute(
-                select(AttemptScratchOwnershipRecord).where(
-                    AttemptScratchOwnershipRecord.attempt_id == attempt_id,
-                    AttemptScratchOwnershipRecord.purpose == purpose,
-                    AttemptScratchOwnershipRecord.child_name == child_name,
+                select(WorkflowScratchOwnershipRecord).where(
+                    WorkflowScratchOwnershipRecord.owner_kind == "ATTEMPT",
+                    WorkflowScratchOwnershipRecord.owner_id == attempt_id,
+                    WorkflowScratchOwnershipRecord.purpose == purpose,
                 ).with_for_update()
             ).scalar_one_or_none()
             if existing is not None:
                 expected = (
+                    existing.child_name,
                     existing.root_path, existing.root_device, existing.root_inode,
                     existing.worker_id, existing.boot_id, existing.lease_identity_sha256,
                 )
                 supplied = (
-                    root_path, root_device, root_inode, worker_id, boot_id, lease_hash,
+                    child_name,
+                    root_path, root_device, root_inode,
+                    worker_id, boot_id, lease_hash,
                 )
                 if expected != supplied or existing.state not in ("ALLOCATING", "ACTIVE"):
                     raise InvalidStateTransition(
-                        "Attempt scratch registration conflicts with an existing owner"
+                        "Attempt scratch purpose already has a different ownership record"
                     )
                 return existing.id
             record_id = new_id()
             now = utcnow()
-            session.add(AttemptScratchOwnershipRecord(
+            session.add(WorkflowScratchOwnershipRecord(
                 id=record_id,
+                owner_kind="ATTEMPT",
+                owner_id=attempt_id,
                 attempt_id=attempt_id,
+                stage_id=stage.id,
+                ingestion_id=None,
                 purpose=purpose,
                 root_path=root_path,
                 root_device=root_device,
@@ -2342,7 +2349,7 @@ class WorkflowRepository:
             self, attempt_id, record_id, lease_identity_sha256,
             state, reason=None, now=None):
         """Record cleanup completion or defer deletion without losing ownership."""
-        if state not in ("CLEANUP_PENDING", "CLEANED"):
+        if state not in ("CLEANUP_PENDING", "CLEANED", "MISSING", "QUARANTINED"):
             raise ValueError("Attempt scratch cleanup state is invalid")
         if (
             not isinstance(lease_identity_sha256, str)
@@ -2379,19 +2386,33 @@ class WorkflowRepository:
                 or expiry <= now
             ):
                 raise AttemptLeaseLost("Attempt scratch cleanup is fenced or expired")
-            if record.state == "CLEANED":
-                return state == "CLEANED"
-            if record.state not in ("ACTIVE", "CLEANUP_PENDING"):
+            if record.state in ("CLEANED", "MISSING", "QUARANTINED"):
+                return record.state == state
+            allowed_sources = (
+                ("ALLOCATING",) if state in ("MISSING", "QUARANTINED")
+                else ("ACTIVE", "CLEANUP_PENDING")
+            )
+            if record.state not in allowed_sources:
                 return False
-            if state == "CLEANED":
+            if state in ("CLEANED", "MISSING"):
                 record.cleanup_completed_at = now
-                record.last_error_code = None
-            else:
+                record.last_error_code = (
+                    None if state == "CLEANED"
+                    else re.sub(r"[^A-Za-z0-9_.-]", "_", str(reason or "scratch_missing"))[:128]
+                )
+            elif state == "CLEANUP_PENDING":
                 record.cleanup_attempts += 1
                 record.last_error_code = re.sub(
                     r"[^A-Za-z0-9_.-]", "_", str(reason or "cleanup_pending")
                 )[:128]
+            else:
+                record.last_error_code = re.sub(
+                    r"[^A-Za-z0-9_.-]", "_", str(reason or "scratch_identity_unverified")
+                )[:128]
             record.state = state
+            record.claim_token_sha256 = None
+            record.claim_expires_at = None
+            record.next_retry_at = None
             record.updated_at = now
             stage = session.get(StageRecord, attempt.stage_id)
             workflow = session.get(WorkflowRecord, stage.workflow_id) if stage else None
