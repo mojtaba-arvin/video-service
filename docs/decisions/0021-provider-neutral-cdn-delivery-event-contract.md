@@ -1,4 +1,4 @@
-# ADR 0012: Provider-neutral CDN delivery event contract
+# ADR 0021: Provider-neutral CDN delivery event contract
 
 - **Status:** Accepted; normalized persistence/query path implemented, provider-specific source integration deferred
 - **Date:** 2026-11-26

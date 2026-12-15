@@ -1,4 +1,4 @@
-# ADR 0010: Select Keycloak as the reference OIDC provider
+# ADR 0018: Select Keycloak as the reference OIDC provider
 
 - **Status:** Accepted for the reference deployment profile; production deployment not yet authorized
 - **Date:** 2026-11-25
