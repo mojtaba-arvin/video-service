@@ -112,6 +112,11 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
             "workflow_attempt_scratch_ownership",
             "durable Attempt scratch ownership history",
         ),
+        (
+            "0027_host_local_scratch_reaper.py",
+            "workflow_scratch_ownership",
+            "durable scratch ownership history",
+        ),
     )
 
     def test_ingestion_revision_upgrade_retains_rolling_deploy_defaults(self):

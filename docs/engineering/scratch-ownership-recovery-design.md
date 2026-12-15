@@ -110,3 +110,34 @@ The design does not select or emulate a filesystem quota backend. Hard byte limi
 current/high-water accounting, privileged filesystem acceptance, and production
 rollout remain separate gates. Keep `ATTEMPT_CGROUP_V2_ENABLED=false` and disk
 enforcement disabled until deployed-host evidence is accepted.
+
+## Current implementation boundary
+
+The first host-local Attempt reaper slice is implemented behind an explicit opt-in:
+
+- Migration `0027_host_local_scratch_reaper` generalizes the Attempt ledger to
+  `workflow_scratch_ownership`, preserving existing Attempt rows and reserving the
+  `INGESTION` owner shape for the session-owned follow-up.
+- Attempt scratch creation and normal cleanup use no-follow directory descriptors.
+  Recursive removal rejects symlinks, special files, hard links, foreign owners,
+  device-boundary changes, and trees exceeding the depth/entry bounds.
+- `AttemptScratchReaper` claims rows with `FOR UPDATE SKIP LOCKED`, a hashed
+  expiring claim token, and bounded retry. It cleans only terminal Attempts whose
+  lease is released and whose exact worker/boot/lease identity has a persisted,
+  cleaned process-scope record plus matching authenticated termination receipt.
+- `ALLOCATING` rows are never guessed at: an absent child becomes `MISSING`; an
+  existing child without a committed inode identity is `QUARANTINED`.
+- Run it on the worker host, not in Celery:
+  `python -m video_streaming.execution.scratch_reaper --once`. The looping mode
+  uses `--interval-seconds`.
+
+The reaper remains disabled by default. Enabling it requires the already-accepted
+cgroup-v2 supervisor boundary, a stable `ATTEMPT_CGROUP_V2_WORKER_ID`, and an
+explicit pre-provisioned `WORKFLOW_ATTEMPT_SCRATCH_ROOT`. This feature flag does
+not enable cgroup policy or disk enforcement.
+
+The ingestion owner is not yet reaped by this first slice. Persisted ingestion
+finalization leases, session-owned scratch registration/recovery, hard filesystem
+quotas, current/high-water accounting, legacy Celery scratch migration, and
+deployed-host acceptance remain open. The generic ledger does not imply those
+features are complete.
