@@ -81,7 +81,7 @@ def ensure_safe_scratch_root(configured_root, create=True, reject_percent=False)
         if info.st_mode & 0o022 and not sticky_directory:
             raise ValueError("scratch root is writable by other users")
         if index == len(components) - 1:
-            if info.st_uid == 0 and not sticky_directory:
+            if info.st_uid == 0 and info.st_uid != effective_uid and not sticky_directory:
                 raise ValueError(
                     "scratch root must be worker-owned or a root-owned sticky directory"
                 )
@@ -104,7 +104,11 @@ def open_safe_scratch_root(
             str(exc),
         ) from exc
     root_fd = os.open(root, _directory_flags())
-    info = os.fstat(root_fd)
+    try:
+        info = os.fstat(root_fd)
+    except BaseException:
+        os.close(root_fd)
+        raise
     if not stat.S_ISDIR(info.st_mode):
         os.close(root_fd)
         raise ScratchPathIdentityError(
@@ -185,8 +189,10 @@ def create_private_scratch_directory(
         expected_device=expected_root_device,
         expected_inode=expected_root_inode,
     )
+    created = False
     try:
         os.mkdir(child_name, 0o700, dir_fd=root_fd)
+        created = True
         child_fd = os.open(child_name, _directory_flags(), dir_fd=root_fd)
         try:
             child_info = os.fstat(child_fd)
@@ -211,6 +217,13 @@ def create_private_scratch_directory(
             return os.path.join(root, child_name), child_info
         finally:
             os.close(child_fd)
+    except BaseException:
+        if created:
+            try:
+                os.rmdir(child_name, dir_fd=root_fd)
+            except OSError:
+                pass
+        raise
     finally:
         os.close(root_fd)
 
