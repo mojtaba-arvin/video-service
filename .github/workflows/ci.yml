@@ -198,12 +198,49 @@ jobs:
           docker compose -f compose.yaml logs
           exit 1
 
-      - name: Verify the local OIDC discovery endpoint and application imports
+      - name: Verify local OIDC authentication and gRPC TLS
+        shell: bash
         run: |
-          curl --fail --silent --show-error \
+          set -euo pipefail
+          token_response="$(curl --fail --silent --show-error \
             --cacert scripts/local-dev/certs/ca.crt \
-            https://localhost:8443/realms/video-local/.well-known/openid-configuration
-          docker compose -f compose.yaml exec -T video-streaming python -c "from video_streaming.grpc.server import GrpcServer; from video_streaming.celery import celery_app; from video_streaming.workflows.repository import WorkflowRepository; print('local application imports passed')"
+            --request POST \
+            --data-urlencode 'client_id=video-service-local' \
+            --data-urlencode 'grant_type=password' \
+            --data-urlencode 'username=local-dev' \
+            --data-urlencode 'password=local-dev-password' \
+            https://localhost:8443/realms/video-local/protocol/openid-connect/token)"
+          access_token="$(jq -r '.access_token // empty' <<< "$token_response")"
+          test -n "$access_token"
+          docker compose -f compose.yaml exec -T -e LOCAL_ACCESS_TOKEN="$access_token" video-streaming python -c '
+          import os
+          import grpc
+          from grpc_health.v1 import health_pb2, health_pb2_grpc
+          from video_streaming import settings
+          from video_streaming.security.oidc import OIDCAuthenticator
+
+          authenticator = OIDCAuthenticator(
+              issuer=settings.OIDC_ISSUER,
+              audience=settings.OIDC_AUDIENCE,
+              jwks_uri=settings.OIDC_JWKS_URI,
+              algorithms=settings.OIDC_ALLOWED_ALGORITHMS,
+              tenant_claim=settings.OIDC_TENANT_CLAIM,
+              subject_claim=settings.OIDC_SUBJECT_CLAIM,
+              scopes_claim=settings.OIDC_SCOPES_CLAIM,
+              roles_claim=settings.OIDC_ROLES_CLAIM,
+          )
+          principal = authenticator.authenticate(os.environ["LOCAL_ACCESS_TOKEN"])
+          assert principal.tenant_id == "local-tenant"
+          ca = open("/run/local-oidc/ca.crt", "rb").read()
+          channel = grpc.secure_channel(
+              "localhost:9999", grpc.ssl_channel_credentials(root_certificates=ca)
+          )
+          health_pb2_grpc.HealthStub(channel).Check(
+              health_pb2.HealthCheckRequest(service=""), timeout=5
+          )
+          channel.close()
+          print("local OIDC validation and gRPC TLS health check passed")
+          '
 
       - name: Stop the local stack and remove test data
         if: always()

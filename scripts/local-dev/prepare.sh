@@ -72,7 +72,7 @@ EOF
     chmod 644 "$CERT_DIR/ca.crt" "$CERT_DIR/keycloak.crt" "$CERT_DIR/grpc-server.crt"
     echo "Created local-only Keycloak HTTPS and gRPC TLS certificates."
 else
-    echo "Keeping existing local Keycloak HTTPS certificates."
+    echo "Keeping existing local HTTPS and gRPC TLS certificates."
 fi
 
 echo "Preparation complete. Start the stack with: docker compose up --build -d"
