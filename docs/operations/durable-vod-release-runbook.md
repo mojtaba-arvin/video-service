@@ -55,15 +55,17 @@ connection limits, backup/restore, and compatibility with the currently
 deployed legacy API and workers.
 
 Do not downgrade by dropping workflow or outbox tables after any durable rows
-have been written. Migrations 0006–0010 now fail closed before removing tenant
+have been written. Migrations 0006–0010 fail closed before removing tenant
 ownership, encrypted Job secrets, Attempt lease state, Outbox rows, or workflow
-the initial dependency-edge implementation (PR #160). Migration `0016_cdn_delivery_telemetry` is historical; later migration revisions are included in the current `develop` baseline. The current
-refuses to drop retained CDN delivery evidence; expire and purge rows before
-any reviewed downgrade. The PostgreSQL CI lane now also creates a separate,
-empty rehearsal database and executes the complete Alembic chain:
-`upgrade head → downgrade base → upgrade head`. It verifies that representative
-workflow and CDN telemetry tables are absent at base and that the final revision is
-`0016_cdn_delivery_telemetry`. This proves empty-database schema-chain
+dependency edges. The initial dependency-edge implementation was introduced in
+PR #160. Migration `0016_outbox_cancelled_state` records durable cancellation;
+CDN delivery telemetry was added in `0018_cdn_delivery_telemetry`. The current
+Alembic head on `develop` is `0026_attempt_scratch_ownership`. The PostgreSQL CI
+lane creates a separate empty rehearsal database and executes the complete
+current Alembic chain: `upgrade head → downgrade base → upgrade head`. It
+verifies representative workflow, cancellation, and CDN telemetry tables are
+absent at base and that the final revision is
+`0026_attempt_scratch_ownership`. This proves empty-database schema-chain
 reversibility on PostgreSQL; it does **not** prove rollback with populated
 production data, deployment rollback safety, or application compatibility with
 a downgraded schema. Prefer rolling application components back while
