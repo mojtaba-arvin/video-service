@@ -6,9 +6,15 @@
 
 ## Context
 
-The service already has a provider-neutral OIDC/JWKS verifier. Its configured trust contract requires an exact HTTPS issuer, a dedicated API audience, a trusted HTTPS JWKS URI, asymmetric JWT signing (currently RS256), a stable subject claim (sub), one non-empty tenant identifier (tenant_id), and normalized scope and roles claims.
+The service already has a provider-neutral OIDC/JWKS verifier. Its configured trust contract requires an exact HTTPS issuer, a dedicated API audience, a trusted HTTPS JWKS URI, asymmetric JWT signing (currently RS256), a stable subject claim (`sub`), one non-empty tenant identifier extracted from the configured tenant claim, and normalized scope and roles claims. The generic verifier defaults to `tenant_id`; the Keycloak Organizations profile uses the `organization` claim and extracts the selected Organization's immutable `id`.
 
 The repository's documented deployment foundation is portable Docker Compose with self-managed Redis, RabbitMQ, and S3-compatible storage. No production hosting platform, domain, identity tenant, or deployment workflow has been selected. The identity provider should therefore avoid binding the domain model to a cloud vendor while allowing a self-managed reference deployment and explicit B2B organization membership.
+
+## Local reference implementation (2026-12-15)
+
+The supported Docker Compose profile pins Keycloak `26.8.2`, enables Organizations in the local realm, and provisions the `local-tenant` Organization and sample-user membership through an idempotent bootstrap service. The built-in Organization Membership mapper is configured to include the immutable organization ID. The local verifier sets `OIDC_TENANT_CLAIM=organization`; token requests explicitly request `organization:local-tenant`. The generated local tenant-storage policy is keyed by the Organization ID, not by a caller-controlled alias or custom `tenant_id` attribute.
+
+This validates the local reference profile only. Production issuer, audience, JWKS, Organization provisioning, tenant quota policy, and secret/workload identity remain open under [Issue #73](https://github.com/mojtaba-arvin/video-service/issues/73).
 
 ## Decision
 
