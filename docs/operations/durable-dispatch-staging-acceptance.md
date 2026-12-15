@@ -201,7 +201,7 @@ Do not use Render Free Postgres or Key Value as the durability evidence source: 
 For reproducible local execution, the same integration tests can be run with Docker Engine and local PostgreSQL/Redis containers using the environment variables and commands in `.github/workflows/durable-dispatch-acceptance.yml`. Do not expose local databases/brokers publicly; use synthetic data and isolated networks.
 
 
-## 8. Latest AWS-free execution result (2026-12-02)
+## 8. Latest recorded AWS-free execution result (2026-12-02)
 
 **AWS-FREE EPHEMERAL INTEGRATION: PASSED. DEPLOYED STAGING ACCEPTANCE: BLOCKED — NOT RUN.**
 
