@@ -241,7 +241,9 @@ jobs:
             sleep 5
           done
           [[ "$oidc_ready" == "true" ]]
-          token_response="$(curl --fail --silent --show-error \
+          token_http_status="$(curl --silent --show-error \
+            --output "$RUNNER_TEMP/local-keycloak-token.json" \
+            --write-out '%{http_code}' \
             --cacert scripts/local-dev/certs/ca.crt \
             --request POST \
             --data-urlencode 'client_id=video-service-local' \
@@ -250,6 +252,13 @@ jobs:
             --data-urlencode 'password=local-dev-password' \
             --data-urlencode 'scope=openid organization:local-tenant' \
             https://localhost:8443/realms/video-local/protocol/openid-connect/token)"
+          if [[ "$token_http_status" != "200" ]]; then
+            token_error="$(jq -c '{error, error_description}' "$RUNNER_TEMP/local-keycloak-token.json")"
+            echo "Local Keycloak token request failed (HTTP $token_http_status): $token_error" >&2
+            docker compose -f compose.yaml logs --no-color --timestamps keycloak
+            exit 1
+          fi
+          token_response="$(cat "$RUNNER_TEMP/local-keycloak-token.json")"
           access_token="$(jq -r '.access_token // empty' <<< "$token_response")"
           test -n "$access_token"
           docker compose -f compose.yaml exec -T --workdir /opt/workdir/video-streaming -e LOCAL_ACCESS_TOKEN="$access_token" video-streaming python -c '
