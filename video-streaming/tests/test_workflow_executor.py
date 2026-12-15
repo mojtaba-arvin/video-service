@@ -1,6 +1,7 @@
 """Durable node-claim, dependency, cancellation and idempotency tests."""
 
 import os
+import shutil
 import tempfile
 import unittest
 import hashlib
@@ -22,7 +23,6 @@ from video_streaming import settings
 from video_streaming.execution.attempt_scratch import attempt_temporary_directory
 from video_streaming.execution.process_control import ProcessTreeTerminationError
 from video_streaming.execution.scratch_reaper import AttemptScratchReaper
-from video_streaming.scratch_paths import read_boot_id
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
 from video_streaming.workflows.domain import (
     ALLOWED_STAGE_TRANSITIONS,
