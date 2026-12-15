@@ -14,6 +14,7 @@ import re
 import tempfile
 import threading
 import uuid
+from datetime import timedelta
 from dataclasses import dataclass
 
 from sqlalchemy import (
@@ -38,6 +39,7 @@ from .repository import (
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,254}$")
 _MAX_CHUNKS = 100000
+_FINALIZATION_LEASE_SECONDS = 300
 
 
 class IngestionError(RuntimeError):
@@ -50,6 +52,10 @@ class IngestionConflict(IngestionError):
 
 class IngestionBackpressure(IngestionError):
     """The bounded out-of-order window or local upload capacity is exhausted."""
+
+
+class IngestionFinalizationBusy(IngestionBackpressure):
+    """Another worker currently holds the ingestion finalization lease."""
 
 
 class IncompleteIngestion(IngestionError):
@@ -103,6 +109,9 @@ class IngestionSessionRecord(Base):
     final_artifact_uri = Column(String(2048), nullable=True)
     final_size_bytes = Column(BigInteger, nullable=True)
     final_sha256 = Column(String(64), nullable=True)
+    finalization_token_sha256 = Column(String(64), nullable=True)
+    finalization_lease_expires_at = Column(DateTime(timezone=True), nullable=True)
+    finalization_attempts = Column(Integer, nullable=False, default=0)
     cleanup_pending = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
@@ -711,6 +720,24 @@ class IncrementalIngestionService:
                 return False
         return True
 
+    def _renew_finalization_lease(self, ingestion_id, token_hash):
+        now = utcnow()
+        with self._sessions.begin() as session:
+            updated = session.query(IngestionSessionRecord).filter(
+                IngestionSessionRecord.id == ingestion_id,
+                IngestionSessionRecord.state == "FINALIZING",
+                IngestionSessionRecord.finalization_token_sha256 == token_hash,
+                IngestionSessionRecord.finalization_lease_expires_at > now,
+            ).update({
+                IngestionSessionRecord.finalization_lease_expires_at:
+                    now + timedelta(seconds=_FINALIZATION_LEASE_SECONDS),
+                IngestionSessionRecord.updated_at: now,
+            }, synchronize_session=False)
+            if updated != 1:
+                raise IngestionFinalizationBusy(
+                    "finalization lease expired or was acquired by another worker"
+                )
+
     def finalize(self, ingestion_id):
         configured_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT or tempfile.gettempdir()
         scratch_root = ensure_safe_scratch_root(
@@ -718,17 +745,30 @@ class IncrementalIngestionService:
             create=False,
             reject_percent=False,
         )
+        token_hash = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        now = utcnow()
         with self._sessions.begin() as session:
             row = session.query(IngestionSessionRecord).filter_by(
                 id=ingestion_id
             ).with_for_update().one()
             if row.state == "COMPLETE":
-                chunks = session.query(IngestionChunkRecord).filter_by(ingestion_id=ingestion_id).order_by(IngestionChunkRecord.chunk_index).all()
+                chunks = session.query(IngestionChunkRecord).filter_by(
+                    ingestion_id=ingestion_id
+                ).order_by(IngestionChunkRecord.chunk_index).all()
                 return self._snapshot(row, chunks)
             if row.state not in ("OPEN", "FINALIZING"):
                 raise IngestionCancelled("ingestion cannot be finalized")
             if row.expected_size_bytes is None:
                 raise ValueError("expected_size_bytes is required before finalization")
+            if row.state == "FINALIZING":
+                active = session.query(IngestionSessionRecord.id).filter(
+                    IngestionSessionRecord.id == ingestion_id,
+                    IngestionSessionRecord.finalization_lease_expires_at > now,
+                ).first()
+                if active is not None:
+                    raise IngestionFinalizationBusy(
+                        "another worker currently owns ingestion finalization"
+                    )
             chunks = session.query(IngestionChunkRecord).filter_by(
                 ingestion_id=ingestion_id
             ).order_by(IngestionChunkRecord.chunk_index).all()
@@ -752,11 +792,17 @@ class IncrementalIngestionService:
                 "uri": c.object_uri, "sha256": c.checksum_sha256,
                 "size": c.size_bytes,
             } for c in chunks]
+            row.state = "FINALIZING"
+            row.finalization_token_sha256 = token_hash
+            row.finalization_lease_expires_at = now + timedelta(
+                seconds=_FINALIZATION_LEASE_SECONDS
+            )
+            row.finalization_attempts = (row.finalization_attempts or 0) + 1
+            row.revision += 1
+            row.updated_at = now
 
-        # Ingestion sessions are not Workflow Attempts. Keep assembly scratch
-        # in its own optional, pre-provisioned root and use a stable opaque
-        # session prefix so interrupted directories can be identified without
-        # exposing caller-supplied ingestion IDs in filesystem names.
+        # The durable lease is acquired before any expensive assembly. A worker
+        # crash leaves an expiring claim that another worker can safely reclaim.
         session_key = hashlib.sha256(str(ingestion_id).encode("utf-8")).hexdigest()[:16]
         with tempfile.TemporaryDirectory(
             prefix="video-ingestion-{}-".format(session_key),
@@ -767,6 +813,7 @@ class IncrementalIngestionService:
             digest = hashlib.sha256()
             total = 0
             for index, chunk in enumerate(chunk_rows):
+                self._renew_finalization_lease(ingestion_id, token_hash)
                 path = os.path.join(directory, "chunk-{:08d}".format(index))
                 self._store.download_file(chunk["uri"], path, expected_sha256=chunk["sha256"])
                 with open(path, "rb") as source, open(assembled, "ab") as target:
@@ -783,20 +830,8 @@ class IncrementalIngestionService:
                 raise IngestionConflict("assembled source size does not match the declared size")
             if expected_hash is not None and final_hash != expected_hash:
                 raise IngestionConflict("assembled source checksum mismatch")
-            # Fence publication only after assembly and source checksum validation.
-            # Cancellation remains possible during potentially long chunk downloads.
-            with self._sessions.begin() as session:
-                row = session.query(IngestionSessionRecord).filter_by(
-                    id=ingestion_id
-                ).with_for_update().one()
-                if row.state not in ("OPEN", "FINALIZING"):
-                    raise IngestionCancelled("ingestion was cancelled during assembly")
-                # This row lock is the publication fence: once FINALIZING is
-                # committed, new chunks and cancellation are both rejected.
-                if row.state == "OPEN":
-                    row.state = "FINALIZING"
-                    row.revision += 1
-                    row.updated_at = utcnow()
+
+            self._renew_finalization_lease(ingestion_id, token_hash)
             published = self._store.put_file(
                 assembled, "ingestions/{}/source/{}".format(ingestion_id, source_name),
                 ingestion_id, media_type="application/octet-stream",
@@ -817,16 +852,21 @@ class IncrementalIngestionService:
                 id=ingestion_id
             ).with_for_update().one()
             if row.state == "COMPLETE":
-                # Another finalizer may have won the publication race. The
-                # immutable object identity makes an identical completion safe.
                 chunks = session.query(IngestionChunkRecord).filter_by(
                     ingestion_id=ingestion_id
                 ).order_by(IngestionChunkRecord.chunk_index).all()
                 if row.final_sha256 != final_hash or row.final_size_bytes != total:
                     raise IngestionConflict("completed ingestion differs from this finalization")
                 return self._snapshot(row, chunks)
-            if row.state != "FINALIZING":
-                raise IngestionCancelled("ingestion state changed during finalization")
+            if (
+                row.state != "FINALIZING"
+                or row.finalization_token_sha256 != token_hash
+                or row.finalization_lease_expires_at is None
+                or row.finalization_lease_expires_at <= utcnow()
+            ):
+                raise IngestionFinalizationBusy(
+                    "finalization lease expired or was acquired by another worker"
+                )
             artifact_id = new_id()
             session.add(ArtifactRecord(
                 id=artifact_id, job_id=row.job_id, stage_id=None, attempt_id=None,
@@ -836,13 +876,14 @@ class IncrementalIngestionService:
                 metadata_json={"ingestion_id": ingestion_id, "publication_state": "VALIDATED"},
                 created_at=utcnow(),
             ))
-            # The ingestion row has an immediate FK to the new Artifact.
             session.flush()
             row.final_artifact_id = artifact_id
             row.final_artifact_uri = published["uri"]
             row.final_size_bytes = total
             row.final_sha256 = final_hash
             row.state = "COMPLETE"
+            row.finalization_token_sha256 = None
+            row.finalization_lease_expires_at = None
             row.revision += 1
             row.updated_at = utcnow()
             self._enqueue_eligible_stage_dispatches(session, row)
