@@ -92,9 +92,14 @@ jobs:
                 local_compose_changed=true
                 durable_dispatch_changed=true
                 ;;
-              compose.yaml|scripts/local-dev/*|.docker-compose/video-streaming/*|video-streaming/video_streaming/.env.example|video-streaming/video_streaming/grpc/*|video-streaming/video_streaming/security/oidc.py|video-streaming/video_streaming/settings.py|video-streaming/video_streaming/env_config/*|video-streaming/alembic.ini|video-streaming/migrations/*)
+              compose.yaml|scripts/local-dev/*|.docker-compose/video-streaming/*|video-streaming/video_streaming/.env.example|video-streaming/video_streaming/grpc/*|video-streaming/video_streaming/security/oidc.py|video-streaming/video_streaming/settings.py|video-streaming/video_streaming/env_config/*)
                 runtime_changed=true
                 local_compose_changed=true
+                ;;
+              video-streaming/alembic.ini|video-streaming/migrations/*)
+                runtime_changed=true
+                local_compose_changed=true
+                durable_dispatch_changed=true
                 ;;
               video-streaming/video_streaming/workflows/input_handlers.py|video-streaming/video_streaming/workflows/artifact_store.py|video-streaming/tests/test_workflow_input_handlers.py|video-streaming/tests/test_workflow_artifact_store.py)
                 runtime_changed=true
