@@ -28,6 +28,7 @@ jobs:
     outputs:
       runtime: ${{ steps.classify.outputs.runtime }}
       docs: ${{ steps.classify.outputs.docs }}
+      local_compose: ${{ steps.classify.outputs.local_compose }}
       durable_dispatch: ${{ steps.classify.outputs.durable_dispatch }}
       jit_cmaf: ${{ steps.classify.outputs.jit_cmaf }}
       base_sha: ${{ steps.classify.outputs.base_sha }}
@@ -53,6 +54,7 @@ jobs:
             echo "Unable to determine a safe diff base; running all checks."
             echo "runtime=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "local_compose=true" >> "$GITHUB_OUTPUT"
             echo "durable_dispatch=true" >> "$GITHUB_OUTPUT"
             echo "jit_cmaf=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -63,12 +65,14 @@ jobs:
             echo "No changed paths were returned; running all checks defensively."
             echo "runtime=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "local_compose=true" >> "$GITHUB_OUTPUT"
             echo "durable_dispatch=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           runtime_changed=false
           docs_changed=false
+          local_compose_changed=false
           durable_dispatch_changed=false
           jit_cmaf_changed=false
           while IFS= read -r -d '' path; do
@@ -82,10 +86,15 @@ jobs:
                 durable_dispatch_changed=true
                 ;;
               .github/workflows/ci.yml)
-                # Workflow routing changes require both the fast PR gates and
-                # the full default-branch durable-dispatch acceptance.
+                # Workflow routing changes require the fast PR gates, local
+                # Compose smoke, and default-branch durable-dispatch acceptance.
                 runtime_changed=true
+                local_compose_changed=true
                 durable_dispatch_changed=true
+                ;;
+              compose.yaml|scripts/local-dev/*|.docker-compose/video-streaming/*|video-streaming/video_streaming/.env.example|video-streaming/video_streaming/grpc/*|video-streaming/video_streaming/security/oidc.py|video-streaming/video_streaming/settings.py|video-streaming/video_streaming/env_config/*|video-streaming/alembic.ini|video-streaming/migrations/*)
+                runtime_changed=true
+                local_compose_changed=true
                 ;;
               video-streaming/video_streaming/workflows/input_handlers.py|video-streaming/video_streaming/workflows/artifact_store.py|video-streaming/tests/test_workflow_input_handlers.py|video-streaming/tests/test_workflow_artifact_store.py)
                 runtime_changed=true
@@ -112,6 +121,7 @@ jobs:
 
           echo "runtime=$runtime_changed" >> "$GITHUB_OUTPUT"
           echo "docs=$docs_changed" >> "$GITHUB_OUTPUT"
+          echo "local_compose=$local_compose_changed" >> "$GITHUB_OUTPUT"
           echo "durable_dispatch=$durable_dispatch_changed" >> "$GITHUB_OUTPUT"
           echo "jit_cmaf=$jit_cmaf_changed" >> "$GITHUB_OUTPUT"
           echo "Runtime checks required: $runtime_changed"
@@ -156,7 +166,7 @@ jobs:
   local-compose:
     name: Local Docker Compose smoke
     needs: [detect-changes]
-    if: needs.detect-changes.outputs.runtime == 'true'
+    if: needs.detect-changes.outputs.local_compose == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1337,6 +1347,7 @@ jobs:
       CHANGES_RESULT: ${{ needs.detect-changes.result }}
       RUNTIME_CHANGED: ${{ needs.detect-changes.outputs.runtime }}
       DOCS_CHANGED: ${{ needs.detect-changes.outputs.docs }}
+      LOCAL_COMPOSE_CHANGED: ${{ needs.detect-changes.outputs.local_compose }}
       DOCS_RESULT: ${{ needs.documentation.result }}
       IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
       PY39_RESULT: ${{ needs.unit-tests.result }}
@@ -1382,8 +1393,11 @@ jobs:
             [[ "$DURABLE_DISPATCH_RESULT" == "success" ]] || fail "AWS-free durable dispatch acceptance did not pass."
           fi
 
-          if [[ "$RUNTIME_CHANGED" == "true" ]]; then
+          if [[ "$LOCAL_COMPOSE_CHANGED" == "true" ]]; then
             [[ "$LOCAL_COMPOSE_RESULT" == "success" ]] || fail "The self-contained local Docker Compose smoke test did not pass."
+          fi
+
+          if [[ "$RUNTIME_CHANGED" == "true" ]]; then
             [[ "$PY39_RESULT" == "success" ]] || fail "Python 3.9 regression suite did not pass."
             [[ "$PY312_RESULT" == "success" ]] || fail "Python 3.12 regression suite did not pass."
             [[ "$PG312_RESULT" == "success" ]] || fail "PostgreSQL compatibility tests on Python 3.12 did not pass."
