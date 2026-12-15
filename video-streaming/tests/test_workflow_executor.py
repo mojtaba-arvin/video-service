@@ -341,6 +341,9 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 purpose="reaper"
             ).one()
             attempt = session.get(AttemptRecord, record.attempt_id)
+            stage = session.get(StageRecord, attempt.stage_id)
+            workflow_id = stage.workflow_id
+            job_id = attempt.job_id
             attempt.state = AttemptState.FAILED.value
             attempt.lease_owner = None
             attempt.lease_token_hash = None
@@ -354,8 +357,8 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     id=str(uuid4()),
                     attempt_id=attempt.id,
                     stage_id=attempt.stage_id,
-                    workflow_id=attempt.workflow_id,
-                    job_id=attempt.job_id,
+                    workflow_id=workflow_id,
+                    job_id=job_id,
                     worker_id=record.worker_id,
                     lease_identity_sha256=record.lease_identity_sha256,
                     scope_id=scope_id,
