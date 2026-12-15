@@ -146,7 +146,7 @@ A paid AWS account is **not a prerequisite** for the repository-level durable-di
 
 - Workflow: [Durable dispatch AWS-free acceptance](../../.github/workflows/durable-dispatch-acceptance.yml)
 - Relevant pull requests also run the `AWS-free durable dispatch acceptance (PostgreSQL + Redis/Celery)` job in the existing required CI workflow. The dedicated workflow can be started manually from `Actions → Durable dispatch AWS-free acceptance → Run workflow`.
-- Select the `ops/issue-212-staging-acceptance` branch while reviewing this PR, or the accepted target branch after merge.
+- Select the the candidate branch under review branch while reviewing this PR, or the accepted target branch after merge.
 - The runner provisions ephemeral PostgreSQL 17 and Redis 7 service containers. It installs the repository's pinned Python 3.9 integration requirements, applies Alembic migrations, and runs the existing repository/outbox/relay/admin tests, real Redis/Celery duplicate/retry tests, and real OS-process worker-kill/recovery test.
 - The workflow uses no AWS account, AWS credentials, OIDC role, paid hosted database, Neon, Upstash, or Render service. Its environment explicitly keeps `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`; test-only code may explicitly patch the in-process setting inside an isolated test fixture. It cannot change a production or separately deployed staging flag.
 - A redacted evidence artifact includes the exact commit, workflow run/attempt, ephemeral service versions, executed scope and explicit non-claims. Retain the artifact with the Issue's acceptance record.
