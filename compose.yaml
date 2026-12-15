@@ -99,6 +99,24 @@ services:
       - s3mock-data:/s3mockroot
     restart: unless-stopped
 
+  s3mock-ready:
+    image: python:3.12-alpine
+    depends_on:
+      - s3mock
+    entrypoint: ["python", "-c"]
+    command: |
+      import socket
+      import time
+      for attempt in range(90):
+          try:
+              with socket.create_connection(("s3mock", 9090), timeout=2):
+                  break
+          except OSError:
+              time.sleep(2)
+      else:
+          raise SystemExit("S3Mock did not open port 9090")
+    restart: "no"
+
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2
     command: ["start-dev", "--import-realm"]
@@ -176,8 +194,8 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      s3mock:
-        condition: service_started
+      s3mock-ready:
+        condition: service_completed_successfully
       keycloak-init:
         condition: service_completed_successfully
     healthcheck:
