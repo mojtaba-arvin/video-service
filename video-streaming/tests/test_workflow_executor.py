@@ -339,9 +339,20 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             pass
 
         with self.repository._session.begin() as session:
-            record = session.query(AttemptScratchOwnershipRecord).filter_by(
-                purpose="reaper"
-            ).one()
+            record = (
+                session.query(AttemptScratchOwnershipRecord)
+                .join(
+                    AttemptRecord,
+                    AttemptScratchOwnershipRecord.attempt_id == AttemptRecord.id,
+                )
+                .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
+                .join(WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id)
+                .filter(
+                    WorkflowRecord.job_id == self.job_id,
+                    AttemptScratchOwnershipRecord.purpose == "reaper",
+                )
+                .one()
+            )
             attempt = session.get(AttemptRecord, record.attempt_id)
             stage = session.get(StageRecord, attempt.stage_id)
             workflow = session.get(WorkflowRecord, stage.workflow_id)
