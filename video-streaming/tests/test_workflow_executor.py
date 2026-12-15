@@ -21,7 +21,7 @@ from sqlalchemy.exc import DBAPIError
 
 from video_streaming import settings
 from video_streaming.execution.attempt_scratch import attempt_temporary_directory
-from video_streaming.execution.process_control import ProcessTreeTerminationError
+from video_streaming.execution.errors import ProcessTreeTerminationError
 from video_streaming.execution.scratch_reaper import AttemptScratchReaper
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
 from video_streaming.workflows.domain import (
