@@ -1,0 +1,89 @@
+{
+  "realm": "video-local",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": false,
+  "duplicateEmailsAllowed": false,
+  "clients": [
+    {
+      "clientId": "video-service-local",
+      "name": "Video Service Local Development",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["https://localhost/*", "http://localhost/*"],
+      "webOrigins": ["+"],
+      "protocolMappers": [
+        {
+          "name": "video-service-local-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "video-service-local",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "tenant_id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "tenant_id",
+            "claim.name": "tenant_id",
+            "jsonType.label": "String",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "roles": {
+    "realm": [
+      { "name": "video:submit" },
+      { "name": "video:read" },
+      { "name": "video:cancel" }
+    ]
+  },
+  "users": [
+    {
+      "username": "local-dev",
+      "enabled": true,
+      "email": "local-dev@example.invalid",
+      "emailVerified": true,
+      "attributes": {
+        "tenant_id": ["local-tenant"]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "local-dev-password",
+          "temporary": false
+        }
+      ],
+      "realmRoles": ["video:submit", "video:read", "video:cancel"]
+    }
+  ]
+}

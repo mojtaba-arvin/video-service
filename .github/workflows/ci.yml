@@ -143,6 +143,11 @@ jobs:
             python3 scripts/check_markdown_links.py --all
           fi
 
+      - name: Validate the self-contained local Compose environment
+        run: |
+          sh scripts/local-dev/prepare.sh
+          docker compose -f compose.yaml config --quiet
+
       - name: Validate Prometheus rules and alert behavior
         run: |
           docker run --rm --pull=always --volume "$GITHUB_WORKSPACE:/work:ro" --entrypoint=/bin/promtool prom/prometheus:v3.0.1 check rules /work/docs/operations/alerts/durable-dispatch.rules.yml

@@ -7,7 +7,7 @@ go/no-go decisions are maintained in the
 [Product execution plan](../product/EXECUTION_PLAN.md). This roadmap remains
 the issue-level outcome index and current implementation status.
 
-## Strategic-goal alignment (2026-12-14)
+## Strategic-goal alignment (2026-12-15)
 
 The six ratings are engineering estimates on a 0–5 maturity scale based on
 merged code and verified CI evidence. They are not delivery percentages or
@@ -229,3 +229,10 @@ Keep `ATTEMPT_CGROUP_V2_ENABLED=false` and disk enforcement disabled until deplo
 This closes the missing *normal-lifecycle placement and cleanup* slice only. The scratch path is not persisted in PostgreSQL, and abrupt worker loss can still leave an orphan directory. No hard filesystem quota, current/high-water accounting, or deployed-host acceptance is implied.
 
 **Live branch lifecycle:** direct GitHub read-back at this snapshot found exactly one branch ref: protected `develop` at `acf3d8e3e813949143689453aead541ec5017790`. The branch search was fully paginated (page 1: one branch; page 2: empty). The open pull-request endpoint returned an empty list. PR #443 merged normally and its source ref is absent. No other branch exists to merge or delete. The active `Protect develop` repository ruleset remains enabled.
+
+
+## Local developer environment
+
+The supported repository-local developer environment is the self-contained [Docker Compose profile](../local-development.md) defined in the root [compose.yaml](../../compose.yaml). It provisions PostgreSQL, Redis, RabbitMQ, MinIO, and a local HTTPS OIDC issuer alongside the application. This improves reproducibility for development and repository-owned tests; it does not change production readiness, staging acceptance, or any of the six strategic-goal maturity ratings.
+
+The local profile intentionally keeps durable dispatch and cgroup-v2 enforcement disabled. It is not evidence for production KMS/STS/IAM, deployed broker redelivery, deployed cgroup delegation, filesystem quotas, or real-world edge/codec economics.

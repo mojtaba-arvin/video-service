@@ -1,0 +1,58 @@
+#!/bin/sh
+set -eu
+
+ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+ENV_EXAMPLE="$ROOT_DIR/video-streaming/video_streaming/.env.example"
+ENV_FILE="$ROOT_DIR/video-streaming/video_streaming/.env"
+CERT_DIR="$ROOT_DIR/scripts/local-dev/certs"
+
+if ! command -v openssl >/dev/null 2>&1; then
+    echo "OpenSSL is required to create the local Keycloak HTTPS certificate." >&2
+    exit 1
+fi
+
+if [ ! -f "$ENV_FILE" ]; then
+    cp "$ENV_EXAMPLE" "$ENV_FILE"
+    echo "Created local environment file: video-streaming/video_streaming/.env"
+else
+    echo "Keeping existing local environment file."
+fi
+
+mkdir -p "$CERT_DIR" "$ROOT_DIR/tmp/downloaded_videos" "$ROOT_DIR/tmp/transcoded_videos"
+
+if [ ! -s "$CERT_DIR/ca.crt" ] || [ ! -s "$CERT_DIR/ca.key" ] || \
+   [ ! -s "$CERT_DIR/keycloak.crt" ] || [ ! -s "$CERT_DIR/keycloak.key" ]; then
+    rm -f "$CERT_DIR/ca.crt" "$CERT_DIR/ca.key" \
+        "$CERT_DIR/keycloak.crt" "$CERT_DIR/keycloak.key" \
+        "$CERT_DIR/keycloak.csr" "$CERT_DIR/ca.srl" "$CERT_DIR/keycloak.ext"
+
+    openssl req -x509 -newkey rsa:3072 -sha256 -days 3650 -nodes \
+        -keyout "$CERT_DIR/ca.key" \
+        -out "$CERT_DIR/ca.crt" \
+        -subj "/CN=video-service-local-development-ca"
+
+    openssl req -new -newkey rsa:2048 -nodes \
+        -keyout "$CERT_DIR/keycloak.key" \
+        -out "$CERT_DIR/keycloak.csr" \
+        -subj "/CN=keycloak"
+
+    cat > "$CERT_DIR/keycloak.ext" <<'EOF'
+subjectAltName=DNS:keycloak,DNS:localhost,IP:127.0.0.1
+extendedKeyUsage=serverAuth
+keyUsage=digitalSignature,keyEncipherment
+EOF
+
+    openssl x509 -req -in "$CERT_DIR/keycloak.csr" \
+        -CA "$CERT_DIR/ca.crt" -CAkey "$CERT_DIR/ca.key" -CAcreateserial \
+        -out "$CERT_DIR/keycloak.crt" -days 825 -sha256 \
+        -extfile "$CERT_DIR/keycloak.ext"
+
+    rm -f "$CERT_DIR/keycloak.csr" "$CERT_DIR/ca.srl" "$CERT_DIR/keycloak.ext"
+    chmod 600 "$CERT_DIR/ca.key" "$CERT_DIR/keycloak.key"
+    chmod 644 "$CERT_DIR/ca.crt" "$CERT_DIR/keycloak.crt"
+    echo "Created local-only Keycloak HTTPS certificates."
+else
+    echo "Keeping existing local Keycloak HTTPS certificates."
+fi
+
+echo "Preparation complete. Start the stack with: docker compose up --build -d"

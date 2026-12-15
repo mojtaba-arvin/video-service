@@ -1,0 +1,198 @@
+name: video-service
+
+x-video-build: &video-build
+  context: ./.docker-compose/video-streaming
+  dockerfile: Dockerfile
+
+x-video-environment: &video-environment
+  WORKFLOW_DATABASE_URL: postgresql+psycopg2://video:video-local@workflow-db:5432/video_workflows
+  WORKFLOW_DATABASE_POOL_SIZE: "5"
+  WORKFLOW_DATABASE_MAX_OVERFLOW: "5"
+  CELERY_BROKER_URL: amqp://video:video-local@rabbitmq:5672//
+  CELERY_RESULT_BACKEND: redis://redis:6379/0
+  REDIS_URL: redis://redis:6379/0
+  S3_ENDPOINT_URL: http://minio:9000
+  S3_ACCESS_KEY_ID: local-video
+  S3_SECRET_ACCESS_KEY: local-video-secret
+  S3_REGION_NAME: us-east-1
+  S3_IS_SECURE: "false"
+  S3_DEFAULT_BUCKET: video
+  S3_DEFAULT_INPUT_BUCKET_NAME: video-input
+  S3_DEFAULT_OUTPUT_BUCKET_NAME: video-output
+  TENANT_STORAGE_NAMESPACE_MAP: '{"local-tenant":{"input":[{"bucket":"video-input","prefix":"local-tenant/"}],"output":[{"bucket":"video-output","prefix":"local-tenant/"}]}}'
+  TMP_DOWNLOADED_DIR: /tmp/downloaded_videos/
+  TMP_PROCESSED_DIR: /tmp/transcoded_videos/
+  GRPC_AUTH_MODE: oidc
+  OIDC_ISSUER: https://keycloak:8443/realms/video-local
+  OIDC_AUDIENCE: video-service-local
+  OIDC_JWKS_URI: https://keycloak:8443/realms/video-local/protocol/openid-connect/certs
+  OIDC_ALLOWED_ALGORITHMS: RS256
+  OIDC_TENANT_CLAIM: tenant_id
+  OIDC_SUBJECT_CLAIM: sub
+  OIDC_SCOPES_CLAIM: scope
+  OIDC_ROLES_CLAIM: roles
+  SSL_CERT_FILE: /run/local-oidc/ca.crt
+  WORKFLOW_DURABLE_DISPATCH_ENABLED: "false"
+  ATTEMPT_CGROUP_V2_ENABLED: "false"
+  WEBHOOK_ALLOW_LOOPBACK_CALLBACKS: "false"
+  WAIT_FOR: workflow-db:5432,redis:6379,rabbitmq:5672,minio:9000,keycloak:8443
+
+services:
+  workflow-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: video_workflows
+      POSTGRES_USER: video
+      POSTGRES_PASSWORD: video-local
+    ports:
+      - "5432:5432"
+    volumes:
+      - workflow-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U video -d video_workflows"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:4.1-management
+    environment:
+      RABBITMQ_DEFAULT_USER: video
+      RABBITMQ_DEFAULT_PASS: video-local
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: local-video
+      MINIO_ROOT_PASSWORD: local-video-secret
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    restart: unless-stopped
+
+  minio-init:
+    image: minio/mc:RELEASE.2025-04-16T18-13-26Z
+    depends_on:
+      - minio
+    entrypoint: ["/bin/sh", "-ec"]
+    command: |
+      until mc alias set local http://minio:9000 local-video local-video-secret; do
+        sleep 2
+      done
+      mc mb --ignore-existing local/video-input
+      mc mb --ignore-existing local/video-output
+    restart: "no"
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.3.3
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: local-admin-password
+      KC_HTTPS_CERTIFICATE_FILE: /opt/keycloak/conf/server.crt
+      KC_HTTPS_CERTIFICATE_KEY_FILE: /opt/keycloak/conf/server.key
+      KC_HTTPS_PORT: "8443"
+      KC_HTTP_ENABLED: "false"
+      KC_HOSTNAME: https://keycloak:8443
+      KC_HOSTNAME_STRICT: "false"
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "8443:8443"
+    volumes:
+      - ./scripts/local-dev/certs/keycloak.crt:/opt/keycloak/conf/server.crt:ro
+      - ./scripts/local-dev/certs/keycloak.key:/opt/keycloak/conf/server.key:ro
+      - ./scripts/local-dev/keycloak:/opt/keycloak/data/import:ro
+      - keycloak-data:/opt/keycloak/data
+    restart: unless-stopped
+
+  workflow-migrate:
+    image: video-service-local:dev
+    build: *video-build
+    env_file:
+      - ./video-streaming/video_streaming/.env
+    environment:
+      <<: *video-environment
+    entrypoint: ["/bin/sh", "-ec"]
+    command: "alembic -c video-streaming/alembic.ini upgrade head"
+    volumes:
+      - ./video-streaming:/opt/workdir/video-streaming
+    depends_on:
+      workflow-db:
+        condition: service_healthy
+    restart: "no"
+
+  video-streaming:
+    image: video-service-local:dev
+    build: *video-build
+    env_file:
+      - ./video-streaming/video_streaming/.env
+    environment:
+      <<: *video-environment
+    ports:
+      - "8081:9999"
+    volumes:
+      - ./video-streaming:/opt/workdir/video-streaming
+      - ./tmp/downloaded_videos:/tmp/downloaded_videos
+      - ./tmp/transcoded_videos:/tmp/transcoded_videos
+      - ./scripts/local-dev/certs/ca.crt:/run/local-oidc/ca.crt:ro
+    depends_on:
+      workflow-db:
+        condition: service_healthy
+      workflow-migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      keycloak:
+        condition: service_started
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket; socket.create_connection(('127.0.0.1', 9999), timeout=2).close()"
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+    init: true
+    restart: unless-stopped
+
+volumes:
+  workflow-db-data:
+  redis-data:
+  rabbitmq-data:
+  minio-data:
+  keycloak-data:
