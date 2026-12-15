@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import unittest
 import hashlib
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -384,6 +385,12 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     updated_at=now,
                     cleanup_completed_at=now,
                 ))
+                receipt_payload = {"test_fixture": True, "attempt_id": attempt.id}
+                receipt_sha256 = hashlib.sha256(
+                    json.dumps(
+                        receipt_payload, sort_keys=True, separators=(",", ":")
+                    ).encode("utf-8")
+                ).hexdigest()
                 session.add(AttemptTerminationReceiptRecord(
                     id=str(uuid4()),
                     attempt_id=attempt.id,
@@ -401,9 +408,11 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     outcome="CGROUP_KILL",
                     process_exit_codes_json=[],
                     key_id="test-key",
-                    signature_sha256="b" * 64,
-                    receipt_sha256="c" * 64,
-                    payload_json={"test_fixture": True},
+                    signature_sha256=hashlib.sha256(
+                        ("test-signature:" + attempt.id).encode("utf-8")
+                    ).hexdigest(),
+                    receipt_sha256=receipt_sha256,
+                    payload_json=receipt_payload,
                     created_at=now,
                 ))
             return {
