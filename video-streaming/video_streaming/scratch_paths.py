@@ -189,17 +189,29 @@ def create_private_scratch_directory(
         expected_device=expected_root_device,
         expected_inode=expected_root_inode,
     )
-    created = False
+    created_identity = None
     try:
         os.mkdir(child_name, 0o700, dir_fd=root_fd)
-        created = True
+        created_identity = os.stat(
+            child_name,
+            dir_fd=root_fd,
+            follow_symlinks=False,
+        )
+        if not stat.S_ISDIR(created_identity.st_mode):
+            raise ScratchPathIdentityError(
+                "created_child_not_directory",
+                "created scratch child is not a directory",
+            )
         child_fd = os.open(child_name, _directory_flags(), dir_fd=root_fd)
         try:
             child_info = os.fstat(child_fd)
-            if not stat.S_ISDIR(child_info.st_mode):
+            if (child_info.st_dev, child_info.st_ino) != (
+                created_identity.st_dev,
+                created_identity.st_ino,
+            ):
                 raise ScratchPathIdentityError(
-                    "created_child_not_directory",
-                    "created scratch child is not a directory",
+                    "created_child_identity_changed",
+                    "created scratch child changed while it was opened",
                 )
             if child_info.st_dev != root_info.st_dev:
                 raise ScratchPathIdentityError(
@@ -218,9 +230,19 @@ def create_private_scratch_directory(
         finally:
             os.close(child_fd)
     except BaseException:
-        if created:
+        if created_identity is not None:
             try:
-                os.rmdir(child_name, dir_fd=root_fd)
+                current = os.stat(
+                    child_name,
+                    dir_fd=root_fd,
+                    follow_symlinks=False,
+                )
+                if (
+                    stat.S_ISDIR(current.st_mode)
+                    and (current.st_dev, current.st_ino)
+                    == (created_identity.st_dev, created_identity.st_ino)
+                ):
+                    os.rmdir(child_name, dir_fd=root_fd)
             except OSError:
                 pass
         raise
