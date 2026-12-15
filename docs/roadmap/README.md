@@ -239,7 +239,7 @@ The local profile intentionally keeps durable dispatch and cgroup-v2 enforcement
 
 ## 22. Attempt scratch reaper and remaining Issue #72 scope — 2026-12-15
 
-- [PR #467](https://github.com/mojtaba-arvin/video-service/pull/466) introduces the generic `workflow_scratch_ownership` ledger, descriptor-relative no-follow Attempt scratch creation/removal, and a host-local Attempt reaper with expiring `SKIP LOCKED` claims and bounded retries.
+- [PR #467](https://github.com/mojtaba-arvin/video-service/pull/467) introduces the generic `workflow_scratch_ownership` ledger, descriptor-relative no-follow Attempt scratch creation/removal, and a host-local Attempt reaper with expiring `SKIP LOCKED` claims and bounded retries.
 - The reaper deletes only terminal Attempts with released leases and a matching persisted `CLEANED` process-scope record plus authenticated termination receipt. Worker/boot/root/child identity mismatches and missing evidence are quarantined. `WORKFLOW_SCRATCH_REAPER_ENABLED` remains false by default and requires the accepted cgroup-v2 boundary; no cgroup or disk policy is enabled by this PR.
 - This is an Attempt-only increment, not closure of #72. Ingestion finalizer lease fencing and scratch recovery, hard byte quota/current-high-water accounting, remaining legacy Celery scratch migration, and deployed worker acceptance remain open.
 - PR #467 exact-head CI, PostgreSQL migration validation, and AWS-free Compose acceptance are pending at this roadmap snapshot.
