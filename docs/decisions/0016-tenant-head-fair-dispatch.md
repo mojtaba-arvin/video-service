@@ -1,8 +1,12 @@
 # Tenant-head discovery for bounded outbox fairness
 
-- Status: Implemented in Draft PR #345; exact-head PostgreSQL acceptance pending
+- Status: Implemented in develop; bounded PostgreSQL fairness acceptance completed
 - Parent: #306 / PR #339
 - Follow-up: #343
+
+## Implementation status (2026-12-15)
+
+The implementation is merged in `develop`; parent Issue [#306](https://github.com/mojtaba-arvin/video-service/issues/306) and follow-up Issue [#345](https://github.com/mojtaba-arvin/video-service/issues/345) are closed. The tenant-cursor discovery, bounded per-tenant head materialization, lock ordering, and starvation regression are repository implementation—not a claim that production durable dispatch is enabled.
 
 ## Decision
 
