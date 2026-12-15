@@ -52,7 +52,7 @@ Development-only service credentials:
 | Keycloak administrator | `admin` | `local-admin-password` |
 | Keycloak development user | `local-dev` | `local-dev-password` |
 
-These values are public local fixtures, not secrets. Never use them in a shared, hosted, or production environment.
+The application supplies S3Mock with the local test access key and secret configured in Compose; S3Mock is not an authentication boundary. These values are public local fixtures, not secrets. Never use them in a shared, hosted, or production environment.
 
 PostgreSQL, Redis, RabbitMQ, and S3Mock use named volumes so data survives a normal `docker compose down`. Downloaded and transcoded working files are stored under the repository's ignored `tmp/` directory.
 

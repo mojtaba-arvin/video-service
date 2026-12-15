@@ -13,7 +13,7 @@ This does not authorize production activation. Durable dispatch remains disabled
 
 ## Context
 
-The scheduler policy in [ADR 0019](0019-explainable-workload-scheduling.md) is deterministic and explainable, but it does not reserve capacity. PR #316 adds an atomic per-tenant active-Job quota; that is not an Attempt-level CPU reservation and does not prevent global CPU overcommit. A durable reservation must be created before an Attempt begins work, survive duplicate delivery, and be released only by the lease owner or a fenced recovery transaction.
+The scheduler policy in [ADR 0019](0019-explainable-workload-scheduling.md) is deterministic and explainable, but it does not reserve capacity. PR #339 adds the atomic PostgreSQL capacity-reservation, per-tenant policy, and fair-dispatch implementation; that is not an Attempt-level CPU reservation and does not prevent global CPU overcommit. A durable reservation must be created before an Attempt begins work, survive duplicate delivery, and be released only by the lease owner or a fenced recovery transaction.
 
 ## Decision
 

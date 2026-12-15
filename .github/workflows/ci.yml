@@ -263,7 +263,8 @@ jobs:
                   if {"video-input", "video-output"} <= buckets:
                       break
               except Exception:
-                  time.sleep(2)
+                  pass
+              time.sleep(2)
           assert {"video-input", "video-output"} <= buckets
           s3.put_object(Bucket="video-input", Key="local-tenant/compose-smoke.txt", Body=b"ok")
           assert s3.get_object(Bucket="video-input", Key="local-tenant/compose-smoke.txt")["Body"].read() == b"ok"
