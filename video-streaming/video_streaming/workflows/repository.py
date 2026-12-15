@@ -2389,7 +2389,8 @@ class WorkflowRepository:
             if record.state in ("CLEANED", "MISSING", "QUARANTINED"):
                 return record.state == state
             allowed_sources = (
-                ("ALLOCATING",) if state in ("MISSING", "QUARANTINED")
+                ("ALLOCATING", "ACTIVE", "CLEANUP_PENDING")
+                if state in ("MISSING", "QUARANTINED")
                 else ("ACTIVE", "CLEANUP_PENDING")
             )
             if record.state not in allowed_sources:
