@@ -96,7 +96,13 @@ def open_safe_scratch_root(
     expected_inode=None,
 ):
     """Open and verify a scratch root, returning its path, fd, and stat result."""
-    root = ensure_safe_scratch_root(configured_root, create=False)
+    try:
+        root = ensure_safe_scratch_root(configured_root, create=False)
+    except ValueError as exc:
+        raise ScratchPathIdentityError(
+            "root_path_invalid",
+            str(exc),
+        ) from exc
     root_fd = os.open(root, _directory_flags())
     info = os.fstat(root_fd)
     if not stat.S_ISDIR(info.st_mode):
