@@ -228,6 +228,7 @@ jobs:
           import os
           import grpc
           import boto3
+          import time
           from botocore.config import Config
           from grpc_health.v1 import health_pb2, health_pb2_grpc
           from video_streaming import settings
@@ -255,7 +256,14 @@ jobs:
               region_name="us-east-1",
               config=Config(s3={"addressing_style": "path"}),
           )
-          buckets = {item["Name"] for item in s3.list_buckets()["Buckets"]}
+          buckets = set()
+          for _ in range(60):
+              try:
+                  buckets = {item["Name"] for item in s3.list_buckets()["Buckets"]}
+                  if {"video-input", "video-output"} <= buckets:
+                      break
+              except Exception:
+                  time.sleep(2)
           assert {"video-input", "video-output"} <= buckets
           s3.put_object(Bucket="video-input", Key="local-tenant/compose-smoke.txt", Body=b"ok")
           assert s3.get_object(Bucket="video-input", Key="local-tenant/compose-smoke.txt")["Body"].read() == b"ok"

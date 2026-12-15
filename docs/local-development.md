@@ -1,12 +1,12 @@
 # Local development with Docker Compose
 
-This is the supported self-contained local environment for video-service. It runs the application and its development dependencies in one Docker Compose project. It does not require separate Redis, RabbitMQ, or MinIO repositories, external Docker networks, cloud accounts, or production secrets.
+This is the supported self-contained local environment for video-service. It runs the application and its development dependencies in one Docker Compose project. It does not require external infrastructure repositories, Docker networks, cloud accounts, or production secrets; S3Mock is provisioned in the same Compose project.
 
 ## Requirements
 
 - Docker Engine or Docker Desktop with Docker Compose v2.
 - Git.
-- OpenSSL on the host (used only to create a local HTTPS certificate authority and Keycloak server certificate).
+- OpenSSL on the host (used only to create a local HTTPS certificate authority and local Keycloak/gRPC server certificates).
 
 ## Prepare and start
 
@@ -48,13 +48,13 @@ Development-only service credentials:
 |---|---|---|
 | PostgreSQL | `video` | `video-local` |
 | RabbitMQ / management UI | `video` | `video-local` |
-| S3Mock | Uses the local test access key configured in Compose; it is not a production identity boundary |
+
 | Keycloak administrator | `admin` | `local-admin-password` |
 | Keycloak development user | `local-dev` | `local-dev-password` |
 
 These values are public local fixtures, not secrets. Never use them in a shared, hosted, or production environment.
 
-PostgreSQL, Redis, RabbitMQ, and MinIO use named volumes so data survives a normal `docker compose down`. Downloaded and transcoded working files are stored under the repository's ignored `tmp/` directory.
+PostgreSQL, Redis, RabbitMQ, and S3Mock use named volumes so data survives a normal `docker compose down`. Downloaded and transcoded working files are stored under the repository's ignored `tmp/` directory.
 
 ## Development-only identity and storage
 
