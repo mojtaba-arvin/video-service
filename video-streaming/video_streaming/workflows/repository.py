@@ -1526,7 +1526,7 @@ class WorkflowScratchOwnershipRecord(Base):
     __tablename__ = "workflow_scratch_ownership"
     __table_args__ = (
         UniqueConstraint(
-            "owner_kind", "owner_id", "purpose",
+            "owner_kind", "owner_id", "purpose", "child_name",
             name="uq_workflow_scratch_owner_purpose",
         ),
         CheckConstraint(
@@ -2231,6 +2231,7 @@ class WorkflowRepository:
                     WorkflowScratchOwnershipRecord.owner_kind == "ATTEMPT",
                     WorkflowScratchOwnershipRecord.owner_id == attempt_id,
                     WorkflowScratchOwnershipRecord.purpose == purpose,
+                    WorkflowScratchOwnershipRecord.child_name == child_name,
                 ).with_for_update()
             ).scalar_one_or_none()
             if existing is not None:
@@ -2458,9 +2459,40 @@ class WorkflowRepository:
         with self._session.begin() as session:
             records = session.execute(
                 select(WorkflowScratchOwnershipRecord)
+                .join(
+                    AttemptRecord,
+                    WorkflowScratchOwnershipRecord.attempt_id == AttemptRecord.id,
+                )
+                .outerjoin(
+                    AttemptScopeOwnershipRecord,
+                    and_(
+                        AttemptScopeOwnershipRecord.attempt_id == WorkflowScratchOwnershipRecord.attempt_id,
+                        AttemptScopeOwnershipRecord.worker_id == WorkflowScratchOwnershipRecord.worker_id,
+                        AttemptScopeOwnershipRecord.boot_id == WorkflowScratchOwnershipRecord.boot_id,
+                        AttemptScopeOwnershipRecord.lease_identity_sha256 == WorkflowScratchOwnershipRecord.lease_identity_sha256,
+                    ),
+                )
                 .where(
+                    AttemptRecord.state.in_(
+                        (
+                            AttemptState.SUCCEEDED.value,
+                            AttemptState.RETRYABLE.value,
+                            AttemptState.FAILED.value,
+                            AttemptState.CANCELLED.value,
+                        )
+                    ),
+                    AttemptRecord.finished_at.is_not(None),
+                    AttemptRecord.lease_owner.is_(None),
+                    AttemptRecord.lease_token_hash.is_(None),
+                    AttemptRecord.lease_expires_at.is_(None),
+                    AttemptRecord.heartbeat_at.is_(None),
+                    or_(
+                        AttemptScopeOwnershipRecord.id.is_(None),
+                        AttemptScopeOwnershipRecord.state == "CLEANED",
+                    ),
                     WorkflowScratchOwnershipRecord.owner_kind == "ATTEMPT",
                     WorkflowScratchOwnershipRecord.root_path == root_path,
+                    WorkflowScratchOwnershipRecord.worker_id == worker_id,
                     WorkflowScratchOwnershipRecord.state.in_(
                         ("ALLOCATING", "ACTIVE", "CLEANUP_PENDING")
                     ),
