@@ -714,7 +714,9 @@ class IncrementalIngestionService:
     def finalize(self, ingestion_id):
         configured_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT or tempfile.gettempdir()
         scratch_root = ensure_safe_scratch_root(
-            configured_root, create=False, reject_percent=False
+            os.path.realpath(configured_root),
+            create=False,
+            reject_percent=False,
         )
         with self._sessions.begin() as session:
             row = session.query(IngestionSessionRecord).filter_by(
