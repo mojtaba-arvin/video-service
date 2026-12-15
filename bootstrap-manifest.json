@@ -489,7 +489,7 @@
         "path": ".agents/skills/ci-optimization/references/learning-log.md",
         "action": "create",
         "status": "applied",
-        "expected_sha256": "447112a1c207ef250b32751faac4f841897f5d332d62dca56cb84c19a26d885f"
+        "expected_sha256": "2464cb05ca774d158559e487552ed31f780ce224b48846d7f493e0c5ea4bb476"
       },
       {
         "path": ".agents/skills/ci-optimization/references/scenario-matrix.md",
