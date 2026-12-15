@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import re
 import secrets
 import uuid
@@ -1518,6 +1519,70 @@ class AttemptScopeOwnershipRecord(Base):
     cleanup_completed_at = Column(DateTime(timezone=True), nullable=True)
 
 
+
+class AttemptScratchOwnershipRecord(Base):
+    """Durable identity for one private scratch directory owned by an Attempt."""
+
+    __tablename__ = "workflow_attempt_scratch_ownership"
+    __table_args__ = (
+        UniqueConstraint(
+            "attempt_id", "purpose", "child_name",
+            name="uq_workflow_attempt_scratch_identity",
+        ),
+        CheckConstraint(
+            "length(purpose) BETWEEN 1 AND 32",
+            name="ck_workflow_attempt_scratch_purpose",
+        ),
+        CheckConstraint(
+            "state IN ('ALLOCATING', 'ACTIVE', 'CLEANUP_PENDING', 'CLEANED', 'QUARANTINED')",
+            name="ck_workflow_attempt_scratch_state",
+        ),
+        CheckConstraint(
+            "(state IN ('ALLOCATING', 'QUARANTINED') AND child_device IS NULL AND child_inode IS NULL) OR "
+            "(state IN ('ACTIVE', 'CLEANUP_PENDING', 'CLEANED', 'QUARANTINED') AND child_device IS NOT NULL AND child_inode IS NOT NULL)",
+            name="ck_workflow_attempt_scratch_child_identity",
+        ),
+        CheckConstraint(
+            "root_device > 0 AND root_inode > 0",
+            name="ck_workflow_attempt_scratch_root_identity",
+        ),
+        CheckConstraint(
+            "length(lease_identity_sha256) = 64",
+            name="ck_workflow_attempt_scratch_lease_hash",
+        ),
+        Index(
+            "ix_workflow_attempt_scratch_worker_state",
+            "worker_id", "state", "updated_at",
+        ),
+        ForeignKeyConstraint(
+            ["attempt_id"],
+            ["workflow_attempts.id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_attempt_scratch_attempt",
+        ),
+    )
+
+    id = Column(String(36), primary_key=True)
+    attempt_id = Column(String(36), nullable=False)
+    purpose = Column(String(32), nullable=False)
+    root_path = Column(Text, nullable=False)
+    root_device = Column(BigInteger, nullable=False)
+    root_inode = Column(BigInteger, nullable=False)
+    child_name = Column(String(256), nullable=False)
+    child_device = Column(BigInteger, nullable=True)
+    child_inode = Column(BigInteger, nullable=True)
+    worker_id = Column(String(255), nullable=False)
+    boot_id = Column(String(64), nullable=False)
+    lease_identity_sha256 = Column(String(64), nullable=False)
+    state = Column(String(24), nullable=False, default="ALLOCATING")
+    cleanup_attempts = Column(Integer, nullable=False, default=0)
+    last_error_code = Column(String(128), nullable=True)
+    registered_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    cleanup_completed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+
 def _record_event(
         session,
         job_id,
@@ -2032,6 +2097,281 @@ class WorkflowRepository:
                     "boot_id": boot_id,
                 },
             )
+            return True
+
+
+    def register_attempt_scratch(self, attempt_id, receipt_context, identity):
+        """Persist intended scratch ownership before creating its directory."""
+        required_context = {
+            "job_id", "workflow_id", "stage_id",
+            "lease_identity_sha256", "worker_id",
+        }
+        required_identity = {
+            "purpose", "root_path", "root_device", "root_inode",
+            "child_name", "boot_id",
+        }
+        if not isinstance(receipt_context, dict) or set(receipt_context) != required_context:
+            raise ValueError("Attempt scratch lease context is incomplete")
+        if not isinstance(identity, dict) or set(identity) != required_identity:
+            raise ValueError("Attempt scratch identity is incomplete")
+        purpose = identity["purpose"]
+        root_path = identity["root_path"]
+        child_name = identity["child_name"]
+        worker_id = receipt_context["worker_id"]
+        lease_hash = receipt_context["lease_identity_sha256"]
+        boot_id = identity["boot_id"]
+        root_device = identity["root_device"]
+        root_inode = identity["root_inode"]
+        if (
+            not isinstance(purpose, str)
+            or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", purpose)
+            or not isinstance(root_path, str)
+            or not os.path.isabs(root_path)
+            or os.path.normpath(root_path) != root_path
+            or not isinstance(child_name, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}", child_name)
+            or child_name in (".", "..")
+            or not isinstance(worker_id, str)
+            or not worker_id.strip()
+            or len(worker_id) > 255
+            or any(
+                not ((char.isascii() and char.isalnum()) or char in "._:-")
+                for char in worker_id
+            )
+            or not isinstance(boot_id, str)
+            or not boot_id.strip()
+            or len(boot_id) > 64
+            or not isinstance(lease_hash, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", lease_hash)
+            or any(
+                isinstance(value, bool) or not isinstance(value, int) or value <= 0
+                for value in (root_device, root_inode)
+            )
+        ):
+            raise ValueError("Attempt scratch identity is invalid")
+
+        with self._session.begin() as session:
+            stage = session.execute(
+                select(StageRecord)
+                .join(WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id)
+                .where(
+                    WorkflowRecord.job_id == receipt_context["job_id"],
+                    WorkflowRecord.id == receipt_context["workflow_id"],
+                    StageRecord.id == receipt_context["stage_id"],
+                )
+                .with_for_update(of=StageRecord)
+            ).scalar_one_or_none()
+            if stage is None:
+                raise InvalidStateTransition("Attempt scratch Stage was not found")
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                raise InvalidStateTransition("Attempt scratch owner was not found")
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            if workflow is None or workflow.job_id != receipt_context["job_id"]:
+                raise InvalidStateTransition("Attempt scratch Workflow identity changed")
+            job = session.execute(
+                select(JobRecord).where(JobRecord.id == workflow.job_id).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                raise InvalidStateTransition("Attempt scratch Job was not found")
+            expiry = attempt.lease_expires_at
+            if expiry is not None and (expiry.tzinfo is None or expiry.utcoffset() is None):
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if (
+                attempt.state != AttemptState.RUNNING.value
+                or attempt.lease_owner != worker_id
+                or attempt.lease_token_hash is None
+                or not hmac.compare_digest(attempt.lease_token_hash, lease_hash)
+                or expiry is None
+                or expiry <= utcnow()
+            ):
+                raise AttemptLeaseLost("Attempt scratch lease identity is no longer current")
+            existing = session.execute(
+                select(AttemptScratchOwnershipRecord).where(
+                    AttemptScratchOwnershipRecord.attempt_id == attempt_id,
+                    AttemptScratchOwnershipRecord.purpose == purpose,
+                    AttemptScratchOwnershipRecord.child_name == child_name,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if existing is not None:
+                expected = (
+                    existing.root_path, existing.root_device, existing.root_inode,
+                    existing.worker_id, existing.boot_id, existing.lease_identity_sha256,
+                )
+                supplied = (
+                    root_path, root_device, root_inode, worker_id, boot_id, lease_hash,
+                )
+                if expected != supplied or existing.state not in ("ALLOCATING", "ACTIVE"):
+                    raise InvalidStateTransition(
+                        "Attempt scratch registration conflicts with an existing owner"
+                    )
+                return existing.id
+            record_id = new_id()
+            now = utcnow()
+            session.add(AttemptScratchOwnershipRecord(
+                id=record_id,
+                attempt_id=attempt_id,
+                purpose=purpose,
+                root_path=root_path,
+                root_device=root_device,
+                root_inode=root_inode,
+                child_name=child_name,
+                worker_id=worker_id,
+                boot_id=boot_id,
+                lease_identity_sha256=lease_hash,
+                state="ALLOCATING",
+                registered_at=now,
+                updated_at=now,
+            ))
+            _record_event(
+                session, workflow.job_id, workflow.id,
+                "ATTEMPT_SCRATCH_ALLOCATING",
+                stage_id=stage.id, attempt_id=attempt.id,
+                payload={"purpose": purpose, "worker_id": worker_id, "boot_id": boot_id},
+            )
+            return record_id
+
+    def activate_attempt_scratch(
+            self, attempt_id, record_id, lease_identity_sha256, child_device, child_inode):
+        """Finalize the created directory identity before payload writes begin."""
+        if (
+            not isinstance(lease_identity_sha256, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", lease_identity_sha256)
+            or any(
+                isinstance(value, bool) or not isinstance(value, int) or value <= 0
+                for value in (child_device, child_inode)
+            )
+        ):
+            raise ValueError("Attempt scratch child identity is invalid")
+        with self._session.begin() as session:
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                raise InvalidStateTransition("Attempt scratch owner was not found")
+            record = session.execute(
+                select(AttemptScratchOwnershipRecord).where(
+                    AttemptScratchOwnershipRecord.id == record_id,
+                    AttemptScratchOwnershipRecord.attempt_id == attempt_id,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if record is None:
+                raise InvalidStateTransition("Attempt scratch registration was not found")
+            expiry = attempt.lease_expires_at
+            if expiry is not None and (expiry.tzinfo is None or expiry.utcoffset() is None):
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if (
+                not hmac.compare_digest(record.lease_identity_sha256, lease_identity_sha256)
+                or attempt.state != AttemptState.RUNNING.value
+                or attempt.lease_owner != record.worker_id
+                or attempt.lease_token_hash is None
+                or not hmac.compare_digest(attempt.lease_token_hash, lease_identity_sha256)
+                or expiry is None
+                or expiry <= utcnow()
+            ):
+                raise AttemptLeaseLost("Attempt scratch registration is fenced or expired")
+            if record.state == "ACTIVE":
+                if (record.child_device, record.child_inode) == (child_device, child_inode):
+                    return True
+                raise InvalidStateTransition("Attempt scratch child identity changed")
+            if record.state != "ALLOCATING":
+                raise InvalidStateTransition("Attempt scratch registration is not allocatable")
+            record.child_device = child_device
+            record.child_inode = child_inode
+            record.state = "ACTIVE"
+            record.updated_at = utcnow()
+            stage = session.get(StageRecord, attempt.stage_id)
+            workflow = session.get(WorkflowRecord, stage.workflow_id) if stage else None
+            if workflow is not None:
+                _record_event(
+                    session, workflow.job_id, workflow.id,
+                    "ATTEMPT_SCRATCH_ACTIVE",
+                    stage_id=attempt.stage_id, attempt_id=attempt.id,
+                    payload={
+                        "purpose": record.purpose,
+                        "worker_id": record.worker_id,
+                        "child_device": child_device,
+                        "child_inode": child_inode,
+                    },
+                )
+            return True
+
+    def mark_attempt_scratch_cleanup(
+            self, attempt_id, record_id, lease_identity_sha256,
+            state, reason=None, now=None):
+        """Record cleanup completion or defer deletion without losing ownership."""
+        if state not in ("CLEANUP_PENDING", "CLEANED"):
+            raise ValueError("Attempt scratch cleanup state is invalid")
+        if (
+            not isinstance(lease_identity_sha256, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", lease_identity_sha256)
+        ):
+            raise ValueError("Attempt scratch lease identity is invalid")
+        now = now or utcnow()
+        with self._session.begin() as session:
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                return False
+            record = session.execute(
+                select(AttemptScratchOwnershipRecord).where(
+                    AttemptScratchOwnershipRecord.id == record_id,
+                    AttemptScratchOwnershipRecord.attempt_id == attempt_id,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if record is None:
+                return False
+            expiry = attempt.lease_expires_at
+            if expiry is not None and (expiry.tzinfo is None or expiry.utcoffset() is None):
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if (
+                not hmac.compare_digest(record.lease_identity_sha256, lease_identity_sha256)
+                or attempt.state != AttemptState.RUNNING.value
+                or attempt.lease_owner != record.worker_id
+                or attempt.lease_token_hash is None
+                or not hmac.compare_digest(attempt.lease_token_hash, lease_identity_sha256)
+                or expiry is None
+                or expiry <= now
+            ):
+                raise AttemptLeaseLost("Attempt scratch cleanup is fenced or expired")
+            if record.state == "CLEANED":
+                return state == "CLEANED"
+            if record.state not in ("ACTIVE", "CLEANUP_PENDING"):
+                return False
+            if state == "CLEANED":
+                record.cleanup_completed_at = now
+                record.last_error_code = None
+            else:
+                record.cleanup_attempts += 1
+                record.last_error_code = re.sub(
+                    r"[^A-Za-z0-9_.-]", "_", str(reason or "cleanup_pending")
+                )[:128]
+            record.state = state
+            record.updated_at = now
+            stage = session.get(StageRecord, attempt.stage_id)
+            workflow = session.get(WorkflowRecord, stage.workflow_id) if stage else None
+            if workflow is not None:
+                _record_event(
+                    session, workflow.job_id, workflow.id,
+                    "ATTEMPT_SCRATCH_" + state,
+                    stage_id=attempt.stage_id, attempt_id=attempt.id,
+                    payload={
+                        "purpose": record.purpose,
+                        "worker_id": record.worker_id,
+                        "cleanup_attempts": record.cleanup_attempts,
+                        "reason": record.last_error_code,
+                    },
+                )
             return True
 
     def mark_attempt_scope_cleanup_pending(self, attempt_id, reason=None, now=None):

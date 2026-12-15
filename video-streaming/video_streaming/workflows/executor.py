@@ -12,7 +12,7 @@ import json
 import os
 import re
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from video_streaming.execution.attempt_scope import attempt_cgroup_scope
 from video_streaming.execution.cgroup_v2 import CgroupV2CleanupError
@@ -46,6 +46,9 @@ class NodeExecutionContext:
     is_cancelled: object
     is_terminal: object
     input_artifacts: dict = None
+    register_scratch: object = None
+    activate_scratch: object = None
+    finish_scratch: object = None
 
 
 class OperationContractVersionMismatch(RuntimeError):
@@ -288,6 +291,44 @@ class WorkflowNodeExecutor:
                 ).hexdigest(),
                 "worker_id": self.worker_id,
             }
+            def register_scratch(purpose, root_path, child_name, root_info, boot_id):
+                return self.repository.register_attempt_scratch(
+                    attempt_id,
+                    receipt_context,
+                    {
+                        "purpose": purpose,
+                        "root_path": root_path,
+                        "root_device": root_info.st_dev,
+                        "root_inode": root_info.st_ino,
+                        "child_name": child_name,
+                        "boot_id": boot_id,
+                    },
+                )
+
+            def activate_scratch(record_id, child_info):
+                return self.repository.activate_attempt_scratch(
+                    attempt_id,
+                    record_id,
+                    receipt_context["lease_identity_sha256"],
+                    child_info.st_dev,
+                    child_info.st_ino,
+                )
+
+            def finish_scratch(record_id, state, reason=None):
+                return self.repository.mark_attempt_scratch_cleanup(
+                    attempt_id,
+                    record_id,
+                    receipt_context["lease_identity_sha256"],
+                    state,
+                    reason=reason,
+                )
+
+            context = replace(
+                context,
+                register_scratch=register_scratch,
+                activate_scratch=activate_scratch,
+                finish_scratch=finish_scratch,
+            )
             def register_scope(identity):
                 return self.repository.register_attempt_scope(
                     attempt_id, receipt_context, identity
