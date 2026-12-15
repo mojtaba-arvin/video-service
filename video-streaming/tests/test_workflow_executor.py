@@ -1,6 +1,7 @@
 """Durable node-claim, dependency, cancellation and idempotency tests."""
 
 import os
+import tempfile
 import unittest
 import hashlib
 import threading
@@ -9,12 +10,15 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from unittest import mock
+from unittest.mock import patch
 from datetime import timedelta, timezone
 from uuid import uuid4
 
 from sqlalchemy import create_engine, delete, event, text, update, select, func, or_
 from sqlalchemy.exc import DBAPIError
 
+from video_streaming import settings
+from video_streaming.execution.attempt_scratch import attempt_temporary_directory
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
 from video_streaming.workflows.domain import (
     ALLOWED_STAGE_TRANSITIONS,
@@ -29,6 +33,7 @@ from video_streaming.workflows.executor import WorkflowNodeExecutor
 from video_streaming.workflows.errors import PermanentOperationError
 from video_streaming.workflows.repository import (
     AttemptRecord,
+    AttemptScratchOwnershipRecord,
     AttemptScopeOwnershipRecord,
     CapacityPoolAuditRecord,
     CapacityPoolRecord,
@@ -268,6 +273,45 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                     policy_version=1,
                 ))
         return pool_id
+
+    def test_executor_persists_attempt_scratch_before_handler_payload_and_cleans_it(self):
+        with tempfile.TemporaryDirectory() as parent:
+            scratch_root = os.path.join(parent, "attempt-scratch")
+
+            handler_errors = []
+
+            def handler(_node, context):
+                try:
+                    with patch.object(
+                        settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
+                    ):
+                        with attempt_temporary_directory(
+                            context, "ownership-test"
+                        ) as directory:
+                            with open(os.path.join(directory, "payload.bin"), "wb") as target:
+                                target.write(b"attempt-owned")
+                except Exception as exc:
+                    handler_errors.append("{}: {}".format(type(exc).__name__, exc))
+                    raise
+                return {"validation_report": VALID, "artifacts": [], "metrics": {}}
+
+            result = self.executor(handler).execute(self.job_id, "check")
+            self.assertEqual(result["status"], "completed", {
+                "result": result, "handler_errors": handler_errors,
+            })
+            with self.repository._session() as session:
+                records = session.query(AttemptScratchOwnershipRecord).filter_by(
+                    purpose="ownership-test"
+                ).all()
+                self.assertEqual(len(records), 1)
+                record = records[0]
+                self.assertEqual(record.state, "CLEANED")
+                self.assertIsNotNone(record.child_device)
+                self.assertIsNotNone(record.child_inode)
+                self.assertEqual(record.root_path, os.path.realpath(scratch_root))
+                self.assertFalse(os.path.exists(
+                    os.path.join(record.root_path, record.child_name)
+                ))
 
     def test_capacity_deferrals_are_bounded_and_terminally_audited(self):
         tenant = "capacity-deferral-bound-" + str(uuid4())

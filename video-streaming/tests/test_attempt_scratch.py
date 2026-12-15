@@ -65,6 +65,64 @@ class AttemptScratchTests(unittest.TestCase):
             )
             shutil.rmtree(path)
 
+    def test_persistent_registration_precedes_create_and_cleanup_is_audited(self):
+        with tempfile.TemporaryDirectory() as root:
+            calls = []
+            directory_holder = {}
+
+            def register(purpose, root_path, child_name, root_info, boot_id):
+                path = os.path.join(root_path, child_name)
+                self.assertFalse(os.path.exists(path))
+                self.assertEqual(purpose, "media")
+                self.assertEqual(root_info.st_dev, os.stat(root_path).st_dev)
+                self.assertTrue(boot_id)
+                directory_holder["path"] = path
+                calls.append(("register", child_name))
+                return "scratch-record-1"
+
+            def activate(record_id, child_info):
+                self.assertEqual(record_id, "scratch-record-1")
+                self.assertTrue(os.path.isdir(directory_holder["path"]))
+                self.assertEqual(child_info.st_ino, os.stat(directory_holder["path"]).st_ino)
+                calls.append(("activate", record_id))
+
+            def finish(record_id, state, reason=None):
+                calls.append((state, reason))
+                return True
+
+            context = _Context("attempt-a")
+            context.register_scratch = register
+            context.activate_scratch = activate
+            context.finish_scratch = finish
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with attempt_temporary_directory(context, "media") as path:
+                    self.assertEqual(path, directory_holder["path"])
+                    Path(path, "payload.bin").write_bytes(b"persisted")
+            self.assertFalse(os.path.exists(path))
+            self.assertEqual([call[0] for call in calls], [
+                "register", "activate", "CLEANED",
+            ])
+
+    def test_persistent_cleanup_is_deferred_when_process_tree_is_unverified(self):
+        with tempfile.TemporaryDirectory() as root:
+            calls = []
+            context = _Context("attempt-a")
+            context.register_scratch = lambda *args: "scratch-record-2"
+            context.activate_scratch = lambda *args: True
+            context.finish_scratch = lambda record_id, state, reason=None: calls.append(
+                (record_id, state, reason)
+            ) or True
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with self.assertRaises(ProcessTreeTerminationError):
+                    with attempt_temporary_directory(context, "media") as path:
+                        Path(path, "still-open.bin").write_bytes(b"keep")
+                        raise ProcessTreeTerminationError("scope is still populated")
+            self.assertTrue(Path(path, "still-open.bin").is_file())
+            self.assertEqual(calls, [
+                ("scratch-record-2", "CLEANUP_PENDING", "process_termination_unverified"),
+            ])
+            shutil.rmtree(path)
+
     def test_rejects_invalid_attempt_ids(self):
         with tempfile.TemporaryDirectory() as root:
             with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):

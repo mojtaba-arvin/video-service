@@ -107,6 +107,11 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
             "workflow_attempts",
             "unreserved Attempt supervisor scan history",
         ),
+        (
+            "0026_attempt_scratch_ownership.py",
+            "workflow_attempt_scratch_ownership",
+            "durable Attempt scratch ownership history",
+        ),
     )
 
     def test_ingestion_revision_upgrade_retains_rolling_deploy_defaults(self):
