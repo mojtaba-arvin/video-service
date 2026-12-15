@@ -1,13 +1,16 @@
 """Durable node-claim, dependency, cancellation and idempotency tests."""
 
 import os
+import shutil
 import tempfile
 import unittest
 import hashlib
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from pathlib import Path
 from dataclasses import replace
 from unittest import mock
 from unittest.mock import patch
@@ -19,6 +22,8 @@ from sqlalchemy.exc import DBAPIError
 
 from video_streaming import settings
 from video_streaming.execution.attempt_scratch import attempt_temporary_directory
+from video_streaming.execution.errors import ProcessTreeTerminationError
+from video_streaming.execution.scratch_reaper import AttemptScratchReaper
 from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
 from video_streaming.workflows.domain import (
     ALLOWED_STAGE_TRANSITIONS,
@@ -35,6 +40,9 @@ from video_streaming.workflows.repository import (
     AttemptRecord,
     AttemptScratchOwnershipRecord,
     AttemptScopeOwnershipRecord,
+    AttemptTerminationReceiptRecord,
+    StageRecord,
+    WorkflowRecord,
     CapacityPoolAuditRecord,
     CapacityPoolRecord,
     CapacityReservationRecord,
@@ -312,6 +320,539 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 self.assertFalse(os.path.exists(
                     os.path.join(record.root_path, record.child_name)
                 ))
+
+    def test_same_attempt_can_register_distinct_directories_for_same_purpose(self):
+        with tempfile.TemporaryDirectory() as parent:
+            scratch_root = os.path.join(parent, "attempt-scratch")
+            directories = []
+            attempt_ids = []
+
+            def handler(_node, context):
+                attempt_ids.append(context.attempt_id)
+                with patch.object(
+                    settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
+                ):
+                    for index in range(2):
+                        with attempt_temporary_directory(
+                            context, "input-reference"
+                        ) as directory:
+                            directories.append(directory)
+                            Path(directory, "probe-{}.json".format(index)).write_text(
+                                "{}", encoding="utf-8"
+                            )
+                return {"validation_report": VALID, "artifacts": [], "metrics": {}}
+
+            result = self.executor(handler).execute(self.job_id, "check")
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(len(directories), 2)
+            self.assertNotEqual(directories[0], directories[1])
+            with self.repository._session() as session:
+                records = session.query(AttemptScratchOwnershipRecord).filter_by(
+                    attempt_id=attempt_ids[0],
+                    purpose="input-reference",
+                ).all()
+                self.assertEqual(len(records), 2)
+                self.assertEqual({record.state for record in records}, {"CLEANED"})
+
+    def _create_orphaned_attempt_scratch(
+            self, scratch_root, include_termination_receipt=True):
+        directory_holder = {}
+
+        def handler(_node, context):
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root):
+                with attempt_temporary_directory(context, "reaper") as directory:
+                    directory_holder["path"] = directory
+                    Path(directory, "payload.bin").write_bytes(b"orphaned-attempt")
+                    raise ProcessTreeTerminationError(
+                        "test simulates a worker exit before scratch cleanup"
+                    )
+
+        worker_id = "reaper-test-" + uuid4().hex
+        try:
+            self.executor(handler, worker=worker_id).execute(self.job_id, "check")
+        except ProcessTreeTerminationError:
+            pass
+
+        with self.repository._session.begin() as session:
+            record = (
+                session.query(AttemptScratchOwnershipRecord)
+                .join(
+                    AttemptRecord,
+                    AttemptScratchOwnershipRecord.attempt_id == AttemptRecord.id,
+                )
+                .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
+                .join(WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id)
+                .filter(
+                    WorkflowRecord.job_id == self.job_id,
+                    AttemptScratchOwnershipRecord.purpose == "reaper",
+                )
+                .one()
+            )
+            attempt = session.get(AttemptRecord, record.attempt_id)
+            stage = session.get(StageRecord, attempt.stage_id)
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            workflow_id = stage.workflow_id
+            job_id = workflow.job_id
+            attempt.state = AttemptState.FAILED.value
+            attempt.lease_owner = None
+            attempt.lease_token_hash = None
+            attempt.lease_expires_at = None
+            attempt.heartbeat_at = None
+            attempt.finished_at = utcnow()
+            if include_termination_receipt:
+                now = utcnow()
+                scope_id = "attempt-" + attempt.id
+                session.add(AttemptScopeOwnershipRecord(
+                    id=str(uuid4()),
+                    attempt_id=attempt.id,
+                    stage_id=attempt.stage_id,
+                    workflow_id=workflow_id,
+                    job_id=job_id,
+                    worker_id=record.worker_id,
+                    lease_identity_sha256=record.lease_identity_sha256,
+                    scope_id=scope_id,
+                    scope_device=1,
+                    scope_inode=2,
+                    boot_id=record.boot_id,
+                    state="CLEANED",
+                    registered_at=now,
+                    updated_at=now,
+                    cleanup_completed_at=now,
+                ))
+                receipt_payload = {"test_fixture": True, "attempt_id": attempt.id}
+                receipt_sha256 = hashlib.sha256(
+                    json.dumps(
+                        receipt_payload, sort_keys=True, separators=(",", ":")
+                    ).encode("utf-8")
+                ).hexdigest()
+                session.add(AttemptTerminationReceiptRecord(
+                    id=str(uuid4()),
+                    attempt_id=attempt.id,
+                    stage_id=attempt.stage_id,
+                    workflow_id=workflow.id,
+                    job_id=workflow.job_id,
+                    lease_identity_sha256=record.lease_identity_sha256,
+                    worker_id=record.worker_id,
+                    scope_id=scope_id,
+                    scope_device=1,
+                    scope_inode=2,
+                    boot_id=record.boot_id,
+                    monotonic_ns=1,
+                    observed_at=now,
+                    outcome="CGROUP_KILL",
+                    process_exit_codes_json=[],
+                    key_id="test-key",
+                    signature_sha256=hashlib.sha256(
+                        ("test-signature:" + attempt.id).encode("utf-8")
+                    ).hexdigest(),
+                    receipt_sha256=receipt_sha256,
+                    payload_json=receipt_payload,
+                    created_at=now,
+                ))
+            return {
+                "record_id": record.id,
+                "attempt_id": attempt.id,
+                "path": directory_holder["path"],
+                "root_path": record.root_path,
+                "worker_id": record.worker_id,
+                "boot_id": record.boot_id,
+            }
+
+    def test_attempt_scratch_distinguishes_missing_child_from_unavailable_root(self):
+        class ScratchContext:
+            attempt_id = "attempt-root-race"
+
+            def __init__(self):
+                self.finished = []
+
+            def register_scratch(self, purpose, root, child_name, root_info, boot_id):
+                return "scratch-record"
+
+            def activate_scratch(self, record_id, child_info):
+                return True
+
+            def finish_scratch(self, record_id, state, reason=None):
+                self.finished.append((record_id, state, reason))
+                return True
+
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "scratch-root")
+            renamed_root = os.path.join(parent, "scratch-root-renamed")
+            context = ScratchContext()
+            original_open = os.open
+            trigger = {"enabled": False, "done": False}
+
+            def race_open(path, flags, *args, **kwargs):
+                if (
+                    trigger["enabled"]
+                    and not trigger["done"]
+                    and os.fspath(path) == root
+                ):
+                    trigger["done"] = True
+                    os.rename(root, renamed_root)
+                return original_open(path, flags, *args, **kwargs)
+
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with patch(
+                    "video_streaming.execution.attempt_scratch.read_boot_id",
+                    return_value="00000000-0000-0000-0000-000000000001",
+                ):
+                    with patch("video_streaming.scratch_paths.os.open", new=race_open):
+                        with attempt_temporary_directory(context, "reaper") as directory:
+                            Path(directory, "payload.bin").write_bytes(b"root-race")
+                            # Rename only after safe-root validation, immediately
+                            # before the cleanup helper opens the root path.
+                            trigger["enabled"] = True
+            self.assertTrue(trigger["done"])
+            self.assertEqual(
+                context.finished,
+                [(
+                    "scratch-record",
+                    "QUARANTINED",
+                    "scratch_root_identity_unavailable",
+                )],
+            )
+            renamed_child = os.path.join(
+                renamed_root, os.path.basename(directory)
+            )
+            self.assertTrue(os.path.isdir(renamed_child))
+            shutil.rmtree(renamed_child)
+
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "scratch-root")
+            context = ScratchContext()
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with patch(
+                    "video_streaming.execution.attempt_scratch.read_boot_id",
+                    return_value="00000000-0000-0000-0000-000000000001",
+                ):
+                    with attempt_temporary_directory(context, "reaper") as directory:
+                        shutil.rmtree(directory)
+            self.assertEqual(
+                context.finished,
+                [("scratch-record", "MISSING", "scratch_child_missing")],
+            )
+
+    def test_host_local_reaper_locks_stage_attempt_scratch_in_order(self):
+        if self.engine.dialect.name != "postgresql":
+            self.skipTest("PostgreSQL row-lock ordering is required")
+
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                orphan["worker_id"],
+                orphan["boot_id"],
+            )
+            lock_order = []
+
+            def capture_lock_order(
+                    connection, cursor, statement, parameters, context,
+                    executemany):
+                sql = statement.upper()
+                if "FOR UPDATE" not in sql:
+                    return
+                if "OF WORKFLOW_STAGES" in sql or "FROM WORKFLOW_STAGES" in sql:
+                    lock_order.append("stage")
+                elif "FROM WORKFLOW_ATTEMPTS" in sql:
+                    lock_order.append("attempt")
+                elif "FROM WORKFLOW_SCRATCH_OWNERSHIP" in sql:
+                    lock_order.append("scratch")
+
+            event.listen(self.engine, "before_cursor_execute", capture_lock_order)
+            try:
+                result = reaper.run_once()
+            finally:
+                event.remove(self.engine, "before_cursor_execute", capture_lock_order)
+
+            self.assertEqual(result["cleaned"], 1)
+            self.assertEqual(
+                lock_order[:6],
+                ["stage", "attempt", "scratch", "stage", "attempt", "scratch"],
+            )
+
+    def test_host_local_reaper_retries_allocating_without_child_identity(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            with self.repository._session.begin() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                initial_cleanup_attempts = record.cleanup_attempts
+                record.state = "ALLOCATING"
+                record.child_device = None
+                record.child_inode = None
+
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                orphan["worker_id"],
+                orphan["boot_id"],
+            )
+            with mock.patch.object(
+                reaper,
+                "_inspect_allocating",
+                return_value=("RETRY", "transient_stat_error"),
+            ):
+                result = reaper.run_once()
+
+            self.assertEqual(result["claimed"], 1)
+            self.assertEqual(result["retry"], 1)
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.state, "ALLOCATING")
+                self.assertEqual(record.cleanup_attempts, initial_cleanup_attempts + 1)
+                self.assertIsNotNone(record.next_retry_at)
+            shutil.rmtree(orphan["path"])
+
+    def test_host_local_reaper_requires_exact_empty_scope_receipt(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                orphan["worker_id"],
+                orphan["boot_id"],
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 1)
+            self.assertEqual(result["cleaned"], 1)
+            self.assertFalse(os.path.exists(orphan["path"]))
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.state, "CLEANED")
+                self.assertIsNone(record.claim_token_sha256)
+
+    def test_host_local_reaper_quarantines_missing_termination_evidence(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(
+                root, include_termination_receipt=False
+            )
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                orphan["worker_id"],
+                orphan["boot_id"],
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 0)
+            self.assertEqual(result["quarantined"], 1)
+            self.assertTrue(os.path.isdir(orphan["path"]))
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.state, "QUARANTINED")
+                self.assertEqual(record.last_error_code, "termination_scope_missing")
+            shutil.rmtree(orphan["path"])
+
+    def test_host_local_reaper_quarantines_records_after_root_rename(self):
+        with tempfile.TemporaryDirectory() as parent:
+            original_root = os.path.join(parent, "attempt-scratch-old")
+            renamed_root = os.path.join(parent, "attempt-scratch-new")
+            orphan = self._create_orphaned_attempt_scratch(original_root)
+            os.rename(original_root, renamed_root)
+
+            reaper = AttemptScratchReaper(
+                self.repository,
+                renamed_root,
+                orphan["worker_id"],
+                orphan["boot_id"],
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 0)
+            self.assertEqual(result["quarantined"], 1)
+            self.assertTrue(os.path.isdir(os.path.join(renamed_root, os.path.basename(orphan["path"]))))
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.state, "QUARANTINED")
+                self.assertEqual(record.last_error_code, "root_identity_mismatch")
+            shutil.rmtree(os.path.join(renamed_root, os.path.basename(orphan["path"])))
+
+    def test_host_local_reaper_skips_rows_owned_by_another_worker(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                "different-worker",
+                orphan["boot_id"],
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 0)
+            self.assertEqual(result["quarantined"], 0)
+            self.assertTrue(os.path.isdir(orphan["path"]))
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.state, "CLEANUP_PENDING")
+            shutil.rmtree(orphan["path"])
+
+    def test_host_local_reaper_quarantines_boot_mismatch(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                orphan["worker_id"],
+                "00000000-0000-0000-0000-000000000000",
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 0)
+            self.assertEqual(result["quarantined"], 1)
+            self.assertTrue(os.path.isdir(orphan["path"]))
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.last_error_code, "worker_or_boot_identity_mismatch")
+            shutil.rmtree(orphan["path"])
+
+    def test_host_local_reaper_quarantines_root_inode_mismatch(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            with self.repository._session.begin() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                record.root_inode += 1
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                orphan["worker_id"],
+                orphan["boot_id"],
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 0)
+            self.assertEqual(result["quarantined"], 1)
+            self.assertTrue(os.path.isdir(orphan["path"]))
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.last_error_code, "root_identity_mismatch")
+            shutil.rmtree(orphan["path"])
+
+    def test_host_local_reaper_quarantines_allocating_child_without_inode(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            with self.repository._session.begin() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                record.state = "ALLOCATING"
+                record.child_device = None
+                record.child_inode = None
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                orphan["worker_id"],
+                orphan["boot_id"],
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 1)
+            self.assertEqual(result["quarantined"], 1)
+            self.assertTrue(os.path.isdir(orphan["path"]))
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.last_error_code, "allocating_child_identity_unrecorded")
+            shutil.rmtree(orphan["path"])
+
+    def test_host_local_reaper_marks_absent_allocating_child_missing(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            with self.repository._session.begin() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                record.state = "ALLOCATING"
+                record.child_device = None
+                record.child_inode = None
+            shutil.rmtree(orphan["path"])
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                orphan["worker_id"],
+                orphan["boot_id"],
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 1)
+            self.assertEqual(result["missing"], 1)
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.state, "MISSING")
+
+    def test_host_local_reaper_does_not_clean_a_live_attempt(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            with self.repository._session.begin() as session:
+                attempt = session.get(AttemptRecord, orphan["attempt_id"])
+                attempt.state = AttemptState.RUNNING.value
+                attempt.lease_owner = orphan["worker_id"]
+                attempt.lease_token_hash = "d" * 64
+                attempt.lease_expires_at = utcnow() + timedelta(minutes=5)
+                attempt.heartbeat_at = utcnow()
+            reaper = AttemptScratchReaper(
+                self.repository,
+                root,
+                orphan["worker_id"],
+                orphan["boot_id"],
+            )
+            result = reaper.run_once()
+            self.assertEqual(result["claimed"], 0)
+            self.assertTrue(os.path.isdir(orphan["path"]))
+            with self.repository._session() as session:
+                record = session.get(
+                    AttemptScratchOwnershipRecord, orphan["record_id"]
+                )
+                self.assertEqual(record.state, "CLEANUP_PENDING")
+            shutil.rmtree(orphan["path"])
+
+    def test_two_host_local_reapers_cannot_claim_the_same_attempt_scratch(self):
+        if not os.environ.get("WORKFLOW_DATABASE_URL"):
+            self.skipTest("SKIP_LOCKED concurrency requires PostgreSQL")
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, "attempt-scratch")
+            orphan = self._create_orphaned_attempt_scratch(root)
+            reapers = [
+                AttemptScratchReaper(
+                    self.repository,
+                    root,
+                    orphan["worker_id"],
+                    orphan["boot_id"],
+                )
+                for _ in range(2)
+            ]
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(lambda reaper: reaper.run_once(), reapers))
+            self.assertEqual(sum(result["claimed"] for result in results), 1)
+            self.assertTrue(
+                sum(result["cleaned"] for result in results)
+                + sum(result["missing"] for result in results) >= 1
+            )
+            self.assertFalse(os.path.exists(orphan["path"]))
 
     def test_capacity_deferrals_are_bounded_and_terminally_audited(self):
         tenant = "capacity-deferral-bound-" + str(uuid4())

@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from video_streaming import settings
 from video_streaming.execution.attempt_scratch import attempt_temporary_directory
+from video_streaming.scratch_paths import ScratchPathIdentityError
 from video_streaming.execution.process_control import ProcessTreeTerminationError
 
 
@@ -273,15 +274,19 @@ class AttemptScratchTests(unittest.TestCase):
                 with attempt_temporary_directory(_Context("attempt-a"), "media"):
                     pass
 
-    def test_cleanup_does_not_follow_symlinks_outside_attempt_root(self):
+    def test_cleanup_quarantines_symlinks_without_following_them(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
             marker = Path(outside, "keep.txt")
             marker.write_text("outside", encoding="utf-8")
             with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
-                with attempt_temporary_directory(_Context("attempt-a"), "media") as path:
-                    os.symlink(outside, os.path.join(path, "outside-link"))
+                with self.assertRaises(ScratchPathIdentityError):
+                    with attempt_temporary_directory(_Context("attempt-a"), "media") as path:
+                        os.symlink(outside, os.path.join(path, "outside-link"))
             self.assertTrue(marker.is_file())
             self.assertEqual(marker.read_text(encoding="utf-8"), "outside")
+            self.assertTrue(os.path.islink(os.path.join(path, "outside-link")))
+            self.assertTrue(os.path.isdir(path))
+            shutil.rmtree(path)
 
 
 if __name__ == "__main__":

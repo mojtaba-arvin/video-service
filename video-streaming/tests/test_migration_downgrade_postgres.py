@@ -9,6 +9,7 @@ import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
@@ -44,6 +45,30 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
     def tearDownClass(cls):
         if hasattr(cls, "engine"):
             cls.engine.dispose()
+
+    def _prepare_0027_scratch_schema(self, connection):
+        schema = "scratch_migration_" + uuid4().hex
+        connection.execute(text('CREATE SCHEMA "{}"'.format(schema)))
+        connection.execute(text(
+            'SET LOCAL search_path TO "{}", public'.format(schema)
+        ))
+        connection.execute(text(
+            """CREATE TABLE workflow_attempts (
+                id varchar(36) PRIMARY KEY,
+                stage_id varchar(36) NOT NULL,
+                CONSTRAINT uq_workflow_attempt_id_stage
+                    UNIQUE (id, stage_id)
+            )"""
+        ))
+        connection.execute(text(
+            "CREATE TABLE workflow_ingestions (id varchar(36) PRIMARY KEY)"
+        ))
+        migration_26 = _load_migration("0026_attempt_scratch_ownership.py")
+        migration_27 = _load_migration("0027_host_local_scratch_reaper.py")
+        operations = Operations(MigrationContext.configure(connection))
+        with patch.object(migration_26, "op", operations):
+            migration_26.upgrade()
+        return migration_27, operations
 
     def _exercise(self, filename, setup, insert, error, cleanup, postcondition):
         migration = _load_migration(filename)
@@ -462,6 +487,210 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
         for case in cases:
             with self.subTest(migration=case[0]):
                 self._exercise(*case)
+
+
+    def test_0027_legacy_attempt_view_supports_previous_worker_dml(self):
+        with self.engine.connect() as connection:
+            try:
+                migration, operations = self._prepare_0027_scratch_schema(
+                    connection
+                )
+                connection.execute(text(
+                    "INSERT INTO workflow_attempts (id, stage_id) "
+                    "VALUES ('attempt-1', 'stage-1')"
+                ))
+                with patch.object(migration, "op", operations):
+                    migration.upgrade()
+
+                lease_hash = "a" * 64
+                inserted_id = connection.execute(
+                    text(
+                        """INSERT INTO workflow_attempt_scratch_ownership (
+                            id, attempt_id, purpose, root_path, root_device,
+                            root_inode, child_name, child_device, child_inode,
+                            worker_id, boot_id, lease_identity_sha256, state,
+                            cleanup_attempts, last_error_code, registered_at,
+                            updated_at, cleanup_completed_at
+                        ) VALUES (
+                            :id, :attempt_id, 'input', '/tmp/scratch', 1, 2,
+                            'attempt-child', NULL, NULL, 'legacy-worker',
+                            'legacy-boot', :lease_hash, 'ALLOCATING', 0, NULL,
+                            CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, NULL
+                        ) RETURNING id"""
+                    ),
+                    {
+                        "id": "legacy-scratch",
+                        "attempt_id": "attempt-1",
+                        "lease_hash": lease_hash,
+                    },
+                ).scalar_one()
+                self.assertEqual(inserted_id, "legacy-scratch")
+
+                row = connection.execute(
+                    text(
+                        "SELECT state, child_device, child_inode "
+                        "FROM workflow_attempt_scratch_ownership WHERE id=:id"
+                    ),
+                    {"id": inserted_id},
+                ).one()
+                self.assertEqual(row.state, "ALLOCATING")
+                self.assertIsNone(row.child_device)
+                self.assertIsNone(row.child_inode)
+
+                connection.execute(
+                    text(
+                        """UPDATE workflow_attempt_scratch_ownership
+                        SET child_device=11, child_inode=22, state='ACTIVE',
+                            updated_at=CURRENT_TIMESTAMP
+                        WHERE id=:id"""
+                    ),
+                    {"id": inserted_id},
+                )
+                connection.execute(
+                    text(
+                        """UPDATE workflow_attempt_scratch_ownership
+                        SET state='CLEANUP_PENDING', cleanup_attempts=1,
+                            last_error_code='cleanup_retry',
+                            updated_at=CURRENT_TIMESTAMP
+                        WHERE id=:id"""
+                    ),
+                    {"id": inserted_id},
+                )
+                connection.execute(
+                    text(
+                        """UPDATE workflow_attempt_scratch_ownership
+                        SET state='CLEANED', cleanup_completed_at=CURRENT_TIMESTAMP,
+                            last_error_code=NULL, updated_at=CURRENT_TIMESTAMP
+                        WHERE id=:id"""
+                    ),
+                    {"id": inserted_id},
+                )
+                row = connection.execute(
+                    text(
+                        "SELECT state, child_device, child_inode "
+                        "FROM workflow_attempt_scratch_ownership WHERE id=:id"
+                    ),
+                    {"id": inserted_id},
+                ).one()
+                self.assertEqual(row.state, "CLEANED")
+                self.assertEqual((row.child_device, row.child_inode), (11, 22))
+
+                base = connection.execute(
+                    text(
+                        """SELECT owner_kind, owner_id, stage_id, attempt_id
+                        FROM workflow_scratch_ownership WHERE id=:id"""
+                    ),
+                    {"id": inserted_id},
+                ).one()
+                self.assertEqual(
+                    tuple(base),
+                    ("ATTEMPT", "attempt-1", "stage-1", "attempt-1"),
+                )
+
+                connection.execute(
+                    text(
+                        "DELETE FROM workflow_attempt_scratch_ownership WHERE id=:id"
+                    ),
+                    {"id": inserted_id},
+                )
+                self.assertEqual(
+                    connection.execute(
+                        text(
+                            "SELECT COUNT(*) FROM workflow_scratch_ownership "
+                            "WHERE id=:id"
+                        ),
+                        {"id": inserted_id},
+                    ).scalar_one(),
+                    0,
+                )
+            finally:
+                connection.rollback()
+
+    def test_0027_downgrade_preserves_missing_outcome_for_both_identity_shapes(self):
+        with self.engine.connect() as connection:
+            try:
+                migration, operations = self._prepare_0027_scratch_schema(
+                    connection
+                )
+                connection.execute(text(
+                    "INSERT INTO workflow_attempts (id, stage_id) "
+                    "VALUES ('attempt-1', 'stage-1')"
+                ))
+                with patch.object(migration, "op", operations):
+                    migration.upgrade()
+
+                lease_hash = "b" * 64
+                for (
+                    record_id, child_name, child_device, child_inode,
+                    last_error_code,
+                ) in (
+                    ("missing-no-child", "missing-no-child", None, None, None),
+                    (
+                        "missing-with-child", "missing-with-child", 11, 22,
+                        "scratch_child_missing",
+                    ),
+                ):
+                    connection.execute(
+                        text(
+                            """INSERT INTO workflow_scratch_ownership (
+                                id, owner_kind, owner_id, attempt_id, stage_id,
+                                ingestion_id, purpose, root_path, root_device,
+                                root_inode, child_name, child_device, child_inode,
+                                worker_id, boot_id, lease_identity_sha256, state,
+                                cleanup_attempts, last_error_code, registered_at,
+                                updated_at, cleanup_completed_at
+                            ) VALUES (
+                                :id, 'ATTEMPT', 'attempt-1', 'attempt-1',
+                                'stage-1', NULL, 'input', '/tmp/scratch', 1, 2,
+                                :child_name, :child_device, :child_inode,
+                                'legacy-worker', 'legacy-boot', :lease_hash,
+                                'MISSING', 0, :last_error_code,
+                                CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
+                                CURRENT_TIMESTAMP
+                            )"""
+                        ),
+                        {
+                            "id": record_id,
+                            "child_name": child_name,
+                            "child_device": child_device,
+                            "child_inode": child_inode,
+                            "last_error_code": last_error_code,
+                            "lease_hash": lease_hash,
+                        },
+                    )
+
+                with patch.object(migration, "op", operations):
+                    migration.downgrade()
+
+                rows = {
+                    row.id: row
+                    for row in connection.execute(
+                        text(
+                            """SELECT id, state, child_device, child_inode,
+                                last_error_code
+                            FROM workflow_attempt_scratch_ownership"""
+                        )
+                    )
+                }
+                without_identity = rows["missing-no-child"]
+                self.assertEqual(without_identity.state, "QUARANTINED")
+                self.assertIsNone(without_identity.child_device)
+                self.assertIsNone(without_identity.child_inode)
+                self.assertEqual(
+                    without_identity.last_error_code, "scratch_child_missing"
+                )
+
+                with_identity = rows["missing-with-child"]
+                self.assertEqual(with_identity.state, "CLEANED")
+                self.assertEqual(
+                    (with_identity.child_device, with_identity.child_inode),
+                    (11, 22),
+                )
+                self.assertEqual(
+                    with_identity.last_error_code, "scratch_child_missing"
+                )
+            finally:
+                connection.rollback()
 
 
 if __name__ == "__main__":

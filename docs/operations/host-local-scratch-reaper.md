@@ -1,0 +1,82 @@
+# Host-local Attempt scratch reaper
+
+The Attempt scratch reaper is a separate host-local process. It is not a Celery
+task: database-only recovery workers do not have authority to delete paths on
+another worker's filesystem.
+
+## Default posture
+
+`WORKFLOW_SCRATCH_REAPER_ENABLED` defaults to `false`. The reaper does not
+enable cgroup-v2 policy or disk enforcement. Keep both disabled until the
+deployed worker's cgroup-v2 delegation and authenticated termination-receipt
+acceptance is complete.
+
+The current implementation handles **Attempt-owned scratch only**. Ingestion
+session finalization leases and ingestion scratch recovery are a separate open
+slice; the generic ownership table does not mean they are already reaped.
+
+## Preconditions
+
+Enable the reaper only after all of the following are true on the target worker:
+
+- The deployed cgroup-v2 supervisor and signed termination-receipt boundary has
+  passed host acceptance.
+- `ATTEMPT_CGROUP_V2_ENABLED=true` and `ATTEMPT_CGROUP_V2_WORKER_ID` is a
+  stable, host-specific identity shared by the executor and supervisor. Do not
+  use a per-process UUID or a transient Celery task name.
+- `WORKFLOW_ATTEMPT_SCRATCH_ROOT` is an explicit, pre-provisioned absolute path
+  mounted on this same host. Its ancestors must not contain symlinks; writable
+  ancestors must be sticky directories.
+- The worker has access to the workflow database and exposes a valid Linux boot
+  ID at `/proc/sys/kernel/random/boot_id`.
+- `WORKFLOW_SCRATCH_REAPER_ENABLED=true` is set only after those checks pass.
+
+The settings module fails closed if the reaper flag is enabled without cgroup-v2
+supervision, a stable worker ID, or an explicit Attempt scratch root.
+
+## Run one bounded pass
+
+Run inside the worker host/container that owns the configured scratch mount:
+
+```bash
+python -m video_streaming.execution.scratch_reaper --once
+```
+
+The command prints aggregate counts for claimed, cleaned, missing, quarantined,
+retry-pending, and claim-lost records. It does not print payloads, lease tokens,
+or signed receipt contents.
+
+For a host-local supervised loop:
+
+```bash
+python -m video_streaming.execution.scratch_reaper --interval-seconds 60
+```
+
+Use a host-local service manager or timer after acceptance. Do not dispatch this
+process through Celery or run it on a host that does not own the configured
+scratch mount.
+
+## Deletion contract
+
+A row is eligible only when its Attempt is terminal and its lease fields are
+released, the scratch row matches the current worker and boot IDs, and the exact
+Attempt scope has a persisted `CLEANED` state plus a matching authenticated
+termination receipt for the same lease identity. Active Attempts and unresolved
+scope ownership are never deleted.
+
+Before removal, the process reopens the configured root and child using
+no-follow directory descriptors and verifies the recorded device/inode,
+ownership, mode, and filesystem boundary. Recursive cleanup streams directory entries and is bounded to depth 32
+and 10,000 total entries per scratch tree; larger or ambiguous trees are
+quarantined rather than partially treated as complete. Symlinks, special files, hard links,
+foreign owners, changed identities, and unrecorded `ALLOCATING` children are
+quarantined. Transient cleanup errors use bounded retry; retry exhaustion is
+quarantined for inspection. A missing child is recorded as `MISSING`.
+
+Never manually delete a quarantined path based only on its recorded string path.
+Investigate the owner, worker/boot identity, process-scope receipt, and actual
+filesystem identity first.
+
+This reaper does not implement filesystem byte quotas, current/high-water
+allocated-byte accounting, ingestion-session scratch recovery, or legacy Celery
+scratch migration.

@@ -19,6 +19,9 @@ class _ScalarResult:
     def scalar_one(self):
         return self.count
 
+    def first(self):
+        return None if self.count == 0 else (self.count,)
+
 
 class _Connection:
     def __init__(self, count):
@@ -112,7 +115,45 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
             "workflow_attempt_scratch_ownership",
             "durable Attempt scratch ownership history",
         ),
+        (
+            "0027_host_local_scratch_reaper.py",
+            "workflow_scratch_ownership",
+            "ingestion-owned scratch records",
+        ),
     )
+
+    def test_scratch_upgrade_exposes_legacy_attempt_table_contract(self):
+        migration = _load_migration("0027_host_local_scratch_reaper.py")
+        operations = _Operations(count=0)
+        with patch.object(migration, "op", operations):
+            migration.upgrade()
+
+        statements = [
+            args[0]
+            for name, args, _kwargs in operations.calls
+            if name == "execute"
+        ]
+        self.assertTrue(any("CREATE VIEW workflow_attempt_scratch_ownership" in sql for sql in statements))
+        self.assertTrue(any("CREATE FUNCTION workflow_attempt_scratch_ownership_compat()" in sql for sql in statements))
+        self.assertTrue(any("CREATE TRIGGER workflow_attempt_scratch_ownership_compat_trigger" in sql for sql in statements))
+
+    def test_scratch_downgrade_preserves_attempt_history_and_removes_compatibility_view(self):
+        migration = _load_migration("0027_host_local_scratch_reaper.py")
+        operations = _Operations(count=0)
+        with patch.object(migration, "op", operations):
+            migration.downgrade()
+
+        statements = [
+            statement
+            for statement in operations.connection.statements
+        ] + [
+            args[0]
+            for name, args, _kwargs in operations.calls
+            if name == "execute"
+        ]
+        self.assertTrue(any("owner_kind != 'ATTEMPT'" in str(sql) for sql in statements))
+        self.assertTrue(any("DROP VIEW workflow_attempt_scratch_ownership" in str(sql) for sql in statements))
+        self.assertTrue(any(name == "rename_table" for name, _args, _kwargs in operations.calls))
 
     def test_ingestion_revision_upgrade_retains_rolling_deploy_defaults(self):
         migration = _load_migration("0020_ingestion_revision.py")

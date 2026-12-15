@@ -437,3 +437,35 @@ The repository documentation and developer entry point are being reconciled agai
 - Repository-bootstrap policy documents remain under their declared Bootstrap ownership and are indexed separately from product architecture; they are not deployment or product-roadmap requirements.
 
 This section supersedes earlier README setup instructions and older documentation snapshots where they conflict with the current local Compose entry point or the verified implementation inventory. The PR is not considered accepted until its exact-head required CI checks pass.
+
+
+## 23. Issue #72 host-local scratch reaper repair — 2026-12-15
+
+PR [#467](https://github.com/mojtaba-arvin/video-service/pull/467) is the active Attempt-owned orphan-recovery increment. It adds a generalized scratch ownership ledger, legacy Attempt-table compatibility view/trigger, descriptor-relative no-follow path operations, and a host-local reaper. Deletion remains gated by terminal Attempt state, released lease fields, a matching cleaned process-scope record, and authenticated termination receipt. The reaper flag remains disabled by default.
+
+All 12 findings from the initial CodeRabbit review have maintainer replies and resolved inline threads. Repairs include multiple same-purpose child directories, partial-allocation rollback, lease-loss-safe missing-child handling, bounded cleanup quarantine, per-claim I/O classification, canonicalized ingestion-root aliases, worker-scoped candidate selection, stale root-path/device/inode quarantine, and eligible-row filtering before batch limits. Migration 0027 preserves the old Attempt table contract through an updatable compatibility view and trigger, and downgrade retains Attempt-owned history while refusing only future ingestion-owned rows.
+
+The previous exact-head run on `b72e8357dbd3f6c32c5607562a84d80e02291dca` exposed a PostgreSQL `FOR UPDATE`/outer-join error and a missing `first()` method in the migration-test result stub. The code repair commit `f2f7927392010e1a4b685c08ed5265ff4fa465a3` replaced the outer join with a `NOT EXISTS` scope predicate and completed the test stub; later code commits added stale-root-path quarantine and its regression. Code-bearing head `5b16acd173de5b371e35fb75f921d6198688b47c` and documentation-only head `c9621cac8046f4c14840951d3188b9b5e555e0c9` passed required Quality gates and Dependency Review, including both 1,000-test Python suites, local Compose smoke, PostgreSQL migration/full-chain, incremental-ingestion, durable repository, outbox, secret-envelope, and executor/artifact handoff. The follow-up repair code and tests are now on `a834a3711354cc76086fae23b5c7dce7ff057df6`: PostgreSQL legacy-view/downgrade integration tests, Stage-first lock-order assertion, root-open race regression, isolated worker fixtures, and ALLOCATING retry regression. The first repair-head run exposed three test-harness issues; they were corrected in `a834a37`, and exact-current-head Quality gates are pending. Optional benchmark, VOD E2E, container build, AWS-free dispatch, and privileged cgroup jobs were skipped by change classification.
+
+The follow-up CodeRabbit implementation findings are addressed and all inline threads are resolved: PostgreSQL legacy-view DML and MISSING downgrade integration tests, child-identity-aware legacy state mapping with retained audit reason, Stage → Attempt → scratch lock order, root identity recheck before MISSING, isolated worker IDs for shared-PostgreSQL fixtures, and retryable ALLOCATING state/counting. The latest CodeRabbit check on repair code head `cbdb70a3a19f24a024184aeafb95768eb8d2d7ee` is neutral (`Review rate limited`), not a passing review. The follow-up formal `CHANGES_REQUESTED` decision was dismissed after all findings were fixed and all inline threads were resolved; this does not bypass required Quality gates on the exact current PR head. The active ruleset requires Quality gates and no approval count.
+
+The old candidate branch `work/issue-72-execution` at `44e4745cedcf96a802206395d18577cd7de01d40` has no open PR; all 15 changed paths are present in replacement PR #467. Guarded deletion request [#6687](https://github.com/mojtaba-arvin/github-agent-gateway/issues/6687) was rejected with `BRANCH_CONTENT_NOT_PRESERVED` because the replacement is not yet merged into `develop`. No branch was deleted. Re-submit a fresh exact-SHA request only after PR #467 merges normally and the new default-branch SHA is read back. The active PR branch auto-deletes on merge because repository metadata reports `delete_branch_on_merge=true`.
+
+### Remaining Issue #72 gates
+
+1. Obtain redacted diagnostic output from the actual worker/container.
+2. Select the filesystem-boundary quota backend from actual mount, filesystem, and privilege evidence.
+3. Implement hard byte enforcement, typed quota-exceeded behavior, and current/high-water allocated-byte accounting.
+4. Verify Attempt-owned orphan recovery on the actual deployed worker; do not enable the reaper flag from CI evidence alone.
+5. Migrate remaining legacy Celery task scratch/download/processed paths to durable task ownership/lease semantics while preserving cross-task handoff and safe retry/revoke/worker-loss behavior.
+6. Persist incremental-ingestion session scratch identity and implement safe finalization fencing/orphan recovery.
+7. Complete privileged Linux acceptance against the selected backend.
+
+Keep `ATTEMPT_CGROUP_V2_ENABLED=false` and disk enforcement disabled until deployed-host acceptance passes. The reaper increment does not close #72 or imply filesystem quota enforcement.
+
+### Other active roadmap gates
+
+- #73: production OIDC/JWKS and tenant-policy provisioning/reconciliation, legacy unowned-Job reconciliation, approved secret migration, staging evidence, and receiver-owned replay suppression (#315).
+- #369: deployed cgroup-v2 delegation and signed termination-receipt acceptance.
+- #430: explicit registry/package ownership and visibility, publish workflow, immutable digest read-back, verifiable provenance, and matching GitHub Release/tag. No release is published.
+- #261, #262, #301, #309, #315: data-retention approval, licensed multi-source codec/GPU corpus, ingestion/backpressure measurement, real edge/network economics, and receiver-side webhook deduplication remain evidence/owner-dependent gates.
