@@ -92,7 +92,7 @@ jobs:
                 local_compose_changed=true
                 durable_dispatch_changed=true
                 ;;
-              compose.yaml|scripts/local-dev/*|.docker-compose/video-streaming/*|video-streaming/video_streaming/.env.example|video-streaming/video_streaming/grpc/*|video-streaming/video_streaming/security/oidc.py|video-streaming/video_streaming/settings.py|video-streaming/video_streaming/env_config/*)
+              compose.yaml|scripts/local-dev/*|.docker-compose/video-streaming/*|video-streaming/video_streaming/.env.example|video-streaming/video_streaming/grpc/*|video-streaming/video_streaming/security/oidc.py|video-streaming/video_streaming/settings.py|video-streaming/video_streaming/env_config/*|video-streaming/video_streaming/workflows/tasks.py)
                 runtime_changed=true
                 local_compose_changed=true
                 ;;
