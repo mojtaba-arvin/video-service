@@ -58,11 +58,14 @@ PostgreSQL, Redis, RabbitMQ, and MinIO use named volumes so data survives a norm
 
 ## Development-only identity and storage
 
-The local Keycloak realm is imported from `scripts/local-dev/keycloak/video-local-realm.json`. Its sample user and credentials are intentionally public development fixtures:
+The local Keycloak realm is imported from `scripts/local-dev/keycloak/video-local-realm.json`. A one-shot `keycloak-init` service then creates/ensures the `local-tenant` Organization, adds the sample user as its member, configures the built-in Organization Membership mapper to include the immutable organization ID, and writes the matching tenant storage policy into the ignored local `.env` file. The gRPC verifier uses the native Keycloak `organization` claim, not a caller-supplied tenant attribute.
+
+Its sample user and credentials are intentionally public development fixtures:
 
 - Keycloak administrator: `admin` / `local-admin-password`
 - gRPC development user: `local-dev` / `local-dev-password`
-- Tenant claim: `local-tenant`
+- Organization alias requested in the token: `local-tenant`
+- Tenant claim: immutable Organization ID inside `organization`
 - Client/audience: `video-service-local`
 
 The local development CA is self-signed and signs the Keycloak HTTPS and gRPC server certificates. It is trusted by the application container for JWKS retrieval and by clients that explicitly pass `scripts/local-dev/certs/ca.crt`. A browser may show a certificate warning until the local CA is trusted on that machine.
@@ -77,12 +80,13 @@ curl --silent --show-error \
   --data-urlencode 'grant_type=password' \
   --data-urlencode 'username=local-dev' \
   --data-urlencode 'password=local-dev-password' \
+  --data-urlencode 'scope=openid organization:local-tenant' \
   https://localhost:8443/realms/video-local/protocol/openid-connect/token
 ```
 
 Use the returned `access_token` as the gRPC bearer token. Do not reuse these credentials, certificates, or tokens outside this local stack.
 
-MinIO is initialized with `video-input` and `video-output` buckets. The local tenant is restricted to the `local-tenant/` prefix in those buckets. The development access key and secret are configured only inside Compose.
+MinIO is initialized with `video-input` and `video-output` buckets. The local Keycloak Organization's immutable ID is used as the authorization tenant key; the generated local policy restricts it to the `local-tenant/` prefix in those buckets. The development access key and secret are configured only inside Compose.
 
 ## Common operations
 

@@ -19,7 +19,6 @@ x-video-environment: &video-environment
   S3_DEFAULT_BUCKET: video-input
   S3_DEFAULT_INPUT_BUCKET_NAME: video-input
   S3_DEFAULT_OUTPUT_BUCKET_NAME: video-output
-  TENANT_STORAGE_NAMESPACE_MAP: '{"local-tenant":{"input":[{"bucket":"video-input","prefix":"local-tenant/"}],"output":[{"bucket":"video-output","prefix":"local-tenant/"}]}}'
   TMP_DOWNLOADED_DIR: /tmp/downloaded_videos/
   TMP_PROCESSED_DIR: /tmp/transcoded_videos/
   GRPC_AUTH_MODE: oidc
@@ -27,7 +26,7 @@ x-video-environment: &video-environment
   OIDC_AUDIENCE: video-service-local
   OIDC_JWKS_URI: https://keycloak:8443/realms/video-local/protocol/openid-connect/certs
   OIDC_ALLOWED_ALGORITHMS: RS256
-  OIDC_TENANT_CLAIM: tenant_id
+  OIDC_TENANT_CLAIM: organization
   OIDC_SUBJECT_CLAIM: sub
   OIDC_SCOPES_CLAIM: scope
   OIDC_ROLES_CLAIM: roles
@@ -113,7 +112,7 @@ services:
     restart: "no"
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.3.3
+    image: quay.io/keycloak/keycloak:26.8.2
     command: ["start-dev", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
@@ -134,11 +133,26 @@ services:
       - keycloak-data:/opt/keycloak/data
     restart: unless-stopped
 
+  keycloak-init:
+    image: python:3.12-alpine
+    depends_on:
+      - keycloak
+    environment:
+      KEYCLOAK_ADMIN_USERNAME: admin
+      KEYCLOAK_ADMIN_PASSWORD: local-admin-password
+      KEYCLOAK_URL: https://keycloak:8443
+      KEYCLOAK_REALM: video-local
+      SSL_CERT_FILE: /run/local-oidc/ca.crt
+    volumes:
+      - ./scripts/local-dev/bootstrap-keycloak.py:/scripts/bootstrap-keycloak.py:ro
+      - ./scripts/local-dev/certs/ca.crt:/run/local-oidc/ca.crt:ro
+      - ./video-streaming/video_streaming/.env:/run/local/.env
+    entrypoint: ["python", "/scripts/bootstrap-keycloak.py"]
+    restart: "no"
+
   workflow-migrate:
     image: video-service-local:dev
     build: *video-build
-    env_file:
-      - ./video-streaming/video_streaming/.env
     environment:
       <<: *video-environment
     entrypoint: ["/bin/sh", "-ec"]
@@ -153,8 +167,6 @@ services:
   video-streaming:
     image: video-service-local:dev
     build: *video-build
-    env_file:
-      - ./video-streaming/video_streaming/.env
     environment:
       <<: *video-environment
     ports:
@@ -178,8 +190,8 @@ services:
         condition: service_healthy
       minio-init:
         condition: service_completed_successfully
-      keycloak:
-        condition: service_started
+      keycloak-init:
+        condition: service_completed_successfully
     healthcheck:
       test:
         - CMD

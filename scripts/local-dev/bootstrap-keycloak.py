@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Idempotently provision the local Keycloak organization and tenant storage map."""
+
+import json
+import os
+import pathlib
+import ssl
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE_URL = os.environ.get("KEYCLOAK_URL", "https://keycloak:8443").rstrip("/")
+REALM = os.environ.get("KEYCLOAK_REALM", "video-local")
+ADMIN_USERNAME = os.environ["KEYCLOAK_ADMIN_USERNAME"]
+ADMIN_PASSWORD = os.environ["KEYCLOAK_ADMIN_PASSWORD"]
+CA_FILE = "/run/local-oidc/ca.crt"
+ENV_FILE = pathlib.Path("/run/local/.env")
+ORG_ALIAS = "local-tenant"
+ORG_NAME = "Local Tenant"
+USER_NAME = "local-dev"
+TLS = ssl.create_default_context(cafile=CA_FILE)
+
+
+def request(method, path, *, token=None, body=None, form=None):
+    headers = {"Accept": "application/json"}
+    data = None
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    elif form is not None:
+        data = urllib.parse.urlencode(form).encode("utf-8")
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    req = urllib.request.Request(BASE_URL + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, context=TLS, timeout=10) as response:
+            payload = response.read()
+            return response.status, response.headers, payload
+    except urllib.error.HTTPError as error:
+        return error.code, error.headers, error.read()
+
+
+def get_json(path, token):
+    status, _, payload = request("GET", path, token=token)
+    if status != 200:
+        raise RuntimeError(f"Keycloak GET {path} failed with HTTP {status}: {payload[:500]!r}")
+    return json.loads(payload or b"null")
+
+
+def admin_token():
+    status, _, payload = request(
+        "POST",
+        "/realms/master/protocol/openid-connect/token",
+        form={
+            "grant_type": "password",
+            "client_id": "admin-cli",
+            "username": ADMIN_USERNAME,
+            "password": ADMIN_PASSWORD,
+        },
+    )
+    if status != 200:
+        raise RuntimeError(f"Could not obtain local Keycloak admin token: HTTP {status}")
+    return json.loads(payload)["access_token"]
+
+
+def wait_for_keycloak():
+    for _ in range(90):
+        status, _, _ = request(
+            "GET", f"/realms/{REALM}/.well-known/openid-configuration"
+        )
+        if status == 200:
+            return
+        time.sleep(4)
+    raise RuntimeError("Local Keycloak did not become ready within six minutes")
+
+
+def provision():
+    wait_for_keycloak()
+    token = admin_token()
+    organizations_path = f"/admin/realms/{REALM}/organizations"
+    organizations = get_json(organizations_path, token)
+    organization = next((item for item in organizations if item.get("alias") == ORG_ALIAS), None)
+    if organization is None:
+        status, _, payload = request(
+            "POST",
+            organizations_path,
+            token=token,
+            body={"name": ORG_NAME, "alias": ORG_ALIAS, "enabled": True},
+        )
+        if status not in (201, 204, 409):
+            raise RuntimeError(f"Could not create local organization: HTTP {status}: {payload[:500]!r}")
+        organizations = get_json(organizations_path, token)
+        organization = next((item for item in organizations if item.get("alias") == ORG_ALIAS), None)
+    if not organization or not organization.get("id"):
+        raise RuntimeError("Local Keycloak organization has no immutable ID")
+    organization_id = organization["id"]
+
+    users = get_json(
+        f"/admin/realms/{REALM}/users?username={urllib.parse.quote(USER_NAME)}&exact=true",
+        token,
+    )
+    user = next((item for item in users if item.get("username") == USER_NAME), None)
+    if not user or not user.get("id"):
+        raise RuntimeError("Local Keycloak user was not imported")
+    user_id = user["id"]
+
+    members = get_json(
+        f"/admin/realms/{REALM}/organizations/{organization_id}/members?max=100",
+        token,
+    )
+    if not any(member.get("id") == user_id for member in members):
+        status, _, payload = request(
+            "POST",
+            f"/admin/realms/{REALM}/organizations/{organization_id}/members",
+            token=token,
+            body=user_id,
+        )
+        if status not in (201, 204, 409):
+            raise RuntimeError(f"Could not add local user to organization: HTTP {status}: {payload[:500]!r}")
+
+    scopes = get_json(f"/admin/realms/{REALM}/client-scopes", token)
+    organization_scope = next((item for item in scopes if item.get("name") == "organization"), None)
+    if not organization_scope or not organization_scope.get("id"):
+        raise RuntimeError("Keycloak built-in organization client scope is missing")
+    scope_id = organization_scope["id"]
+    mappers_path = f"/admin/realms/{REALM}/client-scopes/{scope_id}/protocol-mappers/models"
+    mappers = get_json(mappers_path, token)
+    mapper = next(
+        (item for item in mappers if item.get("protocolMapper") == "oidc-organization-membership-mapper"),
+        None,
+    )
+    if not mapper or not mapper.get("id"):
+        raise RuntimeError("Keycloak organization membership mapper is missing")
+    config = mapper.setdefault("config", {})
+    if config.get("addOrganizationId") != "true":
+        config["addOrganizationId"] = "true"
+        status, _, payload = request(
+            "PUT",
+            f"{mappers_path}/{mapper['id']}",
+            token=token,
+            body=mapper,
+        )
+        if status not in (200, 204):
+            raise RuntimeError(f"Could not enable immutable organization IDs in tokens: HTTP {status}: {payload[:500]!r}")
+
+    policy = {
+        organization_id: {
+            "input": [{"bucket": "video-input", "prefix": "local-tenant/"}],
+            "output": [{"bucket": "video-output", "prefix": "local-tenant/"}],
+        }
+    }
+    replacement = "TENANT_STORAGE_NAMESPACE_MAP=" + json.dumps(
+        policy, separators=(",", ":"), sort_keys=True
+    )
+    lines = ENV_FILE.read_text(encoding="utf-8").splitlines()
+    updated = []
+    replaced = False
+    for line in lines:
+        if line.startswith("TENANT_STORAGE_NAMESPACE_MAP="):
+            if not replaced:
+                updated.append(replacement)
+                replaced = True
+        else:
+            updated.append(line)
+    if not replaced:
+        updated.append(replacement)
+    with ENV_FILE.open("w", encoding="utf-8") as output:
+        output.write("\n".join(updated) + "\n")
+        output.flush()
+        os.fsync(output.fileno())
+
+    print(f"Local Keycloak organization ready: alias={ORG_ALIAS}, immutable_id={organization_id}")
+
+
+if __name__ == "__main__":
+    provision()

@@ -15,8 +15,13 @@
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": true,
       "serviceAccountsEnabled": false,
-      "redirectUris": ["https://localhost/*", "http://localhost/*"],
-      "webOrigins": ["+"],
+      "redirectUris": [
+        "https://localhost/*",
+        "http://localhost/*"
+      ],
+      "webOrigins": [
+        "+"
+      ],
       "protocolMappers": [
         {
           "name": "video-service-local-audience",
@@ -27,20 +32,6 @@
             "included.client.audience": "video-service-local",
             "id.token.claim": "false",
             "access.token.claim": "true"
-          }
-        },
-        {
-          "name": "tenant_id",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-usermodel-attribute-mapper",
-          "consentRequired": false,
-          "config": {
-            "user.attribute": "tenant_id",
-            "claim.name": "tenant_id",
-            "jsonType.label": "String",
-            "id.token.claim": "false",
-            "access.token.claim": "true",
-            "userinfo.token.claim": "true"
           }
         },
         {
@@ -62,9 +53,15 @@
   ],
   "roles": {
     "realm": [
-      { "name": "video:submit" },
-      { "name": "video:read" },
-      { "name": "video:cancel" }
+      {
+        "name": "video:submit"
+      },
+      {
+        "name": "video:read"
+      },
+      {
+        "name": "video:cancel"
+      }
     ]
   },
   "users": [
@@ -73,9 +70,7 @@
       "enabled": true,
       "email": "local-dev@example.invalid",
       "emailVerified": true,
-      "attributes": {
-        "tenant_id": ["local-tenant"]
-      },
+      "attributes": {},
       "credentials": [
         {
           "type": "password",
@@ -83,7 +78,28 @@
           "temporary": false
         }
       ],
-      "realmRoles": ["video:submit", "video:read", "video:cancel"]
+      "realmRoles": [
+        "video:submit",
+        "video:read",
+        "video:cancel"
+      ],
+      "id": "a2d4f7b1-52d9-4df3-8d81-44e1f4a10d33"
+    }
+  ],
+  "organizationsEnabled": true,
+  "organizations": [
+    {
+      "id": "a2d4f7b1-52d9-4df3-8d81-44e1f4a10d33",
+      "name": "Local Tenant",
+      "alias": "local-tenant",
+      "enabled": true,
+      "members": [
+        {
+          "id": "a2d4f7b1-52d9-4df3-8d81-44e1f4a10d33",
+          "username": "local-dev",
+          "membershipType": "UNMANAGED"
+        }
+      ]
     }
   ]
 }
