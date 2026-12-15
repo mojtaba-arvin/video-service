@@ -785,8 +785,13 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.add(ingestion_id, 1, b"efgh")
         with self.assertRaises(IngestionConflict):
             self.service.finalize(ingestion_id)
-        self.assertEqual(self.service.get(ingestion_id)["state"], "OPEN")
-        self.assertIsNone(self.service.get(ingestion_id)["final_artifact_uri"])
+        snapshot = self.service.get(ingestion_id)
+        self.assertEqual(snapshot["state"], "OPEN")
+        self.assertIsNone(snapshot["final_artifact_uri"])
+        with self.sessions() as session:
+            row = session.get(IngestionSessionRecord, ingestion_id)
+            self.assertIsNone(row.finalization_token_sha256)
+            self.assertIsNone(row.finalization_lease_expires_at)
 
 
 if __name__ == "__main__":
