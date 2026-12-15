@@ -21,3 +21,7 @@ This file records local policy that must remain in force alongside Bootstrap-man
 - The consumer Gateway Skill pin is the immutable revision in `.github/agent-gateway-skill.json`; do not infer support from a newer Gateway `main` link.
 - The pin is upgraded in this PR to Gateway `0.1.0-rc.5` at `72b81a9ec8310aa73dbd326dd56f411b64bac384`, whose queue validates the closed batch authorization record and exact child membership before Apply dispatch; its GH-005 executor performs the independent live safety checks, including exact machine-state-index exclusion.
 - `ARCHIVE_THEN_DELETE` is a lifecycle decision, not a GH-005 API disposition. After the archive tag and exact archived tree are independently verified, the per-ref GH-005 request uses `lifecycle_disposition=DELETE` with archive proof; `DISCARD` is only for explicitly unwanted unique content.
+
+## Repository-owned CI optimization case studies
+
+Project-specific optimization evidence is maintained outside Bootstrap-managed Skills so template updates cannot overwrite local case studies. See [`ci-optimization-case-studies.md`](ci-optimization-case-studies.md).
