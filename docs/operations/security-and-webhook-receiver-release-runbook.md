@@ -49,7 +49,7 @@ The IdP must first provide its exact issuer and audience for this gRPC API and i
 
 ### Selected reference provider
 
-[ADR 0010](../decisions/0010-keycloak-reference-oidc-provider.md) selects **Keycloak 26.6+ with Organizations** as the reference OIDC provider. This is an architectural selection, not evidence that a Keycloak instance exists or that production is configured. Use a dedicated realm and gRPC API audience; issue tenant-scoped access tokens in exactly one selected organization context. Set `OIDC_TENANT_CLAIM=organization`; the verifier extracts the immutable `id` from exactly one selected organization and rejects missing, malformed, ID-less or multiple entries. No custom mapper/SPI is required. Never use `organization:*` or accept an ambiguous multi-organization token for this API. The exact issuer, audience and JWKS URI remain unavailable until the instance is provisioned.
+[ADR 0010](../decisions/0018-keycloak-reference-oidc-provider.md) selects **Keycloak 26.6+ with Organizations** as the reference OIDC provider. This is an architectural selection, not evidence that a Keycloak instance exists or that production is configured. Use a dedicated realm and gRPC API audience; issue tenant-scoped access tokens in exactly one selected organization context. Set `OIDC_TENANT_CLAIM=organization`; the verifier extracts the immutable `id` from exactly one selected organization and rejects missing, malformed, ID-less or multiple entries. No custom mapper/SPI is required. Never use `organization:*` or accept an ambiguous multi-organization token for this API. The exact issuer, audience and JWKS URI remain unavailable until the instance is provisioned.
 
 ## Gate 1 — operator identity and least privilege
 

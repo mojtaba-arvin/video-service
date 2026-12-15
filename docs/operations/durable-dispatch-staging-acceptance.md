@@ -32,7 +32,7 @@ Relevant implementation references:
 - `docs/operations/workflow-outbox-relay.md`
 - `docs/operations/durable-vod-release-runbook.md`
 - `docs/operations/transactional-outbox-foundation.md`
-- `docs/decisions/0010-celery-attempt-lease-worker-integration.md`
+- `docs/decisions/0017-celery-attempt-lease-worker-integration.md`
 - `video-streaming/video_streaming/workflows/relay.py`
 - `video-streaming/video_streaming/workflows/tasks.py`
 - `video-streaming/video_streaming/workflows/outbox_admin.py`

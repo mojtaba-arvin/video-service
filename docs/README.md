@@ -16,7 +16,7 @@ This index is the entry point for the **video-service product**. It separates th
 - [Current-state architecture](architecture/current-state.md) is the factual description of the merged implementation.
 - [Product vision](architecture/vision.md) is the target-state description; it is not an implementation inventory.
 - [Architecture index](architecture/README.md) explains the distinction between product architecture and repository-engineering policy material.
-- Accepted ADRs live in [decisions/](decisions/). They preserve the reasoning and constraints behind durable state, publication, security, scheduling, cancellation, scratch ownership, and related decisions. An ADR may describe a historical decision; check its status and supersession section before treating it as current implementation.
+- Accepted ADRs are indexed in the [decision record index](decisions/README.md). They preserve the reasoning and constraints behind durable state, publication, security, scheduling, cancellation, scratch ownership, and related decisions. An ADR may describe a historical decision; check its status and supersession section before treating it as current implementation.
 
 ## Operations and acceptance
 
