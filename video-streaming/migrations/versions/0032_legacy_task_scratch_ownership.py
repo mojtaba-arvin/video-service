@@ -35,7 +35,7 @@ def upgrade():
         sa.Column("pid_namespace_inode", sa.BigInteger(), nullable=True),
         sa.Column("lease_token_sha256", sa.String(length=64), nullable=True),
         sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("source_ref_sha256", sa.String(length=64), nullable=True),
+        sa.Column("source_ref_sha256", sa.String(length=64), nullable=False),
         sa.Column("handoff_sha256", sa.String(length=64), nullable=True),
         sa.Column("handoff_size_bytes", sa.BigInteger(), nullable=True),
         sa.Column("last_error_code", sa.String(length=128), nullable=True),
@@ -93,7 +93,7 @@ def upgrade():
             name="ck_workflow_legacy_task_active_identity",
         ),
         sa.CheckConstraint(
-            "(source_ref_sha256 IS NULL OR length(source_ref_sha256) = 64)",
+            "length(source_ref_sha256) = 64",
             name="ck_workflow_legacy_task_source_hash",
         ),
         sa.CheckConstraint(
