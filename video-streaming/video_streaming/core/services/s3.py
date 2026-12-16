@@ -201,6 +201,35 @@ class S3Service:
                 pass
             return self._exception_handler(e)
 
+    def download_to_fileobj(
+            self,
+            key: str,
+            fileobj,
+            bucket_name: str = None,
+            extra_args: dict = None,
+            callback: callable = None,
+            config: transfer.TransferConfig = None):
+        """Download an object into an already-open, caller-verified file handle.
+
+        Unlike download(), this method never creates directories or opens a
+        path. Callers can therefore use descriptor-relative O_NOFOLLOW file
+        creation for private scratch destinations.
+        """
+        if fileobj is None or not callable(getattr(fileobj, "write", None)):
+            raise ValueError("fileobj must be an open writable binary file")
+        try:
+            self.client.download_fileobj(
+                Bucket=bucket_name or self.DEFAULT_BUCKET,
+                Key=key,
+                Fileobj=fileobj,
+                ExtraArgs=extra_args,
+                Callback=callback,
+                Config=config or self.transfer_config,
+            )
+            return True
+        except Exception as exc:
+            return self._exception_handler(exc)
+
     def transfer_config_generator(
             self,
             multipart_threshold: int = None,

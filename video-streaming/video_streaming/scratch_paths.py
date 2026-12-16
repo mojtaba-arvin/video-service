@@ -4,6 +4,8 @@ Scratch cleanup is intentionally fail-closed: every path component is checked
 without following symlinks, and deletion is performed relative to verified
 directory file descriptors.
 """
+import hashlib
+import ntpath
 import os
 import re
 import stat
@@ -601,3 +603,161 @@ def read_process_identity(pid):
         "process_identity_raced",
         "the process identity changed while it was being inspected",
     )
+
+def open_private_scratch_file(
+    root_path,
+    child_name,
+    file_name,
+    expected_root_device,
+    expected_root_inode,
+    expected_child_device,
+    expected_child_inode,
+    flags=None,
+    mode=0o600,
+):
+    """Open one regular file relative to verified root/child descriptors.
+
+    The returned file descriptor remains open; root and child descriptors are
+    closed before returning. O_NOFOLLOW is always applied to the file itself.
+    """
+    _validate_child_name(child_name)
+    if (
+            not isinstance(file_name, str)
+            or not file_name
+            or file_name in (".", "..")
+            or len(file_name.encode("utf-8")) > 255
+            or os.path.basename(file_name) != file_name
+            or "/" in file_name
+            or "\\" in file_name
+            or ntpath.splitdrive(file_name)[0]
+            or "\x00" in file_name):
+        raise ScratchPathIdentityError(
+            "invalid_file_name",
+            "scratch file names must be a single safe path component",
+        )
+    if flags is None:
+        flags = os.O_RDONLY
+    flags |= os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+    root, root_fd, root_info = open_safe_scratch_root(
+        root_path,
+        expected_device=expected_root_device,
+        expected_inode=expected_root_inode,
+    )
+    child_fd = None
+    file_fd = None
+    try:
+        child_info = os.stat(
+            child_name,
+            dir_fd=root_fd,
+            follow_symlinks=False,
+        )
+        if (
+                not stat.S_ISDIR(child_info.st_mode)
+                or (child_info.st_dev, child_info.st_ino)
+                != (expected_child_device, expected_child_inode)
+                or child_info.st_dev != root_info.st_dev):
+            raise ScratchPathIdentityError(
+                "child_identity_mismatch",
+                "scratch child differs from its persisted device/inode identity",
+            )
+        child_fd = os.open(child_name, _directory_flags(), dir_fd=root_fd)
+        opened_child = os.fstat(child_fd)
+        if (
+                (opened_child.st_dev, opened_child.st_ino)
+                != (expected_child_device, expected_child_inode)
+                or opened_child.st_uid != os.geteuid()
+                or stat.S_IMODE(opened_child.st_mode) != 0o700):
+            raise ScratchPathIdentityError(
+                "child_permissions_unsafe",
+                "scratch child is not the recorded private directory",
+            )
+
+        file_fd = os.open(file_name, flags, mode, dir_fd=child_fd)
+        file_info = os.fstat(file_fd)
+        if (
+                not stat.S_ISREG(file_info.st_mode)
+                or file_info.st_dev != root_info.st_dev
+                or file_info.st_uid != os.geteuid()
+                or file_info.st_nlink != 1
+                or stat.S_IMODE(file_info.st_mode) != 0o600):
+            raise ScratchPathIdentityError(
+                "scratch_file_identity_unsafe",
+                "scratch file must be a private, worker-owned regular file",
+            )
+        result = file_fd, file_info
+        file_fd = None
+        return result
+    except FileNotFoundError as exc:
+        raise ScratchPathIdentityError(
+            "scratch_file_missing",
+            "recorded scratch file or directory is missing",
+        ) from exc
+    except OSError as exc:
+        if isinstance(exc, ScratchPathIdentityError):
+            raise
+        raise ScratchPathIdentityError(
+            "scratch_file_open_failed",
+            "recorded scratch file could not be opened safely",
+        ) from exc
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        if child_fd is not None:
+            os.close(child_fd)
+        os.close(root_fd)
+
+
+def hash_private_scratch_file(
+    root_path,
+    child_name,
+    file_name,
+    expected_root_device,
+    expected_root_inode,
+    expected_child_device,
+    expected_child_inode,
+):
+    """Hash a verified scratch file and reject concurrent mutation."""
+    descriptor, initial = open_private_scratch_file(
+        root_path,
+        child_name,
+        file_name,
+        expected_root_device,
+        expected_root_inode,
+        expected_child_device,
+        expected_child_inode,
+        flags=os.O_RDONLY,
+    )
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        before = os.fstat(descriptor)
+        while True:
+            chunk = os.read(descriptor, 1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+        after = os.fstat(descriptor)
+        if (
+                (before.st_dev, before.st_ino, before.st_size,
+                 before.st_mtime_ns, before.st_ctime_ns)
+                != (after.st_dev, after.st_ino, after.st_size,
+                    after.st_mtime_ns, after.st_ctime_ns)
+                or size != after.st_size
+                or (initial.st_dev, initial.st_ino)
+                != (after.st_dev, after.st_ino)):
+            raise ScratchPathIdentityError(
+                "scratch_file_changed_during_hash",
+                "scratch file changed while its content was being verified",
+            )
+        return {
+            "sha256": digest.hexdigest(),
+            "size_bytes": size,
+            "device": after.st_dev,
+            "inode": after.st_ino,
+        }
+    finally:
+        os.close(descriptor)
+
+
