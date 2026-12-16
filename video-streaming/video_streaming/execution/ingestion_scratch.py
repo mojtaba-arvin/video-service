@@ -145,6 +145,7 @@ def ingestion_temporary_directory(
                 record_id=record_id,
                 ingestion_id=ingestion_id,
                 token_hash=token_hash,
+                root_info=root_info,
                 child_info=child_info,
             )
     except Exception:
@@ -217,6 +218,7 @@ def ingestion_temporary_directory(
                     token_hash=token_hash,
                     outcome=outcome,
                     reason=reason,
+                    child_info=child_info,
                 )
             except Exception:
                 if body_error is None and cleanup_error is None:
