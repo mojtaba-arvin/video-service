@@ -1,4 +1,5 @@
 from abc import ABC
+from video_streaming import settings
 from celery import states
 from video_streaming.celery import celery_app
 from video_streaming.core.constants import CacheKeysTemplates, \
