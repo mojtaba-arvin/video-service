@@ -451,7 +451,7 @@ The follow-up CodeRabbit implementation findings are addressed and all inline th
 
 Implementation update — 2026-12-16: PR #473 merged at `50d722d06400ab2e21be60ad2392ef5a866af0c8` with ingestion finalization lease fencing and migration 0028. PR #475 merged at `712a91db1d51f408ef49f8ead8f9e1308e1a5419` with legacy scratch path-component validation and terminal input-failure handling. Both merges used normal merge commits into protected `develop`.
 
-Branch lifecycle: all three obsolete implementation refs have been retired through qualified GH-005 requests. #6753 deleted the superseded #469 ref after five changed blobs were verified identical to current develop. #6754 explicitly discarded nine older/superseded path versions after file-by-file review; #6755 explicitly discarded one obsolete worker-mismatch test expectation. Direct Git ref reads returned 404 for all three refs. The target branch inventory now contains only protected develop and this documentation-only PR branch; after PR #476 merges, only develop remains. No archive tags, direct deletions, force-pushes, or protection bypasses were used. Gateway queue continuation is tracked by issue #6746 and the fix is in Gateway PR #6771.
+Branch lifecycle: all three obsolete implementation refs have been retired through qualified GH-005 requests. #6753 deleted the superseded #469 ref after five changed blobs were verified identical to current develop. #6754 explicitly discarded nine older/superseded path versions after file-by-file review; #6755 explicitly discarded one obsolete worker-mismatch test expectation. Direct Git ref reads returned 404 for all three refs. The target branch inventory now contains only protected develop and this documentation-only PR branch; after PR #478 merges, only develop remains. No archive tags, direct deletions, force-pushes, or protection bypasses were used. Gateway queue continuation is tracked by issue #6746 and the fix is in Gateway PR #6772.
 
 ### Remaining Issue #72 gates
 
@@ -460,7 +460,7 @@ Branch lifecycle: all three obsolete implementation refs have been retired throu
 3. Implement hard byte enforcement, typed quota-exceeded behavior, and current/high-water allocated-byte accounting.
 4. Verify Attempt-owned orphan recovery on the actual deployed worker; do not enable the reaper flag from CI evidence alone.
 5. Complete #469 beyond PR #475's path-fencing increment: migrate legacy Celery task scratch/download/processed paths to durable per-execution ownership/lease semantics while preserving cross-task handoff, retry, revoke, duplicate delivery, and worker-loss recovery.
-6. Complete #470 beyond PR #473's finalization lease: persist scratch root/child device-and-inode identity and owning worker/boot/process scope, then implement safe host-local orphan recovery after abrupt worker loss.
+6. Complete #470 beyond PR #473's finalization lease and PR #477's session-owned chunk/final-source staging: persist scratch root/child device-and-inode identity and owning worker/boot/process scope, then implement safe host-local orphan recovery after abrupt worker loss and reconcile legacy attempt-scoped orphan objects.
 7. Complete privileged Linux acceptance against the selected backend.
 
 Keep `ATTEMPT_CGROUP_V2_ENABLED=false` and disk enforcement disabled until deployed-host acceptance passes. The reaper increment does not close #72 or imply filesystem quota enforcement.
