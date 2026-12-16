@@ -3240,6 +3240,7 @@ class WorkflowRepository:
                 .where(
                     WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
                     WorkflowScratchOwnershipRecord.root_path == root_path,
+                    WorkflowScratchOwnershipRecord.worker_id == worker_id.strip(),
                     WorkflowScratchOwnershipRecord.state.in_(
                         ("ALLOCATING", "ACTIVE", "CLEANUP_PENDING")
                     ),
