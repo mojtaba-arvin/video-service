@@ -2614,15 +2614,15 @@ class WorkflowRepository:
                 if record.worker_id != worker_id.strip() or record.boot_id != boot_id:
                     quarantine("worker_or_boot_identity_mismatch")
                     continue
-                if record.pid_namespace_inode != pid_namespace_inode:
-                    quarantine("pid_namespace_identity_mismatch")
-                    continue
                 if (
                     record.process_pid is None
                     or record.process_start_ticks is None
                     or record.pid_namespace_inode is None
                 ):
                     quarantine("process_identity_missing")
+                    continue
+                if record.pid_namespace_inode != pid_namespace_inode:
+                    quarantine("pid_namespace_identity_mismatch")
                     continue
                 if record.state in ("ACTIVE", "CLEANUP_PENDING") and (
                     record.child_device is None or record.child_inode is None
