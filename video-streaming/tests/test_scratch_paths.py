@@ -11,6 +11,8 @@ from video_streaming.scratch_paths import (
     create_private_scratch_directory,
     ensure_safe_scratch_root,
     open_safe_scratch_root,
+    open_private_scratch_file,
+    hash_private_scratch_file,
     remove_private_scratch_directory,
     read_process_identity,
 )
@@ -158,6 +160,74 @@ class ScratchPathSafetyTests(unittest.TestCase):
                     child_info.st_ino,
                 )
             self.assertTrue(os.path.isdir(path))
+
+
+    def test_descriptor_safe_scratch_file_open_and_hash(self):
+        with tempfile.TemporaryDirectory() as root:
+            root_path, root_info, path, child_info = self._create(root)
+            descriptor, _ = open_private_scratch_file(
+                root_path,
+                "scratch-child",
+                "source media ü.mp4",
+                root_info.st_dev,
+                root_info.st_ino,
+                child_info.st_dev,
+                child_info.st_ino,
+                flags=os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            )
+            try:
+                os.write(descriptor, b"verified video bytes")
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+
+            result = hash_private_scratch_file(
+                root_path,
+                "scratch-child",
+                "source media ü.mp4",
+                root_info.st_dev,
+                root_info.st_ino,
+                child_info.st_dev,
+                child_info.st_ino,
+            )
+            self.assertEqual(
+                result["sha256"],
+                "2d0b1c82e6a9c2a12f8e71e5cb49b3f7c4c6b8f3a5dbdcf0e2e8a7e8d31b2c31",
+            )
+            self.assertEqual(result["size_bytes"], len(b"verified video bytes"))
+            self.assertEqual(result["device"], child_info.st_dev)
+            self.assertGreater(result["inode"], 0)
+            self._remove(root_path, root_info, "scratch-child", child_info)
+
+    def test_descriptor_safe_scratch_file_rejects_symlinks_hardlinks_and_paths(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
+            external = Path(outside, "outside.bin")
+            external.write_bytes(b"keep")
+            root_path, root_info, path, child_info = self._create(root)
+            os.symlink(external, Path(path, "linked.bin"))
+            with self.assertRaises(ScratchPathIdentityError):
+                open_private_scratch_file(
+                    root_path, "scratch-child", "linked.bin",
+                    root_info.st_dev, root_info.st_ino,
+                    child_info.st_dev, child_info.st_ino,
+                )
+            os.unlink(Path(path, "linked.bin"))
+            os.link(external, Path(path, "hardlinked.bin"))
+            with self.assertRaisesRegex(
+                    ScratchPathIdentityError, "private, worker-owned regular file"):
+                open_private_scratch_file(
+                    root_path, "scratch-child", "hardlinked.bin",
+                    root_info.st_dev, root_info.st_ino,
+                    child_info.st_dev, child_info.st_ino,
+                )
+            with self.assertRaises(ScratchPathIdentityError):
+                open_private_scratch_file(
+                    root_path, "scratch-child", "../outside.bin",
+                    root_info.st_dev, root_info.st_ino,
+                    child_info.st_dev, child_info.st_ino,
+                )
+            self.assertEqual(external.read_bytes(), b"keep")
+            shutil.rmtree(path)
 
 
 if __name__ == "__main__":
