@@ -1476,7 +1476,7 @@ class IncrementalIngestionTests(unittest.TestCase):
                 row = session.get(IngestionSessionRecord, ingestion_id)
                 self.assertEqual(row.state, "FINALIZING")
                 self.assertEqual(row.revision, 3)
-            with self.assertRaises(IngestionConflict):
+            with self.assertRaises(IngestionFinalizationBusy):
                 self.service.cancel(ingestion_id)
             payload = b"xxxx"
             with self.assertRaises(IngestionCancelled):
