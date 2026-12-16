@@ -872,7 +872,7 @@ class IncrementalIngestionService:
                 "state": record.state,
             }
 
-    def activate_scratch(self, record_id, ingestion_id, token_hash, child_info):
+    def activate_scratch(self, record_id, ingestion_id, token_hash, root_info, child_info):
         """Fence ACTIVE publication on the current ingestion finalization lease."""
         now = utcnow()
         with self._sessions.begin() as session:
@@ -902,6 +902,8 @@ class IncrementalIngestionService:
             if (
                 record.worker_id != owner.finalization_worker_id
                 or record.boot_id != owner.finalization_boot_id
+                or root_info.st_dev != record.root_device
+                or root_info.st_ino != record.root_inode
                 or child_info.st_dev != record.root_device
                 or child_info.st_ino <= 0
             ):
@@ -927,7 +929,9 @@ class IncrementalIngestionService:
             record.updated_at = now
             return record.id
 
-    def finish_scratch(self, record_id, ingestion_id, token_hash, outcome, reason=None):
+    def finish_scratch(
+        self, record_id, ingestion_id, token_hash, outcome, reason=None, child_info=None
+    ):
         """Record cleanup for this exact lease-owned directory, never a newer one."""
         transitions = {
             "ALLOCATING": {"MISSING", "QUARANTINED"},
@@ -955,6 +959,21 @@ class IncrementalIngestionService:
             ).with_for_update().one_or_none()
             if record is None:
                 raise IngestionConflict("ingestion scratch ownership record was lost")
+            has_child_identity = (
+                record.child_device is not None and record.child_inode is not None
+            )
+            if has_child_identity:
+                if child_info is None or (
+                    record.child_device != child_info.st_dev
+                    or record.child_inode != child_info.st_ino
+                ):
+                    raise IngestionConflict(
+                        "ingestion scratch cleanup child identity does not match its owner record"
+                    )
+            elif child_info is not None:
+                raise IngestionConflict(
+                    "uncommitted ingestion scratch cannot supply a cleanup child identity"
+                )
             if record.state == outcome:
                 return record.state
             if outcome not in transitions.get(record.state, set()):
