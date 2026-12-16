@@ -137,6 +137,115 @@ class JobRecord(Base):
     version = Column(Integer, nullable=False, default=1)
 
 
+class LegacyTaskExecutionRecord(Base):
+    """Durable identity and lease for one legacy Celery scratch execution."""
+
+    __tablename__ = "workflow_legacy_task_executions"
+    __table_args__ = (
+        UniqueConstraint(
+            "job_id", "stage_key",
+            name="uq_workflow_legacy_task_job_stage",
+        ),
+        CheckConstraint(
+            "length(stage_key) BETWEEN 1 AND 128",
+            name="ck_workflow_legacy_task_stage_key",
+        ),
+        CheckConstraint(
+            "task_family IN ('DOWNLOAD_INPUT', 'PROCESS_OUTPUT')",
+            name="ck_workflow_legacy_task_family",
+        ),
+        CheckConstraint(
+            "state IN ('PENDING', 'ACTIVE', 'HANDED_OFF', 'COMPLETE', "
+            "'FAILED', 'CANCELLED', 'QUARANTINED')",
+            name="ck_workflow_legacy_task_state",
+        ),
+        CheckConstraint(
+            "attempt_generation >= 0",
+            name="ck_workflow_legacy_task_generation",
+        ),
+        CheckConstraint(
+            "(worker_id IS NULL AND boot_id IS NULL) OR "
+            "(worker_id IS NOT NULL AND length(worker_id) > 0 "
+            "AND boot_id IS NOT NULL AND length(boot_id) > 0)",
+            name="ck_workflow_legacy_task_host_identity",
+        ),
+        CheckConstraint(
+            "(process_pid IS NULL AND process_start_ticks IS NULL "
+            "AND pid_namespace_inode IS NULL) OR "
+            "(process_pid > 0 AND process_start_ticks > 0 "
+            "AND pid_namespace_inode > 0)",
+            name="ck_workflow_legacy_task_process_identity",
+        ),
+        CheckConstraint(
+            "(lease_token_sha256 IS NULL AND lease_expires_at IS NULL) OR "
+            "(lease_token_sha256 IS NOT NULL AND "
+            "length(lease_token_sha256) = 64 AND lease_expires_at IS NOT NULL)",
+            name="ck_workflow_legacy_task_lease",
+        ),
+        CheckConstraint(
+            "(state != 'ACTIVE') OR "
+            "(worker_id IS NOT NULL AND boot_id IS NOT NULL "
+            "AND process_pid IS NOT NULL AND process_start_ticks IS NOT NULL "
+            "AND pid_namespace_inode IS NOT NULL "
+            "AND lease_token_sha256 IS NOT NULL AND lease_expires_at IS NOT NULL)",
+            name="ck_workflow_legacy_task_active_identity",
+        ),
+        CheckConstraint(
+            "(source_ref_sha256 IS NULL OR length(source_ref_sha256) = 64)",
+            name="ck_workflow_legacy_task_source_hash",
+        ),
+        CheckConstraint(
+            "(handoff_sha256 IS NULL AND handoff_size_bytes IS NULL) OR "
+            "(handoff_sha256 IS NOT NULL AND length(handoff_sha256) = 64 "
+            "AND handoff_size_bytes >= 0)",
+            name="ck_workflow_legacy_task_handoff",
+        ),
+        CheckConstraint(
+            "(state != 'HANDED_OFF') OR "
+            "(handoff_sha256 IS NOT NULL AND handoff_size_bytes IS NOT NULL)",
+            name="ck_workflow_legacy_task_handoff_state",
+        ),
+        CheckConstraint(
+            "(state IN ('COMPLETE', 'FAILED', 'CANCELLED', 'QUARANTINED') "
+            "AND terminal_at IS NOT NULL) OR "
+            "(state NOT IN ('COMPLETE', 'FAILED', 'CANCELLED', 'QUARANTINED') "
+            "AND terminal_at IS NULL)",
+            name="ck_workflow_legacy_task_terminal",
+        ),
+        ForeignKeyConstraint(
+            ["job_id"], ["workflow_jobs.id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_legacy_task_job",
+        ),
+        Index(
+            "ix_workflow_legacy_task_reaper",
+            "worker_id", "boot_id", "state", "lease_expires_at", "updated_at",
+        ),
+    )
+
+    id = Column(String(36), primary_key=True)
+    job_id = Column(String(36), nullable=False)
+    stage_key = Column(String(128), nullable=False)
+    task_family = Column(String(32), nullable=False)
+    state = Column(String(24), nullable=False, default="PENDING")
+    attempt_generation = Column(Integer, nullable=False, default=0)
+    worker_id = Column(String(255), nullable=True)
+    boot_id = Column(String(64), nullable=True)
+    process_pid = Column(BigInteger, nullable=True)
+    process_start_ticks = Column(BigInteger, nullable=True)
+    pid_namespace_inode = Column(BigInteger, nullable=True)
+    lease_token_sha256 = Column(String(64), nullable=True)
+    lease_expires_at = Column(DateTime(timezone=True), nullable=True)
+    source_ref_sha256 = Column(String(64), nullable=True)
+    handoff_sha256 = Column(String(64), nullable=True)
+    handoff_size_bytes = Column(BigInteger, nullable=True)
+    last_error_code = Column(String(128), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    terminal_at = Column(DateTime(timezone=True), nullable=True)
+
+
+
 class TenantJobQuotaPolicyRecord(Base):
     """Provisioned per-tenant cap for active durable and legacy Jobs."""
 
@@ -1521,7 +1630,7 @@ class AttemptScopeOwnershipRecord(Base):
 
 
 class WorkflowScratchOwnershipRecord(Base):
-    """Durable identity for one Attempt- or Ingestion-owned scratch directory."""
+    """Durable identity for one Attempt-, Ingestion-, or LegacyTask-owned directory."""
 
     __tablename__ = "workflow_scratch_ownership"
     __table_args__ = (
@@ -1530,7 +1639,7 @@ class WorkflowScratchOwnershipRecord(Base):
             name="uq_workflow_scratch_owner_purpose",
         ),
         CheckConstraint(
-            "owner_kind IN ('ATTEMPT', 'INGESTION')",
+            "owner_kind IN ('ATTEMPT', 'INGESTION', 'LEGACY_TASK')",
             name="ck_workflow_scratch_owner_kind",
         ),
         CheckConstraint(
@@ -1539,7 +1648,10 @@ class WorkflowScratchOwnershipRecord(Base):
             "AND ingestion_id IS NULL) OR "
             "(owner_kind = 'INGESTION' AND owner_id = ingestion_id "
             "AND attempt_id IS NULL AND stage_id IS NULL "
-            "AND ingestion_id IS NOT NULL)",
+            "AND ingestion_id IS NOT NULL AND legacy_task_execution_id IS NULL) OR "
+            "(owner_kind = 'LEGACY_TASK' AND owner_id = legacy_task_execution_id "
+            "AND attempt_id IS NULL AND stage_id IS NULL "
+            "AND ingestion_id IS NULL AND legacy_task_execution_id IS NOT NULL)",
             name="ck_workflow_scratch_owner_identity",
         ),
         CheckConstraint(
@@ -1604,6 +1716,7 @@ class WorkflowScratchOwnershipRecord(Base):
     attempt_id = Column(String(36), nullable=True)
     stage_id = Column(String(36), nullable=True)
     ingestion_id = Column(String(36), nullable=True)
+    legacy_task_execution_id = Column(String(36), nullable=True)
     purpose = Column(String(32), nullable=False)
     root_path = Column(Text, nullable=False)
     root_device = Column(BigInteger, nullable=False)
