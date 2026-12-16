@@ -699,6 +699,7 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
             [
                 "CREATE TEMP TABLE workflow_legacy_task_executions "
                 "(id varchar(36) PRIMARY KEY)",
+                "INSERT INTO workflow_legacy_task_executions VALUES ('execution-1')",
                 """CREATE TEMP TABLE workflow_legacy_task_consumers (
                     id varchar(36) PRIMARY KEY,
                     execution_id varchar(36) NOT NULL,
