@@ -159,6 +159,7 @@ class IncrementalIngestionTests(unittest.TestCase):
         original_worker_id = settings.ATTEMPT_CGROUP_V2_WORKER_ID
         original_put_file = self.store.put_file_for_ingestion
         observed = []
+        current_identity = read_process_identity(os.getpid())
 
         def inspect_finalizer_identity(path, *args, **kwargs):
             with self.sessions() as session:
@@ -166,6 +167,9 @@ class IncrementalIngestionTests(unittest.TestCase):
                 observed.append((
                     row.finalization_worker_id,
                     row.finalization_boot_id,
+                    row.finalization_process_pid,
+                    row.finalization_process_start_ticks,
+                    row.finalization_pid_namespace_inode,
                 ))
             return original_put_file(path, *args, **kwargs)
 
@@ -182,11 +186,23 @@ class IncrementalIngestionTests(unittest.TestCase):
             settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker_id
 
         self.assertEqual(result["state"], "COMPLETE")
-        self.assertEqual(observed, [("test-host-worker", "test-boot-id")])
+        self.assertEqual(
+            observed,
+            [(
+                "test-host-worker",
+                "test-boot-id",
+                os.getpid(),
+                current_identity["start_ticks"],
+                current_identity["pid_namespace_inode"],
+            )],
+        )
         with self.sessions() as session:
             row = session.get(IngestionSessionRecord, ingestion_id)
             self.assertIsNone(row.finalization_worker_id)
             self.assertIsNone(row.finalization_boot_id)
+            self.assertIsNone(row.finalization_process_pid)
+            self.assertIsNone(row.finalization_process_start_ticks)
+            self.assertIsNone(row.finalization_pid_namespace_inode)
 
     def test_finalize_registers_ingestion_scratch_before_use_and_cleans_it(self):
         ingestion_id = self.create(b"abcdefgh")
@@ -225,6 +241,15 @@ class IncrementalIngestionTests(unittest.TestCase):
                     self.assertEqual(
                         record.lease_identity_sha256,
                         owner.finalization_token_sha256,
+                    )
+                    self.assertEqual(record.process_pid, owner.finalization_process_pid)
+                    self.assertEqual(
+                        record.process_start_ticks,
+                        owner.finalization_process_start_ticks,
+                    )
+                    self.assertEqual(
+                        record.pid_namespace_inode,
+                        owner.finalization_pid_namespace_inode,
                     )
                     observed_record_ids.append(record.id)
                 return original_put(path, *args, **kwargs)
