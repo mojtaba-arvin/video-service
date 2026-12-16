@@ -121,3 +121,107 @@ class AttemptLeaseHeartbeat:
         """Force a DB renewal before a validation or state mutation boundary."""
         with self._lock:
             return self._renew()
+
+class LegacyTaskExecutionHeartbeat:
+    """Renew one process-local legacy Celery execution lease."""
+
+    __slots__ = (
+        "_repository",
+        "_execution_id",
+        "_token",
+        "_ttl_seconds",
+        "_renew_interval",
+        "_monotonic",
+        "_last_renewed",
+        "_lost",
+        "_lock",
+    )
+
+    def __init__(
+            self,
+            repository,
+            execution_id,
+            lease_token,
+            lease_ttl_seconds=300,
+            renew_interval_seconds=None,
+            monotonic=time.monotonic):
+        if not lease_token or not isinstance(lease_token, str):
+            raise ValueError("A process-local legacy execution token is required")
+        try:
+            ttl = int(lease_ttl_seconds)
+        except (TypeError, ValueError):
+            raise ValueError("Legacy execution lease TTL must be an integer")
+        if not 10 <= ttl <= 3600:
+            raise ValueError("Legacy execution lease TTL must be between 10 and 3600 seconds")
+        if isinstance(renew_interval_seconds, bool):
+            raise ValueError("Heartbeat interval must be a numeric duration")
+        interval = (
+            float(renew_interval_seconds)
+            if renew_interval_seconds is not None else ttl / 3.0
+        )
+        if not math.isfinite(interval) or interval <= 0 or interval >= ttl:
+            raise ValueError(
+                "Heartbeat interval must be positive and shorter than the lease TTL"
+            )
+
+        self._repository = repository
+        self._execution_id = str(execution_id)
+        self._token = lease_token
+        self._ttl_seconds = ttl
+        self._renew_interval = interval
+        self._monotonic = monotonic
+        self._last_renewed = monotonic()
+        self._lost = False
+        self._lock = threading.Lock()
+
+    def __reduce__(self):
+        raise TypeError(
+            "LegacyTaskExecutionHeartbeat is process-local and cannot be serialized"
+        )
+
+    def __repr__(self):
+        return (
+            "LegacyTaskExecutionHeartbeat(execution_id={!r}, "
+            "token=<redacted>, lost={!r})"
+        ).format(self._execution_id, self._lost)
+
+    @property
+    def lost(self):
+        with self._lock:
+            return self._lost
+
+    def _renew(self):
+        if self._lost:
+            raise AttemptLeaseLost(
+                "Legacy task execution lease is no longer owned"
+            )
+        try:
+            self._repository.renew_legacy_task_execution(
+                self._execution_id,
+                self._token,
+                lease_ttl_seconds=self._ttl_seconds,
+            )
+        except Exception as exc:
+            self._lost = True
+            raise AttemptLeaseLost(
+                "Legacy task execution lease renewal failed"
+            ) from exc
+        self._last_renewed = self._monotonic()
+        return True
+
+    def on_progress(self, *_args, **_kwargs):
+        """Callback adapter for S3 transfer progress."""
+        with self._lock:
+            if self._lost:
+                raise AttemptLeaseLost(
+                    "Legacy task execution lease is no longer owned"
+                )
+            if self._monotonic() - self._last_renewed >= self._renew_interval:
+                return self._renew()
+            return False
+
+    def assert_owned(self):
+        """Renew immediately before a durable handoff or terminal mutation."""
+        with self._lock:
+            return self._renew()
+
