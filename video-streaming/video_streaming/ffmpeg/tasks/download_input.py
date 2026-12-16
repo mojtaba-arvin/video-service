@@ -1,5 +1,14 @@
 import os
 from abc import ABC
+from video_streaming.core.services import S3Service
+from video_streaming.execution.legacy_task_scratch import (
+    LegacyTaskScratchDownloadError,
+    current_legacy_task_scratch_session,
+    source_reference_sha256,
+)
+from video_streaming.ffmpeg.utils import S3DownloadCallback
+from video_streaming.workflows.lease import LegacyTaskExecutionHeartbeat
+from video_streaming.workflows.service import get_workflow_repository
 from video_streaming import settings
 from video_streaming.celery import celery_app
 from video_streaming.core.tasks import ChordCallbackMixin
@@ -89,6 +98,101 @@ def download_input(self,
     object_details = video_details if \
         input_type == InputType.VIDEO_INPUT \
         else watermark_details
+
+    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        object_size = S3Service.get_object_size(object_details)
+        if object_size is None or int(object_size) <= 0:
+            self.save_primary_status(self.primary_status.FAILED, request_id)
+            self.save_input_status(
+                self.input_status.INPUT_FAILED, input_number, request_id
+            )
+            self.save_job_stop_reason(
+                self.stop_reason.INPUT_VIDEO_ON_S3_IS_404_OR_403,
+                request_id,
+            )
+            raise self.raise_ignore(
+                message=self.error_messages.INPUT_VIDEO_404_OR_403,
+                request_kwargs=self.request.kwargs,
+            )
+
+        repository = get_workflow_repository()
+        session = current_legacy_task_scratch_session(repository)
+        stage_key = "legacy-input:{}:{}:download:{}".format(
+            input_type, input_number, getattr(self.request, "retries", 0)
+        )
+        execution = repository.create_legacy_task_execution(
+            request_id,
+            stage_key,
+            "DOWNLOAD_INPUT",
+            source_reference_sha256(
+                s3_input_bucket, s3_input_key, input_type
+            ),
+        )
+        execution_id = execution["id"]
+        claim = repository.claim_legacy_task_execution(
+            execution_id,
+            session.worker_id,
+            session.boot_id,
+            session.process_identity,
+            lease_ttl_seconds=300,
+        )
+        heartbeat = LegacyTaskExecutionHeartbeat(
+            repository,
+            execution_id,
+            claim["lease_token"],
+            lease_ttl_seconds=300,
+            renew_interval_seconds=100,
+        )
+        file_name = s3_input_key.rpartition("/")[2]
+        progress = S3DownloadCallback(
+            object_size,
+            task=self,
+            task_id=str(self.request.id),
+            input_number=input_number,
+            request_id=request_id,
+        ).progress
+        try:
+            result = session.download(
+                execution_id,
+                claim["lease_token"],
+                self.s3_service,
+                s3_input_bucket,
+                s3_input_key,
+                file_name,
+                object_size,
+                callback=progress,
+                heartbeat=heartbeat,
+            )
+        except LegacyTaskScratchDownloadError:
+            self.save_primary_status(self.primary_status.FAILED, request_id)
+            self.save_input_status(
+                self.input_status.INPUT_FAILED, input_number, request_id
+            )
+            self.save_job_stop_reason(
+                self.stop_reason.INPUT_VIDEO_ON_S3_IS_404_OR_403,
+                request_id,
+            )
+            raise self.raise_ignore(
+                message=self.error_messages.INPUT_VIDEO_404_OR_403,
+                request_kwargs=self.request.kwargs,
+            )
+
+        self.save_input_status(
+            self.input_status.DOWNLOADING_FINISHED,
+            input_number,
+            request_id,
+        )
+        self.incr_ready_inputs(request_id)
+        return {
+            input_type + "_path": result["file_path"],
+            "legacy_execution_id": execution_id,
+            "legacy_source_key": s3_input_key,
+            "legacy_source_bucket": s3_input_bucket,
+            "legacy_file_name": file_name,
+            "legacy_handoff_sha256": result["sha256"],
+            "legacy_handoff_size_bytes": result["size_bytes"],
+            "legacy_input_type": input_type,
+        }
 
     # generate input_path
     input_path = self.generate_input_path(

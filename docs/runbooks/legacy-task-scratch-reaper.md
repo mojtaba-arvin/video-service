@@ -44,7 +44,8 @@ retries are quarantined.
 | --- | --- | --- |
 | `WORKFLOW_LEGACY_TASK_SCRATCH_ROOT` | unset | Absolute, pre-provisioned host-local scratch root |
 | `WORKFLOW_HOST_WORKER_ID` | empty | Stable host identity shared with the Celery worker |
-| `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` | `false` | Explicit opt-in; keep disabled until acceptance passes |
+| `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` | `false` | Task-path opt-in; keep disabled until download, analysis, output-consumer and cross-host acceptance passes |
+| `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` | `false` | Cleanup opt-in; keep disabled until owning-host recovery acceptance passes |
 | `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_INTERVAL_SECONDS` | `60` | Continuous-run interval |
 | `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_BATCH_SIZE` | `25` | Maximum claims per pass |
 | `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_CLAIM_TTL_SECONDS` | `600` | Fenced cleanup claim lifetime |

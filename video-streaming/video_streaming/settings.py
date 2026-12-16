@@ -255,6 +255,11 @@ WORKFLOW_LEGACY_TASK_SCRATCH_ROOT = env_config.get(
 ).strip()
 if WORKFLOW_LEGACY_TASK_SCRATCH_ROOT and not os.path.isabs(WORKFLOW_LEGACY_TASK_SCRATCH_ROOT):
     raise ValueError("WORKFLOW_LEGACY_TASK_SCRATCH_ROOT must be an absolute path")
+# Task-path opt-in is separate from cleanup/reaper opt-in. Keep false until
+# download, analysis, output consumers and owning-host recovery are all accepted.
+WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED = env_config.get(
+    "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", default=False, cast=bool
+)
 
 ##################################################
 #    FFmpeg                                      #
@@ -351,6 +356,16 @@ if WORKFLOW_HOST_WORKER_ID and (
         "WORKFLOW_HOST_WORKER_ID must be a stable, safe per-host "
         "identity of at most 255 ASCII characters"
     )
+
+if WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+    if not WORKFLOW_LEGACY_TASK_SCRATCH_ROOT:
+        raise ValueError(
+            "WORKFLOW_LEGACY_TASK_SCRATCH_ROOT is required when legacy task scratch is enabled"
+        )
+    if not (WORKFLOW_HOST_WORKER_ID or ATTEMPT_CGROUP_V2_WORKER_ID):
+        raise ValueError(
+            "WORKFLOW_HOST_WORKER_ID is required when legacy task scratch is enabled"
+        )
 
 # Host-local scratch cleanup is opt-in and requires authenticated cgroup
 # termination evidence. It never enables cgroup enforcement by itself.

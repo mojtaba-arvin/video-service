@@ -7,6 +7,7 @@ import unittest
 from video_streaming.execution.legacy_task_scratch import (
     LegacyTaskScratchDownloadError,
     LegacyTaskScratchSession,
+    source_reference_sha256,
 )
 from video_streaming.scratch_paths import ScratchPathIdentityError
 
@@ -159,6 +160,53 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
                 self.repository.execution["id"], "video.mp4"
             ),
             result["file_path"],
+        )
+
+    def test_download_can_defer_handoff_until_analysis_completes(self):
+        payload = b"video-data"
+        result = self.session.download(
+            self.repository.execution["id"],
+            "lease-token",
+            FakeS3Service(payload),
+            "input-bucket",
+            "source/video.mp4",
+            "video.mp4",
+            len(payload),
+            complete_handoff=False,
+        )
+
+        self.assertIsNone(result["execution"])
+        self.assertEqual(self.repository.execution["state"], "ACTIVE")
+        self.assertEqual(result["sha256"], hashlib.sha256(payload).hexdigest())
+        self.repository.complete_legacy_task_handoff(
+            self.repository.execution["id"],
+            "lease-token",
+            result["sha256"],
+            result["size_bytes"],
+        )
+        self.assertEqual(self.repository.execution["state"], "HANDED_OFF")
+
+    def test_source_reference_hash_is_stable_and_scoped(self):
+        first = source_reference_sha256(
+            "input-bucket", "source/video.mp4", "video"
+        )
+        self.assertEqual(
+            first,
+            source_reference_sha256(
+                "input-bucket", "source/video.mp4", "video"
+            ),
+        )
+        self.assertNotEqual(
+            first,
+            source_reference_sha256(
+                "other-bucket", "source/video.mp4", "video"
+            ),
+        )
+        self.assertNotEqual(
+            first,
+            source_reference_sha256(
+                "input-bucket", "source/video.mp4", "watermark"
+            ),
         )
 
     def test_handoff_is_not_reused_from_another_worker_or_boot(self):

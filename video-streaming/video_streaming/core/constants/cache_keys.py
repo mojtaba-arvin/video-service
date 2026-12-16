@@ -38,6 +38,14 @@ class CacheKeysTemplates:
     INPUT_VIDEO_PATH = _PREFIX + "video_path_{request_id}"
     INPUT_WATERMARK_PATH = _PREFIX + "watermark_path_{request_id}"
 
+    # Durable legacy input handoff references; never store lease tokens here.
+    INPUT_LEGACY_EXECUTION_ID = _PREFIX + "legacy_exec_{request_id}_{input_type}"
+    INPUT_LEGACY_SOURCE_KEY = _PREFIX + "legacy_source_key_{request_id}_{input_type}"
+    INPUT_LEGACY_SOURCE_BUCKET = _PREFIX + "legacy_source_bucket_{request_id}_{input_type}"
+    INPUT_LEGACY_FILE_NAME = _PREFIX + "legacy_file_name_{request_id}_{input_type}"
+    INPUT_LEGACY_HANDOFF_SHA256 = _PREFIX + "legacy_sha256_{request_id}_{input_type}"
+    INPUT_LEGACY_HANDOFF_SIZE = _PREFIX + "legacy_size_{request_id}_{input_type}"
+
     # integer
     # to save number of aggregated inputs in inputs_funnel
     AGGREGATED_INPUTS = _PREFIX + "aggregated_{request_id}"

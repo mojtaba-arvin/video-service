@@ -69,6 +69,7 @@ A separate attempt-generation/lease state is required; the scratch state above m
 
 1. Add schema and repository operations with downgrade guards that refuse to discard live legacy ownership rows.
 2. Integrate download and processing tasks behind a default-off migration flag; keep old task signatures and result payloads compatible.
+   The task-path switch `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` and the cleanup switch `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` are independent and both remain false until their respective full-graph and owning-host acceptance gates pass.
 3. Prove concurrent same-request tasks, retries, duplicate deliveries, cross-host handoff, revoke races, worker loss, PID reuse, symlink/root replacement and downgrade safety with PostgreSQL and real filesystem tests.
 4. Enable only after exact-head CI and a controlled worker-host acceptance. Keep old roots/mounts while any old-version task may still be running.
 5. Remove `TMP_DOWNLOADED_DIR`, `TMP_PROCESSED_DIR` and their Compose mounts only after a live call-site inventory is empty, the in-flight task window has drained, and rollback no longer requires them.

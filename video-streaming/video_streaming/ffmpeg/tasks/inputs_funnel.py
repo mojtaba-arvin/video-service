@@ -1,4 +1,5 @@
 from abc import ABC
+from video_streaming import settings
 from celery import states
 from video_streaming.celery import celery_app
 from video_streaming.core.constants import CacheKeysTemplates, \
@@ -107,6 +108,44 @@ def inputs_funnel(self,
             watermark_path
         )
 
+    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        legacy_input_type = kwargs.get("legacy_input_type")
+        legacy_execution_id = kwargs.get("legacy_execution_id")
+        if (
+                not legacy_execution_id
+                or legacy_input_type not in (
+                    InputType.VIDEO_INPUT, InputType.WATERMARK_INPUT
+                )):
+            raise RuntimeError(
+                "durable legacy input reference is missing at the funnel"
+            )
+        legacy_values = {
+            CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID:
+                legacy_execution_id,
+            CacheKeysTemplates.INPUT_LEGACY_SOURCE_KEY:
+                kwargs.get("legacy_source_key"),
+            CacheKeysTemplates.INPUT_LEGACY_SOURCE_BUCKET:
+                kwargs.get("legacy_source_bucket"),
+            CacheKeysTemplates.INPUT_LEGACY_FILE_NAME:
+                kwargs.get("legacy_file_name"),
+            CacheKeysTemplates.INPUT_LEGACY_HANDOFF_SHA256:
+                kwargs.get("legacy_handoff_sha256"),
+            CacheKeysTemplates.INPUT_LEGACY_HANDOFF_SIZE:
+                kwargs.get("legacy_handoff_size_bytes"),
+        }
+        if any(value is None for value in legacy_values.values()):
+            raise RuntimeError(
+                "durable legacy input reference metadata is incomplete"
+            )
+        for template, value in legacy_values.items():
+            self.cache.set(
+                template.format(
+                    request_id=request_id,
+                    input_type=legacy_input_type,
+                ),
+                value,
+            )
+
     aggregated_inputs: int = self.incr("AGGREGATED_INPUTS", request_id)
     if aggregated_inputs != total_inputs:
         # do not stop the job, just ignore this task
@@ -115,7 +154,7 @@ def inputs_funnel(self,
             state=states.REVOKED,
             request_kwargs=self.request.kwargs)
 
-    return dict(
+    result = dict(
         video_path=self.cache.get(
             CacheKeysTemplates.INPUT_VIDEO_PATH.format(
                 request_id=request_id),
@@ -127,6 +166,37 @@ def inputs_funnel(self,
             decode=False
         )
     )
+    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        for input_type, prefix in (
+                (InputType.VIDEO_INPUT, "legacy_video"),
+                (InputType.WATERMARK_INPUT, "legacy_watermark")):
+            templates = {
+                "execution_id": CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID,
+                "source_key": CacheKeysTemplates.INPUT_LEGACY_SOURCE_KEY,
+                "source_bucket": CacheKeysTemplates.INPUT_LEGACY_SOURCE_BUCKET,
+                "file_name": CacheKeysTemplates.INPUT_LEGACY_FILE_NAME,
+                "handoff_sha256": CacheKeysTemplates.INPUT_LEGACY_HANDOFF_SHA256,
+                "handoff_size_bytes": CacheKeysTemplates.INPUT_LEGACY_HANDOFF_SIZE,
+            }
+            for suffix, template in templates.items():
+                value = self.cache.get(
+                    template.format(
+                        request_id=request_id,
+                        input_type=input_type,
+                    )
+                )
+                if value is not None:
+                    result[prefix + "_" + suffix] = value
+        if not result.get("legacy_video_execution_id"):
+            raise RuntimeError(
+                "video input durable execution was not aggregated"
+            )
+        if result.get("watermark_path") and not result.get(
+                "legacy_watermark_execution_id"):
+            raise RuntimeError(
+                "watermark input durable execution was not aggregated"
+            )
+    return result
 
 
 
