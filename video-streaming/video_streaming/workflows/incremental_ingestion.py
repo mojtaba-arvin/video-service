@@ -25,9 +25,11 @@ from sqlalchemy.orm import sessionmaker
 
 from video_streaming import settings
 from video_streaming.scratch_paths import (
+    ScratchPathIdentityError,
     ensure_private_scratch_directory,
     ensure_safe_scratch_root,
     read_boot_id,
+    read_process_identity,
 )
 from video_streaming.execution.ingestion_scratch import ingestion_temporary_directory
 
@@ -53,6 +55,43 @@ def _as_utc(value):
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def _previous_finalizer_is_terminal(row, worker_id, boot_id, current_pid_namespace_inode):
+    if (
+        not isinstance(worker_id, str)
+        or not worker_id.strip()
+        or not isinstance(boot_id, str)
+        or not boot_id
+        or boot_id == "unknown"
+        or row.finalization_worker_id != worker_id.strip()
+        or not row.finalization_boot_id
+    ):
+        return False
+    if row.finalization_boot_id != boot_id:
+        return True
+    if (
+        not row.finalization_process_pid
+        or not row.finalization_process_start_ticks
+        or not row.finalization_pid_namespace_inode
+    ):
+        return False
+    if row.finalization_pid_namespace_inode != current_pid_namespace_inode:
+        return False
+    try:
+        identity = read_process_identity(row.finalization_process_pid)
+    except ScratchPathIdentityError:
+        return False
+    if identity is None:
+        return True
+    if (
+        identity["pid_namespace_inode"] != row.finalization_pid_namespace_inode
+        or identity["current_pid_namespace_inode"] != current_pid_namespace_inode
+    ):
+        return False
+    if identity["start_ticks"] != row.finalization_process_start_ticks:
+        return True
+    return identity["state"] in {"Z", "X", "x"}
 
 
 class IngestionError(RuntimeError):
@@ -95,6 +134,19 @@ class IngestionSessionRecord(Base):
             "(finalization_worker_id IS NOT NULL AND length(finalization_worker_id) > 0 "
             "AND finalization_boot_id IS NOT NULL AND length(finalization_boot_id) > 0)",
             name="ck_workflow_ingestion_finalization_host_identity",
+        ),
+        CheckConstraint(
+            "(finalization_process_pid IS NULL AND "
+            "finalization_process_start_ticks IS NULL AND "
+            "finalization_pid_namespace_inode IS NULL) OR "
+            "(finalization_process_pid > 0 AND "
+            "finalization_process_start_ticks > 0 AND "
+            "finalization_pid_namespace_inode > 0 AND "
+            "finalization_worker_id IS NOT NULL AND "
+            "finalization_boot_id IS NOT NULL AND "
+            "finalization_token_sha256 IS NOT NULL AND "
+            "finalization_lease_expires_at IS NOT NULL)",
+            name="ck_workflow_ingestion_finalization_process_identity",
         ),
         CheckConstraint(
             "finalization_attempts >= 0",
@@ -143,6 +195,9 @@ class IngestionSessionRecord(Base):
     finalization_lease_expires_at = Column(DateTime(timezone=True), nullable=True)
     finalization_worker_id = Column(String(255), nullable=True)
     finalization_boot_id = Column(String(64), nullable=True)
+    finalization_process_pid = Column(BigInteger, nullable=True)
+    finalization_process_start_ticks = Column(BigInteger, nullable=True)
+    finalization_pid_namespace_inode = Column(BigInteger, nullable=True)
     finalization_attempts = Column(Integer, nullable=False, default=0)
     cleanup_pending = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
@@ -780,6 +835,9 @@ class IncrementalIngestionService:
         child_name,
         worker_id,
         boot_id,
+        process_pid,
+        process_start_ticks,
+        pid_namespace_inode,
     ):
         """Commit ingestion scratch ownership before creating its child."""
         now = utcnow()
@@ -791,6 +849,12 @@ class IncrementalIngestionService:
             raise ValueError("stable host worker identity is required")
         if not isinstance(boot_id, str) or not boot_id or len(boot_id) > 64 or boot_id == "unknown":
             raise ValueError("known host boot identity is required")
+        process_identity = (process_pid, process_start_ticks, pid_namespace_inode)
+        if any(
+            not isinstance(value, int) or isinstance(value, bool) or value <= 0
+            for value in process_identity
+        ):
+            raise ValueError("verified finalizer process identity is required")
         if not isinstance(purpose, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", purpose):
             raise ValueError("scratch purpose is invalid")
         if not isinstance(child_name, str) or not re.fullmatch(
@@ -813,6 +877,9 @@ class IncrementalIngestionService:
                 or _as_utc(owner.finalization_lease_expires_at) <= now
                 or owner.finalization_worker_id != worker_id.strip()
                 or owner.finalization_boot_id != boot_id
+                or owner.finalization_process_pid != process_pid
+                or owner.finalization_process_start_ticks != process_start_ticks
+                or owner.finalization_pid_namespace_inode != pid_namespace_inode
             ):
                 raise IngestionFinalizationBusy(
                     "ingestion finalization lease was lost before scratch registration"
@@ -837,6 +904,9 @@ class IncrementalIngestionService:
                     or record.root_inode != root_info.st_ino
                     or record.worker_id != worker_id.strip()
                     or record.boot_id != boot_id
+                    or record.process_pid != process_pid
+                    or record.process_start_ticks != process_start_ticks
+                    or record.pid_namespace_inode != pid_namespace_inode
                 ):
                     raise IngestionConflict(
                         "finalization scratch registration changed its root or host identity"
@@ -868,6 +938,9 @@ class IncrementalIngestionService:
                 worker_id=worker_id.strip(),
                 boot_id=boot_id,
                 lease_identity_sha256=token_hash,
+                process_pid=process_pid,
+                process_start_ticks=process_start_ticks,
+                pid_namespace_inode=pid_namespace_inode,
                 state="ALLOCATING",
                 cleanup_attempts=0,
                 registered_at=now,
@@ -881,7 +954,17 @@ class IncrementalIngestionService:
                 "state": record.state,
             }
 
-    def activate_scratch(self, record_id, ingestion_id, token_hash, root_info, child_info):
+    def activate_scratch(
+        self,
+        record_id,
+        ingestion_id,
+        token_hash,
+        process_pid,
+        process_start_ticks,
+        pid_namespace_inode,
+        root_info,
+        child_info,
+    ):
         """Fence ACTIVE publication on the current ingestion finalization lease."""
         now = utcnow()
         with self._sessions.begin() as session:
@@ -895,9 +978,12 @@ class IncrementalIngestionService:
                 or owner.finalization_token_sha256 != token_hash
                 or owner.finalization_lease_expires_at is None
                 or _as_utc(owner.finalization_lease_expires_at) <= now
+                or owner.finalization_process_pid != process_pid
+                or owner.finalization_process_start_ticks != process_start_ticks
+                or owner.finalization_pid_namespace_inode != pid_namespace_inode
             ):
                 raise IngestionFinalizationBusy(
-                    "ingestion finalization lease was lost before scratch activation"
+                    "ingestion finalization lease or process identity was lost before scratch activation"
                 )
             record = session.query(WorkflowScratchOwnershipRecord).filter_by(
                 id=record_id,
@@ -911,6 +997,12 @@ class IncrementalIngestionService:
             if (
                 record.worker_id != owner.finalization_worker_id
                 or record.boot_id != owner.finalization_boot_id
+                or record.process_pid != process_pid
+                or record.process_start_ticks != process_start_ticks
+                or record.pid_namespace_inode != pid_namespace_inode
+                or record.process_pid != owner.finalization_process_pid
+                or record.process_start_ticks != owner.finalization_process_start_ticks
+                or record.pid_namespace_inode != owner.finalization_pid_namespace_inode
                 or root_info.st_dev != record.root_device
                 or root_info.st_ino != record.root_inode
                 or child_info.st_dev != record.root_device
@@ -1006,7 +1098,16 @@ class IncrementalIngestionService:
                 record.next_retry_at = None
             return record.state
 
-    def _renew_finalization_lease(self, ingestion_id, token_hash):
+    def _renew_finalization_lease(
+        self,
+        ingestion_id,
+        token_hash,
+        worker_id,
+        boot_id,
+        process_pid,
+        process_start_ticks,
+        pid_namespace_inode,
+    ):
         now = utcnow()
         with self._sessions.begin() as session:
             updated = session.query(IngestionSessionRecord).filter(
@@ -1014,6 +1115,11 @@ class IncrementalIngestionService:
                 IngestionSessionRecord.state == "FINALIZING",
                 IngestionSessionRecord.finalization_token_sha256 == token_hash,
                 IngestionSessionRecord.finalization_lease_expires_at > now,
+                IngestionSessionRecord.finalization_worker_id == worker_id,
+                IngestionSessionRecord.finalization_boot_id == boot_id,
+                IngestionSessionRecord.finalization_process_pid == process_pid,
+                IngestionSessionRecord.finalization_process_start_ticks == process_start_ticks,
+                IngestionSessionRecord.finalization_pid_namespace_inode == pid_namespace_inode,
             ).update({
                 IngestionSessionRecord.finalization_lease_expires_at:
                     now + timedelta(seconds=_FINALIZATION_LEASE_SECONDS),
@@ -1037,6 +1143,9 @@ class IncrementalIngestionService:
                 IngestionSessionRecord.finalization_lease_expires_at: None,
                 IngestionSessionRecord.finalization_worker_id: None,
                 IngestionSessionRecord.finalization_boot_id: None,
+                IngestionSessionRecord.finalization_process_pid: None,
+                IngestionSessionRecord.finalization_process_start_ticks: None,
+                IngestionSessionRecord.finalization_pid_namespace_inode: None,
                 IngestionSessionRecord.revision:
                     IngestionSessionRecord.revision + 1,
                 IngestionSessionRecord.updated_at: now,
@@ -1055,6 +1164,30 @@ class IncrementalIngestionService:
         if not boot_id or boot_id == "unknown":
             worker_id = None
             boot_id = None
+        process_identity = None
+        if worker_id and boot_id:
+            try:
+                process_identity = read_process_identity(os.getpid())
+            except ScratchPathIdentityError:
+                process_identity = None
+            if (
+                process_identity is None
+                or process_identity["pid"] != os.getpid()
+                or process_identity["pid_namespace_inode"]
+                != process_identity["current_pid_namespace_inode"]
+            ):
+                process_identity = None
+        process_pid = process_identity["pid"] if process_identity else None
+        process_start_ticks = (
+            process_identity["start_ticks"] if process_identity else None
+        )
+        pid_namespace_inode = (
+            process_identity["pid_namespace_inode"] if process_identity else None
+        )
+        current_pid_namespace_inode = (
+            process_identity["current_pid_namespace_inode"]
+            if process_identity else None
+        )
         now = utcnow()
         with self._sessions.begin() as session:
             row = session.query(IngestionSessionRecord).filter_by(
@@ -1070,13 +1203,19 @@ class IncrementalIngestionService:
             if row.expected_size_bytes is None:
                 raise ValueError("expected_size_bytes is required before finalization")
             if row.state == "FINALIZING":
-                active = session.query(IngestionSessionRecord.id).filter(
-                    IngestionSessionRecord.id == ingestion_id,
-                    IngestionSessionRecord.finalization_lease_expires_at > now,
-                ).first()
-                if active is not None:
+                lease_expires_at = _as_utc(row.finalization_lease_expires_at)
+                if lease_expires_at is None or lease_expires_at > now:
                     raise IngestionFinalizationBusy(
                         "another worker currently owns ingestion finalization"
+                    )
+                if not _previous_finalizer_is_terminal(
+                    row,
+                    worker_id,
+                    boot_id,
+                    current_pid_namespace_inode,
+                ):
+                    raise IngestionFinalizationBusy(
+                        "expired finalization lease still has a live or unverifiable process owner"
                     )
             chunks = session.query(IngestionChunkRecord).filter_by(
                 ingestion_id=ingestion_id
@@ -1108,6 +1247,9 @@ class IncrementalIngestionService:
             )
             row.finalization_worker_id = worker_id
             row.finalization_boot_id = boot_id
+            row.finalization_process_pid = process_pid
+            row.finalization_process_start_ticks = process_start_ticks
+            row.finalization_pid_namespace_inode = pid_namespace_inode
             row.finalization_attempts = (row.finalization_attempts or 0) + 1
             row.revision += 1
             row.updated_at = now
@@ -1120,6 +1262,9 @@ class IncrementalIngestionService:
             token_hash,
             worker_id,
             boot_id,
+            process_pid,
+            process_start_ticks,
+            pid_namespace_inode,
             scratch_root,
             bool(settings.WORKFLOW_INGESTION_SCRATCH_ROOT),
             purpose="finalize",
@@ -1128,7 +1273,15 @@ class IncrementalIngestionService:
             digest = hashlib.sha256()
             total = 0
             for index, chunk in enumerate(chunk_rows):
-                self._renew_finalization_lease(ingestion_id, token_hash)
+                self._renew_finalization_lease(
+                    ingestion_id,
+                    token_hash,
+                    worker_id,
+                    boot_id,
+                    process_pid,
+                    process_start_ticks,
+                    pid_namespace_inode,
+                )
                 path = os.path.join(directory, "chunk-{:08d}".format(index))
                 self._store.download_file(chunk["uri"], path, expected_sha256=chunk["sha256"])
                 with open(path, "rb") as source, open(assembled, "ab") as target:
@@ -1148,7 +1301,15 @@ class IncrementalIngestionService:
                 self._release_finalization_lease(ingestion_id, token_hash)
                 raise IngestionConflict("assembled source checksum mismatch")
 
-            self._renew_finalization_lease(ingestion_id, token_hash)
+            self._renew_finalization_lease(
+                ingestion_id,
+                token_hash,
+                worker_id,
+                boot_id,
+                process_pid,
+                process_start_ticks,
+                pid_namespace_inode,
+            )
             published = self._store.put_file_for_ingestion(
                 assembled,
                 "source/{}".format(source_name),
@@ -1184,6 +1345,11 @@ class IncrementalIngestionService:
                 IngestionSessionRecord.state == "FINALIZING",
                 IngestionSessionRecord.finalization_token_sha256 == token_hash,
                 IngestionSessionRecord.finalization_lease_expires_at > utcnow(),
+                IngestionSessionRecord.finalization_worker_id == worker_id,
+                IngestionSessionRecord.finalization_boot_id == boot_id,
+                IngestionSessionRecord.finalization_process_pid == process_pid,
+                IngestionSessionRecord.finalization_process_start_ticks == process_start_ticks,
+                IngestionSessionRecord.finalization_pid_namespace_inode == pid_namespace_inode,
             ).first()
             if active_lease is None:
                 raise IngestionFinalizationBusy(
@@ -1208,12 +1374,32 @@ class IncrementalIngestionService:
             row.finalization_lease_expires_at = None
             row.finalization_worker_id = None
             row.finalization_boot_id = None
+            row.finalization_process_pid = None
+            row.finalization_process_start_ticks = None
+            row.finalization_pid_namespace_inode = None
             row.revision += 1
             row.updated_at = utcnow()
             self._enqueue_eligible_stage_dispatches(session, row)
         return self.get(ingestion_id)
 
     def cancel(self, ingestion_id):
+        worker_id = settings.ATTEMPT_CGROUP_V2_WORKER_ID or None
+        boot_id = read_boot_id() if worker_id else None
+        current_identity = None
+        if worker_id and boot_id and boot_id != "unknown":
+            try:
+                current_identity = read_process_identity(os.getpid())
+            except ScratchPathIdentityError:
+                current_identity = None
+        current_pid_namespace_inode = None
+        if (
+            current_identity is not None
+            and current_identity["pid"] == os.getpid()
+            and current_identity["pid_namespace_inode"]
+            == current_identity["current_pid_namespace_inode"]
+        ):
+            current_pid_namespace_inode = current_identity["pid_namespace_inode"]
+        now = utcnow()
         with self._sessions.begin() as session:
             row = session.query(IngestionSessionRecord).filter_by(
                 id=ingestion_id
@@ -1221,12 +1407,32 @@ class IncrementalIngestionService:
             if row.state == "COMPLETE":
                 raise IngestionConflict("a completed source cannot be cancelled")
             if row.state == "FINALIZING":
-                raise IngestionConflict("finalization is in progress; retry cancellation after it settles")
+                lease_expires_at = _as_utc(row.finalization_lease_expires_at)
+                if lease_expires_at is None or lease_expires_at > now:
+                    raise IngestionFinalizationBusy(
+                        "finalization lease has not expired; cancellation cannot win yet"
+                    )
+                if not _previous_finalizer_is_terminal(
+                    row,
+                    worker_id,
+                    boot_id,
+                    current_pid_namespace_inode,
+                ):
+                    raise IngestionFinalizationBusy(
+                        "prior finalizer process is live or its terminality cannot be verified"
+                    )
             if row.state != "CANCELLED":
                 row.state = "CANCELLED"
+                row.finalization_token_sha256 = None
+                row.finalization_lease_expires_at = None
+                row.finalization_worker_id = None
+                row.finalization_boot_id = None
+                row.finalization_process_pid = None
+                row.finalization_process_start_ticks = None
+                row.finalization_pid_namespace_inode = None
                 row.revision += 1
                 row.cleanup_pending = True
-                row.updated_at = utcnow()
+                row.updated_at = now
 
             # Remove only this ingestion's eligibility evidence. A coalesced
             # pending wake-up may still be needed by another Stage/ingestion.
@@ -1266,11 +1472,23 @@ class IncrementalIngestionService:
             if row is None:
                 raise KeyError("ingestion not found")
             if row.state != "CANCELLED":
-                raise IngestionConflict("only cancelled ingestion chunks may be cleaned")
+                raise IngestionConflict("only cancelled ingestion objects may be cleaned")
+            if row.final_artifact_id is not None or row.final_artifact_uri is not None:
+                raise IngestionConflict(
+                    "cancelled ingestion unexpectedly references a published final Artifact"
+                )
+            source_name = row.source_name
             uris = [c.object_uri for c in session.query(IngestionChunkRecord).filter_by(
                 ingestion_id=ingestion_id
             ).all()]
         failed = False
+        try:
+            self._store.delete_file_for_ingestion(
+                "source/{}".format(source_name),
+                ingestion_id,
+            )
+        except Exception:
+            failed = True
         for uri in uris:
             bucket, key = parse_artifact_uri(uri)
             try:

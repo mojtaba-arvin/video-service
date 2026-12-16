@@ -302,6 +302,35 @@ class S3ArtifactStore:
             except OSError:
                 pass
 
+    def delete_file_for_ingestion(self, logical_key, ingestion_id):
+        """Delete only the immutable source object owned by one ingestion."""
+        key = ingestion_scoped_object_key(logical_key, ingestion_id)
+        try:
+            existing = self._client.head_object(
+                Bucket=self._default_bucket,
+                Key=key,
+            )
+        except Exception as exc:
+            response = getattr(exc, "response", {}) or {}
+            status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            code = response.get("Error", {}).get("Code")
+            if status == 404 or code in ("404", "NoSuchKey", "NotFound"):
+                return False
+            raise
+        metadata = existing.get("Metadata", {})
+        if (
+            metadata.get("ingestion_id") != ingestion_id
+            or metadata.get("chunk_id") is not None
+        ):
+            raise ArtifactStoreError(
+                "ingestion source object ownership metadata does not match"
+            )
+        self._client.delete_object(
+            Bucket=self._default_bucket,
+            Key=key,
+        )
+        return True
+
     def download_file(self, uri, destination_path, expected_sha256=None, on_chunk=None):
         bucket, key = parse_artifact_uri(uri)
         if not isinstance(destination_path, str) or not destination_path:

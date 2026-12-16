@@ -1568,6 +1568,13 @@ class WorkflowScratchOwnershipRecord(Base):
             name="ck_workflow_scratch_lease_hash",
         ),
         CheckConstraint(
+            "(process_pid IS NULL AND process_start_ticks IS NULL "
+            "AND pid_namespace_inode IS NULL) OR "
+            "(process_pid > 0 AND process_start_ticks > 0 "
+            "AND pid_namespace_inode > 0)",
+            name="ck_workflow_scratch_process_identity",
+        ),
+        CheckConstraint(
             "(claim_token_sha256 IS NULL AND claim_expires_at IS NULL) OR "
             "(claim_token_sha256 IS NOT NULL AND "
             "length(claim_token_sha256) = 64 AND claim_expires_at IS NOT NULL)",
@@ -1602,6 +1609,9 @@ class WorkflowScratchOwnershipRecord(Base):
     worker_id = Column(String(255), nullable=False)
     boot_id = Column(String(64), nullable=False)
     lease_identity_sha256 = Column(String(64), nullable=False)
+    process_pid = Column(BigInteger, nullable=True)
+    process_start_ticks = Column(BigInteger, nullable=True)
+    pid_namespace_inode = Column(BigInteger, nullable=True)
     state = Column(String(24), nullable=False, default="ALLOCATING")
     cleanup_attempts = Column(Integer, nullable=False, default=0)
     last_error_code = Column(String(128), nullable=True)
