@@ -4,6 +4,7 @@ from video_streaming.execution.legacy_task_scratch import (
     current_legacy_task_scratch_session,
     source_reference_sha256,
 )
+from video_streaming.scratch_paths import ScratchPathIdentityError
 from video_streaming.workflows.lease import LegacyTaskExecutionHeartbeat
 from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.celery import celery_app
@@ -108,7 +109,7 @@ def analyze_input(self,
                 handoff_path = session.verify_handoff(
                     execution_id, legacy_file_name
                 )
-            except Exception:
+            except ScratchPathIdentityError:
                 # A foreign or unverifiable path is never used; re-fetch below.
                 handoff_path = None
         else:
@@ -164,7 +165,11 @@ def analyze_input(self,
                     legacy_source_key,
                     legacy_file_name,
                     object_size,
-                    purpose="input-analysis",
+                    purpose=(
+                        "input-download"
+                        if getattr(self.request, "retries", 0) > 0
+                        else "input-analysis"
+                    ),
                     complete_handoff=False,
                     heartbeat=heartbeat,
                 )
