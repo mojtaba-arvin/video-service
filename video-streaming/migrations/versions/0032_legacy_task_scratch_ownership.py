@@ -7,7 +7,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0032_legacy_task_scratch_ownership"
+revision = "0032_legacy_task_scratch"
 down_revision = "0031_ingestion_scratch_index"
 branch_labels = None
 depends_on = None
