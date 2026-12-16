@@ -90,7 +90,7 @@ class LegacyTaskScratchReaperTests(unittest.TestCase):
 
     def _run_with_identity(self, identity):
         with patch(
-            "video_streaming.execution.legacy_task_scratch_reaper.read_process_identity",
+            "video_streaming.execution.ingestion_scratch_reaper.read_process_identity",
             return_value=identity,
         ):
             return self.reaper.run_once()
@@ -121,7 +121,7 @@ class LegacyTaskScratchReaperTests(unittest.TestCase):
 
     def test_unreadable_process_identity_is_quarantined_without_deletion(self):
         with patch(
-            "video_streaming.execution.legacy_task_scratch_reaper.read_process_identity",
+            "video_streaming.execution.ingestion_scratch_reaper.read_process_identity",
             side_effect=ScratchPathIdentityError(
                 "process_identity_unavailable", "permission denied"
             ),
@@ -191,10 +191,10 @@ class LegacyTaskScratchReaperTests(unittest.TestCase):
 
     def test_transient_filesystem_error_uses_bounded_retry(self):
         with patch(
-            "video_streaming.execution.legacy_task_scratch_reaper.read_process_identity",
+            "video_streaming.execution.ingestion_scratch_reaper.read_process_identity",
             return_value=None,
         ), patch(
-            "video_streaming.execution.legacy_task_scratch_reaper.remove_private_scratch_directory",
+            "video_streaming.execution.ingestion_scratch_reaper.remove_private_scratch_directory",
             side_effect=OSError(errno.EBUSY, "busy"),
         ):
             result = self.reaper.run_once()
