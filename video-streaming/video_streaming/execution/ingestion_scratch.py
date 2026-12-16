@@ -61,7 +61,7 @@ def _inspect_allocating(root, root_info, child_name):
             os.stat(child_name, dir_fd=root_fd, follow_symlinks=False)
         except FileNotFoundError:
             return "MISSING", "scratch_child_not_created"
-        except OSError as exc:
+        except OSError:
             return "QUARANTINED", "scratch_child_inspection_failed"
         return "QUARANTINED", "allocating_child_identity_unrecorded"
     finally:
