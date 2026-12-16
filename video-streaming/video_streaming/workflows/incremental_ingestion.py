@@ -97,6 +97,19 @@ class IngestionSessionRecord(Base):
             name="ck_workflow_ingestion_finalization_host_identity",
         ),
         CheckConstraint(
+            "(finalization_process_pid IS NULL AND "
+            "finalization_process_start_ticks IS NULL AND "
+            "finalization_pid_namespace_inode IS NULL) OR "
+            "(finalization_process_pid > 0 AND "
+            "finalization_process_start_ticks > 0 AND "
+            "finalization_pid_namespace_inode > 0 AND "
+            "finalization_worker_id IS NOT NULL AND "
+            "finalization_boot_id IS NOT NULL AND "
+            "finalization_token_sha256 IS NOT NULL AND "
+            "finalization_lease_expires_at IS NOT NULL)",
+            name="ck_workflow_ingestion_finalization_process_identity",
+        ),
+        CheckConstraint(
             "finalization_attempts >= 0",
             name="ck_workflow_ingestion_finalization_attempts",
         ),
@@ -143,6 +156,9 @@ class IngestionSessionRecord(Base):
     finalization_lease_expires_at = Column(DateTime(timezone=True), nullable=True)
     finalization_worker_id = Column(String(255), nullable=True)
     finalization_boot_id = Column(String(64), nullable=True)
+    finalization_process_pid = Column(BigInteger, nullable=True)
+    finalization_process_start_ticks = Column(BigInteger, nullable=True)
+    finalization_pid_namespace_inode = Column(BigInteger, nullable=True)
     finalization_attempts = Column(Integer, nullable=False, default=0)
     cleanup_pending = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
