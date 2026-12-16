@@ -2935,8 +2935,12 @@ class WorkflowRepository:
             raise ValueError("legacy task consumer identity or outcome is invalid")
         if error_code is not None:
             error_code = str(error_code).strip().lower()
-            if not re.fullmatch(r"[a-z0-9_.-]{1,128}", error_code):
-                raise ValueError("error_code must be a bounded machine code")
+            if (
+                    outcome != "FAILED"
+                    or not re.fullmatch(r"[a-z0-9_.-]{1,128}", error_code)):
+                raise ValueError(
+                    "error_code is allowed only for a failed consumer and must be a bounded machine code"
+                )
 
         now = now or utcnow()
         with self._session.begin() as session:
@@ -3056,7 +3060,10 @@ class WorkflowRepository:
                     "failed_count": summary["failed_count"],
                     "cancelled_count": summary["cancelled_count"],
                     "execution_outcome": execution.state,
-                    "error_code": error_code,
+                    "error_code": (
+                        execution.last_error_code
+                        if execution.state == "FAILED" else error_code
+                    ),
                 },
             )
             return self._legacy_task_consumer_summary(execution, records)
