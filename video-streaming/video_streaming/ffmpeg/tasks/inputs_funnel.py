@@ -108,6 +108,44 @@ def inputs_funnel(self,
             watermark_path
         )
 
+    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        legacy_input_type = kwargs.get("legacy_input_type")
+        legacy_execution_id = kwargs.get("legacy_execution_id")
+        if (
+                not legacy_execution_id
+                or legacy_input_type not in (
+                    InputType.VIDEO_INPUT, InputType.WATERMARK_INPUT
+                )):
+            raise RuntimeError(
+                "durable legacy input reference is missing at the funnel"
+            )
+        legacy_values = {
+            CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID:
+                legacy_execution_id,
+            CacheKeysTemplates.INPUT_LEGACY_SOURCE_KEY:
+                kwargs.get("legacy_source_key"),
+            CacheKeysTemplates.INPUT_LEGACY_SOURCE_BUCKET:
+                kwargs.get("legacy_source_bucket"),
+            CacheKeysTemplates.INPUT_LEGACY_FILE_NAME:
+                kwargs.get("legacy_file_name"),
+            CacheKeysTemplates.INPUT_LEGACY_HANDOFF_SHA256:
+                kwargs.get("legacy_handoff_sha256"),
+            CacheKeysTemplates.INPUT_LEGACY_HANDOFF_SIZE:
+                kwargs.get("legacy_handoff_size_bytes"),
+        }
+        if any(value is None for value in legacy_values.values()):
+            raise RuntimeError(
+                "durable legacy input reference metadata is incomplete"
+            )
+        for template, value in legacy_values.items():
+            self.cache.set(
+                template.format(
+                    request_id=request_id,
+                    input_type=legacy_input_type,
+                ),
+                value,
+            )
+
     aggregated_inputs: int = self.incr("AGGREGATED_INPUTS", request_id)
     if aggregated_inputs != total_inputs:
         # do not stop the job, just ignore this task
