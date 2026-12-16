@@ -90,7 +90,8 @@ class AttemptScopedObjectKeyTests(unittest.TestCase):
                 ("chunks/./file", "ingestion-a"),
                 ("chunks\\\\file", "ingestion-a"),
                 ("chunks/file", "../other"),
-                ("chunks/file", None)):
+                ("chunks/file", None),
+                ("ingestions/ingestion-a/chunks/file", "ingestion-a")):
             with self.subTest(logical_key=logical_key, ingestion_id=ingestion_id):
                 with self.assertRaises(ValueError):
                     ingestion_scoped_object_key(logical_key, ingestion_id)
