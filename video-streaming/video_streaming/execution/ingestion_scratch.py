@@ -10,9 +10,7 @@ import logging
 import os
 import re
 import secrets
-import tempfile
 
-from video_streaming import settings
 from video_streaming.scratch_paths import (
     ScratchPathIdentityError,
     create_private_scratch_directory,
@@ -75,6 +73,8 @@ def ingestion_temporary_directory(
     token_hash,
     worker_id,
     boot_id,
+    root_path,
+    persistent_enabled,
     purpose="finalize",
 ):
     """Yield one private ingestion scratch child bound to a finalization lease.
@@ -91,10 +91,8 @@ def ingestion_temporary_directory(
     if not isinstance(token_hash, str) or not _SHA256.fullmatch(token_hash):
         raise ValueError("finalization token hash must be lowercase SHA-256")
 
-    configured_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT
-    root_candidate = configured_root or tempfile.gettempdir()
     root = ensure_safe_scratch_root(
-        root_candidate,
+        root_path,
         create=False,
         reject_percent=False,
     )
@@ -102,7 +100,7 @@ def ingestion_temporary_directory(
     os.close(root_fd)
 
     persistent = bool(
-        configured_root
+        persistent_enabled
         and isinstance(worker_id, str)
         and worker_id.strip()
         and isinstance(boot_id, str)
