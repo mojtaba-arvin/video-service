@@ -9869,6 +9869,11 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 execution["id"], ["p0", "p0"], now=now + timedelta(seconds=5)
             )
 
+        with self.assertRaises(ValueError):
+            self.repository.complete_legacy_task_consumer(
+                execution["id"], "p0", "COMPLETE", error_code="unexpected",
+                now=now + timedelta(seconds=6),
+            )
         first = self.repository.complete_legacy_task_consumer(
             execution["id"], "p0", "COMPLETE", now=now + timedelta(seconds=6)
         )
