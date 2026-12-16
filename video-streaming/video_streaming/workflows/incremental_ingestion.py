@@ -923,7 +923,7 @@ class IncrementalIngestionService:
             record.updated_at = now
             return record.id
 
-    def finish_scratch(self, record_id, token_hash, outcome, reason=None):
+    def finish_scratch(self, record_id, ingestion_id, token_hash, outcome, reason=None):
         """Record cleanup for this exact lease-owned directory, never a newer one."""
         transitions = {
             "ALLOCATING": {"MISSING", "QUARANTINED"},
@@ -941,6 +941,8 @@ class IncrementalIngestionService:
             record = session.query(WorkflowScratchOwnershipRecord).filter_by(
                 id=record_id,
                 owner_kind="INGESTION",
+                owner_id=ingestion_id,
+                ingestion_id=ingestion_id,
                 lease_identity_sha256=token_hash,
             ).with_for_update().one_or_none()
             if record is None:
