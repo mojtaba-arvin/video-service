@@ -1401,11 +1401,23 @@ class IncrementalIngestionService:
             if row is None:
                 raise KeyError("ingestion not found")
             if row.state != "CANCELLED":
-                raise IngestionConflict("only cancelled ingestion chunks may be cleaned")
+                raise IngestionConflict("only cancelled ingestion objects may be cleaned")
+            if row.final_artifact_id is not None or row.final_artifact_uri is not None:
+                raise IngestionConflict(
+                    "cancelled ingestion unexpectedly references a published final Artifact"
+                )
+            source_name = row.source_name
             uris = [c.object_uri for c in session.query(IngestionChunkRecord).filter_by(
                 ingestion_id=ingestion_id
             ).all()]
         failed = False
+        try:
+            self._store.delete_file_for_ingestion(
+                "source/{}".format(source_name),
+                ingestion_id,
+            )
+        except Exception:
+            failed = True
         for uri in uris:
             bucket, key = parse_artifact_uri(uri)
             try:
