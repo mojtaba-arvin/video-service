@@ -163,6 +163,8 @@ class LegacyTaskScratchSession:
                 raise LegacyTaskScratchDownloadError(
                     "downloaded source size differs from object metadata"
                 )
+            if heartbeat is not None:
+                heartbeat.assert_owned()
             execution = None
             if complete_handoff:
                 execution = self.repository.complete_legacy_task_handoff(
