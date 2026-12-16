@@ -79,6 +79,12 @@ class IngestionSessionRecord(Base):
             name="ck_workflow_ingestion_finalization_lease",
         ),
         CheckConstraint(
+            "(finalization_worker_id IS NULL AND finalization_boot_id IS NULL) OR "
+            "(finalization_worker_id IS NOT NULL AND length(finalization_worker_id) > 0 "
+            "AND finalization_boot_id IS NOT NULL AND length(finalization_boot_id) > 0)",
+            name="ck_workflow_ingestion_finalization_host_identity",
+        ),
+        CheckConstraint(
             "finalization_attempts >= 0",
             name="ck_workflow_ingestion_finalization_attempts",
         ),
