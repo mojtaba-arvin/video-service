@@ -1,4 +1,5 @@
 """Safe scratch lifecycle helpers for legacy Celery input tasks."""
+import hashlib
 import os
 import secrets
 
@@ -267,4 +268,12 @@ def current_legacy_task_scratch_session(repository):
         boot_id,
         process_identity,
     )
+
+def source_reference_sha256(bucket_name, object_key, input_type):
+    """Hash a canonical source reference without persisting the raw object key."""
+    if not all(isinstance(value, str) and value for value in (
+            bucket_name, object_key, input_type)):
+        raise ValueError("bucket, object key and input type are required")
+    canonical = "\\0".join((input_type, bucket_name, object_key)).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
 
