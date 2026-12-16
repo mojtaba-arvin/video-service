@@ -105,6 +105,13 @@ def analyze_input(self,
         handoff_digest = legacy_handoff_sha256
         handoff_size = legacy_handoff_size_bytes
         if getattr(self.request, "retries", 0) == 0:
+            handoff = repository.get_legacy_task_handoff(execution_id)
+            if handoff is None:
+                raise RuntimeError(
+                    "durable legacy input handoff disappeared"
+                )
+            handoff_digest = handoff["execution"]["handoff_sha256"]
+            handoff_size = handoff["execution"]["handoff_size_bytes"]
             try:
                 handoff_path = session.verify_handoff(
                     execution_id, legacy_file_name
@@ -112,18 +119,11 @@ def analyze_input(self,
             except ScratchPathIdentityError:
                 # A foreign or unverifiable path is never used; re-fetch below.
                 handoff_path = None
-            if handoff_path is not None:
-                handoff = repository.get_legacy_task_handoff(execution_id)
-                if handoff is None:
-                    raise RuntimeError(
-                        "durable legacy input handoff disappeared"
-                    )
-                handoff_digest = handoff["execution"]["handoff_sha256"]
-                handoff_size = handoff["execution"]["handoff_size_bytes"]
-            else:
-                handoff_digest = None
-                handoff_size = None
         else:
+            if not handoff_digest or handoff_size is None:
+                raise RuntimeError(
+                    "retry is missing the immutable input content identity"
+                )
             execution = repository.create_legacy_task_execution(
                 request_id,
                 "legacy-input:{}:{}:analysis-retry:{}".format(
@@ -168,6 +168,7 @@ def analyze_input(self,
                     bucket_name=legacy_source_bucket,
                 )
                 object_size = self.s3_service.get_object_size(object_details)
+                expected_size = handoff_size or object_size
                 downloaded = session.download(
                     execution_id,
                     claim["lease_token"],
@@ -175,7 +176,7 @@ def analyze_input(self,
                     legacy_source_bucket,
                     legacy_source_key,
                     legacy_file_name,
-                    object_size,
+                    expected_size,
                     purpose=(
                         "input-download"
                         if getattr(self.request, "retries", 0) > 0
@@ -185,6 +186,12 @@ def analyze_input(self,
                     heartbeat=heartbeat,
                 )
                 input_path = downloaded["file_path"]
+                if (
+                        handoff_digest is not None
+                        and downloaded["sha256"] != handoff_digest):
+                    raise RuntimeError(
+                        "re-fetched source content differs from immutable handoff"
+                    )
                 handoff_digest = downloaded["sha256"]
                 handoff_size = downloaded["size_bytes"]
             else:
