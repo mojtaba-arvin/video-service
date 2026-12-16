@@ -104,3 +104,16 @@ filesystem identity first.
 This reaper does not implement filesystem byte quotas, current/high-water
 allocated-byte accounting, ingestion-session scratch recovery, or legacy Celery
 scratch migration.
+
+
+## Legacy Celery task scratch
+
+Legacy Celery task scratch uses a separate host-local reaper and an independent
+opt-in flag. See the [Legacy Task scratch reaper runbook](../runbooks/legacy-task-scratch-reaper.md)
+for its terminal-execution gate, host/boot/PID identity checks, disabled-by-default
+configuration, one-shot invocation and rollback procedure.
+
+The LegacyTask reaper does not share the Attempt or Ingestion reaper flags and
+must run on the same host, mount and PID namespace as the owning Celery worker.
+It remains disabled until Issue #469's task-chain integration and owning-host
+acceptance pass.
