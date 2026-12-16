@@ -528,9 +528,11 @@ class IncrementalIngestionTests(unittest.TestCase):
         ingestion_id = self.create(b"abcdefgh")
         self.add(ingestion_id, 0, b"abcd")
         self.add(ingestion_id, 1, b"efgh")
-        original_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+        original_worker = settings.WORKFLOW_HOST_WORKER_ID
+        original_cgroup_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
         original_download = self.store.download_file
-        settings.ATTEMPT_CGROUP_V2_WORKER_ID = "test-host-worker"
+        settings.WORKFLOW_HOST_WORKER_ID = "test-host-worker"
+        settings.ATTEMPT_CGROUP_V2_WORKER_ID = ""
         current_identity = read_process_identity(os.getpid())
         prior_pid = 424248
         source_key = ingestion_scoped_object_key("source/source.mp4", ingestion_id)
@@ -601,7 +603,8 @@ class IncrementalIngestionTests(unittest.TestCase):
                 )
         finally:
             self.store.download_file = original_download
-            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
+            settings.WORKFLOW_HOST_WORKER_ID = original_worker
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_cgroup_worker
 
     def test_finalize_rejects_conflicting_existing_immutable_source_object(self):
         ingestion_id = self.create(b"abcdefgh")
