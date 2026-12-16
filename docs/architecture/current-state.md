@@ -1,7 +1,7 @@
 # Verified current-state architecture
 
-**Snapshot:** 2026-12-15  
-**Repository baseline reviewed:** `develop` at `41b30f06ca6f716621dbe97c26bf0c2ce4451e4d`  
+**Snapshot:** 2026-12-16  
+**Repository baseline reviewed:** `develop` at `013ddab5a40042e037a21d0a06d833302240991a`  
 **Authority:** merged source and tests describe implementation; [roadmap](../roadmap/README.md) and [execution plan](../product/EXECUTION_PLAN.md) describe delivery state.
 
 This document is an implementation inventory. It is not the target architecture and does not claim production deployment acceptance.
@@ -15,7 +15,7 @@ The repository currently combines a Python service and a set of replaceable infr
 | Request interface | gRPC server and typed request/response contracts | OIDC bearer authentication protects application RPCs; the registered `Health/Check` and `Health/Watch` RPCs bypass the OIDC interceptor and remain unauthenticated, so expose them only over required TLS and account for their public status surface |
 | Asynchronous execution | Celery worker and Beat processes managed by Circus | RabbitMQ is the broker; Redis is used for result/cache behavior |
 | Media processing | FFmpeg and FFprobe subprocesses | Process supervision, deadlines, cancellation, and resource controls are implemented in repository code |
-| Durable workflow state | PostgreSQL Job/Workflow/Stage/Attempt/Artifact/Event records and transactional outbox | PostgreSQL is authoritative workflow state; broker delivery is not authoritative. Current Alembic head on `develop` is `0026_attempt_scratch_ownership`. |
+| Durable workflow state | PostgreSQL Job/Workflow/Stage/Attempt/Artifact/Event records and transactional outbox | PostgreSQL is authoritative workflow state; broker delivery is not authoritative. Current Alembic head on `develop` is `0029_ingestion_finalization_host_identity`. |
 | Artifact storage | S3-compatible adapter | Bucket/prefix authorization is tenant-scoped and fails closed when policy is absent |
 | Agent integration | Typed MCP adapter | Uses the same application/domain contracts; production OIDC and tenant-policy provisioning remain deployment gates |
 | Runtime image | Python 3.12.11 on Alpine 3.22 with FFmpeg/FFprobe from the same Alpine userspace | Container build/smoke checks are not a production deployment |
@@ -28,7 +28,7 @@ The merged repository includes:
 - gRPC request adapters and OIDC/JWKS bearer-token verification.
 - Celery task execution, retry/cancellation behavior, process-tree supervision, and bounded FFmpeg command deadlines.
 - Durable PostgreSQL workflow records, immutable execution plans, transactional outbox, Attempt leases/recovery, capacity reservations, termination receipts, and artifact handoff.
-- Incremental ingestion foundations with chunk identity/checksum/replay semantics, provisional/final artifact states, bounded reorder/upload behavior, and session-owned assembly scratch.
+- Incremental ingestion foundations with chunk identity/checksum/replay semantics, provisional/final artifact states, bounded reorder/upload behavior, session-owned assembly scratch, and durable `INGESTION` scratch ownership registration before child creation when an explicit root plus known worker/boot identity are configured. PR #482 persists root/child device+inode and owner-fenced cleanup outcomes; process-liveness proof and an ingestion-aware reaper remain open in #483.
 - Resource usage and cost-coverage fields, codec benchmark tooling, QoE event/report foundations, and typed MCP operations.
 - Regression tests on Python 3.9 compatibility and Python 3.12, real FFmpeg integration, PostgreSQL workflow tests, container smoke checks, and Linux cgroup-v2 kernel acceptance in CI.
 
