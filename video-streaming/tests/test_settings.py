@@ -36,6 +36,37 @@ def load_settings(env_values):
 
 class SettingsEnvironmentTests(unittest.TestCase):
 
+    def test_attempt_worker_identity_is_validated_when_cgroup_is_disabled(self):
+        with self.assertRaisesRegex(
+                ValueError, "ATTEMPT_CGROUP_V2_WORKER_ID"):
+            load_settings({
+                "ATTEMPT_CGROUP_V2_ENABLED": "False",
+                "ATTEMPT_CGROUP_V2_WORKER_ID": "w" * 256,
+            })
+
+    def test_attempt_worker_identity_is_normalized_when_cgroup_is_disabled(self):
+        settings = load_settings({
+            "ATTEMPT_CGROUP_V2_ENABLED": "False",
+            "ATTEMPT_CGROUP_V2_WORKER_ID": " host-worker-1 ",
+        })
+        self.assertEqual(settings.ATTEMPT_CGROUP_V2_WORKER_ID, "host-worker-1")
+
+    def test_attempt_worker_identity_requires_safe_ascii_characters(self):
+        with self.assertRaisesRegex(
+                ValueError, "ATTEMPT_CGROUP_V2_WORKER_ID"):
+            load_settings({
+                "ATTEMPT_CGROUP_V2_ENABLED": "False",
+                "ATTEMPT_CGROUP_V2_WORKER_ID": "host worker",
+            })
+
+    def test_attempt_cgroup_requires_worker_identity_when_enabled(self):
+        with self.assertRaisesRegex(
+                ValueError, "ATTEMPT_CGROUP_V2_WORKER_ID"):
+            load_settings({
+                "ATTEMPT_CGROUP_V2_ENABLED": "True",
+                "ATTEMPT_CGROUP_V2_ROOT": "/sys/fs/cgroup",
+            })
+
     def test_ffmpeg_retry_limit_has_its_own_environment_variable(self):
         settings = load_settings({
             "TASK_RETRY_BACKOFF_MAX": "7",
