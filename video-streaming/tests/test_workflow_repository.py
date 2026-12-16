@@ -9378,20 +9378,20 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
         state = self.repository.activate_legacy_task_scratch(
             record_id, execution["id"], claim["lease_token"],
-            10, 31, now=now + timedelta(seconds=1),
+            10, 20, 10, 31, now=now + timedelta(seconds=1),
         )
         self.assertEqual(state, "ACTIVE")
         self.assertEqual(
             self.repository.activate_legacy_task_scratch(
                 record_id, execution["id"], claim["lease_token"],
-                10, 31, now=now + timedelta(seconds=2),
+                10, 20, 10, 31, now=now + timedelta(seconds=2),
             ),
             "ACTIVE",
         )
         with self.assertRaises(IdempotencyConflict):
             self.repository.activate_legacy_task_scratch(
                 record_id, execution["id"], claim["lease_token"],
-                10, 32, now=now + timedelta(seconds=2),
+                10, 20, 10, 32, now=now + timedelta(seconds=2),
             )
 
         self.repository.finish_legacy_task_execution(
