@@ -1311,6 +1311,11 @@ class IncrementalIngestionService:
                 IngestionSessionRecord.state == "FINALIZING",
                 IngestionSessionRecord.finalization_token_sha256 == token_hash,
                 IngestionSessionRecord.finalization_lease_expires_at > utcnow(),
+                IngestionSessionRecord.finalization_worker_id == worker_id,
+                IngestionSessionRecord.finalization_boot_id == boot_id,
+                IngestionSessionRecord.finalization_process_pid == process_pid,
+                IngestionSessionRecord.finalization_process_start_ticks == process_start_ticks,
+                IngestionSessionRecord.finalization_pid_namespace_inode == pid_namespace_inode,
             ).first()
             if active_lease is None:
                 raise IngestionFinalizationBusy(
@@ -1335,6 +1340,9 @@ class IncrementalIngestionService:
             row.finalization_lease_expires_at = None
             row.finalization_worker_id = None
             row.finalization_boot_id = None
+            row.finalization_process_pid = None
+            row.finalization_process_start_ticks = None
+            row.finalization_pid_namespace_inode = None
             row.revision += 1
             row.updated_at = utcnow()
             self._enqueue_eligible_stage_dispatches(session, row)
