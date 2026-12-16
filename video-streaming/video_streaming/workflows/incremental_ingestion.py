@@ -1126,6 +1126,9 @@ class IncrementalIngestionService:
                 IngestionSessionRecord.finalization_lease_expires_at: None,
                 IngestionSessionRecord.finalization_worker_id: None,
                 IngestionSessionRecord.finalization_boot_id: None,
+                IngestionSessionRecord.finalization_process_pid: None,
+                IngestionSessionRecord.finalization_process_start_ticks: None,
+                IngestionSessionRecord.finalization_pid_namespace_inode: None,
                 IngestionSessionRecord.revision:
                     IngestionSessionRecord.revision + 1,
                 IngestionSessionRecord.updated_at: now,
@@ -1144,6 +1147,29 @@ class IncrementalIngestionService:
         if not boot_id or boot_id == "unknown":
             worker_id = None
             boot_id = None
+        process_identity = None
+        if worker_id and boot_id:
+            try:
+                process_identity = read_process_identity(os.getpid())
+            except ScratchPathIdentityError:
+                process_identity = None
+            if (
+                process_identity is None
+                or process_identity["pid_namespace_inode"]
+                != process_identity["current_pid_namespace_inode"]
+            ):
+                process_identity = None
+        process_pid = process_identity["pid"] if process_identity else None
+        process_start_ticks = (
+            process_identity["start_ticks"] if process_identity else None
+        )
+        pid_namespace_inode = (
+            process_identity["pid_namespace_inode"] if process_identity else None
+        )
+        current_pid_namespace_inode = (
+            process_identity["current_pid_namespace_inode"]
+            if process_identity else None
+        )
         now = utcnow()
         with self._sessions.begin() as session:
             row = session.query(IngestionSessionRecord).filter_by(
@@ -1159,13 +1185,19 @@ class IncrementalIngestionService:
             if row.expected_size_bytes is None:
                 raise ValueError("expected_size_bytes is required before finalization")
             if row.state == "FINALIZING":
-                active = session.query(IngestionSessionRecord.id).filter(
-                    IngestionSessionRecord.id == ingestion_id,
-                    IngestionSessionRecord.finalization_lease_expires_at > now,
-                ).first()
-                if active is not None:
+                lease_expires_at = _as_utc(row.finalization_lease_expires_at)
+                if lease_expires_at is None or lease_expires_at > now:
                     raise IngestionFinalizationBusy(
                         "another worker currently owns ingestion finalization"
+                    )
+                if not _previous_finalizer_is_terminal(
+                    row,
+                    worker_id,
+                    boot_id,
+                    current_pid_namespace_inode,
+                ):
+                    raise IngestionFinalizationBusy(
+                        "expired finalization lease still has a live or unverifiable process owner"
                     )
             chunks = session.query(IngestionChunkRecord).filter_by(
                 ingestion_id=ingestion_id
@@ -1197,6 +1229,9 @@ class IncrementalIngestionService:
             )
             row.finalization_worker_id = worker_id
             row.finalization_boot_id = boot_id
+            row.finalization_process_pid = process_pid
+            row.finalization_process_start_ticks = process_start_ticks
+            row.finalization_pid_namespace_inode = pid_namespace_inode
             row.finalization_attempts = (row.finalization_attempts or 0) + 1
             row.revision += 1
             row.updated_at = now
