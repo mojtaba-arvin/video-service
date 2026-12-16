@@ -528,9 +528,11 @@ class IncrementalIngestionTests(unittest.TestCase):
         ingestion_id = self.create(b"abcdefgh")
         self.add(ingestion_id, 0, b"abcd")
         self.add(ingestion_id, 1, b"efgh")
-        original_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+        original_worker = settings.WORKFLOW_HOST_WORKER_ID
+        original_cgroup_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
         original_download = self.store.download_file
-        settings.ATTEMPT_CGROUP_V2_WORKER_ID = "test-host-worker"
+        settings.WORKFLOW_HOST_WORKER_ID = "test-host-worker"
+        settings.ATTEMPT_CGROUP_V2_WORKER_ID = ""
         current_identity = read_process_identity(os.getpid())
         prior_pid = 424248
         source_key = ingestion_scoped_object_key("source/source.mp4", ingestion_id)
@@ -601,7 +603,8 @@ class IncrementalIngestionTests(unittest.TestCase):
                 )
         finally:
             self.store.download_file = original_download
-            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
+            settings.WORKFLOW_HOST_WORKER_ID = original_worker
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_cgroup_worker
 
     def test_finalize_rejects_conflicting_existing_immutable_source_object(self):
         ingestion_id = self.create(b"abcdefgh")
@@ -1495,8 +1498,10 @@ class IncrementalIngestionTests(unittest.TestCase):
         ingestion_id = self.create(b"abcdefgh")
         self.add(ingestion_id, 0, b"abcd")
         self.add(ingestion_id, 1, b"efgh")
-        original_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
-        settings.ATTEMPT_CGROUP_V2_WORKER_ID = "test-host-worker"
+        original_worker = settings.WORKFLOW_HOST_WORKER_ID
+        original_cgroup_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+        settings.WORKFLOW_HOST_WORKER_ID = "test-host-worker"
+        settings.ATTEMPT_CGROUP_V2_WORKER_ID = ""
         current_identity = read_process_identity(os.getpid())
         prior_pid = 424245
         source_key = ingestion_scoped_object_key(
@@ -1545,7 +1550,8 @@ class IncrementalIngestionTests(unittest.TestCase):
             ):
                 result = self.service.cancel(ingestion_id)
         finally:
-            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
+            settings.WORKFLOW_HOST_WORKER_ID = original_worker
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_cgroup_worker
 
         self.assertEqual(result["state"], "CANCELLED")
         self.assertNotIn(("media-output", source_key), self.s3.objects)
@@ -1559,8 +1565,10 @@ class IncrementalIngestionTests(unittest.TestCase):
     def test_cancel_refuses_expired_lease_while_prior_process_is_live(self):
         ingestion_id = self.create(b"abcdefgh")
         self.add(ingestion_id, 0, b"abcd")
-        original_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
-        settings.ATTEMPT_CGROUP_V2_WORKER_ID = "test-host-worker"
+        original_worker = settings.WORKFLOW_HOST_WORKER_ID
+        original_cgroup_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+        settings.WORKFLOW_HOST_WORKER_ID = "test-host-worker"
+        settings.ATTEMPT_CGROUP_V2_WORKER_ID = ""
         current_identity = read_process_identity(os.getpid())
         prior_pid = 424247
         prior_identity = {
@@ -1599,7 +1607,8 @@ class IncrementalIngestionTests(unittest.TestCase):
                 with self.assertRaises(IngestionFinalizationBusy):
                     self.service.cancel(ingestion_id)
         finally:
-            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
+            settings.WORKFLOW_HOST_WORKER_ID = original_worker
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_cgroup_worker
         self.assertEqual(self.service.get(ingestion_id)["state"], "FINALIZING")
 
     def test_cancel_retains_source_object_with_foreign_ingestion_metadata(self):

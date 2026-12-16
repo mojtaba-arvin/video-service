@@ -325,6 +325,25 @@ if ATTEMPT_CGROUP_V2_ENABLED:
         )
 ATTEMPT_CGROUP_V2_WORKER_ID = worker_identity
 
+# Stable host identity for ingestion finalization and its host-local scratch
+# reaper. This is independent of cgroup-v2 enforcement. The cgroup worker ID
+# remains a compatibility fallback for existing deployments.
+WORKFLOW_HOST_WORKER_ID = env_config.get(
+    "WORKFLOW_HOST_WORKER_ID", default="", cast=str
+).strip()
+if WORKFLOW_HOST_WORKER_ID and (
+        len(WORKFLOW_HOST_WORKER_ID) > 255
+        or any(
+            not ((char.isascii() and char.isalnum()) or char in "._:-")
+            for char in WORKFLOW_HOST_WORKER_ID
+        )
+        or not WORKFLOW_HOST_WORKER_ID[0].isascii()
+        or not WORKFLOW_HOST_WORKER_ID[0].isalnum()):
+    raise ValueError(
+        "WORKFLOW_HOST_WORKER_ID must be a stable, safe per-host "
+        "identity of at most 255 ASCII characters"
+    )
+
 # Host-local scratch cleanup is opt-in and requires authenticated cgroup
 # termination evidence. It never enables cgroup enforcement by itself.
 WORKFLOW_SCRATCH_REAPER_ENABLED = env_config.get(
@@ -367,6 +386,56 @@ if WORKFLOW_SCRATCH_REAPER_ENABLED:
     if not ATTEMPT_CGROUP_V2_WORKER_ID:
         raise ValueError(
             "ATTEMPT_CGROUP_V2_WORKER_ID is required when the scratch reaper is enabled"
+        )
+
+# Ingestion scratch recovery is a separate host-local feature. It uses
+# persisted process identity and does not require or enable cgroup v2.
+WORKFLOW_INGESTION_SCRATCH_REAPER_ENABLED = env_config.get(
+    "WORKFLOW_INGESTION_SCRATCH_REAPER_ENABLED", default=False, cast=bool
+)
+WORKFLOW_INGESTION_SCRATCH_REAPER_INTERVAL_SECONDS = env_config.get(
+    "WORKFLOW_INGESTION_SCRATCH_REAPER_INTERVAL_SECONDS", default=60, cast=int
+)
+WORKFLOW_INGESTION_SCRATCH_REAPER_BATCH_SIZE = env_config.get(
+    "WORKFLOW_INGESTION_SCRATCH_REAPER_BATCH_SIZE", default=25, cast=int
+)
+WORKFLOW_INGESTION_SCRATCH_REAPER_CLAIM_TTL_SECONDS = env_config.get(
+    "WORKFLOW_INGESTION_SCRATCH_REAPER_CLAIM_TTL_SECONDS", default=600, cast=int
+)
+WORKFLOW_INGESTION_SCRATCH_REAPER_MAX_ATTEMPTS = env_config.get(
+    "WORKFLOW_INGESTION_SCRATCH_REAPER_MAX_ATTEMPTS", default=3, cast=int
+)
+WORKFLOW_INGESTION_SCRATCH_REAPER_RETRY_DELAY_SECONDS = env_config.get(
+    "WORKFLOW_INGESTION_SCRATCH_REAPER_RETRY_DELAY_SECONDS", default=30, cast=int
+)
+if not 5 <= WORKFLOW_INGESTION_SCRATCH_REAPER_INTERVAL_SECONDS <= 3600:
+    raise ValueError(
+        "WORKFLOW_INGESTION_SCRATCH_REAPER_INTERVAL_SECONDS must be between 5 and 3600"
+    )
+if not 1 <= WORKFLOW_INGESTION_SCRATCH_REAPER_BATCH_SIZE <= 100:
+    raise ValueError(
+        "WORKFLOW_INGESTION_SCRATCH_REAPER_BATCH_SIZE must be between 1 and 100"
+    )
+if not 10 <= WORKFLOW_INGESTION_SCRATCH_REAPER_CLAIM_TTL_SECONDS <= 600:
+    raise ValueError(
+        "WORKFLOW_INGESTION_SCRATCH_REAPER_CLAIM_TTL_SECONDS must be between 10 and 600"
+    )
+if not 1 <= WORKFLOW_INGESTION_SCRATCH_REAPER_MAX_ATTEMPTS <= 10:
+    raise ValueError(
+        "WORKFLOW_INGESTION_SCRATCH_REAPER_MAX_ATTEMPTS must be between 1 and 10"
+    )
+if not 1 <= WORKFLOW_INGESTION_SCRATCH_REAPER_RETRY_DELAY_SECONDS <= 3600:
+    raise ValueError(
+        "WORKFLOW_INGESTION_SCRATCH_REAPER_RETRY_DELAY_SECONDS must be between 1 and 3600"
+    )
+if WORKFLOW_INGESTION_SCRATCH_REAPER_ENABLED:
+    if not WORKFLOW_INGESTION_SCRATCH_ROOT:
+        raise ValueError(
+            "WORKFLOW_INGESTION_SCRATCH_ROOT is required when the ingestion scratch reaper is enabled"
+        )
+    if not (WORKFLOW_HOST_WORKER_ID or ATTEMPT_CGROUP_V2_WORKER_ID):
+        raise ValueError(
+            "WORKFLOW_HOST_WORKER_ID is required when the ingestion scratch reaper is enabled"
         )
 
 # Maximum wall time for one thumbnail render command.
