@@ -183,6 +183,7 @@ def analyze_input(self,
                         "durable legacy input handoff digest is missing"
                     )
 
+            heartbeat.assert_owned()
             if input_type == InputType.VIDEO_INPUT:
                 ffprobe = self.analyze_video(input_path)
                 if ffprobe.streams().video()["codec_type"] != "video":
