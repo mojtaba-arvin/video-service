@@ -14,7 +14,7 @@ import re
 import tempfile
 import threading
 import uuid
-from datetime import timedelta
+from datetime import timedelta, timezone
 from dataclasses import dataclass
 
 from sqlalchemy import (
@@ -45,6 +45,14 @@ _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,254}$")
 _MAX_CHUNKS = 100000
 _FINALIZATION_LEASE_SECONDS = 300
 _SCRATCH_ERROR_CODE = re.compile(r"^[a-z0-9_]{1,128}$")
+
+
+def _as_utc(value):
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 class IngestionError(RuntimeError):
@@ -802,7 +810,7 @@ class IncrementalIngestionService:
                 owner.state != "FINALIZING"
                 or owner.finalization_token_sha256 != token_hash
                 or owner.finalization_lease_expires_at is None
-                or owner.finalization_lease_expires_at <= now
+                or _as_utc(owner.finalization_lease_expires_at) <= now
                 or owner.finalization_worker_id != worker_id.strip()
                 or owner.finalization_boot_id != boot_id
             ):
@@ -886,7 +894,7 @@ class IncrementalIngestionService:
                 owner.state != "FINALIZING"
                 or owner.finalization_token_sha256 != token_hash
                 or owner.finalization_lease_expires_at is None
-                or owner.finalization_lease_expires_at <= now
+                or _as_utc(owner.finalization_lease_expires_at) <= now
             ):
                 raise IngestionFinalizationBusy(
                     "ingestion finalization lease was lost before scratch activation"
