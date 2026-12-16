@@ -2,12 +2,15 @@
 import os
 import secrets
 
+from video_streaming import settings
 from video_streaming.scratch_paths import (
     ScratchPathIdentityError,
     create_private_scratch_directory,
     hash_private_scratch_file,
     open_private_scratch_file,
     open_safe_scratch_root,
+    read_boot_id,
+    read_process_identity,
 )
 
 
@@ -227,3 +230,24 @@ class LegacyTaskScratchSession:
         )
         self.repository.mark_legacy_task_scratch_cleanup_pending(execution_id)
         return result
+
+def current_legacy_task_scratch_session(repository):
+    """Build a session from the stable per-host identity shared with the reaper."""
+    worker_id = (
+        settings.WORKFLOW_HOST_WORKER_ID
+        or settings.ATTEMPT_CGROUP_V2_WORKER_ID
+    )
+    boot_id = read_boot_id()
+    process_identity = read_process_identity(os.getpid())
+    if boot_id == "unknown" or process_identity is None:
+        raise RuntimeError(
+            "legacy task scratch requires verifiable host and process identity"
+        )
+    return LegacyTaskScratchSession(
+        repository,
+        settings.WORKFLOW_LEGACY_TASK_SCRATCH_ROOT,
+        worker_id,
+        boot_id,
+        process_identity,
+    )
+
