@@ -2951,8 +2951,6 @@ class WorkflowRepository:
             raise ValueError("invalid legacy task scratch root, child or owner identity")
         if not isinstance(lease_token, str) or not lease_token:
             raise ValueError("lease_token is required")
-        if not isinstance(lease_token, str) or not lease_token:
-            raise ValueError("lease_token is required")
         now = now or utcnow()
         lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
         with self._session.begin() as session:
@@ -3062,6 +3060,8 @@ class WorkflowRepository:
             raise ValueError("positive child device and inode are required")
         if min(root_device, root_inode, child_device, child_inode) <= 0:
             raise ValueError("positive root and child device/inode identities are required")
+        if not isinstance(lease_token, str) or not lease_token:
+            raise ValueError("lease_token is required")
         now = now or utcnow()
         lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
         with self._session.begin() as session:
