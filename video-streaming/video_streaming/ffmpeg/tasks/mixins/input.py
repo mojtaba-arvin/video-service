@@ -28,8 +28,9 @@ class BaseInputMixin(object):
         )
 
     def on_failure(self, *request_args, **request_kwargs):
-        request_id = self.request.kwargs('request_id', None)
-        input_number = self.request.kwargs('input_number', None)
+        task_kwargs = self.request.kwargs or {}
+        request_id = task_kwargs.get("request_id")
+        input_number = task_kwargs.get("input_number")
         if request_id is not None and input_number is not None:
             self.save_failed(
                 request_id,

@@ -321,9 +321,12 @@ class BaseOutputMixin(object):
                 or "\x00" in output_filename):
             raise ValueError("S3 output key has an unsafe local filename")
 
+        output_component = self._legacy_path_component(
+            output_id, "output_id"
+        )
         directory = os.path.join(
             self.get_outputs_root_directory(request_id),
-            str(output_id))
+            output_component)
 
         output_path = os.path.join(directory, output_filename)
         return output_path, directory
