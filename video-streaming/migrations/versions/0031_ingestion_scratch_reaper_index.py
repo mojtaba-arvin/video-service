@@ -6,7 +6,7 @@ Revises: 0030_ingestion_process_identity
 from alembic import op
 
 
-revision = "0031_ingestion_scratch_reaper_index"
+revision = "0031_ingestion_scratch_index"
 down_revision = "0030_ingestion_process_identity"
 branch_labels = None
 depends_on = None
