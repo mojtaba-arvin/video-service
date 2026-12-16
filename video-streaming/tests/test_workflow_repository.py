@@ -9822,5 +9822,141 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertNotIn("lease_identity_sha256", handoff["scratch"])
 
 
+    def test_legacy_task_consumers_are_immutable_and_hold_scratch_until_all_complete(self):
+        job_id = self.create_job()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:0", "DOWNLOAD_INPUT", "c" * 64
+        )
+        now = utcnow()
+        process = {
+            "pid": 4242,
+            "start_ticks": 123456,
+            "pid_namespace_inode": 30,
+        }
+        claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-a", "boot-a", process,
+            lease_ttl_seconds=60, now=now,
+        )
+        record_id = self.repository.register_legacy_task_scratch(
+            execution["id"], claim["lease_token"], "input-download",
+            self.ingestion_scratch_root_path, 10, 20, "input-0",
+            "host-a", "boot-a", process, now=now,
+        )
+        self.repository.activate_legacy_task_scratch(
+            record_id, execution["id"], claim["lease_token"],
+            10, 20, 10, 31, now=now + timedelta(seconds=1),
+        )
+        self.repository.complete_legacy_task_handoff(
+            execution["id"], claim["lease_token"], "d" * 64, 4096,
+            now=now + timedelta(seconds=2),
+        )
+
+        registered = self.repository.register_legacy_task_consumers(
+            execution["id"], ["p0", "t0"], now=now + timedelta(seconds=3)
+        )
+        repeated = self.repository.register_legacy_task_consumers(
+            execution["id"], ["t0", "p0"], now=now + timedelta(seconds=4)
+        )
+        self.assertEqual(registered, repeated)
+        self.assertEqual(registered["expected_count"], 2)
+        self.assertEqual(registered["pending_count"], 2)
+        with self.assertRaises(IdempotencyConflict):
+            self.repository.register_legacy_task_consumers(
+                execution["id"], ["p0"], now=now + timedelta(seconds=5)
+            )
+        with self.assertRaises(ValueError):
+            self.repository.register_legacy_task_consumers(
+                execution["id"], ["p0", "p0"], now=now + timedelta(seconds=5)
+            )
+
+        with self.assertRaises(ValueError):
+            self.repository.complete_legacy_task_consumer(
+                execution["id"], "p0", "COMPLETE", error_code="unexpected",
+                now=now + timedelta(seconds=6),
+            )
+        first = self.repository.complete_legacy_task_consumer(
+            execution["id"], "p0", "COMPLETE", now=now + timedelta(seconds=6)
+        )
+        self.assertEqual(first["execution_state"], "HANDED_OFF")
+        self.assertEqual(first["pending_count"], 1)
+        with self.repository._session() as session:
+            scratch = session.get(WorkflowScratchOwnershipRecord, record_id)
+            self.assertEqual(scratch.state, "ACTIVE")
+
+        self.assertEqual(
+            self.repository.complete_legacy_task_consumer(
+                execution["id"], "p0", "COMPLETE",
+                now=now + timedelta(seconds=7),
+            ),
+            first,
+        )
+        final = self.repository.complete_legacy_task_consumer(
+            execution["id"], "t0", "COMPLETE", now=now + timedelta(seconds=8)
+        )
+        self.assertEqual(final["execution_state"], "COMPLETE")
+        self.assertEqual(final["completed_count"], 2)
+        self.assertEqual(final["pending_count"], 0)
+        self.assertTrue(final["terminal"])
+        with self.repository._session() as session:
+            execution_record = session.get(
+                LegacyTaskExecutionRecord, execution["id"]
+            )
+            scratch = session.get(WorkflowScratchOwnershipRecord, record_id)
+            self.assertEqual(execution_record.state, "COMPLETE")
+            self.assertIsNotNone(execution_record.terminal_at)
+            self.assertEqual(scratch.state, "CLEANUP_PENDING")
+            self.assertEqual(scratch.next_retry_at, now + timedelta(seconds=8))
+        with self.assertRaises(IdempotencyConflict):
+            self.repository.complete_legacy_task_consumer(
+                execution["id"], "t0", "FAILED",
+                now=now + timedelta(seconds=9),
+            )
+
+    def test_legacy_task_consumer_failure_is_terminal_only_after_every_consumer_finishes(self):
+        job_id = self.create_job()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:1", "DOWNLOAD_INPUT", "e" * 64
+        )
+        now = utcnow()
+        process = {
+            "pid": 4243,
+            "start_ticks": 123457,
+            "pid_namespace_inode": 30,
+        }
+        claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-a", "boot-a", process,
+            lease_ttl_seconds=60, now=now,
+        )
+        self.repository.complete_legacy_task_handoff(
+            execution["id"], claim["lease_token"], "f" * 64, 2048,
+            now=now + timedelta(seconds=1),
+        )
+        self.repository.register_legacy_task_consumers(
+            execution["id"], ["p1", "t1"], now=now + timedelta(seconds=2)
+        )
+
+        partial = self.repository.complete_legacy_task_consumer(
+            execution["id"], "p1", "FAILED", error_code="upload_failed",
+            now=now + timedelta(seconds=3),
+        )
+        self.assertEqual(partial["execution_state"], "HANDED_OFF")
+        self.assertEqual(partial["failed_count"], 1)
+        self.assertEqual(partial["pending_count"], 1)
+
+        final = self.repository.complete_legacy_task_consumer(
+            execution["id"], "t1", "CANCELLED",
+            now=now + timedelta(seconds=4),
+        )
+        self.assertEqual(final["execution_state"], "FAILED")
+        self.assertEqual(final["failed_count"], 1)
+        self.assertEqual(final["cancelled_count"], 1)
+        self.assertTrue(final["terminal"])
+        with self.repository._session() as session:
+            record = session.get(LegacyTaskExecutionRecord, execution["id"])
+            self.assertEqual(record.state, "FAILED")
+            self.assertEqual(record.last_error_code, "upload_failed")
+            self.assertIsNotNone(record.terminal_at)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -693,5 +693,36 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 connection.rollback()
 
 
+    def test_0033_downgrade_refuses_live_legacy_task_consumers(self):
+        self._exercise(
+            "0033_legacy_task_consumers.py",
+            [
+                "CREATE TEMP TABLE workflow_legacy_task_executions "
+                "(id varchar(36) PRIMARY KEY)",
+                "INSERT INTO workflow_legacy_task_executions VALUES ('execution-1')",
+                """CREATE TEMP TABLE workflow_legacy_task_consumers (
+                    id varchar(36) PRIMARY KEY,
+                    execution_id varchar(36) NOT NULL,
+                    consumer_key varchar(128) NOT NULL,
+                    state varchar(16) NOT NULL,
+                    terminal_at timestamptz,
+                    CONSTRAINT uq_workflow_legacy_task_consumer_key
+                        UNIQUE (execution_id, consumer_key),
+                    CONSTRAINT fk_workflow_legacy_task_consumer_execution
+                        FOREIGN KEY (execution_id)
+                        REFERENCES workflow_legacy_task_executions(id)
+                )""",
+                "CREATE INDEX ix_workflow_legacy_task_consumer_state "
+                "ON workflow_legacy_task_consumers "
+                "(execution_id, state, consumer_key)",
+            ],
+            "INSERT INTO workflow_legacy_task_consumers "
+            "VALUES ('consumer-1', 'execution-1', 'p0', 'PENDING', NULL)",
+            "legacy task consumer records",
+            "DELETE FROM workflow_legacy_task_consumers",
+            "SELECT to_regclass('pg_temp.workflow_legacy_task_consumers') IS NULL",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -34,7 +34,15 @@ The public `request_id` is a correlation key and may be supplied directly to exp
 - If the downstream task runs on a different host/boot or the recorded local file is unavailable, it must obtain the immutable source again from the authorized S3 adapter into its own Attempt-scoped scratch. It must not read or delete a foreign host's local path.
 - Processing output remains under the existing Attempt-scoped scratch boundary. Remove the legacy shared output-root dependency only after every output call site and compatibility path has migrated.
 
-### 4. Fence retry, duplicate delivery, revoke and worker loss
+### 4. Retain input scratch until every output consumer is terminal
+
+- Register the immutable set of output consumer keys after the download handoff and before output tasks are dispatched. Keys are stable output IDs, not task IDs or caller-controlled filesystem components.
+- Keep one durable consumer row per expected output. Consumer completion is idempotent for the same terminal outcome and rejects conflicting outcomes.
+- A successful output consumer is complete only after its artifact publication succeeds. Terminal failures and cancellations are recorded separately from retryable attempts.
+- The input execution remains non-terminal while any registered consumer is pending. Do not mark its scratch cleanup-pending or allow the reaper to claim it after only the first output finishes.
+- When every consumer is terminal, aggregate the execution outcome deterministically: any failed consumer makes the execution failed; otherwise any cancelled consumer makes it cancelled; otherwise it is complete. Only then may all owner-scoped scratch records become cleanup-pending.
+
+### 5. Fence retry, duplicate delivery, revoke and worker loss
 
 - Each execution attempt obtains a fresh opaque lease token; persist only its digest. All register, activate, handoff, renew, complete and cleanup transitions lock the execution row and compare the current generation, lease digest, worker, boot and process identity.
 - Duplicate deliveries return the existing completed handoff or contend on the same lease; they never create a second mutable directory for the same execution generation.
