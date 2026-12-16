@@ -73,6 +73,9 @@ def ingestion_temporary_directory(
     token_hash,
     worker_id,
     boot_id,
+    process_pid,
+    process_start_ticks,
+    pid_namespace_inode,
     root_path,
     persistent_enabled,
     purpose="finalize",
@@ -80,7 +83,7 @@ def ingestion_temporary_directory(
     """Yield one private ingestion scratch child bound to a finalization lease.
 
     Durable registration is used only when an explicit ingestion scratch root
-    and known host worker/boot identities are configured. Without those
+    and known host worker/boot/process identities are configured. Without those
     deployment prerequisites, normal descriptor-safe cleanup still applies,
     but no host-local recovery claim is made.
     """
@@ -106,6 +109,15 @@ def ingestion_temporary_directory(
         and isinstance(boot_id, str)
         and boot_id
         and boot_id != "unknown"
+        and isinstance(process_pid, int)
+        and not isinstance(process_pid, bool)
+        and process_pid > 0
+        and isinstance(process_start_ticks, int)
+        and not isinstance(process_start_ticks, bool)
+        and process_start_ticks > 0
+        and isinstance(pid_namespace_inode, int)
+        and not isinstance(pid_namespace_inode, bool)
+        and pid_namespace_inode > 0
     )
     child_name = "ingestion-{}-{}-{}".format(
         ingestion_id,
@@ -123,6 +135,9 @@ def ingestion_temporary_directory(
             child_name=child_name,
             worker_id=worker_id.strip(),
             boot_id=boot_id,
+            process_pid=process_pid,
+            process_start_ticks=process_start_ticks,
+            pid_namespace_inode=pid_namespace_inode,
         )
         record_id = registration["record_id"]
         child_name = registration["child_name"]
@@ -143,6 +158,9 @@ def ingestion_temporary_directory(
                 record_id=record_id,
                 ingestion_id=ingestion_id,
                 token_hash=token_hash,
+                process_pid=process_pid,
+                process_start_ticks=process_start_ticks,
+                pid_namespace_inode=pid_namespace_inode,
                 root_info=root_info,
                 child_info=child_info,
             )
