@@ -41,13 +41,14 @@ from video_streaming.workflows.repository import (
     CreativeProjectRevisionReferenceRecord,
     CreativeAssetProvenanceRecord, CreativeAssetProvenanceParentRecord,
     WorkflowTenantDispatchCursorRecord, AttemptTerminationReceiptRecord,
-    AttemptScopeOwnershipRecord, utcnow
+    AttemptScopeOwnershipRecord, WorkflowScratchOwnershipRecord, utcnow
 )
 from video_streaming.security import RequestPrincipal, AuthorizationError
 from video_streaming.execution.termination_receipts import sign_termination_receipt
 from video_streaming.workflows.execution_plan import execution_plan_sha256
 from video_streaming.workflows.vod_plan import build_vod_execution_plan
 from video_streaming.workflows.artifacts import attempt_scoped_object_key
+from video_streaming.workflows.incremental_ingestion import IngestionSessionRecord
 
 
 @unittest.skipUnless(
@@ -56,6 +57,7 @@ from video_streaming.workflows.artifacts import attempt_scoped_object_key
 )
 class WorkflowRepositoryTests(unittest.TestCase):
     def setUp(self):
+        self.ingestion_scratch_root_path = "/tmp/video-service-ingestion-scratch-{}".format(uuid4())
         # Capacity-pool tests share the disposable PostgreSQL integration DB.
         # Expire reservations and disable pools so one test cannot leak an
         # enabled global pool into the first-activation ownership test.
@@ -461,6 +463,278 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(returned_id, job_id)
         return job_id
 
+
+    def create_ingestion_scratch(
+            self, session_state="CANCELLED", record_state="ACTIVE",
+            worker_id="host-a", boot_id="boot-a", pid_namespace_inode=30,
+            process_identity=True, lease_expires_at=None, root_device=10):
+        job_id = self.create_job()
+        ingestion_id = str(uuid4())
+        record_id = str(uuid4())
+        process_values = (
+            {
+                "process_pid": 4242,
+                "process_start_ticks": 123456,
+                "pid_namespace_inode": pid_namespace_inode,
+            }
+            if process_identity else
+            {
+                "process_pid": None,
+                "process_start_ticks": None,
+                "pid_namespace_inode": None,
+            }
+        )
+        finalization_values = {}
+        complete_values = {}
+        with self.repository._session.begin() as session:
+            if session_state == "COMPLETE":
+                artifact_id = str(uuid4())
+                artifact_uri = "s3://media-output/ingestions/{}/source.mp4".format(
+                    ingestion_id
+                )
+                artifact_sha256 = "b" * 64
+                session.add(ArtifactRecord(
+                    id=artifact_id,
+                    job_id=job_id,
+                    artifact_type="source",
+                    logical_name="source.mp4",
+                    uri=artifact_uri,
+                    media_type="video/mp4",
+                    size_bytes=1,
+                    checksum_sha256=artifact_sha256,
+                    status="AVAILABLE",
+                    metadata_json={},
+                ))
+                session.flush()
+                complete_values = {
+                    "final_artifact_id": artifact_id,
+                    "final_artifact_uri": artifact_uri,
+                    "final_size_bytes": 1,
+                    "final_sha256": artifact_sha256,
+                }
+            if lease_expires_at is not None:
+                finalization_values = {
+                    "finalization_token_sha256": "f" * 64,
+                    "finalization_lease_expires_at": lease_expires_at,
+                    "finalization_worker_id": worker_id,
+                    "finalization_boot_id": boot_id,
+                    "finalization_process_pid": 4242,
+                    "finalization_process_start_ticks": 123456,
+                    "finalization_pid_namespace_inode": pid_namespace_inode,
+                }
+            session.add(IngestionSessionRecord(
+                id=ingestion_id,
+                job_id=job_id,
+                source_name="source.mp4",
+                chunk_size_bytes=1024,
+                max_pending_chunks=10,
+                state=session_state,
+                cleanup_pending=True,
+                **complete_values,
+                **finalization_values
+            ))
+            session.add(WorkflowScratchOwnershipRecord(
+                id=record_id,
+                owner_kind="INGESTION",
+                owner_id=ingestion_id,
+                attempt_id=None,
+                stage_id=None,
+                ingestion_id=ingestion_id,
+                purpose="finalize",
+                root_path=self.ingestion_scratch_root_path,
+                root_device=root_device,
+                root_inode=20,
+                child_name="ingestion-{}-finalize".format(ingestion_id),
+                child_device=None if record_state == "ALLOCATING" else 11,
+                child_inode=None if record_state == "ALLOCATING" else 31,
+                worker_id=worker_id,
+                boot_id=boot_id,
+                lease_identity_sha256="a" * 64,
+                state=record_state,
+                cleanup_attempts=0,
+                **process_values
+            ))
+        return ingestion_id, record_id
+
+    def _claim_ingestion_scratch(self, now=None, **overrides):
+        args = {
+            "root_path": self.ingestion_scratch_root_path,
+            "root_device": 10,
+            "root_inode": 20,
+            "worker_id": "host-a",
+            "boot_id": "boot-a",
+            "pid_namespace_inode": 30,
+            "limit": 25,
+            "claim_ttl_seconds": 60,
+            "now": now or utcnow(),
+        }
+        args.update(overrides)
+        return self.repository.claim_ingestion_scratch_cleanup(**args)
+
+    def test_ingestion_scratch_claim_is_exclusive_under_concurrency(self):
+        ingestion_id, record_id = self.create_ingestion_scratch()
+        barrier = threading.Barrier(2)
+        results = []
+        lock = threading.Lock()
+        now = utcnow()
+
+        def claim():
+            barrier.wait()
+            result = self._claim_ingestion_scratch(now=now, limit=1)
+            with lock:
+                results.append(result)
+
+        workers = [
+            threading.Thread(target=claim),
+            threading.Thread(target=claim),
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=10)
+
+        self.assertTrue(all(not worker.is_alive() for worker in workers))
+        self.assertEqual(sum(len(item["claims"]) for item in results), 1)
+        self.assertEqual(sum(item["quarantined"] for item in results), 0)
+        self.assertEqual(
+            results[0]["claims"][0]["record_id"]
+            if results[0]["claims"] else results[1]["claims"][0]["record_id"],
+            record_id,
+        )
+
+    def test_ingestion_scratch_claim_reclaims_expired_token_and_fences_old_owner(self):
+        ingestion_id, record_id = self.create_ingestion_scratch()
+        now = utcnow()
+        first = self._claim_ingestion_scratch(
+            now=now, claim_ttl_seconds=10
+        )["claims"][0]
+        second = self._claim_ingestion_scratch(
+            now=now + timedelta(seconds=11), claim_ttl_seconds=10
+        )["claims"][0]
+        self.assertNotEqual(first["claim_token"], second["claim_token"])
+
+        with self.assertRaises(InvalidStateTransition):
+            self.repository.complete_ingestion_scratch_cleanup(
+                record_id=record_id,
+                ingestion_id=ingestion_id,
+                claim_token=first["claim_token"],
+                outcome="CLEANED",
+                now=now + timedelta(seconds=12),
+            )
+
+        state = self.repository.complete_ingestion_scratch_cleanup(
+            record_id=record_id,
+            ingestion_id=ingestion_id,
+            claim_token=second["claim_token"],
+            outcome="RETRY",
+            retry_delay_seconds=1,
+            max_attempts=2,
+            now=now + timedelta(seconds=12),
+        )
+        self.assertEqual(state, "CLEANUP_PENDING")
+        with self.repository._session() as session:
+            record = session.get(WorkflowScratchOwnershipRecord, record_id)
+            self.assertEqual(record.cleanup_attempts, 1)
+            self.assertIsNone(record.claim_token_sha256)
+
+    def test_ingestion_scratch_claim_requires_terminal_session_and_expired_lease(self):
+        now = utcnow()
+        active_id, active_record = self.create_ingestion_scratch(
+            session_state="CANCELLED",
+            lease_expires_at=now + timedelta(minutes=5),
+        )
+        open_id, open_record = self.create_ingestion_scratch(
+            session_state="OPEN",
+        )
+        cancelled_id, cancelled_record = self.create_ingestion_scratch(
+            session_state="CANCELLED",
+        )
+        complete_id, complete_record = self.create_ingestion_scratch(
+            session_state="COMPLETE",
+        )
+        failed_id, failed_record = self.create_ingestion_scratch(
+            session_state="FAILED",
+            lease_expires_at=now - timedelta(seconds=1),
+        )
+
+        result = self._claim_ingestion_scratch(now=now)
+        self.assertEqual(
+            {claim["record_id"] for claim in result["claims"]},
+            {cancelled_record, complete_record, failed_record},
+        )
+        self.assertEqual(result["quarantined"], 0)
+        with self.repository._session() as session:
+            active = session.get(WorkflowScratchOwnershipRecord, active_record)
+            opened = session.get(WorkflowScratchOwnershipRecord, open_record)
+            cancelled = session.get(WorkflowScratchOwnershipRecord, cancelled_record)
+            complete = session.get(WorkflowScratchOwnershipRecord, complete_record)
+            failed = session.get(WorkflowScratchOwnershipRecord, failed_record)
+            self.assertIsNone(active.claim_token_sha256)
+            self.assertIsNone(opened.claim_token_sha256)
+            self.assertIsNotNone(cancelled.claim_token_sha256)
+            self.assertIsNotNone(complete.claim_token_sha256)
+            self.assertIsNotNone(failed.claim_token_sha256)
+
+    def test_ingestion_scratch_foreign_worker_or_boot_is_quarantined(self):
+        ingestion_id, record_id = self.create_ingestion_scratch(
+            worker_id="foreign-host",
+            boot_id="foreign-boot",
+        )
+        result = self._claim_ingestion_scratch()
+        self.assertEqual(result["claims"], [])
+        self.assertEqual(result["quarantined"], 1)
+        with self.repository._session() as session:
+            record = session.get(WorkflowScratchOwnershipRecord, record_id)
+            owner = session.get(IngestionSessionRecord, ingestion_id)
+            self.assertEqual(record.state, "QUARANTINED")
+            self.assertEqual(record.last_error_code, "worker_or_boot_identity_mismatch")
+            self.assertIsNone(record.claim_token_sha256)
+            self.assertTrue(owner.cleanup_pending)
+
+    def test_ingestion_scratch_root_and_pid_namespace_mismatches_are_quarantined(self):
+        _, wrong_root = self.create_ingestion_scratch(root_device=99)
+        _, wrong_namespace = self.create_ingestion_scratch(pid_namespace_inode=99)
+
+        result = self._claim_ingestion_scratch()
+        self.assertEqual(result["claims"], [])
+        self.assertEqual(result["quarantined"], 2)
+        with self.repository._session() as session:
+            root_record = session.get(WorkflowScratchOwnershipRecord, wrong_root)
+            namespace_record = session.get(WorkflowScratchOwnershipRecord, wrong_namespace)
+            self.assertEqual(root_record.last_error_code, "root_identity_mismatch")
+            self.assertEqual(namespace_record.last_error_code, "pid_namespace_identity_mismatch")
+
+    def test_ingestion_scratch_missing_process_identity_is_quarantined(self):
+        _, record_id = self.create_ingestion_scratch(process_identity=False)
+        result = self._claim_ingestion_scratch()
+        self.assertEqual(result["claims"], [])
+        self.assertEqual(result["quarantined"], 1)
+        with self.repository._session() as session:
+            record = session.get(WorkflowScratchOwnershipRecord, record_id)
+            self.assertEqual(record.state, "QUARANTINED")
+            self.assertEqual(record.last_error_code, "process_identity_missing")
+
+    def test_ingestion_scratch_retry_exhaustion_quarantines_and_keeps_cleanup_pending(self):
+        ingestion_id, record_id = self.create_ingestion_scratch()
+        now = utcnow()
+        claim = self._claim_ingestion_scratch(now=now)["claims"][0]
+        state = self.repository.complete_ingestion_scratch_cleanup(
+            record_id=record_id,
+            ingestion_id=ingestion_id,
+            claim_token=claim["claim_token"],
+            outcome="RETRY",
+            reason="io_EBUSY",
+            retry_delay_seconds=1,
+            max_attempts=1,
+            now=now,
+        )
+        self.assertEqual(state, "QUARANTINED")
+        with self.repository._session() as session:
+            record = session.get(WorkflowScratchOwnershipRecord, record_id)
+            owner = session.get(IngestionSessionRecord, ingestion_id)
+            self.assertEqual(record.cleanup_attempts, 1)
+            self.assertEqual(record.last_error_code, "cleanup_retry_exhausted")
+            self.assertTrue(owner.cleanup_pending)
 
     def record_test_termination_receipt(
             self, job_id, stage_key, attempt_id, lease_token, worker_id,
