@@ -979,9 +979,9 @@ class IncrementalIngestionService:
                     raise IngestionConflict(
                         "ingestion scratch cleanup child identity does not match its owner record"
                     )
-            elif child_info is not None:
+            elif child_info is not None and outcome not in {"MISSING", "QUARANTINED"}:
                 raise IngestionConflict(
-                    "uncommitted ingestion scratch cannot supply a cleanup child identity"
+                    "uncommitted ingestion scratch cannot supply this cleanup child identity"
                 )
             if record.state == outcome:
                 return record.state
