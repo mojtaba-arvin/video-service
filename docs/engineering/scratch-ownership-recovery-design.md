@@ -1,6 +1,6 @@
 # Scratch ownership and orphan recovery design
 
-Status: implementation contract for Issue #72. Attempt reaping is implemented behind an opt-in; ingestion scratch registration and normal cleanup are implemented, but ingestion recovery/reaping and disk enforcement are not enabled.
+Status: implementation contract for Issue #72. Attempt reaping is implemented behind an opt-in; ingestion scratch registration and normal cleanup are implemented only when a non-empty explicit scratch root and known worker/boot identity are configured. Otherwise no `INGESTION` ownership row is registered. Ingestion recovery/reaping and disk enforcement are not enabled.
 
 ## Ownership record
 
@@ -143,11 +143,18 @@ The Attempt host-local reaper is implemented behind an explicit opt-in:
   plus a matching authenticated termination receipt. It uses bounded claims/retries.
 - PR #473 and migrations 0028/0029 add the ingestion finalization lease and persist
   worker/boot identity while the lease is active.
-- PR #482 now creates `INGESTION` ownership rows before child creation when an
-  explicit `WORKFLOW_INGESTION_SCRATCH_ROOT` and known worker/boot identity are
-  configured. It records root and child device/inode, fences activation on the
+- PR #482 now creates `INGESTION` ownership rows before child creation only when a
+  non-empty explicit `WORKFLOW_INGESTION_SCRATCH_ROOT` and known worker/boot
+  identity are configured. If any prerequisite is absent, no ownership row is
+  registered. It records root and child device/inode, fences activation on the
   finalization lease and root identity, and records owner-fenced normal cleanup
   outcomes. The finalizer rejects symlinked roots.
+- The current `IncrementalIngestionService.finalize()` can take over an expired
+  `FINALIZING` lease by rotating the token and worker/boot identity without
+  proving the previous finalizer process has exited. This is an implementation
+  gap against the process-terminal contract above, not safe orphan recovery.
+  Issue #483 owns process-aware takeover/cancellation arbitration; expiry alone
+  must not authorize deletion or concurrent finalization.
 - The current `AttemptScratchReaper` still processes **Attempt-owned rows only**.
   It does not recover expired ingestion finalizers, prove ingestion process
   termination, reconcile already-published source objects, or reap `INGESTION`
