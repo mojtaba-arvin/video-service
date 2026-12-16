@@ -2740,11 +2740,12 @@ class WorkflowRepository:
             return self._legacy_task_execution_snapshot(record)
 
     def get_legacy_task_handoff(self, execution_id):
-        """Return the single verified local scratch record for a completed download handoff.
+        """Return verified active scratch owners for a completed input handoff.
 
-        The returned host/process identity is evidence for a caller to compare
-        with its current worker before opening the path. It is not permission
-        to use a foreign-host path or to delete scratch.
+        A single execution may accumulate scratch records on different hosts as
+        it moves between Celery stages. Each record keeps its own host/boot and
+        inode identity; callers must select only a record local to their worker
+        and verify its file digest before reuse.
         """
         with self._session() as session:
             execution = session.get(
@@ -2762,34 +2763,37 @@ class WorkflowRepository:
                     WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
                     WorkflowScratchOwnershipRecord.legacy_task_execution_id
                     == execution.id,
-                    WorkflowScratchOwnershipRecord.purpose == "input-download",
+                    WorkflowScratchOwnershipRecord.purpose.in_(
+                        ("input-download", "input-analysis")
+                    ),
                     WorkflowScratchOwnershipRecord.state == "ACTIVE",
                 ).order_by(
-                    WorkflowScratchOwnershipRecord.registered_at,
-                    WorkflowScratchOwnershipRecord.id,
+                    WorkflowScratchOwnershipRecord.registered_at.desc(),
+                    WorkflowScratchOwnershipRecord.id.desc(),
                 )
             ).scalars().all()
-            if len(records) != 1:
+            if not records or not any(
+                    record.purpose == "input-download" for record in records):
                 raise InvalidStateTransition(
-                    "legacy task handoff must have exactly one active input scratch record"
+                    "legacy task handoff has no active input download scratch record"
                 )
 
-            record = records[0]
-            if (
-                    record.worker_id != execution.worker_id
-                    or record.boot_id != execution.boot_id
-                    or record.process_pid != execution.process_pid
-                    or record.process_start_ticks != execution.process_start_ticks
-                    or record.pid_namespace_inode != execution.pid_namespace_inode
-                    or record.child_device is None
-                    or record.child_inode is None):
-                raise InvalidStateTransition(
-                    "legacy task handoff scratch identity does not match its execution"
-                )
-
-            return {
-                "execution": self._legacy_task_execution_snapshot(execution),
-                "scratch": {
+            scratch_records = []
+            for record in records:
+                if (
+                        not record.worker_id
+                        or not record.boot_id
+                        or record.process_pid is None
+                        or record.process_start_ticks is None
+                        or record.pid_namespace_inode is None
+                        or record.root_device is None
+                        or record.root_inode is None
+                        or record.child_device is None
+                        or record.child_inode is None):
+                    raise InvalidStateTransition(
+                        "legacy task handoff scratch identity is incomplete"
+                    )
+                scratch_records.append({
                     "record_id": record.id,
                     "purpose": record.purpose,
                     "root_path": record.root_path,
@@ -2804,7 +2808,13 @@ class WorkflowRepository:
                     "process_start_ticks": record.process_start_ticks,
                     "pid_namespace_inode": record.pid_namespace_inode,
                     "state": record.state,
-                },
+                    "registered_at": record.registered_at,
+                })
+
+            return {
+                "execution": self._legacy_task_execution_snapshot(execution),
+                "scratch": scratch_records[0],
+                "scratch_records": scratch_records,
             }
 
     @staticmethod

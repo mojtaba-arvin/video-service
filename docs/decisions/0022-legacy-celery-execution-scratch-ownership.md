@@ -24,7 +24,7 @@ The public `request_id` is a correlation key and may be supplied directly to exp
 
 - Add a durable `LegacyTaskExecution` record with a stable execution UUID, Job/stage binding, execution state, attempt generation, worker ID, boot ID, process PID/start ticks/PID-namespace identity, lease-token digest/expiry, and verified file metadata.
 - Extend the shared scratch-ownership ledger with a `LEGACY_TASK` owner kind and a foreign-keyed execution identity. Preserve the existing `ATTEMPT` and `INGESTION` constraints and compatibility view.
-- Register the intended root and child before creating them. Persist root and child device/inode before writing payload bytes. Store only opaque references, hashes, sizes and bounded status/error codes; never persist payloads, signed URLs or raw lease tokens.
+- Register the intended root and child before creating them. Persist root and child device/inode before writing payload bytes. Each cross-stage re-fetch receives its own scratch-owner record, retaining the original host/boot/process identity instead of overwriting it on the execution row. Store only opaque references, hashes, sizes and bounded status/error codes; never persist payloads, signed URLs or raw lease tokens.
 - Use an explicit `WORKFLOW_LEGACY_TASK_SCRATCH_ROOT`. Execution UUIDs, not request IDs, form child names. Root/child creation, verification and deletion reuse the existing no-follow descriptor-relative path primitives.
 
 ### 3. Make the task handoff portable and verifiable
