@@ -45,9 +45,12 @@ configured Ingestion scratch mount:
 | `WORKFLOW_INGESTION_SCRATCH_REAPER_RETRY_DELAY_SECONDS` | `30` | Delay before retry |
 
 `WORKFLOW_HOST_WORKER_ID` must remain stable for the lifetime of the host
-identity. Existing deployments may temporarily fall back to
-`ATTEMPT_CGROUP_V2_WORKER_ID`; new ingestion-only deployments should set the
-generic host variable. The reaper does not inspect
+identity. When migrating an existing deployment that has persisted scratch or
+finalization records under `ATTEMPT_CGROUP_V2_WORKER_ID`, set
+`WORKFLOW_HOST_WORKER_ID` to that exact same value before disabling cgroup-v2
+Attempt supervision; changing the identifier during rollout makes old records
+look foreign and intentionally quarantines them. New ingestion-only deployments
+should set the generic host variable directly. The reaper does not inspect
 `ATTEMPT_CGROUP_V2_ENABLED`.
 
 Do not enable the flag in shared application environments until the scratch
