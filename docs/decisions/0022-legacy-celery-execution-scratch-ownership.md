@@ -45,6 +45,7 @@ The public `request_id` is a correlation key and may be supplied directly to exp
 ### 5. Fence retry, duplicate delivery, revoke and worker loss
 
 - Each execution attempt obtains a fresh opaque lease token; persist only its digest. All register, activate, handoff, renew, complete and cleanup transitions lock the execution row and compare the current generation, lease digest, worker, boot and process identity.
+- Long-running S3 transfers renew the lease from bounded progress callbacks, and FFprobe/processing boundaries assert ownership before handoff. A failed renewal fences the worker; raw lease tokens never enter Celery kwargs, task results, Redis, logs or events.
 - Duplicate deliveries return the existing completed handoff or contend on the same lease; they never create a second mutable directory for the same execution generation.
 - Retry after an incomplete download creates a new child generation. A previous generation is immutable and may be reaped only after its exact process is proven terminal.
 - Revocation is durable and idempotent. Cleanup waits for the owning process to exit; a Celery revoke signal or task return is not proof that descendants have stopped writing.

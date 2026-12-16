@@ -2,12 +2,15 @@
 import os
 import secrets
 
+from video_streaming import settings
 from video_streaming.scratch_paths import (
     ScratchPathIdentityError,
     create_private_scratch_directory,
     hash_private_scratch_file,
     open_private_scratch_file,
     open_safe_scratch_root,
+    read_boot_id,
+    read_process_identity,
 )
 
 
@@ -111,19 +114,30 @@ class LegacyTaskScratchSession:
             file_name,
             expected_size,
             callback=None,
-            purpose="input-download"):
+            purpose="input-download",
+            complete_handoff=True,
+            heartbeat=None):
         """Stream, fsync, hash and durably hand off one downloaded object."""
         scratch = None
         try:
             scratch = self.allocate_file(
                 execution_id, lease_token, purpose, file_name
             )
+            if heartbeat is not None:
+                heartbeat.assert_owned()
+
+            def transfer_progress(*args, **kwargs):
+                if heartbeat is not None:
+                    heartbeat.on_progress(*args, **kwargs)
+                if callback is not None:
+                    callback(*args, **kwargs)
+
             with os.fdopen(scratch.pop("file_descriptor"), "wb") as target:
                 downloaded = s3_service.download_to_fileobj(
                     object_key,
                     target,
                     bucket_name=bucket_name,
-                    callback=callback,
+                    callback=transfer_progress,
                 )
                 if not downloaded:
                     raise LegacyTaskScratchDownloadError(
@@ -132,6 +146,8 @@ class LegacyTaskScratchSession:
                 target.flush()
                 os.fsync(target.fileno())
 
+            if heartbeat is not None:
+                heartbeat.assert_owned()
             verified = hash_private_scratch_file(
                 scratch["root_path"],
                 scratch["child_name"],
@@ -147,12 +163,16 @@ class LegacyTaskScratchSession:
                 raise LegacyTaskScratchDownloadError(
                     "downloaded source size differs from object metadata"
                 )
-            execution = self.repository.complete_legacy_task_handoff(
-                execution_id,
-                lease_token,
-                verified["sha256"],
-                verified["size_bytes"],
-            )
+            if heartbeat is not None:
+                heartbeat.assert_owned()
+            execution = None
+            if complete_handoff:
+                execution = self.repository.complete_legacy_task_handoff(
+                    execution_id,
+                    lease_token,
+                    verified["sha256"],
+                    verified["size_bytes"],
+                )
             return {
                 "execution": execution,
                 "scratch": {
@@ -227,3 +247,24 @@ class LegacyTaskScratchSession:
         )
         self.repository.mark_legacy_task_scratch_cleanup_pending(execution_id)
         return result
+
+def current_legacy_task_scratch_session(repository):
+    """Build a session from the stable per-host identity shared with the reaper."""
+    worker_id = (
+        settings.WORKFLOW_HOST_WORKER_ID
+        or settings.ATTEMPT_CGROUP_V2_WORKER_ID
+    )
+    boot_id = read_boot_id()
+    process_identity = read_process_identity(os.getpid())
+    if boot_id == "unknown" or process_identity is None:
+        raise RuntimeError(
+            "legacy task scratch requires verifiable host and process identity"
+        )
+    return LegacyTaskScratchSession(
+        repository,
+        settings.WORKFLOW_LEGACY_TASK_SCRATCH_ROOT,
+        worker_id,
+        boot_id,
+        process_identity,
+    )
+
