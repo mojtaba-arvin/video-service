@@ -45,7 +45,7 @@ class LegacyInputFunnelTests(unittest.TestCase):
         task = FakeFunnelTask()
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True):
-            result = inputs_funnel._orig_run(
+            result = inputs_funnel._orig_run.__func__(
                 task,
                 request_id="job-1",
                 video_path="/private/video.mp4",
