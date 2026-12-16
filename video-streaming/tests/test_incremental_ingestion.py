@@ -11,6 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from video_streaming.workflows.artifact_store import (
+    ArtifactStoreError,
     S3ArtifactStore,
     ingestion_scoped_object_key,
     parse_artifact_uri,
@@ -518,6 +519,115 @@ class IncrementalIngestionTests(unittest.TestCase):
             self.assertEqual(
                 session.query(ArtifactRecord).filter_by(job_id=self.job_id).count(),
                 1,
+            )
+
+    def test_finalize_reconciles_source_after_readback_before_artifact_commit(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+        original_download = self.store.download_file
+        settings.ATTEMPT_CGROUP_V2_WORKER_ID = "test-host-worker"
+        current_identity = read_process_identity(os.getpid())
+        prior_pid = 424248
+        source_key = ingestion_scoped_object_key("source/source.mp4", ingestion_id)
+
+        def readback_then_crash(uri, destination_path, expected_sha256=None, on_chunk=None):
+            result = original_download(
+                uri,
+                destination_path,
+                expected_sha256=expected_sha256,
+                on_chunk=on_chunk,
+            )
+            if parse_artifact_uri(uri)[1] == source_key:
+                raise RuntimeError("simulated worker loss after source readback")
+            return result
+
+        self.store.download_file = readback_then_crash
+        try:
+            with patch(
+                "video_streaming.workflows.incremental_ingestion.read_boot_id",
+                return_value="test-boot-id",
+            ):
+                with self.assertRaisesRegex(RuntimeError, "after source readback"):
+                    self.service.finalize(ingestion_id)
+        finally:
+            self.store.download_file = original_download
+
+        self.assertIn(("media-output", source_key), self.s3.objects)
+        with self.sessions.begin() as session:
+            row = session.get(IngestionSessionRecord, ingestion_id)
+            self.assertEqual(row.state, "FINALIZING")
+            self.assertEqual(
+                session.query(ArtifactRecord).filter_by(job_id=self.job_id).count(),
+                0,
+            )
+            row.finalization_lease_expires_at = (
+                datetime.now(timezone.utc) - timedelta(seconds=1)
+            )
+            row.finalization_process_pid = prior_pid
+            row.finalization_process_start_ticks = 123458
+            row.finalization_pid_namespace_inode = current_identity["pid_namespace_inode"]
+
+        def process_identity_for(pid):
+            if pid == os.getpid():
+                return current_identity
+            if pid == prior_pid:
+                return None
+            return None
+
+        try:
+            with patch(
+                "video_streaming.workflows.incremental_ingestion.read_boot_id",
+                return_value="test-boot-id",
+            ), patch(
+                "video_streaming.workflows.incremental_ingestion.read_process_identity",
+                side_effect=process_identity_for,
+            ):
+                result = self.service.finalize(ingestion_id)
+        finally:
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
+
+        self.assertEqual(result["state"], "COMPLETE")
+        self.assertEqual(
+            self.s3.objects[("media-output", source_key)]["body"],
+            b"abcdefgh",
+        )
+        with self.sessions() as session:
+            self.assertEqual(
+                session.query(ArtifactRecord).filter_by(job_id=self.job_id).count(),
+                1,
+            )
+
+    def test_finalize_rejects_conflicting_existing_immutable_source_object(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        source_key = ingestion_scoped_object_key("source/source.mp4", ingestion_id)
+        conflicting = b"conflicting"
+        self.s3.objects[("media-output", source_key)] = {
+            "body": conflicting,
+            "Metadata": {
+                "sha256": hashlib.sha256(conflicting).hexdigest(),
+                "ingestion_id": ingestion_id,
+            },
+            "ContentType": "application/octet-stream",
+        }
+
+        with self.assertRaisesRegex(
+            ArtifactStoreError,
+            "immutable ingestion artifact key already contains different content",
+        ):
+            self.service.finalize(ingestion_id)
+
+        snapshot = self.service.get(ingestion_id)
+        self.assertEqual(snapshot["state"], "FINALIZING")
+        self.assertIsNone(snapshot["final_artifact_id"])
+        self.assertIsNone(snapshot["final_artifact_uri"])
+        with self.sessions() as session:
+            self.assertEqual(
+                session.query(ArtifactRecord).filter_by(job_id=self.job_id).count(),
+                0,
             )
 
     def test_finalize_refuses_expired_lease_while_prior_process_is_live(self):
