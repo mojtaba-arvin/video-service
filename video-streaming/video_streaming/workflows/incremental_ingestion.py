@@ -1352,6 +1352,22 @@ class IncrementalIngestionService:
         return self.get(ingestion_id)
 
     def cancel(self, ingestion_id):
+        worker_id = settings.ATTEMPT_CGROUP_V2_WORKER_ID or None
+        boot_id = read_boot_id() if worker_id else None
+        current_identity = None
+        if worker_id and boot_id and boot_id != "unknown":
+            try:
+                current_identity = read_process_identity(os.getpid())
+            except ScratchPathIdentityError:
+                current_identity = None
+        current_pid_namespace_inode = None
+        if (
+            current_identity is not None
+            and current_identity["pid_namespace_inode"]
+            == current_identity["current_pid_namespace_inode"]
+        ):
+            current_pid_namespace_inode = current_identity["pid_namespace_inode"]
+        now = utcnow()
         with self._sessions.begin() as session:
             row = session.query(IngestionSessionRecord).filter_by(
                 id=ingestion_id
@@ -1359,12 +1375,32 @@ class IncrementalIngestionService:
             if row.state == "COMPLETE":
                 raise IngestionConflict("a completed source cannot be cancelled")
             if row.state == "FINALIZING":
-                raise IngestionConflict("finalization is in progress; retry cancellation after it settles")
+                lease_expires_at = _as_utc(row.finalization_lease_expires_at)
+                if lease_expires_at is None or lease_expires_at > now:
+                    raise IngestionFinalizationBusy(
+                        "finalization lease has not expired; cancellation cannot win yet"
+                    )
+                if not _previous_finalizer_is_terminal(
+                    row,
+                    worker_id,
+                    boot_id,
+                    current_pid_namespace_inode,
+                ):
+                    raise IngestionFinalizationBusy(
+                        "prior finalizer process is live or its terminality cannot be verified"
+                    )
             if row.state != "CANCELLED":
                 row.state = "CANCELLED"
+                row.finalization_token_sha256 = None
+                row.finalization_lease_expires_at = None
+                row.finalization_worker_id = None
+                row.finalization_boot_id = None
+                row.finalization_process_pid = None
+                row.finalization_process_start_ticks = None
+                row.finalization_pid_namespace_inode = None
                 row.revision += 1
                 row.cleanup_pending = True
-                row.updated_at = utcnow()
+                row.updated_at = now
 
             # Remove only this ingestion's eligibility evidence. A coalesced
             # pending wake-up may still be needed by another Stage/ingestion.
