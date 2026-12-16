@@ -9716,5 +9716,57 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(result["quarantined"], 0)
 
 
+
+    def test_legacy_task_scratch_reaper_leaves_other_hosts_records_for_their_owner(self):
+        job_id = self.create_job()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:foreign-host", "DOWNLOAD_INPUT", "9" * 64
+        )
+        now = utcnow()
+        process = {
+            "pid": 4242,
+            "start_ticks": 123456,
+            "pid_namespace_inode": 30,
+        }
+        owner_claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-a", "boot-a", process,
+            lease_ttl_seconds=60, now=now,
+        )
+        record_id = self.repository.register_legacy_task_scratch(
+            execution["id"], owner_claim["lease_token"], "input-download",
+            self.ingestion_scratch_root_path, 10, 20, "input-foreign-host",
+            "host-a", "boot-a", process, now=now,
+        )
+        self.repository.activate_legacy_task_scratch(
+            record_id, execution["id"], owner_claim["lease_token"],
+            10, 20, 10, 31, now=now + timedelta(seconds=1),
+        )
+        self.repository.finish_legacy_task_execution(
+            execution["id"], owner_claim["lease_token"], "COMPLETE",
+            now=now + timedelta(seconds=2),
+        )
+        self.repository.mark_legacy_task_scratch_cleanup_pending(
+            execution["id"], now=now + timedelta(seconds=3)
+        )
+
+        result = self.repository.claim_legacy_task_scratch_cleanup(
+            root_path=self.ingestion_scratch_root_path,
+            root_device=10,
+            root_inode=20,
+            worker_id="host-b",
+            boot_id="boot-b",
+            pid_namespace_inode=30,
+            limit=10,
+            claim_ttl_seconds=60,
+            now=now + timedelta(seconds=4),
+        )
+        self.assertEqual(result["claims"], [])
+        self.assertEqual(result["quarantined"], 0)
+        with self.repository._session() as session:
+            record = session.get(WorkflowScratchOwnershipRecord, record_id)
+            self.assertEqual(record.state, "CLEANUP_PENDING")
+            self.assertIsNone(record.claim_token_sha256)
+
+
 if __name__ == "__main__":
     unittest.main()
