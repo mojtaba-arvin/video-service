@@ -171,6 +171,7 @@ def ingestion_temporary_directory(
                     token_hash=token_hash,
                     outcome=outcome,
                     reason=reason,
+                    child_info=child_info,
                 )
             except Exception:
                 _LOG.exception("could not record failed ingestion scratch allocation")
