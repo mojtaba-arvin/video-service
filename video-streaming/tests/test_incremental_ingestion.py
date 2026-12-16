@@ -35,6 +35,7 @@ class _Body(io.BytesIO):
 class _S3:
     def __init__(self):
         self.objects = {}
+        self.upload_paths = []
 
     def put_object(self, Bucket, Key, Body, **kwargs):
         identity = (Bucket, Key)
@@ -45,6 +46,7 @@ class _S3:
                 "Error": {"Code": "PreconditionFailed"},
             }
             raise error
+        self.upload_paths.append(getattr(Body, "name", None))
         self.objects[identity] = {
             "body": Body.read(),
             "Metadata": kwargs.get("Metadata", {}),
@@ -173,6 +175,34 @@ class IncrementalIngestionTests(unittest.TestCase):
             self.service.finalize(ingestion_id)
         self.assertEqual(self.service.get(ingestion_id)["state"], "FINALIZING")
 
+    def test_chunk_upload_staging_uses_ingestion_scratch_not_attempt_scratch(self):
+        ingestion_id = self.create(b"abcdefgh")
+        original_ingestion_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT
+        original_attempt_root = settings.WORKFLOW_ATTEMPT_SCRATCH_ROOT
+        with tempfile.TemporaryDirectory() as scratch_root, tempfile.TemporaryDirectory() as attempt_root:
+            settings.WORKFLOW_INGESTION_SCRATCH_ROOT = scratch_root
+            settings.WORKFLOW_ATTEMPT_SCRATCH_ROOT = attempt_root
+            try:
+                self.add(ingestion_id, 0, b"abcd")
+            finally:
+                settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_ingestion_root
+                settings.WORKFLOW_ATTEMPT_SCRATCH_ROOT = original_attempt_root
+
+            self.assertEqual(len(self.s3.upload_paths), 1)
+            upload_path = self.s3.upload_paths[0]
+            self.assertEqual(
+                os.path.commonpath((scratch_root, os.path.realpath(upload_path))),
+                os.path.realpath(scratch_root),
+            )
+            self.assertFalse(os.path.exists(upload_path))
+            self.assertEqual(os.listdir(scratch_root), [])
+            self.assertEqual(os.listdir(attempt_root), [])
+            chunk_uri = self.service.progressive_view(ingestion_id)["chunks"][0]["artifact_uri"]
+            self.assertEqual(
+                parse_artifact_uri(chunk_uri)[1],
+                "ingestions/{}/chunks/00000000".format(ingestion_id),
+            )
+
     def test_finalize_uses_configured_session_scratch_root_and_cleans_it(self):
         ingestion_id = self.create(b"abcdefgh")
         self.add(ingestion_id, 0, b"abcd")
@@ -180,7 +210,7 @@ class IncrementalIngestionTests(unittest.TestCase):
         original_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT
         with tempfile.TemporaryDirectory() as scratch_root:
             observed_paths = []
-            original_put_file = self.store.put_file
+            original_put_file = self.store.put_file_for_ingestion
 
             def inspect_put_file(path, *args, **kwargs):
                 observed_paths.append(os.path.realpath(path))
@@ -191,14 +221,18 @@ class IncrementalIngestionTests(unittest.TestCase):
                 return original_put_file(path, *args, **kwargs)
 
             settings.WORKFLOW_INGESTION_SCRATCH_ROOT = scratch_root
-            self.store.put_file = inspect_put_file
+            self.store.put_file_for_ingestion = inspect_put_file
             try:
                 result = self.service.finalize(ingestion_id)
             finally:
-                self.store.put_file = original_put_file
+                self.store.put_file_for_ingestion = original_put_file
                 settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_root
 
             self.assertEqual(result["state"], "COMPLETE")
+            self.assertEqual(
+                parse_artifact_uri(result["final_artifact_uri"])[1],
+                "ingestions/{}/source/source.mp4".format(ingestion_id),
+            )
             self.assertEqual(len(observed_paths), 1)
             self.assertFalse(os.listdir(scratch_root))
 
@@ -238,19 +272,19 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.add(ingestion_id, 0, b"abcd")
         self.add(ingestion_id, 1, b"efgh")
         original_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT
-        original_put_file = self.store.put_file
+        original_put_file = self.store.put_file_for_ingestion
         with tempfile.TemporaryDirectory() as scratch_root:
             settings.WORKFLOW_INGESTION_SCRATCH_ROOT = scratch_root
 
             def fail_put_file(path, *args, **kwargs):
                 raise RuntimeError("simulated publication failure")
 
-            self.store.put_file = fail_put_file
+            self.store.put_file_for_ingestion = fail_put_file
             try:
                 with self.assertRaisesRegex(RuntimeError, "simulated publication failure"):
                     self.service.finalize(ingestion_id)
             finally:
-                self.store.put_file = original_put_file
+                self.store.put_file_for_ingestion = original_put_file
                 settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_root
             self.assertFalse(os.listdir(scratch_root))
 
@@ -722,7 +756,7 @@ class IncrementalIngestionTests(unittest.TestCase):
         ingestion_id = self.create(b"abcdefgh")
         self.add(ingestion_id, 0, b"abcd")
         self.add(ingestion_id, 1, b"efgh")
-        original_put_file = self.store.put_file
+        original_put_file = self.store.put_file_for_ingestion
 
         def inspect_publication(*args, **kwargs):
             with self.sessions() as session:
@@ -739,7 +773,7 @@ class IncrementalIngestionTests(unittest.TestCase):
                 )
             return original_put_file(*args, **kwargs)
 
-        self.store.put_file = inspect_publication
+        self.store.put_file_for_ingestion = inspect_publication
         result = self.service.finalize(ingestion_id)
         self.assertEqual(result["state"], "COMPLETE")
         self.assertEqual(result["revision"], 4)

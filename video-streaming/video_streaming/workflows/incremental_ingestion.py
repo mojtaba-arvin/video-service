@@ -396,10 +396,28 @@ class IncrementalIngestionService:
                     raise IngestionConflict("finalization has already started")
                 chunk_size = row.chunk_size_bytes
 
-            logical_key = "ingestions/{}/chunks/{:08d}".format(ingestion_id, chunk_index)
-            stored = self._store.put_bytes(
-                payload, logical_key, chunk_id, media_type="application/octet-stream"
+            configured_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT or tempfile.gettempdir()
+            scratch_root = ensure_safe_scratch_root(
+                os.path.realpath(configured_root),
+                create=False,
+                reject_percent=False,
             )
+            session_key = hashlib.sha256(
+                str(ingestion_id).encode("utf-8")
+            ).hexdigest()[:16]
+            with tempfile.TemporaryDirectory(
+                    prefix="video-ingestion-{}-chunk-".format(session_key),
+                    dir=scratch_root) as scratch_directory:
+                ensure_private_scratch_directory(scratch_directory, scratch_root)
+                stored = self._store.put_bytes_for_ingestion(
+                    payload,
+                    "chunks/{:08d}".format(chunk_index),
+                    ingestion_id,
+                    scratch_directory,
+                    scratch_root,
+                    media_type="application/octet-stream",
+                    chunk_id=chunk_id,
+                )
             try:
                 with self._sessions.begin() as session:
                     row = session.query(IngestionSessionRecord).filter_by(
@@ -861,9 +879,13 @@ class IncrementalIngestionService:
                 raise IngestionConflict("assembled source checksum mismatch")
 
             self._renew_finalization_lease(ingestion_id, token_hash)
-            published = self._store.put_file(
-                assembled, "ingestions/{}/source/{}".format(ingestion_id, source_name),
-                ingestion_id, media_type="application/octet-stream",
+            published = self._store.put_file_for_ingestion(
+                assembled,
+                "source/{}".format(source_name),
+                ingestion_id,
+                directory,
+                scratch_root,
+                media_type="application/octet-stream",
             )
             readback = self._store.download_file(
                 published["uri"],

@@ -1,9 +1,10 @@
-"""Pure helpers for immutable, attempt-scoped artifact identities."""
+"""Pure helpers for immutable Attempt- and ingestion-scoped artifact identities."""
 
 import re
 
 
 _ATTEMPT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_INGESTION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 def attempt_scoped_object_key(public_key, attempt_id):
@@ -57,3 +58,24 @@ def attempt_scoped_local_output_path(base_path, attempt_id):
         attempt_id,
     )
     return os.path.join(attempt_directory, filename), attempt_directory
+
+
+def ingestion_scoped_object_key(logical_key, ingestion_id):
+    """Return an immutable object key beneath one ingestion-session namespace.
+
+    Unlike an Attempt key, this namespace is stable for the lifetime of the
+    ingestion session and is independent of worker/task Attempt identifiers.
+    """
+    if (
+            not isinstance(logical_key, str)
+            or not logical_key
+            or logical_key.startswith("/")
+            or "\\" in logical_key
+            or "\x00" in logical_key):
+        raise ValueError("logical_key must be a safe relative object key")
+    parts = logical_key.split("/")
+    if any(part in ("", ".", "..") for part in parts) or parts[0] == "ingestions":
+        raise ValueError("logical_key must be relative to the ingestion namespace")
+    if not isinstance(ingestion_id, str) or not _INGESTION_ID.fullmatch(ingestion_id):
+        raise ValueError("ingestion_id must be a bounded opaque identifier")
+    return "ingestions/{}/{}".format(ingestion_id, logical_key)

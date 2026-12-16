@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from video_streaming import settings
+from video_streaming.scratch_paths import ScratchPathIdentityError
 
 from video_streaming.workflows.artifact_store import (
     ArtifactStoreError,
@@ -248,6 +249,82 @@ class ArtifactStoreTests(unittest.TestCase):
                 )
             with open(destination, "rb") as stream:
                 self.assertEqual(stream.read(), b"keep")
+
+    def test_ingestion_uploads_use_session_scratch_and_session_metadata(self):
+        s3 = _S3()
+        store = S3ArtifactStore(s3, "media-output")
+        with tempfile.TemporaryDirectory() as parent:
+            scratch_root = os.path.join(parent, "ingestion-scratch")
+            os.mkdir(scratch_root, 0o700)
+            with tempfile.TemporaryDirectory(dir=scratch_root) as session_directory:
+                source = os.path.join(parent, "source.bin")
+                with open(source, "wb") as stream:
+                    stream.write(b"session-owned-source")
+
+                published = store.put_file_for_ingestion(
+                    source,
+                    "source/source.mp4",
+                    "ingestion-0001",
+                    session_directory,
+                    scratch_root,
+                )
+                replay = store.put_file_for_ingestion(
+                    source,
+                    "source/source.mp4",
+                    "ingestion-0001",
+                    session_directory,
+                    scratch_root,
+                )
+                self.assertEqual(replay, published)
+                bucket, key = parse_artifact_uri(published["uri"])
+                self.assertEqual(key, "ingestions/ingestion-0001/source/source.mp4")
+                stored = s3.objects[(bucket, key)]
+                self.assertEqual(stored["Metadata"]["ingestion_id"], "ingestion-0001")
+                self.assertNotIn("attempt_id", stored["Metadata"])
+
+                chunk = store.put_bytes_for_ingestion(
+                    b"chunk-payload",
+                    "chunks/00000000",
+                    "ingestion-0001",
+                    session_directory,
+                    scratch_root,
+                    chunk_id="chunk-0001",
+                )
+                chunk_bucket, chunk_key = parse_artifact_uri(chunk["uri"])
+                self.assertEqual(
+                    chunk_key, "ingestions/ingestion-0001/chunks/00000000"
+                )
+                chunk_metadata = s3.objects[(chunk_bucket, chunk_key)]["Metadata"]
+                self.assertEqual(chunk_metadata["ingestion_id"], "ingestion-0001")
+                self.assertEqual(chunk_metadata["chunk_id"], "chunk-0001")
+                self.assertNotIn("attempt_id", chunk_metadata)
+
+                self.assertEqual(len(s3.upload_paths), 2)
+                for upload_path in s3.upload_paths:
+                    self.assertEqual(
+                        os.path.commonpath((session_directory, os.path.realpath(upload_path))),
+                        os.path.realpath(session_directory),
+                    )
+                    self.assertFalse(os.path.exists(upload_path))
+                self.assertEqual(os.listdir(session_directory), [])
+
+    def test_ingestion_upload_rejects_scratch_directory_outside_root(self):
+        store = S3ArtifactStore(_S3(), "media-output")
+        with tempfile.TemporaryDirectory() as parent:
+            scratch_root = os.path.join(parent, "scratch")
+            os.mkdir(scratch_root, 0o700)
+            with tempfile.TemporaryDirectory() as outside:
+                source = os.path.join(parent, "source.bin")
+                with open(source, "wb") as stream:
+                    stream.write(b"payload")
+                with self.assertRaises(ScratchPathIdentityError):
+                    store.put_file_for_ingestion(
+                        source,
+                        "source/source.mp4",
+                        "ingestion-0002",
+                        outside,
+                        scratch_root,
+                    )
 
 
 if __name__ == "__main__":
