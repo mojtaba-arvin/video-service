@@ -115,19 +115,29 @@ class LegacyTaskScratchSession:
             expected_size,
             callback=None,
             purpose="input-download",
-            complete_handoff=True):
+            complete_handoff=True,
+            heartbeat=None):
         """Stream, fsync, hash and durably hand off one downloaded object."""
         scratch = None
         try:
             scratch = self.allocate_file(
                 execution_id, lease_token, purpose, file_name
             )
+            if heartbeat is not None:
+                heartbeat.assert_owned()
+
+            def transfer_progress(*args, **kwargs):
+                if heartbeat is not None:
+                    heartbeat.on_progress(*args, **kwargs)
+                if callback is not None:
+                    callback(*args, **kwargs)
+
             with os.fdopen(scratch.pop("file_descriptor"), "wb") as target:
                 downloaded = s3_service.download_to_fileobj(
                     object_key,
                     target,
                     bucket_name=bucket_name,
-                    callback=callback,
+                    callback=transfer_progress,
                 )
                 if not downloaded:
                     raise LegacyTaskScratchDownloadError(
@@ -136,6 +146,8 @@ class LegacyTaskScratchSession:
                 target.flush()
                 os.fsync(target.fileno())
 
+            if heartbeat is not None:
+                heartbeat.assert_owned()
             verified = hash_private_scratch_file(
                 scratch["root_path"],
                 scratch["child_name"],
