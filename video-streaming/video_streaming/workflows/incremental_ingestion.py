@@ -1111,6 +1111,8 @@ class IncrementalIngestionService:
             token_hash,
             worker_id,
             boot_id,
+            scratch_root,
+            bool(settings.WORKFLOW_INGESTION_SCRATCH_ROOT),
             purpose="finalize",
         ) as directory:
             assembled = os.path.join(directory, "source")
