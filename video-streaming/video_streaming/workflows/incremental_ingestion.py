@@ -796,6 +796,9 @@ class IncrementalIngestionService:
         child_name,
         worker_id,
         boot_id,
+        process_pid,
+        process_start_ticks,
+        pid_namespace_inode,
     ):
         """Commit ingestion scratch ownership before creating its child."""
         now = utcnow()
@@ -807,6 +810,12 @@ class IncrementalIngestionService:
             raise ValueError("stable host worker identity is required")
         if not isinstance(boot_id, str) or not boot_id or len(boot_id) > 64 or boot_id == "unknown":
             raise ValueError("known host boot identity is required")
+        process_identity = (process_pid, process_start_ticks, pid_namespace_inode)
+        if any(
+            not isinstance(value, int) or isinstance(value, bool) or value <= 0
+            for value in process_identity
+        ):
+            raise ValueError("verified finalizer process identity is required")
         if not isinstance(purpose, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", purpose):
             raise ValueError("scratch purpose is invalid")
         if not isinstance(child_name, str) or not re.fullmatch(
@@ -829,6 +838,9 @@ class IncrementalIngestionService:
                 or _as_utc(owner.finalization_lease_expires_at) <= now
                 or owner.finalization_worker_id != worker_id.strip()
                 or owner.finalization_boot_id != boot_id
+                or owner.finalization_process_pid != process_pid
+                or owner.finalization_process_start_ticks != process_start_ticks
+                or owner.finalization_pid_namespace_inode != pid_namespace_inode
             ):
                 raise IngestionFinalizationBusy(
                     "ingestion finalization lease was lost before scratch registration"
@@ -853,6 +865,9 @@ class IncrementalIngestionService:
                     or record.root_inode != root_info.st_ino
                     or record.worker_id != worker_id.strip()
                     or record.boot_id != boot_id
+                    or record.process_pid != process_pid
+                    or record.process_start_ticks != process_start_ticks
+                    or record.pid_namespace_inode != pid_namespace_inode
                 ):
                     raise IngestionConflict(
                         "finalization scratch registration changed its root or host identity"
@@ -884,6 +899,9 @@ class IncrementalIngestionService:
                 worker_id=worker_id.strip(),
                 boot_id=boot_id,
                 lease_identity_sha256=token_hash,
+                process_pid=process_pid,
+                process_start_ticks=process_start_ticks,
+                pid_namespace_inode=pid_namespace_inode,
                 state="ALLOCATING",
                 cleanup_attempts=0,
                 registered_at=now,
@@ -897,7 +915,17 @@ class IncrementalIngestionService:
                 "state": record.state,
             }
 
-    def activate_scratch(self, record_id, ingestion_id, token_hash, root_info, child_info):
+    def activate_scratch(
+        self,
+        record_id,
+        ingestion_id,
+        token_hash,
+        process_pid,
+        process_start_ticks,
+        pid_namespace_inode,
+        root_info,
+        child_info,
+    ):
         """Fence ACTIVE publication on the current ingestion finalization lease."""
         now = utcnow()
         with self._sessions.begin() as session:
@@ -911,9 +939,12 @@ class IncrementalIngestionService:
                 or owner.finalization_token_sha256 != token_hash
                 or owner.finalization_lease_expires_at is None
                 or _as_utc(owner.finalization_lease_expires_at) <= now
+                or owner.finalization_process_pid != process_pid
+                or owner.finalization_process_start_ticks != process_start_ticks
+                or owner.finalization_pid_namespace_inode != pid_namespace_inode
             ):
                 raise IngestionFinalizationBusy(
-                    "ingestion finalization lease was lost before scratch activation"
+                    "ingestion finalization lease or process identity was lost before scratch activation"
                 )
             record = session.query(WorkflowScratchOwnershipRecord).filter_by(
                 id=record_id,
@@ -927,6 +958,12 @@ class IncrementalIngestionService:
             if (
                 record.worker_id != owner.finalization_worker_id
                 or record.boot_id != owner.finalization_boot_id
+                or record.process_pid != process_pid
+                or record.process_start_ticks != process_start_ticks
+                or record.pid_namespace_inode != pid_namespace_inode
+                or record.process_pid != owner.finalization_process_pid
+                or record.process_start_ticks != owner.finalization_process_start_ticks
+                or record.pid_namespace_inode != owner.finalization_pid_namespace_inode
                 or root_info.st_dev != record.root_device
                 or root_info.st_ino != record.root_inode
                 or child_info.st_dev != record.root_device
