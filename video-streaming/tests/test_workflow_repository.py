@@ -9388,12 +9388,6 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ),
             "ACTIVE",
         )
-        with self.assertRaises(IdempotencyConflict):
-            self.repository.activate_legacy_task_scratch(
-                record_id, execution["id"], claim["lease_token"],
-                10, 20, 10, 32, now=now + timedelta(seconds=2),
-            )
-
         self.repository.finish_legacy_task_execution(
             execution["id"], claim["lease_token"], "COMPLETE",
             now=now + timedelta(seconds=3),
@@ -9489,6 +9483,52 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertEqual(record.last_error_code, "root_identity_mismatch")
             self.assertIsNone(record.child_device)
             self.assertIsNone(record.child_inode)
+            execution_record = session.get(LegacyTaskExecutionRecord, execution["id"])
+            self.assertEqual(execution_record.state, "QUARANTINED")
+            self.assertIsNotNone(execution_record.terminal_at)
+
+
+
+    def test_legacy_task_scratch_child_identity_mismatch_quarantines_execution(self):
+        job_id = self.create_job()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:child-check", "DOWNLOAD_INPUT", "4" * 64
+        )
+        now = utcnow()
+        process = {
+            "pid": 4242,
+            "start_ticks": 123456,
+            "pid_namespace_inode": 30,
+        }
+        claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-a", "boot-a", process,
+            lease_ttl_seconds=60, now=now,
+        )
+        record_id = self.repository.register_legacy_task_scratch(
+            execution["id"], claim["lease_token"], "input-download",
+            self.ingestion_scratch_root_path, 10, 20, "input-child-check",
+            "host-a", "boot-a", process, now=now,
+        )
+        self.assertEqual(
+            self.repository.activate_legacy_task_scratch(
+                record_id, execution["id"], claim["lease_token"],
+                10, 20, 10, 31, now=now + timedelta(seconds=1),
+            ),
+            "ACTIVE",
+        )
+        self.assertEqual(
+            self.repository.activate_legacy_task_scratch(
+                record_id, execution["id"], claim["lease_token"],
+                10, 20, 10, 32, now=now + timedelta(seconds=2),
+            ),
+            "QUARANTINED",
+        )
+        with self.repository._session() as session:
+            record = session.get(WorkflowScratchOwnershipRecord, record_id)
+            execution_record = session.get(LegacyTaskExecutionRecord, execution["id"])
+            self.assertEqual(record.last_error_code, "child_identity_mismatch")
+            self.assertEqual(execution_record.state, "QUARANTINED")
+            self.assertIsNone(execution_record.lease_token_sha256)
 
 
 if __name__ == "__main__":
