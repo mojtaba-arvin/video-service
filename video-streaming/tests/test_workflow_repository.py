@@ -484,17 +484,42 @@ class WorkflowRepositoryTests(unittest.TestCase):
             }
         )
         finalization_values = {}
-        if lease_expires_at is not None:
-            finalization_values = {
-                "finalization_token_sha256": "f" * 64,
-                "finalization_lease_expires_at": lease_expires_at,
-                "finalization_worker_id": worker_id,
-                "finalization_boot_id": boot_id,
-                "finalization_process_pid": 4242,
-                "finalization_process_start_ticks": 123456,
-                "finalization_pid_namespace_inode": pid_namespace_inode,
-            }
+        complete_values = {}
         with self.repository._session.begin() as session:
+            if session_state == "COMPLETE":
+                artifact_id = str(uuid4())
+                artifact_uri = "s3://media-output/ingestions/{}/source.mp4".format(
+                    ingestion_id
+                )
+                artifact_sha256 = "b" * 64
+                session.add(ArtifactRecord(
+                    id=artifact_id,
+                    job_id=job_id,
+                    artifact_type="source",
+                    logical_name="source.mp4",
+                    uri=artifact_uri,
+                    media_type="video/mp4",
+                    size_bytes=1,
+                    checksum_sha256=artifact_sha256,
+                    status="AVAILABLE",
+                    metadata_json={},
+                ))
+                complete_values = {
+                    "final_artifact_id": artifact_id,
+                    "final_artifact_uri": artifact_uri,
+                    "final_size_bytes": 1,
+                    "final_sha256": artifact_sha256,
+                }
+            if lease_expires_at is not None:
+                finalization_values = {
+                    "finalization_token_sha256": "f" * 64,
+                    "finalization_lease_expires_at": lease_expires_at,
+                    "finalization_worker_id": worker_id,
+                    "finalization_boot_id": boot_id,
+                    "finalization_process_pid": 4242,
+                    "finalization_process_start_ticks": 123456,
+                    "finalization_pid_namespace_inode": pid_namespace_inode,
+                }
             session.add(IngestionSessionRecord(
                 id=ingestion_id,
                 job_id=job_id,
@@ -503,6 +528,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 max_pending_chunks=10,
                 state=session_state,
                 cleanup_pending=True,
+                **complete_values,
                 **finalization_values
             ))
             session.add(WorkflowScratchOwnershipRecord(
@@ -618,24 +644,34 @@ class WorkflowRepositoryTests(unittest.TestCase):
         open_id, open_record = self.create_ingestion_scratch(
             session_state="OPEN",
         )
-        expired_id, expired_record = self.create_ingestion_scratch(
+        cancelled_id, cancelled_record = self.create_ingestion_scratch(
             session_state="CANCELLED",
+        )
+        complete_id, complete_record = self.create_ingestion_scratch(
+            session_state="COMPLETE",
+        )
+        failed_id, failed_record = self.create_ingestion_scratch(
+            session_state="FAILED",
             lease_expires_at=now - timedelta(seconds=1),
         )
 
         result = self._claim_ingestion_scratch(now=now)
         self.assertEqual(
-            [claim["record_id"] for claim in result["claims"]],
-            [expired_record],
+            {claim["record_id"] for claim in result["claims"]},
+            {cancelled_record, complete_record, failed_record},
         )
         self.assertEqual(result["quarantined"], 0)
         with self.repository._session() as session:
             active = session.get(WorkflowScratchOwnershipRecord, active_record)
             opened = session.get(WorkflowScratchOwnershipRecord, open_record)
-            expired = session.get(WorkflowScratchOwnershipRecord, expired_record)
+            cancelled = session.get(WorkflowScratchOwnershipRecord, cancelled_record)
+            complete = session.get(WorkflowScratchOwnershipRecord, complete_record)
+            failed = session.get(WorkflowScratchOwnershipRecord, failed_record)
             self.assertIsNone(active.claim_token_sha256)
             self.assertIsNone(opened.claim_token_sha256)
-            self.assertIsNotNone(expired.claim_token_sha256)
+            self.assertIsNotNone(cancelled.claim_token_sha256)
+            self.assertIsNotNone(complete.claim_token_sha256)
+            self.assertIsNotNone(failed.claim_token_sha256)
 
     def test_ingestion_scratch_foreign_worker_or_boot_is_quarantined(self):
         ingestion_id, record_id = self.create_ingestion_scratch(
