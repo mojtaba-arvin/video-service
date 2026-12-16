@@ -2630,6 +2630,7 @@ class WorkflowRepository:
                     quarantine("child_identity_missing")
                     continue
 
+                owner.cleanup_pending = True
                 claim_token = secrets.token_urlsafe(32)
                 record.claim_token_sha256 = hashlib.sha256(
                     claim_token.encode("utf-8")
