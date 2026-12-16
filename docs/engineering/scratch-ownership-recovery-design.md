@@ -1,6 +1,6 @@
 # Scratch ownership and orphan recovery design
 
-Status: implementation contract for Issue #72. Attempt reaping is implemented behind an opt-in; ingestion scratch registration and normal cleanup are implemented only when a non-empty explicit scratch root and known worker/boot identity are configured. Otherwise no `INGESTION` ownership row is registered. Ingestion recovery/reaping and disk enforcement are not enabled.
+Status: implementation contract for Issue #72. Attempt reaping is implemented behind an opt-in; ingestion scratch registration and normal cleanup are implemented only when a non-empty explicit scratch root and known worker/boot identity are configured. Otherwise no `INGESTION` ownership row is registered. The separate Ingestion recovery/reaper implementation is merged but remains disabled pending owning-host acceptance; disk enforcement is not enabled.
 
 ## Ownership record
 
@@ -159,7 +159,7 @@ The Attempt host-local reaper is implemented behind an explicit opt-in:
   is terminal. Cancellation arbitration is fenced, and an already-published
   immutable source object is read back and reconciled before Artifact completion.
   Issue #483 is closed.
-- PR #488 implements the separate `IngestionScratchReaper` for Issue #485.
+- PR #488 merged at `e1a70323a5029856d3d4ca5294ea2cabcae25367`, completing the separate `IngestionScratchReaper` for Issue #485.
   It claims only terminal `COMPLETE`, `CANCELLED`, or `FAILED` sessions after
   the finalization lease is released/expired; verifies worker, boot, process,
   PID-namespace, root, and child identity; defers matching live owners without
@@ -170,7 +170,7 @@ The Attempt host-local reaper is implemented behind an explicit opt-in:
   value must initially equal the previous `ATTEMPT_CGROUP_V2_WORKER_ID` so
   persisted finalization/scratch identities remain stable; changing it
   intentionally makes old rows foreign and quarantined.
-- PR #488 remains under review. Its distinct
+- PR #488 is merged. Its distinct
   `WORKFLOW_INGESTION_SCRATCH_REAPER_ENABLED` flag defaults to `false`; no
   deployment or compose profile enables it. The existing
   `AttemptScratchReaper` continues to process **Attempt-owned rows only**.
