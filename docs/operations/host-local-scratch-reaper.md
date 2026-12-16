@@ -11,18 +11,24 @@ enable cgroup-v2 policy or disk enforcement. Keep both disabled until the
 deployed worker's cgroup-v2 delegation and authenticated termination-receipt
 acceptance is complete.
 
-The current `AttemptScratchReaper` handles **Attempt-owned scratch only**.
-PR #482 now writes durable `INGESTION` ownership rows before child creation when
-an explicit `WORKFLOW_INGESTION_SCRATCH_ROOT` and known worker/boot identity are
-configured, and records root/child device+inode plus normal cleanup outcomes.
-Those ingestion rows are **not** processed by this reaper.
+The `AttemptScratchReaper` in this runbook handles **Attempt-owned scratch
+only**. PR #482 also writes durable `INGESTION` ownership rows before child
+creation when an explicit `WORKFLOW_INGESTION_SCRATCH_ROOT` and known worker/boot
+identity are configured, and records root/child device+inode plus normal cleanup
+outcomes. Those ingestion rows are not processed by the Attempt reaper.
 
-Do not infer that an ingestion row is safe to delete because it is present in the
-generic ledger or because its lease expired. The ingestion path still needs
-verifiable process-terminal evidence, expired-finalizer recovery, immutable
-published-object reconciliation, and an ingestion-aware host-local reaper
-tracked by #470/#483/#485. No ingestion-reaper opt-in exists yet. Do not manually
-delete an ingestion scratch path based only on its recorded path.
+PR #487 merged process-aware finalizer recovery, deterministic cancellation
+arbitration, and immutable published-object reconciliation; Issue #483 is
+closed. PR #488 implements a separate `IngestionScratchReaper` for #485, with
+its own disabled-by-default flag, generic host worker identity, process
+PID/start-ticks/PID-namespace checks, root/child device+inode checks, bounded
+retry/quarantine, dedicated CLI, and runbook. It does not depend on
+`ATTEMPT_CGROUP_V2_ENABLED`.
+
+Until PR #488 is merged and actual host-local acceptance is completed, do not
+enable the ingestion reaper and do not infer that an ingestion row is safe to
+delete because it is present in the generic ledger or because its lease expired.
+Do not manually delete an ingestion scratch path based only on its recorded path.
 
 ## Preconditions
 
