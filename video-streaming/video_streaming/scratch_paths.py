@@ -685,6 +685,8 @@ def open_private_scratch_file(
                 "scratch_file_identity_unsafe",
                 "scratch file must be a private, worker-owned regular file",
             )
+        # Persist the directory entry before a handoff can be committed.
+        os.fsync(child_fd)
         result = file_fd, file_info
         file_fd = None
         return result
