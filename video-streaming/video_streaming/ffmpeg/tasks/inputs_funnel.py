@@ -154,7 +154,7 @@ def inputs_funnel(self,
             state=states.REVOKED,
             request_kwargs=self.request.kwargs)
 
-    return dict(
+    result = dict(
         video_path=self.cache.get(
             CacheKeysTemplates.INPUT_VIDEO_PATH.format(
                 request_id=request_id),
@@ -166,6 +166,37 @@ def inputs_funnel(self,
             decode=False
         )
     )
+    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        for input_type, prefix in (
+                (InputType.VIDEO_INPUT, "legacy_video"),
+                (InputType.WATERMARK_INPUT, "legacy_watermark")):
+            templates = {
+                "execution_id": CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID,
+                "source_key": CacheKeysTemplates.INPUT_LEGACY_SOURCE_KEY,
+                "source_bucket": CacheKeysTemplates.INPUT_LEGACY_SOURCE_BUCKET,
+                "file_name": CacheKeysTemplates.INPUT_LEGACY_FILE_NAME,
+                "handoff_sha256": CacheKeysTemplates.INPUT_LEGACY_HANDOFF_SHA256,
+                "handoff_size_bytes": CacheKeysTemplates.INPUT_LEGACY_HANDOFF_SIZE,
+            }
+            for suffix, template in templates.items():
+                value = self.cache.get(
+                    template.format(
+                        request_id=request_id,
+                        input_type=input_type,
+                    )
+                )
+                if value is not None:
+                    result[prefix + "_" + suffix] = value
+        if not result.get("legacy_video_execution_id"):
+            raise RuntimeError(
+                "video input durable execution was not aggregated"
+            )
+        if result.get("watermark_path") and not result.get(
+                "legacy_watermark_execution_id"):
+            raise RuntimeError(
+                "watermark input durable execution was not aggregated"
+            )
+    return result
 
 
 
