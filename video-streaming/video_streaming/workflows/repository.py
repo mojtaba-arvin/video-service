@@ -1584,6 +1584,12 @@ class WorkflowScratchOwnershipRecord(Base):
             ondelete="RESTRICT",
             name="fk_workflow_scratch_attempt_stage",
         ),
+        ForeignKeyConstraint(
+            ["ingestion_id"],
+            ["workflow_ingestions.id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_scratch_ingestion",
+        ),
     )
 
     id = Column(String(36), primary_key=True)
