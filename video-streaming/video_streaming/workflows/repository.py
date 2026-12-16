@@ -3105,12 +3105,27 @@ class WorkflowRepository:
                 raise InvalidStateTransition(
                     "legacy task scratch activation identity does not match its execution"
                 )
+            quarantine_reason = None
             if (
                     record.root_device != root_device
                     or record.root_inode != root_inode):
+                quarantine_reason = "root_identity_mismatch"
+            elif record.state == "ACTIVE":
+                if (
+                        record.child_device == child_device
+                        and record.child_inode == child_inode):
+                    return "ACTIVE"
+                quarantine_reason = "child_identity_mismatch"
+            if quarantine_reason:
                 record.state = "QUARANTINED"
-                record.last_error_code = "root_identity_mismatch"
+                record.last_error_code = quarantine_reason
                 record.updated_at = now
+                execution.state = "QUARANTINED"
+                execution.terminal_at = now
+                execution.last_error_code = quarantine_reason
+                execution.lease_token_sha256 = None
+                execution.lease_expires_at = None
+                execution.updated_at = now
                 workflow = session.execute(
                     select(WorkflowRecord).where(
                         WorkflowRecord.job_id == execution.job_id
@@ -3124,18 +3139,10 @@ class WorkflowRepository:
                     payload={
                         "execution_id": execution.id,
                         "record_id": record.id,
-                        "reason": "root_identity_mismatch",
+                        "reason": quarantine_reason,
                     },
                 )
                 return record.state
-            if record.state == "ACTIVE":
-                if (
-                        record.child_device == child_device
-                        and record.child_inode == child_inode):
-                    return "ACTIVE"
-                raise IdempotencyConflict(
-                    "legacy task scratch child identity changed after activation"
-                )
             if record.state != "ALLOCATING":
                 raise InvalidStateTransition(
                     "legacy task scratch cannot activate from {}".format(record.state)
