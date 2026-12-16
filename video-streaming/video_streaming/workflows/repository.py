@@ -3204,6 +3204,395 @@ class WorkflowRepository:
                 record.updated_at = now
             return len(records)
 
+
+    def claim_legacy_task_scratch_cleanup(
+            self, root_path, root_device, root_inode, worker_id, boot_id,
+            pid_namespace_inode, limit=25, claim_ttl_seconds=600, now=None):
+        """Claim only terminal LegacyTask scratch with matching host/root identity."""
+        if (
+            not isinstance(root_path, str)
+            or not os.path.isabs(root_path)
+            or os.path.normpath(root_path) != root_path
+            or any(
+                isinstance(value, bool) or not isinstance(value, int) or value <= 0
+                for value in (root_device, root_inode, pid_namespace_inode)
+            )
+            or not isinstance(worker_id, str)
+            or not worker_id.strip()
+            or not isinstance(boot_id, str)
+            or not boot_id.strip()
+            or not 1 <= int(limit) <= 100
+            or not 10 <= int(claim_ttl_seconds) <= 600
+        ):
+            raise ValueError("LegacyTask scratch reaper claim identity is invalid")
+
+        now = now or utcnow()
+        claims = []
+        quarantined_count = 0
+        with self._session.begin() as session:
+            records = session.execute(
+                select(WorkflowScratchOwnershipRecord)
+                .join(
+                    LegacyTaskExecutionRecord,
+                    WorkflowScratchOwnershipRecord.legacy_task_execution_id
+                    == LegacyTaskExecutionRecord.id,
+                )
+                .where(
+                    WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
+                    WorkflowScratchOwnershipRecord.root_path == root_path,
+                    WorkflowScratchOwnershipRecord.worker_id == worker_id.strip(),
+                    WorkflowScratchOwnershipRecord.state.in_(
+                        ("ALLOCATING", "ACTIVE", "CLEANUP_PENDING")
+                    ),
+                    LegacyTaskExecutionRecord.state.in_(
+                        ("COMPLETE", "FAILED", "CANCELLED", "QUARANTINED")
+                    ),
+                    LegacyTaskExecutionRecord.lease_token_sha256.is_(None),
+                    LegacyTaskExecutionRecord.lease_expires_at.is_(None),
+                    or_(
+                        WorkflowScratchOwnershipRecord.next_retry_at.is_(None),
+                        WorkflowScratchOwnershipRecord.next_retry_at <= now,
+                    ),
+                    or_(
+                        WorkflowScratchOwnershipRecord.claim_expires_at.is_(None),
+                        WorkflowScratchOwnershipRecord.claim_expires_at <= now,
+                    ),
+                )
+                .order_by(
+                    WorkflowScratchOwnershipRecord.registered_at,
+                    WorkflowScratchOwnershipRecord.updated_at,
+                    WorkflowScratchOwnershipRecord.id,
+                )
+                .limit(int(limit))
+                .with_for_update(skip_locked=True, of=LegacyTaskExecutionRecord)
+            ).scalars().all()
+
+            for candidate in records:
+                execution = session.execute(
+                    select(LegacyTaskExecutionRecord).where(
+                        LegacyTaskExecutionRecord.id
+                        == candidate.legacy_task_execution_id
+                    ).with_for_update(skip_locked=True)
+                    .execution_options(populate_existing=True)
+                ).scalar_one_or_none()
+                if execution is None:
+                    continue
+                record = session.execute(
+                    select(WorkflowScratchOwnershipRecord).where(
+                        WorkflowScratchOwnershipRecord.id == candidate.id,
+                        WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
+                        WorkflowScratchOwnershipRecord.legacy_task_execution_id
+                        == execution.id,
+                    ).with_for_update(skip_locked=True)
+                    .execution_options(populate_existing=True)
+                ).scalar_one_or_none()
+                if record is None:
+                    continue
+                if (
+                    execution.state not in (
+                        "COMPLETE", "FAILED", "CANCELLED", "QUARANTINED"
+                    )
+                    or execution.lease_token_sha256 is not None
+                    or execution.lease_expires_at is not None
+                    or record.state not in ("ALLOCATING", "ACTIVE", "CLEANUP_PENDING")
+                    or (
+                        record.next_retry_at is not None
+                        and record.next_retry_at > now
+                    )
+                    or (
+                        record.claim_expires_at is not None
+                        and record.claim_expires_at > now
+                    )
+                ):
+                    continue
+
+                def quarantine(code):
+                    nonlocal quarantined_count
+                    record.state = "QUARANTINED"
+                    record.last_error_code = code
+                    record.claim_token_sha256 = None
+                    record.claim_expires_at = None
+                    record.next_retry_at = None
+                    record.updated_at = now
+                    quarantined_count += 1
+                    workflow = session.execute(
+                        select(WorkflowRecord).where(
+                            WorkflowRecord.job_id == execution.job_id
+                        )
+                    ).scalar_one_or_none()
+                    if workflow is not None:
+                        _record_event(
+                            session,
+                            execution.job_id,
+                            workflow.id,
+                            "LEGACY_TASK_SCRATCH_QUARANTINED",
+                            payload={
+                                "execution_id": execution.id,
+                                "purpose": record.purpose,
+                                "worker_id": record.worker_id,
+                                "boot_id": record.boot_id,
+                                "reason": code,
+                            },
+                        )
+
+                if (
+                    record.owner_id != execution.id
+                    or record.root_path != root_path
+                    or record.root_device != root_device
+                    or record.root_inode != root_inode
+                ):
+                    quarantine("root_or_owner_identity_mismatch")
+                    continue
+                if record.worker_id != worker_id.strip() or record.boot_id != boot_id:
+                    quarantine("worker_or_boot_identity_mismatch")
+                    continue
+                if (
+                    record.process_pid is None
+                    or record.process_start_ticks is None
+                    or record.pid_namespace_inode is None
+                ):
+                    quarantine("process_identity_missing")
+                    continue
+                if record.pid_namespace_inode != pid_namespace_inode:
+                    quarantine("pid_namespace_identity_mismatch")
+                    continue
+                if record.state in ("ACTIVE", "CLEANUP_PENDING") and (
+                    record.child_device is None or record.child_inode is None
+                ):
+                    quarantine("child_identity_missing")
+                    continue
+
+                claim_token = secrets.token_urlsafe(32)
+                record.claim_token_sha256 = hashlib.sha256(
+                    claim_token.encode("utf-8")
+                ).hexdigest()
+                record.claim_expires_at = now + timedelta(
+                    seconds=int(claim_ttl_seconds)
+                )
+                record.updated_at = now
+                workflow = session.execute(
+                    select(WorkflowRecord).where(
+                        WorkflowRecord.job_id == execution.job_id
+                    )
+                ).scalar_one_or_none()
+                if workflow is not None:
+                    _record_event(
+                        session,
+                        execution.job_id,
+                        workflow.id,
+                        "LEGACY_TASK_SCRATCH_REAPER_CLAIMED",
+                        payload={
+                            "execution_id": execution.id,
+                            "purpose": record.purpose,
+                            "worker_id": record.worker_id,
+                            "boot_id": record.boot_id,
+                            "cleanup_attempts": record.cleanup_attempts,
+                        },
+                    )
+                claims.append({
+                    "record_id": record.id,
+                    "execution_id": execution.id,
+                    "owner_state": execution.state,
+                    "purpose": record.purpose,
+                    "root_path": record.root_path,
+                    "root_device": record.root_device,
+                    "root_inode": record.root_inode,
+                    "child_name": record.child_name,
+                    "child_device": record.child_device,
+                    "child_inode": record.child_inode,
+                    "worker_id": record.worker_id,
+                    "boot_id": record.boot_id,
+                    "process_pid": record.process_pid,
+                    "process_start_ticks": record.process_start_ticks,
+                    "pid_namespace_inode": record.pid_namespace_inode,
+                    "state": record.state,
+                    "claim_token": claim_token,
+                })
+        return {"claims": claims, "quarantined": quarantined_count}
+
+    def release_legacy_task_scratch_cleanup_claim(
+            self, record_id, execution_id, claim_token,
+            retry_delay_seconds=30, now=None):
+        """Release a live-owner claim without consuming a cleanup attempt."""
+        if (
+            not isinstance(claim_token, str)
+            or len(claim_token) < 32
+            or not 1 <= int(retry_delay_seconds) <= 3600
+        ):
+            raise ValueError("LegacyTask scratch cleanup release is invalid")
+        now = now or utcnow()
+        claim_hash = hashlib.sha256(claim_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            execution = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == execution_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if execution is None:
+                return False
+            record = session.execute(
+                select(WorkflowScratchOwnershipRecord).where(
+                    WorkflowScratchOwnershipRecord.id == record_id,
+                    WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
+                    WorkflowScratchOwnershipRecord.legacy_task_execution_id
+                    == execution.id,
+                ).with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one_or_none()
+            if record is None:
+                return False
+            expiry = record.claim_expires_at
+            if expiry is not None and (
+                expiry.tzinfo is None or expiry.utcoffset() is None
+            ):
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if (
+                execution.state not in (
+                    "COMPLETE", "FAILED", "CANCELLED", "QUARANTINED"
+                )
+                or execution.lease_token_sha256 is not None
+                or execution.lease_expires_at is not None
+                or record.claim_token_sha256 is None
+                or not hmac.compare_digest(record.claim_token_sha256, claim_hash)
+                or expiry is None
+                or expiry <= now
+            ):
+                raise InvalidStateTransition(
+                    "LegacyTask scratch cleanup claim is fenced or expired"
+                )
+            record.claim_token_sha256 = None
+            record.claim_expires_at = None
+            record.next_retry_at = now + timedelta(seconds=int(retry_delay_seconds))
+            record.updated_at = now
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == execution.job_id
+                )
+            ).scalar_one_or_none()
+            if workflow is not None:
+                _record_event(
+                    session,
+                    execution.job_id,
+                    workflow.id,
+                    "LEGACY_TASK_SCRATCH_REAPER_DEFERRED",
+                    payload={
+                        "execution_id": execution.id,
+                        "purpose": record.purpose,
+                        "worker_id": record.worker_id,
+                        "boot_id": record.boot_id,
+                        "reason": "owner_process_still_live",
+                    },
+                )
+            return record.state
+
+    def complete_legacy_task_scratch_cleanup(
+            self, record_id, execution_id, claim_token, outcome, reason=None,
+            retry_delay_seconds=30, max_attempts=3, now=None):
+        """Complete, quarantine, or bounded-retry one claimed LegacyTask scratch cleanup."""
+        if outcome not in ("CLEANED", "MISSING", "QUARANTINED", "RETRY"):
+            raise ValueError("LegacyTask scratch reaper outcome is invalid")
+        if (
+            not isinstance(claim_token, str)
+            or len(claim_token) < 32
+            or not 1 <= int(max_attempts) <= 10
+            or not 1 <= int(retry_delay_seconds) <= 3600
+        ):
+            raise ValueError("LegacyTask scratch cleanup completion is invalid")
+
+        now = now or utcnow()
+        claim_hash = hashlib.sha256(claim_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            execution = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == execution_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if execution is None:
+                return False
+            record = session.execute(
+                select(WorkflowScratchOwnershipRecord).where(
+                    WorkflowScratchOwnershipRecord.id == record_id,
+                    WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
+                    WorkflowScratchOwnershipRecord.legacy_task_execution_id
+                    == execution.id,
+                ).with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one_or_none()
+            if record is None:
+                return False
+            expiry = record.claim_expires_at
+            if expiry is not None and (
+                expiry.tzinfo is None or expiry.utcoffset() is None
+            ):
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if (
+                execution.state not in (
+                    "COMPLETE", "FAILED", "CANCELLED", "QUARANTINED"
+                )
+                or execution.lease_token_sha256 is not None
+                or execution.lease_expires_at is not None
+                or record.claim_token_sha256 is None
+                or not hmac.compare_digest(record.claim_token_sha256, claim_hash)
+                or expiry is None
+                or expiry <= now
+            ):
+                raise InvalidStateTransition(
+                    "LegacyTask scratch cleanup claim is fenced or expired"
+                )
+
+            safe_reason = re.sub(
+                r"[^A-Za-z0-9_.-]", "_", str(reason or outcome.lower())
+            )[:128]
+            if outcome in ("CLEANED", "MISSING"):
+                record.state = outcome
+                record.cleanup_completed_at = now
+                record.last_error_code = None if outcome == "CLEANED" else safe_reason
+                record.next_retry_at = None
+            elif outcome == "QUARANTINED":
+                record.state = "QUARANTINED"
+                record.last_error_code = safe_reason
+                record.next_retry_at = None
+            else:
+                record.cleanup_attempts += 1
+                record.last_error_code = safe_reason
+                if record.cleanup_attempts >= int(max_attempts):
+                    record.state = "QUARANTINED"
+                    record.last_error_code = "cleanup_retry_exhausted"
+                    record.next_retry_at = None
+                else:
+                    record.state = (
+                        "ALLOCATING"
+                        if record.state == "ALLOCATING"
+                        else "CLEANUP_PENDING"
+                    )
+                    record.next_retry_at = now + timedelta(
+                        seconds=int(retry_delay_seconds)
+                    )
+            record.claim_token_sha256 = None
+            record.claim_expires_at = None
+            record.updated_at = now
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == execution.job_id
+                )
+            ).scalar_one_or_none()
+            if workflow is not None:
+                _record_event(
+                    session,
+                    execution.job_id,
+                    workflow.id,
+                    "LEGACY_TASK_SCRATCH_REAPER_" + record.state,
+                    payload={
+                        "execution_id": execution.id,
+                        "purpose": record.purpose,
+                        "worker_id": record.worker_id,
+                        "boot_id": record.boot_id,
+                        "cleanup_attempts": record.cleanup_attempts,
+                        "reason": record.last_error_code,
+                    },
+                )
+            return record.state
+
     def claim_ingestion_scratch_cleanup(
             self, root_path, root_device, root_inode, worker_id, boot_id,
             pid_namespace_inode, limit=25, claim_ttl_seconds=600, now=None):

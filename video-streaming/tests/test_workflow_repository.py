@@ -9531,5 +9531,242 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertIsNone(execution_record.lease_token_sha256)
 
 
+
+    def test_legacy_task_scratch_cleanup_claim_defers_live_owner_then_completes(self):
+        job_id = self.create_job()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:reaper", "DOWNLOAD_INPUT", "5" * 64
+        )
+        now = utcnow()
+        process = {
+            "pid": 4242,
+            "start_ticks": 123456,
+            "pid_namespace_inode": 30,
+        }
+        owner_claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-a", "boot-a", process,
+            lease_ttl_seconds=60, now=now,
+        )
+        record_id = self.repository.register_legacy_task_scratch(
+            execution["id"], owner_claim["lease_token"], "input-download",
+            self.ingestion_scratch_root_path, 10, 20, "input-reaper",
+            "host-a", "boot-a", process, now=now,
+        )
+        self.repository.activate_legacy_task_scratch(
+            record_id, execution["id"], owner_claim["lease_token"],
+            10, 20, 10, 31, now=now + timedelta(seconds=1),
+        )
+        self.repository.finish_legacy_task_execution(
+            execution["id"], owner_claim["lease_token"], "COMPLETE",
+            now=now + timedelta(seconds=2),
+        )
+        self.repository.mark_legacy_task_scratch_cleanup_pending(
+            execution["id"], now=now + timedelta(seconds=3)
+        )
+
+        first = self.repository.claim_legacy_task_scratch_cleanup(
+            root_path=self.ingestion_scratch_root_path,
+            root_device=10,
+            root_inode=20,
+            worker_id="host-a",
+            boot_id="boot-a",
+            pid_namespace_inode=30,
+            limit=10,
+            claim_ttl_seconds=60,
+            now=now + timedelta(seconds=4),
+        )
+        self.assertEqual(first["quarantined"], 0)
+        self.assertEqual(len(first["claims"]), 1)
+        cleanup_claim = first["claims"][0]
+        self.assertEqual(cleanup_claim["execution_id"], execution["id"])
+        self.assertEqual(cleanup_claim["state"], "CLEANUP_PENDING")
+
+        released = self.repository.release_legacy_task_scratch_cleanup_claim(
+            record_id=record_id,
+            execution_id=execution["id"],
+            claim_token=cleanup_claim["claim_token"],
+            retry_delay_seconds=30,
+            now=now + timedelta(seconds=5),
+        )
+        self.assertEqual(released, "CLEANUP_PENDING")
+        with self.repository._session() as session:
+            record = session.get(WorkflowScratchOwnershipRecord, record_id)
+            self.assertEqual(record.cleanup_attempts, 0)
+            self.assertIsNone(record.claim_token_sha256)
+            self.assertEqual(
+                record.next_retry_at, now + timedelta(seconds=35)
+            )
+
+        second = self.repository.claim_legacy_task_scratch_cleanup(
+            root_path=self.ingestion_scratch_root_path,
+            root_device=10,
+            root_inode=20,
+            worker_id="host-a",
+            boot_id="boot-a",
+            pid_namespace_inode=30,
+            limit=10,
+            claim_ttl_seconds=60,
+            now=now + timedelta(seconds=36),
+        )
+        self.assertEqual(len(second["claims"]), 1)
+        final_state = self.repository.complete_legacy_task_scratch_cleanup(
+            record_id=record_id,
+            execution_id=execution["id"],
+            claim_token=second["claims"][0]["claim_token"],
+            outcome="CLEANED",
+            now=now + timedelta(seconds=37),
+        )
+        self.assertEqual(final_state, "CLEANED")
+        with self.repository._session() as session:
+            record = session.get(WorkflowScratchOwnershipRecord, record_id)
+            self.assertEqual(record.state, "CLEANED")
+            self.assertIsNotNone(record.cleanup_completed_at)
+            self.assertIsNone(record.claim_token_sha256)
+
+    def test_legacy_task_scratch_reaper_quarantines_root_and_host_mismatches(self):
+        job_id = self.create_job()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:reaper-mismatch", "DOWNLOAD_INPUT", "6" * 64
+        )
+        now = utcnow()
+        process = {
+            "pid": 4242,
+            "start_ticks": 123456,
+            "pid_namespace_inode": 30,
+        }
+        owner_claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-a", "boot-a", process,
+            lease_ttl_seconds=60, now=now,
+        )
+        record_id = self.repository.register_legacy_task_scratch(
+            execution["id"], owner_claim["lease_token"], "input-download",
+            self.ingestion_scratch_root_path, 10, 20, "input-reaper-mismatch",
+            "host-a", "boot-a", process, now=now,
+        )
+        self.repository.activate_legacy_task_scratch(
+            record_id, execution["id"], owner_claim["lease_token"],
+            10, 20, 10, 31, now=now + timedelta(seconds=1),
+        )
+        self.repository.finish_legacy_task_execution(
+            execution["id"], owner_claim["lease_token"], "COMPLETE",
+            now=now + timedelta(seconds=2),
+        )
+        self.repository.mark_legacy_task_scratch_cleanup_pending(
+            execution["id"], now=now + timedelta(seconds=3)
+        )
+
+        result = self.repository.claim_legacy_task_scratch_cleanup(
+            root_path=self.ingestion_scratch_root_path,
+            root_device=99,
+            root_inode=20,
+            worker_id="host-a",
+            boot_id="boot-a",
+            pid_namespace_inode=30,
+            limit=10,
+            claim_ttl_seconds=60,
+            now=now + timedelta(seconds=4),
+        )
+        self.assertEqual(result["claims"], [])
+        self.assertEqual(result["quarantined"], 1)
+        with self.repository._session() as session:
+            record = session.get(WorkflowScratchOwnershipRecord, record_id)
+            self.assertEqual(record.state, "QUARANTINED")
+            self.assertEqual(record.last_error_code, "root_or_owner_identity_mismatch")
+
+    def test_legacy_task_scratch_reaper_does_not_claim_nonterminal_execution(self):
+        job_id = self.create_job()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:reaper-active", "DOWNLOAD_INPUT", "7" * 64
+        )
+        now = utcnow()
+        process = {
+            "pid": 4242,
+            "start_ticks": 123456,
+            "pid_namespace_inode": 30,
+        }
+        owner_claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-a", "boot-a", process,
+            lease_ttl_seconds=60, now=now,
+        )
+        record_id = self.repository.register_legacy_task_scratch(
+            execution["id"], owner_claim["lease_token"], "input-download",
+            self.ingestion_scratch_root_path, 10, 20, "input-reaper-active",
+            "host-a", "boot-a", process, now=now,
+        )
+        self.repository.activate_legacy_task_scratch(
+            record_id, execution["id"], owner_claim["lease_token"],
+            10, 20, 10, 31, now=now + timedelta(seconds=1),
+        )
+        self.repository.complete_legacy_task_handoff(
+            execution["id"], owner_claim["lease_token"], "8" * 64, 4096,
+            now=now + timedelta(seconds=2),
+        )
+        result = self.repository.claim_legacy_task_scratch_cleanup(
+            root_path=self.ingestion_scratch_root_path,
+            root_device=10,
+            root_inode=20,
+            worker_id="host-a",
+            boot_id="boot-a",
+            pid_namespace_inode=30,
+            limit=10,
+            claim_ttl_seconds=60,
+            now=now + timedelta(seconds=3),
+        )
+        self.assertEqual(result["claims"], [])
+        self.assertEqual(result["quarantined"], 0)
+
+
+
+    def test_legacy_task_scratch_reaper_leaves_other_hosts_records_for_their_owner(self):
+        job_id = self.create_job()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:foreign-host", "DOWNLOAD_INPUT", "9" * 64
+        )
+        now = utcnow()
+        process = {
+            "pid": 4242,
+            "start_ticks": 123456,
+            "pid_namespace_inode": 30,
+        }
+        owner_claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-a", "boot-a", process,
+            lease_ttl_seconds=60, now=now,
+        )
+        record_id = self.repository.register_legacy_task_scratch(
+            execution["id"], owner_claim["lease_token"], "input-download",
+            self.ingestion_scratch_root_path, 10, 20, "input-foreign-host",
+            "host-a", "boot-a", process, now=now,
+        )
+        self.repository.activate_legacy_task_scratch(
+            record_id, execution["id"], owner_claim["lease_token"],
+            10, 20, 10, 31, now=now + timedelta(seconds=1),
+        )
+        self.repository.finish_legacy_task_execution(
+            execution["id"], owner_claim["lease_token"], "COMPLETE",
+            now=now + timedelta(seconds=2),
+        )
+        self.repository.mark_legacy_task_scratch_cleanup_pending(
+            execution["id"], now=now + timedelta(seconds=3)
+        )
+
+        result = self.repository.claim_legacy_task_scratch_cleanup(
+            root_path=self.ingestion_scratch_root_path,
+            root_device=10,
+            root_inode=20,
+            worker_id="host-b",
+            boot_id="boot-b",
+            pid_namespace_inode=30,
+            limit=10,
+            claim_ttl_seconds=60,
+            now=now + timedelta(seconds=4),
+        )
+        self.assertEqual(result["claims"], [])
+        self.assertEqual(result["quarantined"], 0)
+        with self.repository._session() as session:
+            record = session.get(WorkflowScratchOwnershipRecord, record_id)
+            self.assertEqual(record.state, "CLEANUP_PENDING")
+            self.assertIsNone(record.claim_token_sha256)
+
+
 if __name__ == "__main__":
     unittest.main()

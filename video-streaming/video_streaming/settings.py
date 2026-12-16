@@ -248,6 +248,14 @@ WORKFLOW_INGESTION_SCRATCH_ROOT = env_config.get(
 if WORKFLOW_INGESTION_SCRATCH_ROOT and not os.path.isabs(WORKFLOW_INGESTION_SCRATCH_ROOT):
     raise ValueError("WORKFLOW_INGESTION_SCRATCH_ROOT must be an absolute path")
 
+# Dedicated root for legacy Celery task scratch. It is intentionally separate
+# from Attempt and Ingestion scratch and must be provisioned on every worker host.
+WORKFLOW_LEGACY_TASK_SCRATCH_ROOT = env_config.get(
+    "WORKFLOW_LEGACY_TASK_SCRATCH_ROOT", default="", cast=str
+).strip()
+if WORKFLOW_LEGACY_TASK_SCRATCH_ROOT and not os.path.isabs(WORKFLOW_LEGACY_TASK_SCRATCH_ROOT):
+    raise ValueError("WORKFLOW_LEGACY_TASK_SCRATCH_ROOT must be an absolute path")
+
 ##################################################
 #    FFmpeg                                      #
 ##################################################
@@ -436,6 +444,56 @@ if WORKFLOW_INGESTION_SCRATCH_REAPER_ENABLED:
     if not (WORKFLOW_HOST_WORKER_ID or ATTEMPT_CGROUP_V2_WORKER_ID):
         raise ValueError(
             "WORKFLOW_HOST_WORKER_ID is required when the ingestion scratch reaper is enabled"
+        )
+
+# Legacy Celery scratch recovery is host-local and opt-in. It does not enable
+# any Celery task path or remove the existing TMP_* roots.
+WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED = env_config.get(
+    "WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED", default=False, cast=bool
+)
+WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_INTERVAL_SECONDS = env_config.get(
+    "WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_INTERVAL_SECONDS", default=60, cast=int
+)
+WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_BATCH_SIZE = env_config.get(
+    "WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_BATCH_SIZE", default=25, cast=int
+)
+WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_CLAIM_TTL_SECONDS = env_config.get(
+    "WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_CLAIM_TTL_SECONDS", default=600, cast=int
+)
+WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_MAX_ATTEMPTS = env_config.get(
+    "WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_MAX_ATTEMPTS", default=3, cast=int
+)
+WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_RETRY_DELAY_SECONDS = env_config.get(
+    "WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_RETRY_DELAY_SECONDS", default=30, cast=int
+)
+if not 5 <= WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_INTERVAL_SECONDS <= 3600:
+    raise ValueError(
+        "WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_INTERVAL_SECONDS must be between 5 and 3600"
+    )
+if not 1 <= WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_BATCH_SIZE <= 100:
+    raise ValueError(
+        "WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_BATCH_SIZE must be between 1 and 100"
+    )
+if not 10 <= WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_CLAIM_TTL_SECONDS <= 600:
+    raise ValueError(
+        "WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_CLAIM_TTL_SECONDS must be between 10 and 600"
+    )
+if not 1 <= WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_MAX_ATTEMPTS <= 10:
+    raise ValueError(
+        "WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_MAX_ATTEMPTS must be between 1 and 10"
+    )
+if not 1 <= WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_RETRY_DELAY_SECONDS <= 3600:
+    raise ValueError(
+        "WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_RETRY_DELAY_SECONDS must be between 1 and 3600"
+    )
+if WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED:
+    if not WORKFLOW_LEGACY_TASK_SCRATCH_ROOT:
+        raise ValueError(
+            "WORKFLOW_LEGACY_TASK_SCRATCH_ROOT is required when the legacy task scratch reaper is enabled"
+        )
+    if not (WORKFLOW_HOST_WORKER_ID or ATTEMPT_CGROUP_V2_WORKER_ID):
+        raise ValueError(
+            "WORKFLOW_HOST_WORKER_ID is required when the legacy task scratch reaper is enabled"
         )
 
 # Maximum wall time for one thumbnail render command.
