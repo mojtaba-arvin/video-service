@@ -774,11 +774,13 @@ class IncrementalIngestionService:
     ):
         """Commit ingestion scratch ownership before creating its child."""
         now = utcnow()
+        if not isinstance(ingestion_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", ingestion_id):
+            raise ValueError("ingestion_id is invalid")
         if not isinstance(token_hash, str) or not _SHA256.fullmatch(token_hash):
             raise ValueError("finalization token hash must be lowercase SHA-256")
-        if not isinstance(worker_id, str) or not worker_id.strip():
+        if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id.strip()) > 255:
             raise ValueError("stable host worker identity is required")
-        if not isinstance(boot_id, str) or not boot_id or boot_id == "unknown":
+        if not isinstance(boot_id, str) or not boot_id or len(boot_id) > 64 or boot_id == "unknown":
             raise ValueError("known host boot identity is required")
         if not isinstance(purpose, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", purpose):
             raise ValueError("scratch purpose is invalid")
@@ -810,6 +812,7 @@ class IncrementalIngestionService:
             existing = session.query(WorkflowScratchOwnershipRecord).filter_by(
                 owner_kind="INGESTION",
                 owner_id=ingestion_id,
+                ingestion_id=ingestion_id,
                 purpose=purpose,
                 lease_identity_sha256=token_hash,
             ).with_for_update().all()
@@ -891,6 +894,7 @@ class IncrementalIngestionService:
                 id=record_id,
                 owner_kind="INGESTION",
                 owner_id=ingestion_id,
+                ingestion_id=ingestion_id,
                 lease_identity_sha256=token_hash,
             ).with_for_update().one_or_none()
             if record is None:
