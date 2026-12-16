@@ -506,3 +506,98 @@ def read_boot_id():
     if not _BOOT_ID.fullmatch(value):
         return "unknown"
     return value
+
+
+
+def _read_process_stat(pid):
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open("/proc/{}/stat".format(pid), flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ScratchPathIdentityError(
+            "process_identity_unavailable",
+            "the host cannot inspect the recorded process",
+        ) from exc
+    try:
+        raw = os.read(descriptor, 4096)
+    finally:
+        os.close(descriptor)
+    try:
+        text = raw.decode("ascii")
+        closing = text.rfind(")")
+        if closing < 0:
+            raise ValueError("missing process command terminator")
+        fields = text[closing + 1:].split()
+        if len(fields) <= 19 or len(fields[0]) != 1:
+            raise ValueError("incomplete process stat record")
+        start_ticks = int(fields[19])
+    except (UnicodeDecodeError, ValueError, IndexError) as exc:
+        raise ScratchPathIdentityError(
+            "process_identity_malformed",
+            "the recorded process identity could not be parsed",
+        ) from exc
+    if start_ticks <= 0:
+        raise ScratchPathIdentityError(
+            "process_identity_malformed",
+            "the recorded process start time is invalid",
+        )
+    return {"state": fields[0], "start_ticks": start_ticks}
+
+
+def read_process_identity(pid):
+    """Read PID, start ticks, and PID-namespace inode without trusting PID alone.
+
+    Returns None when the process has exited. Raises a safe identity error when
+    /proc is unavailable or the process identity cannot be verified.
+    """
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        raise ScratchPathIdentityError(
+            "invalid_process_id",
+            "process IDs must be positive integers",
+        )
+    try:
+        current_namespace_inode = os.stat("/proc/self/ns/pid").st_ino
+    except OSError as exc:
+        raise ScratchPathIdentityError(
+            "process_identity_unavailable",
+            "the current PID namespace cannot be verified",
+        ) from exc
+    if current_namespace_inode <= 0:
+        raise ScratchPathIdentityError(
+            "process_identity_malformed",
+            "the current PID namespace identity is invalid",
+        )
+    for _ in range(2):
+        before = _read_process_stat(pid)
+        if before is None:
+            return None
+        try:
+            target_namespace_inode = os.stat(
+                "/proc/{}/ns/pid".format(pid)
+            ).st_ino
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise ScratchPathIdentityError(
+                "process_identity_unavailable",
+                "the recorded process namespace cannot be verified",
+            ) from exc
+        after = _read_process_stat(pid)
+        if after is None:
+            return None
+        if before["start_ticks"] == after["start_ticks"]:
+            if target_namespace_inode <= 0:
+                break
+            return {
+                "pid": pid,
+                "state": after["state"],
+                "start_ticks": after["start_ticks"],
+                "pid_namespace_inode": target_namespace_inode,
+                "current_pid_namespace_inode": current_namespace_inode,
+            }
+    raise ScratchPathIdentityError(
+        "process_identity_raced",
+        "the process identity changed while it was being inspected",
+    )
