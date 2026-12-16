@@ -149,16 +149,25 @@ The Attempt host-local reaper is implemented behind an explicit opt-in:
   registered. It records root and child device/inode, fences activation on the
   finalization lease and root identity, and records owner-fenced normal cleanup
   outcomes. The finalizer rejects symlinked roots.
-- The current `IncrementalIngestionService.finalize()` can take over an expired
-  `FINALIZING` lease by rotating the token and worker/boot identity without
-  proving the previous finalizer process has exited. This is an implementation
-  gap against the process-terminal contract above, not safe orphan recovery.
-  Issue #483 owns process-aware takeover/cancellation arbitration; expiry alone
-  must not authorize deletion or concurrent finalization.
-- The current `AttemptScratchReaper` still processes **Attempt-owned rows only**.
-  It does not recover expired ingestion finalizers, prove ingestion process
-  termination, reconcile already-published source objects, or reap `INGESTION`
-  rows. Finalizer recovery is tracked in #483; ingestion reaping is tracked in #485.
+- PR #487 merged into `develop` at
+  `c608fa49c404e0b1173b5ebbaa9054cc5877a13f`. It persists finalizer PID,
+  process start ticks, and PID-namespace identity separately from worker/boot
+  identity; expired-lease takeover now requires proof that the previous process
+  is terminal. Cancellation arbitration is fenced, and an already-published
+  immutable source object is read back and reconciled before Artifact completion.
+  Issue #483 is closed.
+- PR #488 implements the separate `IngestionScratchReaper` for Issue #485.
+  It claims only terminal `COMPLETE`, `CANCELLED`, or `FAILED` sessions after
+  the finalization lease is released/expired; verifies worker, boot, process,
+  PID-namespace, root, and child identity; defers matching live owners without
+  consuming a retry; and quarantines unknown or foreign identity. It uses
+  descriptor-relative no-follow deletion, bounded retries, a dedicated CLI, and
+  an operator runbook. The generic `WORKFLOW_HOST_WORKER_ID` removes the hidden
+  cgroup-v2 coupling.
+- PR #488 remains under review. Its distinct
+  `WORKFLOW_INGESTION_SCRATCH_REAPER_ENABLED` flag defaults to `false`; no
+  deployment or compose profile enables it. The existing
+  `AttemptScratchReaper` continues to process **Attempt-owned rows only**.
 
 The Attempt reaper remains disabled by default. Ingestion scratch registration does
 not enable any reaper, cgroup policy, or disk enforcement. Hard filesystem quotas,
