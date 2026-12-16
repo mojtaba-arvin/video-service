@@ -3051,15 +3051,17 @@ class WorkflowRepository:
 
     def activate_legacy_task_scratch(
             self, record_id, execution_id, lease_token,
-            child_device, child_inode, now=None):
+            root_device, root_inode, child_device, child_inode, now=None):
         """Commit child inode identity after no-follow creation and before payload writes."""
         try:
+            root_device = int(root_device)
+            root_inode = int(root_inode)
             child_device = int(child_device)
             child_inode = int(child_inode)
         except (TypeError, ValueError):
             raise ValueError("positive child device and inode are required")
-        if child_device <= 0 or child_inode <= 0:
-            raise ValueError("positive child device and inode are required")
+        if min(root_device, root_inode, child_device, child_inode) <= 0:
+            raise ValueError("positive root and child device/inode identities are required")
         now = now or utcnow()
         lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
         with self._session.begin() as session:
@@ -3093,6 +3095,29 @@ class WorkflowRepository:
                 raise InvalidStateTransition(
                     "legacy task scratch activation identity does not match its execution"
                 )
+            if (
+                    record.root_device != root_device
+                    or record.root_inode != root_inode):
+                record.state = "QUARANTINED"
+                record.last_error_code = "root_identity_mismatch"
+                record.updated_at = now
+                workflow = session.execute(
+                    select(WorkflowRecord).where(
+                        WorkflowRecord.job_id == execution.job_id
+                    )
+                ).scalar_one()
+                _record_event(
+                    session,
+                    execution.job_id,
+                    workflow.id,
+                    "LEGACY_TASK_SCRATCH_QUARANTINED",
+                    payload={
+                        "execution_id": execution.id,
+                        "record_id": record.id,
+                        "reason": "root_identity_mismatch",
+                    },
+                )
+                return record.state
             if record.state == "ACTIVE":
                 if (
                         record.child_device == child_device
