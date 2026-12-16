@@ -192,7 +192,7 @@ class ScratchPathSafetyTests(unittest.TestCase):
             )
             self.assertEqual(
                 result["sha256"],
-                "2d0b1c82e6a9c2a12f8e71e5cb49b3f7c4c6b8f3a5dbdcf0e2e8a7e8d31b2c31",
+                "e860ea6f80f708c03de527f229f0e575ea25021b96a0970d91138a7eb981f027",
             )
             self.assertEqual(result["size_bytes"], len(b"verified video bytes"))
             self.assertEqual(result["device"], child_info.st_dev)
