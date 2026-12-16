@@ -1,13 +1,13 @@
 """Persist host identity for incremental-ingestion finalization leases.
 
-Revision ID: 0029_ingestion_finalization_host_identity
+Revision ID: 0029_ingestion_host_identity
 Revises: 0028_ingestion_finalize_lease
 """
 from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0029_ingestion_finalization_host_identity"
+revision = "0029_ingestion_host_identity"
 down_revision = "0028_ingestion_finalize_lease"
 branch_labels = None
 depends_on = None
