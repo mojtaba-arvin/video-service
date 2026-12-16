@@ -25,9 +25,11 @@ from sqlalchemy.orm import sessionmaker
 
 from video_streaming import settings
 from video_streaming.scratch_paths import (
+    ScratchPathIdentityError,
     ensure_private_scratch_directory,
     ensure_safe_scratch_root,
     read_boot_id,
+    read_process_identity,
 )
 from video_streaming.execution.ingestion_scratch import ingestion_temporary_directory
 
@@ -53,6 +55,40 @@ def _as_utc(value):
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def _previous_finalizer_is_terminal(row, worker_id, boot_id, current_pid_namespace_inode):
+    if (
+        not isinstance(worker_id, str)
+        or not worker_id.strip()
+        or not isinstance(boot_id, str)
+        or not boot_id
+        or boot_id == "unknown"
+        or row.finalization_worker_id != worker_id.strip()
+        or not row.finalization_boot_id
+        or not row.finalization_process_pid
+        or not row.finalization_process_start_ticks
+        or not row.finalization_pid_namespace_inode
+    ):
+        return False
+    if row.finalization_boot_id != boot_id:
+        return True
+    if row.finalization_pid_namespace_inode != current_pid_namespace_inode:
+        return False
+    try:
+        identity = read_process_identity(row.finalization_process_pid)
+    except ScratchPathIdentityError:
+        return False
+    if identity is None:
+        return True
+    if (
+        identity["pid_namespace_inode"] != row.finalization_pid_namespace_inode
+        or identity["current_pid_namespace_inode"] != current_pid_namespace_inode
+    ):
+        return False
+    if identity["start_ticks"] != row.finalization_process_start_ticks:
+        return True
+    return identity["state"] in {"Z", "X", "x"}
 
 
 class IngestionError(RuntimeError):
