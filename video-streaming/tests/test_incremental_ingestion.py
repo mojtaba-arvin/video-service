@@ -33,7 +33,10 @@ from video_streaming.workflows.repository import (
 )
 from video_streaming.workflows.domain import InvalidStateTransition
 from video_streaming import settings
-from video_streaming.scratch_paths import read_process_identity
+from video_streaming.scratch_paths import (
+    ScratchPathIdentityError,
+    read_process_identity,
+)
 
 
 class _Body(io.BytesIO):
@@ -740,6 +743,84 @@ class IncrementalIngestionTests(unittest.TestCase):
         finally:
             settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
         self.assertEqual(result["state"], "COMPLETE")
+
+    def test_finalize_fails_closed_for_expired_lease_owned_by_foreign_worker(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+        settings.ATTEMPT_CGROUP_V2_WORKER_ID = "current-host-worker"
+        current_identity = read_process_identity(os.getpid())
+        with self.sessions.begin() as session:
+            row = session.get(IngestionSessionRecord, ingestion_id)
+            row.state = "FINALIZING"
+            row.finalization_token_sha256 = "9" * 64
+            row.finalization_lease_expires_at = (
+                datetime.now(timezone.utc) - timedelta(seconds=1)
+            )
+            row.finalization_worker_id = "foreign-host-worker"
+            row.finalization_boot_id = "test-boot-id"
+            row.finalization_process_pid = 424249
+            row.finalization_process_start_ticks = 123459
+            row.finalization_pid_namespace_inode = current_identity["pid_namespace_inode"]
+            row.finalization_attempts = 1
+
+        try:
+            with patch(
+                "video_streaming.workflows.incremental_ingestion.read_boot_id",
+                return_value="test-boot-id",
+            ):
+                with self.assertRaises(IngestionFinalizationBusy):
+                    self.service.finalize(ingestion_id)
+        finally:
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
+        self.assertEqual(self.service.get(ingestion_id)["state"], "FINALIZING")
+
+    def test_finalize_fails_closed_when_prior_process_identity_is_unreadable(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+        settings.ATTEMPT_CGROUP_V2_WORKER_ID = "test-host-worker"
+        current_identity = read_process_identity(os.getpid())
+        prior_pid = 424250
+        with self.sessions.begin() as session:
+            row = session.get(IngestionSessionRecord, ingestion_id)
+            row.state = "FINALIZING"
+            row.finalization_token_sha256 = "8" * 64
+            row.finalization_lease_expires_at = (
+                datetime.now(timezone.utc) - timedelta(seconds=1)
+            )
+            row.finalization_worker_id = "test-host-worker"
+            row.finalization_boot_id = "test-boot-id"
+            row.finalization_process_pid = prior_pid
+            row.finalization_process_start_ticks = 123460
+            row.finalization_pid_namespace_inode = current_identity["pid_namespace_inode"]
+            row.finalization_attempts = 1
+
+        def process_identity_for(pid):
+            if pid == os.getpid():
+                return current_identity
+            if pid == prior_pid:
+                raise ScratchPathIdentityError(
+                    "process_identity_unavailable",
+                    "the host cannot inspect the recorded process",
+                )
+            return None
+
+        try:
+            with patch(
+                "video_streaming.workflows.incremental_ingestion.read_boot_id",
+                return_value="test-boot-id",
+            ), patch(
+                "video_streaming.workflows.incremental_ingestion.read_process_identity",
+                side_effect=process_identity_for,
+            ):
+                with self.assertRaises(IngestionFinalizationBusy):
+                    self.service.finalize(ingestion_id)
+        finally:
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
+        self.assertEqual(self.service.get(ingestion_id)["state"], "FINALIZING")
 
     def test_finalize_fails_closed_when_expired_lease_has_no_process_identity(self):
         ingestion_id = self.create(b"abcdefgh")
