@@ -36,13 +36,16 @@ cannot become `ACTIVE` until both are durably recorded.
    worker ownership, mode, device and inode.
 5. In a second fenced transaction, persist device/inode and transition
    `ALLOCATING -> ACTIVE`. Only after this commit may the caller write payload data.
-6. On ordinary completion, the owning process removes its own verified child
-   before releasing/completing its lease, then marks the row `CLEANED`. For orphan
-   recovery, the host-local reaper must first prove the owner-specific process-terminal
+6. For ordinary Attempt cleanup, prove the Attempt process tree/cgroup boundary
+   is terminal and the scope is empty before removing its verified child; a handler
+   return alone is not proof that descendants have stopped writing. For ordinary
+   Ingestion completion, the finalizer removes its verified child before releasing
+   or completing the finalization lease, then marks the row `CLEANED`. For orphan
+   recovery, the host-local reaper must prove the owner-specific process-terminal
    boundary: the Attempt cgroup/termination receipt for Attempt scratch, or verified
-   ingestion process ID/start ticks (or supervisor-backed evidence) for ingestion
-   scratch. If removal or identity verification is uncertain, retain the directory and
-   mark it `CLEANUP_PENDING` or `QUARANTINED`.
+   Ingestion PID/start-ticks/PID-namespace identity (or supervisor-backed evidence)
+   for Ingestion scratch. If removal or identity verification is uncertain, retain
+   the directory and mark it `CLEANUP_PENDING` or `QUARANTINED`.
 
 Crash handling is deliberately asymmetric. An `ALLOCATING` row whose child is absent
 can become `MISSING`. If the child exists but device/inode finalization never committed,
