@@ -821,6 +821,12 @@ class CreativeAssetProvenanceRecord(Base):
             name="fk_workflow_creative_provenance_stage_workflow",
         ),
         ForeignKeyConstraint(
+            ["legacy_task_execution_id"],
+            ["workflow_legacy_task_executions.id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_scratch_legacy_task_execution",
+        ),
+        ForeignKeyConstraint(
             ["attempt_id", "stage_id"],
             ["workflow_attempts.id", "workflow_attempts.stage_id"],
             ondelete="RESTRICT",
@@ -1645,7 +1651,7 @@ class WorkflowScratchOwnershipRecord(Base):
         CheckConstraint(
             "(owner_kind = 'ATTEMPT' AND owner_id = attempt_id "
             "AND attempt_id IS NOT NULL AND stage_id IS NOT NULL "
-            "AND ingestion_id IS NULL) OR "
+            "AND ingestion_id IS NULL AND legacy_task_execution_id IS NULL) OR "
             "(owner_kind = 'INGESTION' AND owner_id = ingestion_id "
             "AND attempt_id IS NULL AND stage_id IS NULL "
             "AND ingestion_id IS NOT NULL AND legacy_task_execution_id IS NULL) OR "
