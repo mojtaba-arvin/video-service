@@ -268,3 +268,10 @@ Keep `ATTEMPT_CGROUP_V2_ENABLED=false`, `WORKFLOW_SCRATCH_REAPER_ENABLED=false`,
 PR #487 completed process-aware finalizer recovery and closed Issue #483. PR #488 completed the separate Ingestion scratch reaper for #485 and merged at `e1a70323a5029856d3d4ca5294ea2cabcae25367`; exact-head Quality gates [#49722528087](https://github.com/mojtaba-arvin/video-service/actions/runs/49722528087) and Dependency Review [#49722528141](https://github.com/mojtaba-arvin/video-service/actions/runs/49722528141) passed. Issue #485 is closed. The reaper implementation is no longer an open code-delivery item.
 
 Durable Ingestion scratch registration remains conditional on an explicit non-empty scratch root, known worker/boot identity, and readable finalizer process identity (PID, start ticks, and PID namespace). The separate Ingestion reaper flag remains disabled by default until actual owning-host acceptance. The remaining Issue #72 work is deployed-host validation for both reapers, filesystem-boundary quota selection/enforcement, current/high-water byte accounting, and privileged Linux acceptance. Issue #469 remains open for the live legacy Celery scratch migration. No production reaper or disk-enforcement flag is enabled.
+
+
+## 25. Legacy Celery scratch execution implementation status (2026-12-16)
+
+ADR 0022 is merged in PR #491. PR #492 begins the #469 implementation with an additive PostgreSQL execution ledger and a `LEGACY_TASK` owner kind in the shared scratch ledger. It provides idempotent Job/stage identity, process/host-bound lease transitions, immutable handoff metadata, scratch registration before child creation, inode activation, and PostgreSQL tests. Exact-head CI is in progress.
+
+Remaining #469 work is task-chain integration for `download_input`, `analyze_input`, `inputs_funnel` and `create_playlist`; portable cross-host re-fetch; multiple-consumer accounting; a host-local reaper with process-terminal proof; retry/duplicate/revoke/worker-loss end-to-end tests; and compatibility/rollback acceptance. The PR does not enable any feature flag or remove legacy roots/mounts.
