@@ -163,7 +163,10 @@ The Attempt host-local reaper is implemented behind an explicit opt-in:
   consuming a retry; and quarantines unknown or foreign identity. It uses
   descriptor-relative no-follow deletion, bounded retries, a dedicated CLI, and
   an operator runbook. The generic `WORKFLOW_HOST_WORKER_ID` removes the hidden
-  cgroup-v2 coupling.
+  cgroup-v2 coupling. During migration from existing cgroup-managed rows, its
+  value must initially equal the previous `ATTEMPT_CGROUP_V2_WORKER_ID` so
+  persisted finalization/scratch identities remain stable; changing it
+  intentionally makes old rows foreign and quarantined.
 - PR #488 remains under review. Its distinct
   `WORKFLOW_INGESTION_SCRATCH_REAPER_ENABLED` flag defaults to `false`; no
   deployment or compose profile enables it. The existing
