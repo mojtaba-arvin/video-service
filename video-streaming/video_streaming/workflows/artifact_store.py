@@ -1,9 +1,10 @@
 """S3-backed immutable artifact storage for cross-worker workflow handoff.
 
-Artifacts are addressed by opaque s3:// URIs and attempt-scoped object keys.
-A worker-local path is only a temporary upload/download source and is never
-persisted as an inter-node reference. The SQL repository remains responsible
-for publishing artifact records after a successful lease-fenced node commit.
+Artifacts are addressed by opaque s3:// URIs and Attempt- or
+ingestion-session-scoped object keys. A worker-local path is only a temporary
+upload/download source and is never persisted as an inter-node reference. The
+SQL repository remains responsible for publishing artifact records after a
+successful lease-fenced node commit.
 """
 import hashlib
 import os
@@ -13,7 +14,11 @@ import tempfile
 from types import SimpleNamespace
 
 from video_streaming.execution.attempt_scratch import attempt_temporary_directory
-from video_streaming.workflows.artifacts import attempt_scoped_object_key
+from video_streaming.scratch_paths import ensure_private_scratch_directory
+from video_streaming.workflows.artifacts import (
+    attempt_scoped_object_key,
+    ingestion_scoped_object_key,
+)
 
 
 _BUCKET = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
@@ -51,7 +56,7 @@ def parse_artifact_uri(uri):
 
 
 class _ProgressReader:
-    """File-like wrapper that renews the owning Attempt as boto3 reads bytes."""
+    """File-like wrapper that reports bytes read to the owning lease callback."""
 
     def __init__(self, source, callback):
         self._source = source
@@ -179,6 +184,123 @@ class S3ArtifactStore:
                     os.unlink(temporary_path)
                 except OSError:
                     pass
+
+    def put_file_for_ingestion(
+            self, local_path, logical_key, ingestion_id, scratch_directory,
+            scratch_root, media_type=None, on_chunk=None, chunk_id=None):
+        """Publish a file under one ingestion session's immutable object namespace.
+
+        The upload snapshot must be created inside the caller's validated
+        private ingestion scratch child; ingestion identifiers are never
+        interpreted as Workflow Attempt identifiers.
+        """
+        if (
+                not isinstance(local_path, str)
+                or not os.path.isfile(local_path)
+                or os.path.islink(local_path)):
+            raise ValueError("local_path must identify an existing regular file")
+        scratch_directory = ensure_private_scratch_directory(
+            scratch_directory, scratch_root
+        )
+        key = ingestion_scoped_object_key(logical_key, ingestion_id)
+        if chunk_id is not None and (
+                not isinstance(chunk_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", chunk_id)):
+            raise ValueError("chunk_id must be a bounded opaque identifier")
+
+        descriptor, snapshot_path = tempfile.mkstemp(
+            prefix="workflow-ingestion-artifact-", dir=scratch_directory
+        )
+        try:
+            digest = hashlib.sha256()
+            size = 0
+            with os.fdopen(descriptor, "wb") as snapshot:
+                with open(local_path, "rb") as source:
+                    while True:
+                        chunk = source.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        snapshot.write(chunk)
+                        digest.update(chunk)
+                        size += len(chunk)
+                        if on_chunk is not None:
+                            on_chunk(len(chunk))
+            checksum = digest.hexdigest()
+            metadata = {"sha256": checksum, "ingestion_id": ingestion_id}
+            if chunk_id is not None:
+                metadata["chunk_id"] = chunk_id
+            extra = {"Metadata": metadata, "IfNoneMatch": "*"}
+            if media_type:
+                extra["ContentType"] = media_type
+            try:
+                with open(snapshot_path, "rb") as source:
+                    self._client.put_object(
+                        Bucket=self._default_bucket,
+                        Key=key,
+                        Body=_ProgressReader(source, on_chunk),
+                        **extra
+                    )
+            except Exception as exc:
+                response = getattr(exc, "response", {}) or {}
+                status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                code = response.get("Error", {}).get("Code")
+                if status != 412 and code != "PreconditionFailed":
+                    raise
+                existing = self._client.head_object(
+                    Bucket=self._default_bucket, Key=key
+                )
+                existing_metadata = existing.get("Metadata", {})
+                if (
+                    existing.get("ContentLength") != size
+                    or existing_metadata.get("sha256") != checksum
+                    or existing_metadata.get("ingestion_id") != ingestion_id
+                    or existing_metadata.get("chunk_id") != chunk_id
+                ):
+                    raise ArtifactStoreError(
+                        "immutable ingestion artifact key already contains different content"
+                    ) from exc
+            return {
+                "uri": artifact_uri(self._default_bucket, key),
+                "size_bytes": size,
+                "checksum_sha256": checksum,
+                "media_type": media_type,
+            }
+        finally:
+            try:
+                os.unlink(snapshot_path)
+            except OSError:
+                pass
+
+    def put_bytes_for_ingestion(
+            self, payload, logical_key, ingestion_id, scratch_directory,
+            scratch_root, media_type=None, on_chunk=None, chunk_id=None):
+        """Persist bytes in a validated ingestion-session scratch child."""
+        if not isinstance(payload, bytes):
+            raise TypeError("payload must be bytes")
+        scratch_directory = ensure_private_scratch_directory(
+            scratch_directory, scratch_root
+        )
+        descriptor, temporary_path = tempfile.mkstemp(
+            prefix="workflow-ingestion-payload-", dir=scratch_directory
+        )
+        try:
+            with os.fdopen(descriptor, "wb") as target:
+                target.write(payload)
+            return self.put_file_for_ingestion(
+                temporary_path,
+                logical_key,
+                ingestion_id,
+                scratch_directory,
+                scratch_root,
+                media_type=media_type,
+                on_chunk=on_chunk,
+                chunk_id=chunk_id,
+            )
+        finally:
+            try:
+                os.unlink(temporary_path)
+            except OSError:
+                pass
 
     def download_file(self, uri, destination_path, expected_sha256=None, on_chunk=None):
         bucket, key = parse_artifact_uri(uri)
