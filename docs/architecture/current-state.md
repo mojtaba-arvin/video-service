@@ -102,3 +102,13 @@ The local profile uses development-only credentials, keeps durable dispatch and 
 - **Sequencing and release gates:** [execution plan](../product/EXECUTION_PLAN.md).
 - **Target direction:** [product vision](vision.md).
 - **Accepted design rationale:** [ADRs](../decisions/).
+
+## 25. Legacy Celery task scratch migration update (2026-12-16)
+
+Issue [#469](https://github.com/mojtaba-arvin/video-service/issues/469) now has the PostgreSQL execution ledger and LEGACY_TASK scratch ownership foundation (PR #492), host-local reaper implementation (PR #495), safe descriptor-relative scratch/S3 file-object primitives (PRs #497–#501), and process-local execution lease heartbeat (PR #502).
+
+PR #503 wires the legacy download_input and analyze_input stages through durable execution ownership behind the default-off WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED switch. It verifies same-host handoffs, re-fetches the immutable S3 source on another host/boot, checks re-fetched SHA-256 and size against the original handoff, renews leases during transfers, and carries opaque execution/source metadata through inputs_funnel. No raw lease token enters Celery kwargs, results or Redis.
+
+**Still incomplete:** output-side cross-host re-fetch for create_playlist, generate_thumbnail and add_watermark; immutable output-consumer registration and completion only after artifact publication; terminal failure/cancellation accounting for each consumer; end-to-end retry/duplicate/revoke/worker-loss tests; and actual owning-host reaper acceptance. The old shared TMP_DOWNLOADED_DIR/TMP_PROCESSED_DIR paths and Compose mounts remain in place.
+
+Keep both WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED=false and WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED=false. Do not remove legacy roots, enable cleanup, or claim Issue #469 complete until the full task graph, consumer ledger, compatibility/rollback and owning-host acceptance pass.
