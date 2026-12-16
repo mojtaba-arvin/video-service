@@ -191,7 +191,7 @@ class LegacyTaskExecutionRecord(Base):
             name="ck_workflow_legacy_task_active_identity",
         ),
         CheckConstraint(
-            "(source_ref_sha256 IS NULL OR length(source_ref_sha256) = 64)",
+            "length(source_ref_sha256) = 64",
             name="ck_workflow_legacy_task_source_hash",
         ),
         CheckConstraint(
@@ -236,7 +236,7 @@ class LegacyTaskExecutionRecord(Base):
     pid_namespace_inode = Column(BigInteger, nullable=True)
     lease_token_sha256 = Column(String(64), nullable=True)
     lease_expires_at = Column(DateTime(timezone=True), nullable=True)
-    source_ref_sha256 = Column(String(64), nullable=True)
+    source_ref_sha256 = Column(String(64), nullable=False)
     handoff_sha256 = Column(String(64), nullable=True)
     handoff_size_bytes = Column(BigInteger, nullable=True)
     last_error_code = Column(String(128), nullable=True)
@@ -1708,6 +1708,10 @@ class WorkflowScratchOwnershipRecord(Base):
             "owner_kind", "state", "next_retry_at", "claim_expires_at",
             "updated_at",
         ),
+        Index(
+            "ix_workflow_legacy_task_scratch",
+            "owner_kind", "legacy_task_execution_id", "state", "updated_at",
+        ),
         ForeignKeyConstraint(
             ["attempt_id", "stage_id"],
             ["workflow_attempts.id", "workflow_attempts.stage_id"],
@@ -2581,6 +2585,333 @@ class WorkflowRepository:
                     },
                 )
             return True
+
+
+    @staticmethod
+    def _legacy_task_execution_snapshot(record, created=False):
+        return {
+            "id": record.id,
+            "job_id": record.job_id,
+            "stage_key": record.stage_key,
+            "task_family": record.task_family,
+            "state": record.state,
+            "attempt_generation": record.attempt_generation,
+            "worker_id": record.worker_id,
+            "boot_id": record.boot_id,
+            "lease_expires_at": record.lease_expires_at,
+            "source_ref_sha256": record.source_ref_sha256,
+            "handoff_sha256": record.handoff_sha256,
+            "handoff_size_bytes": record.handoff_size_bytes,
+            "last_error_code": record.last_error_code,
+            "created": created,
+        }
+
+    def create_legacy_task_execution(
+            self, job_id, stage_key, task_family, source_ref_sha256, now=None):
+        """Create or retrieve the durable idempotency record for one legacy task stage."""
+        job_id = str(job_id or "").strip()
+        stage_key = str(stage_key or "").strip()
+        task_family = str(task_family or "").strip().upper()
+        source_ref_sha256 = str(source_ref_sha256 or "").strip().lower()
+        if not job_id or not stage_key or len(stage_key) > 128:
+            raise ValueError("job_id and a bounded stage_key are required")
+        if task_family not in ("DOWNLOAD_INPUT", "PROCESS_OUTPUT"):
+            raise ValueError("unsupported legacy task family")
+        if not re.fullmatch(r"[a-f0-9]{64}", source_ref_sha256):
+            raise ValueError("source_ref_sha256 must be a SHA-256 digest")
+
+        now = now or utcnow()
+        with self._session.begin() as session:
+            job = session.execute(
+                select(JobRecord).where(JobRecord.id == job_id).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                raise InvalidStateTransition(
+                    "legacy task execution requires an existing durable Job"
+                )
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if workflow is None:
+                raise InvalidStateTransition(
+                    "legacy task execution requires an existing Workflow"
+                )
+
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.job_id == job_id,
+                    LegacyTaskExecutionRecord.stage_key == stage_key,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if record is not None:
+                if (
+                        record.task_family != task_family
+                        or record.source_ref_sha256 != source_ref_sha256):
+                    raise IdempotencyConflict(
+                        "legacy task stage was reused with a different task or source"
+                    )
+                return self._legacy_task_execution_snapshot(record, created=False)
+
+            record = LegacyTaskExecutionRecord(
+                id=new_id(),
+                job_id=job_id,
+                stage_key=stage_key,
+                task_family=task_family,
+                state="PENDING",
+                attempt_generation=0,
+                source_ref_sha256=source_ref_sha256,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(record)
+            session.flush()
+            _record_event(
+                session,
+                job_id,
+                workflow.id,
+                "LEGACY_TASK_EXECUTION_CREATED",
+                payload={
+                    "execution_id": record.id,
+                    "stage_key": stage_key,
+                    "task_family": task_family,
+                    "source_ref_sha256": source_ref_sha256,
+                },
+            )
+            return self._legacy_task_execution_snapshot(record, created=True)
+
+    def get_legacy_task_execution(self, execution_id):
+        with self._session() as session:
+            record = session.get(LegacyTaskExecutionRecord, str(execution_id))
+            if record is None:
+                return None
+            return self._legacy_task_execution_snapshot(record)
+
+    def claim_legacy_task_execution(
+            self, execution_id, worker_id, boot_id, process_identity,
+            lease_ttl_seconds=300, now=None):
+        """Claim a pending or handed-off task stage; expired ACTIVE leases fail closed."""
+        worker_id = str(worker_id or "").strip()
+        boot_id = str(boot_id or "").strip()
+        process_identity = process_identity or {}
+        try:
+            process_pid = int(process_identity.get("pid"))
+            process_start_ticks = int(process_identity.get("start_ticks"))
+            pid_namespace_inode = int(process_identity.get("pid_namespace_inode"))
+            lease_ttl_seconds = int(lease_ttl_seconds)
+        except (TypeError, ValueError):
+            raise ValueError("complete process identity and integer lease TTL are required")
+        if (
+                not worker_id or len(worker_id) > 255
+                or not boot_id or len(boot_id) > 64
+                or min(process_pid, process_start_ticks, pid_namespace_inode) <= 0
+                or not 10 <= lease_ttl_seconds <= 3600):
+            raise ValueError("invalid legacy task host, process or lease identity")
+
+        now = now or utcnow()
+        lease_token = secrets.token_urlsafe(32)
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if record is None:
+                raise InvalidStateTransition("legacy task execution does not exist")
+            if record.state == "ACTIVE":
+                if record.lease_expires_at and record.lease_expires_at > now:
+                    raise StageAlreadyRunning(
+                        "legacy task execution already has a live lease"
+                    )
+                raise InvalidStateTransition(
+                    "expired legacy task lease requires host-local process-terminal proof"
+                )
+            if record.state not in ("PENDING", "HANDED_OFF"):
+                raise InvalidStateTransition(
+                    "legacy task execution is not claimable from {}".format(record.state)
+                )
+
+            record.attempt_generation += 1
+            record.state = "ACTIVE"
+            record.worker_id = worker_id
+            record.boot_id = boot_id
+            record.process_pid = process_pid
+            record.process_start_ticks = process_start_ticks
+            record.pid_namespace_inode = pid_namespace_inode
+            record.lease_token_sha256 = lease_hash
+            record.lease_expires_at = now + timedelta(seconds=lease_ttl_seconds)
+            record.updated_at = now
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == record.job_id
+                )
+            ).scalar_one()
+            _record_event(
+                session,
+                record.job_id,
+                workflow.id,
+                "LEGACY_TASK_EXECUTION_CLAIMED",
+                payload={
+                    "execution_id": record.id,
+                    "stage_key": record.stage_key,
+                    "attempt_generation": record.attempt_generation,
+                    "worker_id": worker_id,
+                    "boot_id": boot_id,
+                },
+            )
+            result = self._legacy_task_execution_snapshot(record)
+            result.update({
+                "lease_token": lease_token,
+                "lease_expires_at": record.lease_expires_at,
+            })
+            return result
+
+    def renew_legacy_task_execution(
+            self, execution_id, lease_token, lease_ttl_seconds=300, now=None):
+        if not isinstance(lease_token, str) or not lease_token:
+            raise ValueError("lease_token is required")
+        try:
+            lease_ttl_seconds = int(lease_ttl_seconds)
+        except (TypeError, ValueError):
+            raise ValueError("lease TTL must be an integer")
+        if not 10 <= lease_ttl_seconds <= 3600:
+            raise ValueError("lease TTL must be between 10 and 3600 seconds")
+        now = now or utcnow()
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if (
+                    record is None
+                    or record.state != "ACTIVE"
+                    or not record.lease_token_sha256
+                    or not hmac.compare_digest(
+                        record.lease_token_sha256, lease_hash
+                    )
+                    or record.lease_expires_at is None
+                    or record.lease_expires_at <= now):
+                raise AttemptLeaseLost("legacy task execution lease is no longer current")
+            record.lease_expires_at = now + timedelta(seconds=lease_ttl_seconds)
+            record.updated_at = now
+            return record.lease_expires_at
+
+    def complete_legacy_task_handoff(
+            self, execution_id, lease_token, handoff_sha256,
+            handoff_size_bytes, now=None):
+        """Commit a verified immutable input handoff and release the download lease."""
+        handoff_sha256 = str(handoff_sha256 or "").strip().lower()
+        try:
+            handoff_size_bytes = int(handoff_size_bytes)
+        except (TypeError, ValueError):
+            raise ValueError("handoff_size_bytes must be a non-negative integer")
+        if (
+                not isinstance(lease_token, str) or not lease_token
+                or not re.fullmatch(r"[a-f0-9]{64}", handoff_sha256)
+                or handoff_size_bytes < 0):
+            raise ValueError("valid lease, SHA-256 and file size are required")
+        now = now or utcnow()
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if (
+                    record is None
+                    or record.state != "ACTIVE"
+                    or not record.lease_token_sha256
+                    or not hmac.compare_digest(
+                        record.lease_token_sha256, lease_hash
+                    )
+                    or record.lease_expires_at is None
+                    or record.lease_expires_at <= now):
+                raise AttemptLeaseLost("legacy task execution lease is no longer current")
+            record.handoff_sha256 = handoff_sha256
+            record.handoff_size_bytes = handoff_size_bytes
+            record.state = "HANDED_OFF"
+            record.lease_token_sha256 = None
+            record.lease_expires_at = None
+            record.updated_at = now
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == record.job_id
+                )
+            ).scalar_one()
+            _record_event(
+                session,
+                record.job_id,
+                workflow.id,
+                "LEGACY_TASK_EXECUTION_HANDED_OFF",
+                payload={
+                    "execution_id": record.id,
+                    "stage_key": record.stage_key,
+                    "attempt_generation": record.attempt_generation,
+                    "handoff_sha256": handoff_sha256,
+                    "handoff_size_bytes": handoff_size_bytes,
+                },
+            )
+            return self._legacy_task_execution_snapshot(record)
+
+    def finish_legacy_task_execution(
+            self, execution_id, lease_token, outcome="COMPLETE",
+            error_code=None, now=None):
+        """Finish a claimed task stage without exposing its raw lease token."""
+        outcome = str(outcome or "").strip().upper()
+        if outcome not in ("COMPLETE", "FAILED", "CANCELLED", "QUARANTINED"):
+            raise ValueError("unsupported legacy task terminal outcome")
+        if not isinstance(lease_token, str) or not lease_token:
+            raise ValueError("lease_token is required")
+        now = now or utcnow()
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if (
+                    record is None
+                    or record.state != "ACTIVE"
+                    or not record.lease_token_sha256
+                    or not hmac.compare_digest(
+                        record.lease_token_sha256, lease_hash
+                    )
+                    or record.lease_expires_at is None
+                    or record.lease_expires_at <= now):
+                raise AttemptLeaseLost("legacy task execution lease is no longer current")
+            record.state = outcome
+            record.terminal_at = now
+            record.last_error_code = (
+                str(error_code)[:128] if error_code else None
+            )
+            record.lease_token_sha256 = None
+            record.lease_expires_at = None
+            record.updated_at = now
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == record.job_id
+                )
+            ).scalar_one()
+            _record_event(
+                session,
+                record.job_id,
+                workflow.id,
+                "LEGACY_TASK_EXECUTION_FINISHED",
+                payload={
+                    "execution_id": record.id,
+                    "stage_key": record.stage_key,
+                    "attempt_generation": record.attempt_generation,
+                    "outcome": outcome,
+                    "error_code": record.last_error_code,
+                },
+            )
+            return self._legacy_task_execution_snapshot(record)
 
     def claim_ingestion_scratch_cleanup(
             self, root_path, root_device, root_inode, worker_id, boot_id,
