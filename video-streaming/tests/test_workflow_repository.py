@@ -57,6 +57,7 @@ from video_streaming.workflows.incremental_ingestion import IngestionSessionReco
 )
 class WorkflowRepositoryTests(unittest.TestCase):
     def setUp(self):
+        self.ingestion_scratch_root_path = "/tmp/video-service-ingestion-scratch-{}".format(uuid4())
         # Capacity-pool tests share the disposable PostgreSQL integration DB.
         # Expire reservations and disable pools so one test cannot leak an
         # enabled global pool into the first-activation ownership test.
@@ -504,6 +505,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     status="AVAILABLE",
                     metadata_json={},
                 ))
+                session.flush()
                 complete_values = {
                     "final_artifact_id": artifact_id,
                     "final_artifact_uri": artifact_uri,
@@ -539,7 +541,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 stage_id=None,
                 ingestion_id=ingestion_id,
                 purpose="finalize",
-                root_path="/tmp/video-service-ingestion-scratch",
+                root_path=self.ingestion_scratch_root_path,
                 root_device=root_device,
                 root_inode=20,
                 child_name="ingestion-{}-finalize".format(ingestion_id),
@@ -556,7 +558,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
     def _claim_ingestion_scratch(self, now=None, **overrides):
         args = {
-            "root_path": "/tmp/video-service-ingestion-scratch",
+            "root_path": self.ingestion_scratch_root_path,
             "root_device": 10,
             "root_inode": 20,
             "worker_id": "host-a",
