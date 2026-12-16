@@ -21,7 +21,7 @@ Do not infer that an ingestion row is safe to delete because it is present in th
 generic ledger or because its lease expired. The ingestion path still needs
 verifiable process-terminal evidence, expired-finalizer recovery, immutable
 published-object reconciliation, and an ingestion-aware host-local reaper
-tracked by #470/#483. No ingestion-reaper opt-in exists yet. Do not manually
+tracked by #470/#483/#485. No ingestion-reaper opt-in exists yet. Do not manually
 delete an ingestion scratch path based only on its recorded path.
 
 ## Preconditions
