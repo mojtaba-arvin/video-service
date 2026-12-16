@@ -67,7 +67,8 @@ def add_watermark(
         output_path: str = None,
         s3_output_key: str = None,
         request_id: str = None,
-        output_id: str = None
+        output_id: str = None,
+        **kwargs
         ) -> dict:
 
     # TODO add overlay params
