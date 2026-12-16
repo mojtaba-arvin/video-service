@@ -821,12 +821,6 @@ class CreativeAssetProvenanceRecord(Base):
             name="fk_workflow_creative_provenance_stage_workflow",
         ),
         ForeignKeyConstraint(
-            ["legacy_task_execution_id"],
-            ["workflow_legacy_task_executions.id"],
-            ondelete="RESTRICT",
-            name="fk_workflow_scratch_legacy_task_execution",
-        ),
-        ForeignKeyConstraint(
             ["attempt_id", "stage_id"],
             ["workflow_attempts.id", "workflow_attempts.stage_id"],
             ondelete="RESTRICT",
@@ -1711,6 +1705,12 @@ class WorkflowScratchOwnershipRecord(Base):
         Index(
             "ix_workflow_legacy_task_scratch",
             "owner_kind", "legacy_task_execution_id", "state", "updated_at",
+        ),
+        ForeignKeyConstraint(
+            ["legacy_task_execution_id"],
+            ["workflow_legacy_task_executions.id"],
+            ondelete="RESTRICT",
+            name="fk_workflow_scratch_legacy_task_execution",
         ),
         ForeignKeyConstraint(
             ["attempt_id", "stage_id"],
