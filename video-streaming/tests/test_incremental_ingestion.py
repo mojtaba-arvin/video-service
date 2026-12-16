@@ -10,7 +10,11 @@ from uuid import uuid4
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from video_streaming.workflows.artifact_store import S3ArtifactStore, parse_artifact_uri
+from video_streaming.workflows.artifact_store import (
+    S3ArtifactStore,
+    ingestion_scoped_object_key,
+    parse_artifact_uri,
+)
 from video_streaming.workflows.incremental_ingestion import (
     Base,
     IncompleteIngestion,
@@ -1226,6 +1230,71 @@ class IncrementalIngestionTests(unittest.TestCase):
         result = self.service.finalize(ingestion_id)
         self.assertEqual(result["state"], "COMPLETE")
         self.assertEqual(result["revision"], 4)
+
+    def test_cancel_after_expired_finalizer_exit_removes_uncommitted_source(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+        settings.ATTEMPT_CGROUP_V2_WORKER_ID = "test-host-worker"
+        current_identity = read_process_identity(os.getpid())
+        prior_pid = 424245
+        source_key = ingestion_scoped_object_key(
+            "source/source.mp4",
+            ingestion_id,
+        )
+        with tempfile.TemporaryDirectory() as root:
+            child = tempfile.mkdtemp(dir=root)
+            source_path = os.path.join(child, "source.mp4")
+            with open(source_path, "wb") as stream:
+                stream.write(b"abcdefgh")
+            self.store.put_file_for_ingestion(
+                source_path,
+                "source/source.mp4",
+                ingestion_id,
+                child,
+                root,
+                "video/mp4",
+            )
+
+        with self.sessions.begin() as session:
+            row = session.get(IngestionSessionRecord, ingestion_id)
+            row.state = "FINALIZING"
+            row.finalization_token_sha256 = "9" * 64
+            row.finalization_lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            row.finalization_worker_id = "test-host-worker"
+            row.finalization_boot_id = "test-boot-id"
+            row.finalization_process_pid = prior_pid
+            row.finalization_process_start_ticks = 123456
+            row.finalization_pid_namespace_inode = current_identity["pid_namespace_inode"]
+
+        def process_identity_for(pid):
+            if pid == os.getpid():
+                return current_identity
+            if pid == prior_pid:
+                return None
+            return None
+
+        try:
+            with patch(
+                "video_streaming.workflows.incremental_ingestion.read_boot_id",
+                return_value="test-boot-id",
+            ), patch(
+                "video_streaming.workflows.incremental_ingestion.read_process_identity",
+                side_effect=process_identity_for,
+            ):
+                result = self.service.cancel(ingestion_id)
+        finally:
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
+
+        self.assertEqual(result["state"], "CANCELLED")
+        self.assertNotIn(("media-output", source_key), self.s3.objects)
+        with self.sessions() as session:
+            row = session.get(IngestionSessionRecord, ingestion_id)
+            self.assertFalse(row.cleanup_pending)
+            self.assertIsNone(row.finalization_process_pid)
+            self.assertIsNone(row.finalization_process_start_ticks)
+            self.assertIsNone(row.finalization_pid_namespace_inode)
 
     def test_cancel_cleans_only_its_own_provisional_chunks(self):
         first = self.create(b"abcdefgh")
