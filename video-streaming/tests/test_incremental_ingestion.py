@@ -543,40 +543,40 @@ class IncrementalIngestionTests(unittest.TestCase):
                 raise RuntimeError("simulated worker loss after source readback")
             return result
 
-        self.store.download_file = readback_then_crash
         try:
-            with patch(
-                "video_streaming.workflows.incremental_ingestion.read_boot_id",
-                return_value="test-boot-id",
-            ):
-                with self.assertRaisesRegex(RuntimeError, "after source readback"):
-                    self.service.finalize(ingestion_id)
-        finally:
-            self.store.download_file = original_download
+            self.store.download_file = readback_then_crash
+            try:
+                with patch(
+                    "video_streaming.workflows.incremental_ingestion.read_boot_id",
+                    return_value="test-boot-id",
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "after source readback"):
+                        self.service.finalize(ingestion_id)
+            finally:
+                self.store.download_file = original_download
 
-        self.assertIn(("media-output", source_key), self.s3.objects)
-        with self.sessions.begin() as session:
-            row = session.get(IngestionSessionRecord, ingestion_id)
-            self.assertEqual(row.state, "FINALIZING")
-            self.assertEqual(
-                session.query(ArtifactRecord).filter_by(job_id=self.job_id).count(),
-                0,
-            )
-            row.finalization_lease_expires_at = (
-                datetime.now(timezone.utc) - timedelta(seconds=1)
-            )
-            row.finalization_process_pid = prior_pid
-            row.finalization_process_start_ticks = 123458
-            row.finalization_pid_namespace_inode = current_identity["pid_namespace_inode"]
+            self.assertIn(("media-output", source_key), self.s3.objects)
+            with self.sessions.begin() as session:
+                row = session.get(IngestionSessionRecord, ingestion_id)
+                self.assertEqual(row.state, "FINALIZING")
+                self.assertEqual(
+                    session.query(ArtifactRecord).filter_by(job_id=self.job_id).count(),
+                    0,
+                )
+                row.finalization_lease_expires_at = (
+                    datetime.now(timezone.utc) - timedelta(seconds=1)
+                )
+                row.finalization_process_pid = prior_pid
+                row.finalization_process_start_ticks = 123458
+                row.finalization_pid_namespace_inode = current_identity["pid_namespace_inode"]
 
-        def process_identity_for(pid):
-            if pid == os.getpid():
-                return current_identity
-            if pid == prior_pid:
+            def process_identity_for(pid):
+                if pid == os.getpid():
+                    return current_identity
+                if pid == prior_pid:
+                    return None
                 return None
-            return None
 
-        try:
             with patch(
                 "video_streaming.workflows.incremental_ingestion.read_boot_id",
                 return_value="test-boot-id",
@@ -585,19 +585,20 @@ class IncrementalIngestionTests(unittest.TestCase):
                 side_effect=process_identity_for,
             ):
                 result = self.service.finalize(ingestion_id)
-        finally:
-            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
 
-        self.assertEqual(result["state"], "COMPLETE")
-        self.assertEqual(
-            self.s3.objects[("media-output", source_key)]["body"],
-            b"abcdefgh",
-        )
-        with self.sessions() as session:
+            self.assertEqual(result["state"], "COMPLETE")
             self.assertEqual(
-                session.query(ArtifactRecord).filter_by(job_id=self.job_id).count(),
-                1,
+                self.s3.objects[("media-output", source_key)]["body"],
+                b"abcdefgh",
             )
+            with self.sessions() as session:
+                self.assertEqual(
+                    session.query(ArtifactRecord).filter_by(job_id=self.job_id).count(),
+                    1,
+                )
+        finally:
+            self.store.download_file = original_download
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
 
     def test_finalize_rejects_conflicting_existing_immutable_source_object(self):
         ingestion_id = self.create(b"abcdefgh")
