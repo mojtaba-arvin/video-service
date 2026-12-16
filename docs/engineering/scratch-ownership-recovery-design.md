@@ -36,12 +36,13 @@ cannot become `ACTIVE` until both are durably recorded.
    worker ownership, mode, device and inode.
 5. In a second fenced transaction, persist device/inode and transition
    `ALLOCATING -> ACTIVE`. Only after this commit may the caller write payload data.
-6. On ordinary completion, wait for the owner-specific process-terminal boundary:
-   the Attempt cgroup/termination receipt for Attempt scratch, or verified ingestion
-   process ID/start ticks (or supervisor-backed evidence) for ingestion scratch.
-   Remove only the verified child, then mark the row `CLEANED`. If removal or identity
-   verification is uncertain, retain the directory and mark it `CLEANUP_PENDING`
-   or `QUARANTINED`.
+6. On ordinary completion, the owning process removes its own verified child
+   before releasing/completing its lease, then marks the row `CLEANED`. For orphan
+   recovery, the host-local reaper must first prove the owner-specific process-terminal
+   boundary: the Attempt cgroup/termination receipt for Attempt scratch, or verified
+   ingestion process ID/start ticks (or supervisor-backed evidence) for ingestion
+   scratch. If removal or identity verification is uncertain, retain the directory and
+   mark it `CLEANUP_PENDING` or `QUARANTINED`.
 
 Crash handling is deliberately asymmetric. An `ALLOCATING` row whose child is absent
 can become `MISSING`. If the child exists but device/inode finalization never committed,
@@ -70,12 +71,14 @@ for the host; a random per-process lease owner is not a host identity.
   prevents deletion. Attempt state alone is insufficient.
 - **Ingestion owner:** keep session ownership distinct from Attempt identity. A
   fenced finalization lease (worker ID, boot ID, expiry/heartbeat and token hash) is
-  acquired before assembly. Cleanup is eligible for terminal `COMPLETE`, `CANCELLED`,
-  or `FAILED` sessions only after the lease is released/expired and persisted process
-  identity proves the prior finalizer has exited. The lease hash alone is not liveness
-  evidence. An `OPEN` session is never reaped merely because its scratch directory is
-  old; an expired `FINALIZING` lease is not sufficient for deletion or takeover
-  without process-terminal evidence.
+  acquired before assembly. On normal completion, the owning finalizer removes its own
+  verified scratch child before releasing the lease. For orphan reaping, cleanup is
+  eligible only for terminal `COMPLETE`, `CANCELLED`, or `FAILED` sessions after
+  the lease is released/expired and persisted process identity proves the prior
+  finalizer has exited. The lease hash alone is not liveness evidence. An `OPEN`
+  session is never reaped merely because its scratch directory is old; an expired
+  `FINALIZING` lease is not sufficient for deletion or takeover without
+  process-terminal evidence.
 - Every register/finalize/cleanup transition locks the owner row and checks its
   current lease or finalization token. Stale workers cannot reactivate or clean a
   newer owner's path.
