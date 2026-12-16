@@ -32,6 +32,7 @@ This is the canonical index of accepted and proposed architecture decisions for 
 | [0019](0019-explainable-workload-scheduling.md) | Explainable workload admission and capacity selection | Accepted policy contract; runtime activation pending durable reservation and operational evidence |
 | [0020](0020-durable-job-cancellation-and-mcp-boundary.md) | Durable Job cancellation and MCP operation boundary | Implemented in develop; production rollout gates remain open |
 | [0021](0021-provider-neutral-cdn-delivery-event-contract.md) | Provider-neutral CDN delivery event contract | Normalized persistence/query path implemented; provider source integration deferred |
+| [0022](0022-legacy-celery-execution-scratch-ownership.md) | Durable ownership and portable handoff for legacy Celery scratch | Accepted constraints; implementation and migration tracked by #469; legacy roots remain active |
 
 ## Status rules
 
