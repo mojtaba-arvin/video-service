@@ -11,9 +11,18 @@ enable cgroup-v2 policy or disk enforcement. Keep both disabled until the
 deployed worker's cgroup-v2 delegation and authenticated termination-receipt
 acceptance is complete.
 
-The current implementation handles **Attempt-owned scratch only**. Ingestion
-session finalization leases and ingestion scratch recovery are a separate open
-slice; the generic ownership table does not mean they are already reaped.
+The current `AttemptScratchReaper` handles **Attempt-owned scratch only**.
+PR #482 now writes durable `INGESTION` ownership rows before child creation when
+an explicit `WORKFLOW_INGESTION_SCRATCH_ROOT` and known worker/boot identity are
+configured, and records root/child device+inode plus normal cleanup outcomes.
+Those ingestion rows are **not** processed by this reaper.
+
+Do not infer that an ingestion row is safe to delete because it is present in the
+generic ledger or because its lease expired. The ingestion path still needs
+verifiable process-terminal evidence, expired-finalizer recovery, immutable
+published-object reconciliation, and an ingestion-aware host-local reaper
+tracked by #470/#483. No ingestion-reaper opt-in exists yet. Do not manually
+delete an ingestion scratch path based only on its recorded path.
 
 ## Preconditions
 
