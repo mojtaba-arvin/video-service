@@ -25,6 +25,11 @@ PID/start-ticks/PID-namespace checks, root/child device+inode checks, bounded
 retry/quarantine, dedicated CLI, and runbook. It does not depend on
 `ATTEMPT_CGROUP_V2_ENABLED`.
 
+When migrating existing records from cgroup-managed workers, keep
+`WORKFLOW_HOST_WORKER_ID` equal to the old `ATTEMPT_CGROUP_V2_WORKER_ID` value
+until all persisted identities have been reconciled. A changed value is treated
+as a foreign worker and quarantined.
+
 Until PR #488 is merged and actual host-local acceptance is completed, do not
 enable the ingestion reaper and do not infer that an ingestion row is safe to
 delete because it is present in the generic ledger or because its lease expired.
