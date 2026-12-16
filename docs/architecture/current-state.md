@@ -1,7 +1,7 @@
 # Verified current-state architecture
 
-**Snapshot:** 2026-12-15  
-**Repository baseline reviewed:** `develop` at `41b30f06ca6f716621dbe97c26bf0c2ce4451e4d`  
+**Snapshot:** 2026-12-16  
+**Repository baseline reviewed:** `develop` at `e1a70323a5029856d3d4ca5294ea2cabcae25367`  
 **Authority:** merged source and tests describe implementation; [roadmap](../roadmap/README.md) and [execution plan](../product/EXECUTION_PLAN.md) describe delivery state.
 
 This document is an implementation inventory. It is not the target architecture and does not claim production deployment acceptance.
@@ -15,7 +15,7 @@ The repository currently combines a Python service and a set of replaceable infr
 | Request interface | gRPC server and typed request/response contracts | OIDC bearer authentication protects application RPCs; the registered `Health/Check` and `Health/Watch` RPCs bypass the OIDC interceptor and remain unauthenticated, so expose them only over required TLS and account for their public status surface |
 | Asynchronous execution | Celery worker and Beat processes managed by Circus | RabbitMQ is the broker; Redis is used for result/cache behavior |
 | Media processing | FFmpeg and FFprobe subprocesses | Process supervision, deadlines, cancellation, and resource controls are implemented in repository code |
-| Durable workflow state | PostgreSQL Job/Workflow/Stage/Attempt/Artifact/Event records and transactional outbox | PostgreSQL is authoritative workflow state; broker delivery is not authoritative. Current Alembic head on `develop` is `0026_attempt_scratch_ownership`. |
+| Durable workflow state | PostgreSQL Job/Workflow/Stage/Attempt/Artifact/Event records and transactional outbox | PostgreSQL is authoritative workflow state; broker delivery is not authoritative. Current Alembic head on `develop` is `0031_ingestion_scratch_index`. |
 | Artifact storage | S3-compatible adapter | Bucket/prefix authorization is tenant-scoped and fails closed when policy is absent |
 | Agent integration | Typed MCP adapter | Uses the same application/domain contracts; production OIDC and tenant-policy provisioning remain deployment gates |
 | Runtime image | Python 3.12.11 on Alpine 3.22 with FFmpeg/FFprobe from the same Alpine userspace | Container build/smoke checks are not a production deployment |
@@ -28,7 +28,7 @@ The merged repository includes:
 - gRPC request adapters and OIDC/JWKS bearer-token verification.
 - Celery task execution, retry/cancellation behavior, process-tree supervision, and bounded FFmpeg command deadlines.
 - Durable PostgreSQL workflow records, immutable execution plans, transactional outbox, Attempt leases/recovery, capacity reservations, termination receipts, and artifact handoff.
-- Incremental ingestion foundations with chunk identity/checksum/replay semantics, provisional/final artifact states, bounded reorder/upload behavior, and session-owned assembly scratch.
+- Incremental ingestion provides chunk identity/checksum/replay semantics, provisional/final artifact states, bounded reorder/upload behavior, and session-owned assembly scratch. Durable `INGESTION` scratch registration (PR #482) is conditional on an explicit `WORKFLOW_INGESTION_SCRATCH_ROOT`, known worker/boot identity, and readable finalizer PID, process start ticks, and PID-namespace identity; without all prerequisites, scratch may still be created without an ownership row. Process-aware finalizer recovery (PR #487, merged at `c608fa49c404e0b1173b5ebbaa9054cc5877a13f`) adds process-terminal fencing, deterministic cancellation arbitration, and immutable source-object/checksum reconciliation; Issue #483 is closed. PR #488 for #485 merged at `e1a70323a5029856d3d4ca5294ea2cabcae25367`. The separate host-local Ingestion scratch reaper uses generic `WORKFLOW_HOST_WORKER_ID`, a distinct disabled-by-default flag, bounded claims/retries, and no cgroup-v2 requirement; actual owning-host acceptance remains outstanding.
 - Resource usage and cost-coverage fields, codec benchmark tooling, QoE event/report foundations, and typed MCP operations.
 - Regression tests on Python 3.9 compatibility and Python 3.12, real FFmpeg integration, PostgreSQL workflow tests, container smoke checks, and Linux cgroup-v2 kernel acceptance in CI.
 
@@ -51,12 +51,12 @@ A successful repository test does not prove live broker redelivery, real workloa
 
 ### FFmpeg isolation and scratch storage
 
-Repository-side process supervision and CI cgroup-v2 CPU/memory/PID tests are implemented. Private Attempt and session scratch roots provide ownership boundaries for the migrated paths. PR #479 also persists the incremental-ingestion finalizer's host worker ID and Linux boot ID under its fenced lease, clearing both on release/completion; it does not yet persist the scratch root/child device+inode or authorize ingestion orphan reaping.
+Repository-side process supervision and CI cgroup-v2 CPU/memory/PID tests are implemented. Private Attempt and session scratch roots provide ownership boundaries for the migrated paths. PR #479 also persists the incremental-ingestion finalizer's host worker ID and Linux boot ID under its fenced lease, clearing both on release/completion; PR #482 persists scratch root/child device+inode and owner-fenced cleanup outcomes only when a non-empty explicit `WORKFLOW_INGESTION_SCRATCH_ROOT`, known worker/boot identity, and readable finalizer PID/start-ticks/PID-namespace identity are all available; otherwise scratch may be created without an `INGESTION` ownership row. Current `finalize()` now proves the prior process terminal before expired-lease takeover and reconciles already-published source objects before Artifact completion (PR #487, merged). PR #488 for #485 is merged at `e1a70323a5029856d3d4ca5294ea2cabcae25367`; exact-head Quality gates and Dependency Review passed. Actual owning-host acceptance remains outstanding, and the ingestion reaper remains disabled by default.
 
 The following remain incomplete:
 
 - deployed worker delegated-cgroup acceptance ([#369](https://github.com/mojtaba-arvin/video-service/issues/369));
-- filesystem-boundary byte quota enforcement, persisted scratch path/root/child device-and-inode identity, ingestion orphan recovery, high-water accounting, and remaining legacy Celery scratch migration ([#72](https://github.com/mojtaba-arvin/video-service/issues/72)).
+- filesystem-boundary byte quota enforcement, current/high-water allocated-byte accounting, remaining legacy Celery scratch migration, and deployed-host acceptance for Attempt and Ingestion reapers ([#72](https://github.com/mojtaba-arvin/video-service/issues/72)).
 
 **cgroup v2 is not a disk quota.** Point-in-time allocated-byte observation is not continuous accounting or enforcement. Do not enable a hard disk limit or claim disk isolation from these primitives.
 

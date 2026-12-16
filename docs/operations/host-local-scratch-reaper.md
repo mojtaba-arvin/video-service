@@ -11,9 +11,33 @@ enable cgroup-v2 policy or disk enforcement. Keep both disabled until the
 deployed worker's cgroup-v2 delegation and authenticated termination-receipt
 acceptance is complete.
 
-The current implementation handles **Attempt-owned scratch only**. Ingestion
-session finalization leases and ingestion scratch recovery are a separate open
-slice; the generic ownership table does not mean they are already reaped.
+The `AttemptScratchReaper` in this runbook handles **Attempt-owned scratch
+only**. PR #482 also writes durable `INGESTION` ownership rows before child
+creation only when an explicit `WORKFLOW_INGESTION_SCRATCH_ROOT`, known worker/boot
+identity, and readable finalizer PID, process start ticks, and PID-namespace
+identity are available. If any process-identity value is unavailable, scratch may
+still be created without an ownership row; operators must not assume that such
+scratch is recoverable by the reaper. Registered rows persist root/child
+device+inode and normal cleanup outcomes. Those ingestion rows are not processed
+by the Attempt reaper.
+
+PR #487 merged process-aware finalizer recovery, deterministic cancellation
+arbitration, and immutable published-object reconciliation; Issue #483 is
+closed. PR #488 implements a separate `IngestionScratchReaper` for #485, with
+its own disabled-by-default flag, generic host worker identity, process
+PID/start-ticks/PID-namespace checks, root/child device+inode checks, bounded
+retry/quarantine, dedicated CLI, and runbook. It does not depend on
+`ATTEMPT_CGROUP_V2_ENABLED`.
+
+When migrating existing records from cgroup-managed workers, keep
+`WORKFLOW_HOST_WORKER_ID` equal to the old `ATTEMPT_CGROUP_V2_WORKER_ID` value
+until all persisted identities have been reconciled. A changed value is treated
+as a foreign worker and quarantined.
+
+PR #488 is merged, but actual host-local acceptance is still required. Do not
+enable the ingestion reaper or infer that an ingestion row is safe to delete
+because it is present in the generic ledger or because its lease expired.
+Do not manually delete an ingestion scratch path based only on its recorded path.
 
 ## Preconditions
 
