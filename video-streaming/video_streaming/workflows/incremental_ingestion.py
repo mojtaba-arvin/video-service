@@ -1387,7 +1387,11 @@ class IncrementalIngestionService:
         return self.get(ingestion_id)
 
     def cancel(self, ingestion_id):
-        worker_id = settings.ATTEMPT_CGROUP_V2_WORKER_ID or None
+        worker_id = (
+            settings.WORKFLOW_HOST_WORKER_ID
+            or settings.ATTEMPT_CGROUP_V2_WORKER_ID
+            or None
+        )
         boot_id = read_boot_id() if worker_id else None
         current_identity = None
         if worker_id and boot_id and boot_id != "unknown":
