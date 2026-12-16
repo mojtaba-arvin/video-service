@@ -12,6 +12,7 @@ from video_streaming.scratch_paths import (
     ensure_safe_scratch_root,
     open_safe_scratch_root,
     remove_private_scratch_directory,
+    read_process_identity,
 )
 
 
@@ -36,6 +37,28 @@ class ScratchPathSafetyTests(unittest.TestCase):
             child_info.st_dev,
             child_info.st_ino,
         )
+
+    def test_current_process_identity_includes_start_ticks_and_pid_namespace(self):
+        identity = read_process_identity(os.getpid())
+        self.assertIsNotNone(identity)
+        self.assertEqual(identity["pid"], os.getpid())
+        self.assertGreater(identity["start_ticks"], 0)
+        self.assertGreater(identity["pid_namespace_inode"], 0)
+        self.assertEqual(
+            identity["pid_namespace_inode"],
+            identity["current_pid_namespace_inode"],
+        )
+
+    def test_missing_process_identity_returns_none(self):
+        with patch(
+            "video_streaming.scratch_paths._read_process_stat",
+            return_value=None,
+        ):
+            self.assertIsNone(read_process_identity(2147483000))
+
+    def test_invalid_process_id_is_rejected(self):
+        with self.assertRaises(ScratchPathIdentityError):
+            read_process_identity(0)
 
     def test_descriptor_relative_cleanup_handles_nested_unicode_names(self):
         with tempfile.TemporaryDirectory() as root:
