@@ -51,12 +51,12 @@ A successful repository test does not prove live broker redelivery, real workloa
 
 ### FFmpeg isolation and scratch storage
 
-Repository-side process supervision and CI cgroup-v2 CPU/memory/PID tests are implemented. Private Attempt and session scratch roots provide ownership boundaries for the migrated paths.
+Repository-side process supervision and CI cgroup-v2 CPU/memory/PID tests are implemented. Private Attempt and session scratch roots provide ownership boundaries for the migrated paths. PR #479 also persists the incremental-ingestion finalizer's host worker ID and Linux boot ID under its fenced lease, clearing both on release/completion; it does not yet persist the scratch root/child device+inode or authorize ingestion orphan reaping.
 
 The following remain incomplete:
 
 - deployed worker delegated-cgroup acceptance ([#369](https://github.com/mojtaba-arvin/video-service/issues/369));
-- filesystem-boundary byte quota enforcement, persisted scratch identity/high-water accounting, orphan recovery, and remaining legacy Celery scratch migration ([#72](https://github.com/mojtaba-arvin/video-service/issues/72)).
+- filesystem-boundary byte quota enforcement, persisted scratch path/root/child device-and-inode identity, ingestion orphan recovery, high-water accounting, and remaining legacy Celery scratch migration ([#72](https://github.com/mojtaba-arvin/video-service/issues/72)).
 
 **cgroup v2 is not a disk quota.** Point-in-time allocated-byte observation is not continuous accounting or enforcement. Do not enable a hard disk limit or claim disk isolation from these primitives.
 
