@@ -2598,11 +2598,15 @@ class WorkflowRepository:
             "attempt_generation": record.attempt_generation,
             "worker_id": record.worker_id,
             "boot_id": record.boot_id,
+            "process_pid": record.process_pid,
+            "process_start_ticks": record.process_start_ticks,
+            "pid_namespace_inode": record.pid_namespace_inode,
             "lease_expires_at": record.lease_expires_at,
             "source_ref_sha256": record.source_ref_sha256,
             "handoff_sha256": record.handoff_sha256,
             "handoff_size_bytes": record.handoff_size_bytes,
             "last_error_code": record.last_error_code,
+            "terminal_at": record.terminal_at,
             "created": created,
         }
 
@@ -2613,8 +2617,10 @@ class WorkflowRepository:
         stage_key = str(stage_key or "").strip()
         task_family = str(task_family or "").strip().upper()
         source_ref_sha256 = str(source_ref_sha256 or "").strip().lower()
-        if not job_id or not stage_key or len(stage_key) > 128:
-            raise ValueError("job_id and a bounded stage_key are required")
+        if (
+                not job_id
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", stage_key)):
+            raise ValueError("job_id and a safe bounded stage_key are required")
         if task_family not in ("DOWNLOAD_INPUT", "PROCESS_OUTPUT"):
             raise ValueError("unsupported legacy task family")
         if not re.fullmatch(r"[a-f0-9]{64}", source_ref_sha256):
@@ -2865,6 +2871,10 @@ class WorkflowRepository:
         outcome = str(outcome or "").strip().upper()
         if outcome not in ("COMPLETE", "FAILED", "CANCELLED", "QUARANTINED"):
             raise ValueError("unsupported legacy task terminal outcome")
+        if error_code is not None:
+            error_code = str(error_code).strip().lower()
+            if not re.fullmatch(r"[a-z0-9_.-]{1,128}", error_code):
+                raise ValueError("error_code must be a bounded machine code")
         if not isinstance(lease_token, str) or not lease_token:
             raise ValueError("lease_token is required")
         now = now or utcnow()
