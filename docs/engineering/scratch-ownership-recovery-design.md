@@ -151,7 +151,7 @@ The Attempt host-local reaper is implemented behind an explicit opt-in:
 - The current `AttemptScratchReaper` still processes **Attempt-owned rows only**.
   It does not recover expired ingestion finalizers, prove ingestion process
   termination, reconcile already-published source objects, or reap `INGESTION`
-  rows. Those are tracked in #470/#483.
+  rows. Finalizer recovery is tracked in #483; ingestion reaping is tracked in #485.
 
 The Attempt reaper remains disabled by default. Ingestion scratch registration does
 not enable any reaper, cgroup policy, or disk enforcement. Hard filesystem quotas,
