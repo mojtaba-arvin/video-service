@@ -1098,7 +1098,16 @@ class IncrementalIngestionService:
                 record.next_retry_at = None
             return record.state
 
-    def _renew_finalization_lease(self, ingestion_id, token_hash):
+    def _renew_finalization_lease(
+        self,
+        ingestion_id,
+        token_hash,
+        worker_id,
+        boot_id,
+        process_pid,
+        process_start_ticks,
+        pid_namespace_inode,
+    ):
         now = utcnow()
         with self._sessions.begin() as session:
             updated = session.query(IngestionSessionRecord).filter(
@@ -1106,6 +1115,11 @@ class IncrementalIngestionService:
                 IngestionSessionRecord.state == "FINALIZING",
                 IngestionSessionRecord.finalization_token_sha256 == token_hash,
                 IngestionSessionRecord.finalization_lease_expires_at > now,
+                IngestionSessionRecord.finalization_worker_id == worker_id,
+                IngestionSessionRecord.finalization_boot_id == boot_id,
+                IngestionSessionRecord.finalization_process_pid == process_pid,
+                IngestionSessionRecord.finalization_process_start_ticks == process_start_ticks,
+                IngestionSessionRecord.finalization_pid_namespace_inode == pid_namespace_inode,
             ).update({
                 IngestionSessionRecord.finalization_lease_expires_at:
                     now + timedelta(seconds=_FINALIZATION_LEASE_SECONDS),
@@ -1258,7 +1272,15 @@ class IncrementalIngestionService:
             digest = hashlib.sha256()
             total = 0
             for index, chunk in enumerate(chunk_rows):
-                self._renew_finalization_lease(ingestion_id, token_hash)
+                self._renew_finalization_lease(
+                    ingestion_id,
+                    token_hash,
+                    worker_id,
+                    boot_id,
+                    process_pid,
+                    process_start_ticks,
+                    pid_namespace_inode,
+                )
                 path = os.path.join(directory, "chunk-{:08d}".format(index))
                 self._store.download_file(chunk["uri"], path, expected_sha256=chunk["sha256"])
                 with open(path, "rb") as source, open(assembled, "ab") as target:
@@ -1278,7 +1300,15 @@ class IncrementalIngestionService:
                 self._release_finalization_lease(ingestion_id, token_hash)
                 raise IngestionConflict("assembled source checksum mismatch")
 
-            self._renew_finalization_lease(ingestion_id, token_hash)
+            self._renew_finalization_lease(
+                ingestion_id,
+                token_hash,
+                worker_id,
+                boot_id,
+                process_pid,
+                process_start_ticks,
+                pid_namespace_inode,
+            )
             published = self._store.put_file_for_ingestion(
                 assembled,
                 "source/{}".format(source_name),
