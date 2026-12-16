@@ -3,6 +3,7 @@ import io
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -140,6 +141,42 @@ class IncrementalIngestionTests(unittest.TestCase):
                 self.assertEqual(stream.read(), source)
         self.assertEqual(restarted.finalize(ingestion_id)["final_artifact_uri"], result["final_artifact_uri"])
         restarted.close()
+
+    def test_finalize_persists_and_releases_host_identity(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_worker_id = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+        original_put_file = self.store.put_file_for_ingestion
+        observed = []
+
+        def inspect_finalizer_identity(path, *args, **kwargs):
+            with self.sessions() as session:
+                row = session.get(IngestionSessionRecord, ingestion_id)
+                observed.append((
+                    row.finalization_worker_id,
+                    row.finalization_boot_id,
+                ))
+            return original_put_file(path, *args, **kwargs)
+
+        settings.ATTEMPT_CGROUP_V2_WORKER_ID = "test-host-worker"
+        self.store.put_file_for_ingestion = inspect_finalizer_identity
+        try:
+            with patch(
+                "video_streaming.workflows.incremental_ingestion.read_boot_id",
+                return_value="test-boot-id",
+            ):
+                result = self.service.finalize(ingestion_id)
+        finally:
+            self.store.put_file_for_ingestion = original_put_file
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker_id
+
+        self.assertEqual(result["state"], "COMPLETE")
+        self.assertEqual(observed, [("test-host-worker", "test-boot-id")])
+        with self.sessions() as session:
+            row = session.get(IngestionSessionRecord, ingestion_id)
+            self.assertIsNone(row.finalization_worker_id)
+            self.assertIsNone(row.finalization_boot_id)
 
     def test_finalize_reclaims_expired_lease_after_worker_restart(self):
         ingestion_id = self.create(b"abcdefgh")

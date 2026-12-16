@@ -293,26 +293,28 @@ ATTEMPT_CGROUP_V2_EXECUTABLE = env_config.get(
 ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS = env_config.get(
     "ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS", default=5.0, cast=float)
 
+worker_identity = ATTEMPT_CGROUP_V2_WORKER_ID.strip()
+if worker_identity and (
+        len(worker_identity) > 255
+        or any(
+            not ((char.isascii() and char.isalnum()) or char in "._:-")
+            for char in worker_identity
+        )
+        or not worker_identity[0].isascii()
+        or not worker_identity[0].isalnum()):
+    raise ValueError(
+        "ATTEMPT_CGROUP_V2_WORKER_ID must be a stable, safe per-host "
+        "identity of at most 255 ASCII characters"
+    )
 if ATTEMPT_CGROUP_V2_ENABLED:
     if not ATTEMPT_CGROUP_V2_ROOT:
         raise ValueError(
             "ATTEMPT_CGROUP_V2_ROOT is required when cgroup v2 is enabled"
         )
-    worker_identity = ATTEMPT_CGROUP_V2_WORKER_ID.strip()
-    if (
-            not worker_identity
-            or len(worker_identity) > 255
-            or any(
-                not ((char.isascii() and char.isalnum()) or char in "._:-")
-                for char in worker_identity
-            )
-            or not worker_identity[0].isascii()
-            or not worker_identity[0].isalnum()):
+    if not worker_identity:
         raise ValueError(
-            "ATTEMPT_CGROUP_V2_WORKER_ID must be a stable, safe per-host "
-            "identity when cgroup v2 is enabled"
+            "ATTEMPT_CGROUP_V2_WORKER_ID is required when cgroup v2 is enabled"
         )
-    ATTEMPT_CGROUP_V2_WORKER_ID = worker_identity
     if ATTEMPT_CGROUP_V2_MEMORY_MAX_BYTES <= 0:
         raise ValueError("ATTEMPT_CGROUP_V2_MEMORY_MAX_BYTES must be positive")
     if ATTEMPT_CGROUP_V2_PIDS_MAX <= 0:
@@ -321,6 +323,7 @@ if ATTEMPT_CGROUP_V2_ENABLED:
         raise ValueError(
             "ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS must be between 0 and 300"
         )
+ATTEMPT_CGROUP_V2_WORKER_ID = worker_identity
 
 # Host-local scratch cleanup is opt-in and requires authenticated cgroup
 # termination evidence. It never enables cgroup enforcement by itself.
