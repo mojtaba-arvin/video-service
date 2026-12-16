@@ -2713,8 +2713,14 @@ class WorkflowRepository:
             expiry = record.claim_expires_at
             if expiry is not None and (expiry.tzinfo is None or expiry.utcoffset() is None):
                 expiry = expiry.replace(tzinfo=timezone.utc)
+            lease_expiry = owner.finalization_lease_expires_at
+            if lease_expiry is not None and (
+                lease_expiry.tzinfo is None or lease_expiry.utcoffset() is None
+            ):
+                lease_expiry = lease_expiry.replace(tzinfo=timezone.utc)
             if (
                 owner.state not in ("COMPLETE", "CANCELLED", "FAILED")
+                or (lease_expiry is not None and lease_expiry > now)
                 or record.claim_token_sha256 is None
                 or not hmac.compare_digest(record.claim_token_sha256, claim_hash)
                 or expiry is None
