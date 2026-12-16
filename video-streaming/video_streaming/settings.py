@@ -315,7 +315,6 @@ if ATTEMPT_CGROUP_V2_ENABLED:
         raise ValueError(
             "ATTEMPT_CGROUP_V2_WORKER_ID is required when cgroup v2 is enabled"
         )
-ATTEMPT_CGROUP_V2_WORKER_ID = worker_identity
     if ATTEMPT_CGROUP_V2_MEMORY_MAX_BYTES <= 0:
         raise ValueError("ATTEMPT_CGROUP_V2_MEMORY_MAX_BYTES must be positive")
     if ATTEMPT_CGROUP_V2_PIDS_MAX <= 0:
@@ -324,6 +323,7 @@ ATTEMPT_CGROUP_V2_WORKER_ID = worker_identity
         raise ValueError(
             "ATTEMPT_CGROUP_V2_CLEANUP_TIMEOUT_SECONDS must be between 0 and 300"
         )
+ATTEMPT_CGROUP_V2_WORKER_ID = worker_identity
 
 # Host-local scratch cleanup is opt-in and requires authenticated cgroup
 # termination evidence. It never enables cgroup enforcement by itself.
