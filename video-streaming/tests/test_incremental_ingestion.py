@@ -28,6 +28,7 @@ from video_streaming.workflows.repository import (
 )
 from video_streaming.workflows.domain import InvalidStateTransition
 from video_streaming import settings
+from video_streaming.scratch_paths import read_process_identity
 
 
 class _Body(io.BytesIO):
@@ -60,7 +61,15 @@ class _S3:
         return {"Body": _Body(item["body"]), "Metadata": item["Metadata"]}
 
     def head_object(self, Bucket, Key):
-        item = self.objects[(Bucket, Key)]
+        identity = (Bucket, Key)
+        if identity not in self.objects:
+            error = RuntimeError("object not found")
+            error.response = {
+                "ResponseMetadata": {"HTTPStatusCode": 404},
+                "Error": {"Code": "NoSuchKey"},
+            }
+            raise error
+        item = self.objects[identity]
         return {
             "ContentLength": len(item["body"]),
             "Metadata": item["Metadata"],
