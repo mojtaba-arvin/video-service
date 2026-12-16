@@ -27,6 +27,7 @@ from video_streaming import settings
 from video_streaming.scratch_paths import (
     ensure_private_scratch_directory,
     ensure_safe_scratch_root,
+    read_boot_id,
 )
 
 from .artifact_store import parse_artifact_uri
@@ -122,6 +123,8 @@ class IngestionSessionRecord(Base):
     final_sha256 = Column(String(64), nullable=True)
     finalization_token_sha256 = Column(String(64), nullable=True)
     finalization_lease_expires_at = Column(DateTime(timezone=True), nullable=True)
+    finalization_worker_id = Column(String(255), nullable=True)
+    finalization_boot_id = Column(String(64), nullable=True)
     finalization_attempts = Column(Integer, nullable=False, default=0)
     cleanup_pending = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
@@ -778,6 +781,8 @@ class IncrementalIngestionService:
                 IngestionSessionRecord.state: "OPEN",
                 IngestionSessionRecord.finalization_token_sha256: None,
                 IngestionSessionRecord.finalization_lease_expires_at: None,
+                IngestionSessionRecord.finalization_worker_id: None,
+                IngestionSessionRecord.finalization_boot_id: None,
                 IngestionSessionRecord.revision:
                     IngestionSessionRecord.revision + 1,
                 IngestionSessionRecord.updated_at: now,
@@ -791,6 +796,11 @@ class IncrementalIngestionService:
             reject_percent=False,
         )
         token_hash = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        worker_id = settings.ATTEMPT_CGROUP_V2_WORKER_ID or None
+        boot_id = read_boot_id() if worker_id else None
+        if not boot_id or boot_id == "unknown":
+            worker_id = None
+            boot_id = None
         now = utcnow()
         with self._sessions.begin() as session:
             row = session.query(IngestionSessionRecord).filter_by(
@@ -842,6 +852,8 @@ class IncrementalIngestionService:
             row.finalization_lease_expires_at = now + timedelta(
                 seconds=_FINALIZATION_LEASE_SECONDS
             )
+            row.finalization_worker_id = worker_id
+            row.finalization_boot_id = boot_id
             row.finalization_attempts = (row.finalization_attempts or 0) + 1
             row.revision += 1
             row.updated_at = now
@@ -936,6 +948,8 @@ class IncrementalIngestionService:
             row.state = "COMPLETE"
             row.finalization_token_sha256 = None
             row.finalization_lease_expires_at = None
+            row.finalization_worker_id = None
+            row.finalization_boot_id = None
             row.revision += 1
             row.updated_at = utcnow()
             self._enqueue_eligible_stage_dispatches(session, row)
