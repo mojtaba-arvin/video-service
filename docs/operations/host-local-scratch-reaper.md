@@ -34,9 +34,9 @@ When migrating existing records from cgroup-managed workers, keep
 until all persisted identities have been reconciled. A changed value is treated
 as a foreign worker and quarantined.
 
-Until PR #488 is merged and actual host-local acceptance is completed, do not
-enable the ingestion reaper and do not infer that an ingestion row is safe to
-delete because it is present in the generic ledger or because its lease expired.
+PR #488 is merged, but actual host-local acceptance is still required. Do not
+enable the ingestion reaper or infer that an ingestion row is safe to delete
+because it is present in the generic ledger or because its lease expired.
 Do not manually delete an ingestion scratch path based only on its recorded path.
 
 ## Preconditions
