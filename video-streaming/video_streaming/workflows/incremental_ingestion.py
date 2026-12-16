@@ -40,6 +40,7 @@ from .repository import (
 
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_INGESTION_ID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,254}$")
 _MAX_CHUNKS = 100000
 _FINALIZATION_LEASE_SECONDS = 300
@@ -774,7 +775,7 @@ class IncrementalIngestionService:
     ):
         """Commit ingestion scratch ownership before creating its child."""
         now = utcnow()
-        if not isinstance(ingestion_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", ingestion_id):
+        if not isinstance(ingestion_id, str) or not _INGESTION_ID.fullmatch(ingestion_id):
             raise ValueError("ingestion_id is invalid")
         if not isinstance(token_hash, str) or not _SHA256.fullmatch(token_hash):
             raise ValueError("finalization token hash must be lowercase SHA-256")
