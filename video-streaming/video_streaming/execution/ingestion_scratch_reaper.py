@@ -9,6 +9,7 @@ import errno
 import json
 import logging
 import os
+import re
 import time
 
 from video_streaming import settings
@@ -135,6 +136,30 @@ class IngestionScratchReaper:
 
     def _owner_process_status(self, claim):
         """Return TERMINAL, LIVE, or QUARANTINED for the exact recorded PID."""
+        if (
+            claim["root_path"] != self.root_path
+            or claim["root_device"] != self.root_device
+            or claim["root_inode"] != self.root_inode
+        ):
+            return "QUARANTINED", "root_identity_mismatch"
+        child_name = claim.get("child_name")
+        if (
+            not isinstance(child_name, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}", child_name)
+        ):
+            return "QUARANTINED", "child_name_invalid"
+        if claim.get("state") not in ("ALLOCATING", "ACTIVE", "CLEANUP_PENDING"):
+            return "QUARANTINED", "scratch_state_invalid"
+        if claim["state"] == "ALLOCATING":
+            if claim["child_device"] is not None or claim["child_inode"] is not None:
+                return "QUARANTINED", "allocating_child_identity_invalid"
+        elif (
+            claim["child_device"] is None
+            or claim["child_inode"] is None
+            or claim["child_device"] <= 0
+            or claim["child_inode"] <= 0
+        ):
+            return "QUARANTINED", "child_identity_missing"
         if (
             claim["worker_id"] != self.worker_id
             or claim["boot_id"] != self.boot_id
