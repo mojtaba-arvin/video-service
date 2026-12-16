@@ -16,7 +16,7 @@ class FakeCache:
         return self.values.get(key)
 
     def set(self, key, value):
-        self.values[key] = value
+        self.values[key] = str(value) if isinstance(value, int) else value
         return True
 
 
