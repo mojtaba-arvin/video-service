@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from video_streaming import settings
+from video_streaming.scratch_paths import ScratchPathIdentityError
 
 from video_streaming.workflows.artifact_store import (
     ArtifactStoreError,
@@ -298,7 +299,7 @@ class ArtifactStoreTests(unittest.TestCase):
                 self.assertEqual(chunk_metadata["chunk_id"], "chunk-0001")
                 self.assertNotIn("attempt_id", chunk_metadata)
 
-                self.assertEqual(len(s3.upload_paths), 3)
+                self.assertEqual(len(s3.upload_paths), 2)
                 for upload_path in s3.upload_paths:
                     self.assertEqual(
                         os.path.commonpath((session_directory, os.path.realpath(upload_path))),
@@ -316,7 +317,7 @@ class ArtifactStoreTests(unittest.TestCase):
                 source = os.path.join(parent, "source.bin")
                 with open(source, "wb") as stream:
                     stream.write(b"payload")
-                with self.assertRaises(Exception):
+                with self.assertRaises(ScratchPathIdentityError):
                     store.put_file_for_ingestion(
                         source,
                         "source/source.mp4",
