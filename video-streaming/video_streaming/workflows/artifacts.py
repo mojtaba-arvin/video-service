@@ -4,6 +4,7 @@ import re
 
 
 _ATTEMPT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_INGESTION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 def attempt_scoped_object_key(public_key, attempt_id):
@@ -75,6 +76,6 @@ def ingestion_scoped_object_key(logical_key, ingestion_id):
     parts = logical_key.split("/")
     if any(part in ("", ".", "..") for part in parts):
         raise ValueError("logical_key must not contain empty or traversal segments")
-    if not isinstance(ingestion_id, str) or not _ATTEMPT_ID.fullmatch(ingestion_id):
+    if not isinstance(ingestion_id, str) or not _INGESTION_ID.fullmatch(ingestion_id):
         raise ValueError("ingestion_id must be a bounded opaque identifier")
     return "ingestions/{}/{}".format(ingestion_id, logical_key)
