@@ -10,7 +10,6 @@ import logging
 import os
 import re
 import secrets
-import sys
 import tempfile
 
 from video_streaming import settings
@@ -169,6 +168,7 @@ def ingestion_temporary_directory(
             try:
                 service.finish_scratch(
                     record_id=record_id,
+                    ingestion_id=ingestion_id,
                     token_hash=token_hash,
                     outcome=outcome,
                     reason=reason,
@@ -213,16 +213,20 @@ def ingestion_temporary_directory(
             try:
                 service.finish_scratch(
                     record_id=record_id,
+                    ingestion_id=ingestion_id,
                     token_hash=token_hash,
                     outcome=outcome,
                     reason=reason,
                 )
             except Exception:
-                if body_error is None:
+                if body_error is None and cleanup_error is None:
                     raise
                 _LOG.exception("could not persist ingestion scratch cleanup state")
 
         if cleanup_error is not None:
             if body_error is None:
                 raise cleanup_error
-            _LOG.exception("ingestion scratch cleanup failed while preserving the original error")
+            _LOG.error(
+                "ingestion scratch cleanup failed while preserving the original error",
+                exc_info=(type(cleanup_error), cleanup_error, cleanup_error.__traceback__),
+            )
