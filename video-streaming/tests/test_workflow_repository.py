@@ -9958,5 +9958,81 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertIsNotNone(record.terminal_at)
 
 
+    def test_legacy_task_handoff_preserves_scratch_owners_across_worker_handoffs(self):
+        job_id = self.create_job()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:2", "DOWNLOAD_INPUT", "9" * 64
+        )
+        now = utcnow()
+        first_process = {
+            "pid": 4244,
+            "start_ticks": 123458,
+            "pid_namespace_inode": 30,
+        }
+        first_claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-a", "boot-a", first_process,
+            lease_ttl_seconds=60, now=now,
+        )
+        download_record_id = self.repository.register_legacy_task_scratch(
+            execution["id"], first_claim["lease_token"], "input-download",
+            self.ingestion_scratch_root_path, 10, 20, "input-2",
+            "host-a", "boot-a", first_process, now=now,
+        )
+        self.repository.activate_legacy_task_scratch(
+            download_record_id, execution["id"], first_claim["lease_token"],
+            10, 20, 10, 32, now=now + timedelta(seconds=1),
+        )
+        self.repository.complete_legacy_task_handoff(
+            execution["id"], first_claim["lease_token"], "a" * 64, 8192,
+            now=now + timedelta(seconds=2),
+        )
+
+        second_process = {
+            "pid": 5252,
+            "start_ticks": 223458,
+            "pid_namespace_inode": 31,
+        }
+        second_claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-b", "boot-b", second_process,
+            lease_ttl_seconds=60, now=now + timedelta(seconds=3),
+        )
+        analysis_record_id = self.repository.register_legacy_task_scratch(
+            execution["id"], second_claim["lease_token"], "input-analysis",
+            self.ingestion_scratch_root_path, 10, 20, "analysis-2",
+            "host-b", "boot-b", second_process,
+            now=now + timedelta(seconds=3),
+        )
+        self.repository.activate_legacy_task_scratch(
+            analysis_record_id, execution["id"], second_claim["lease_token"],
+            10, 20, 10, 33, now=now + timedelta(seconds=4),
+        )
+        self.repository.complete_legacy_task_handoff(
+            execution["id"], second_claim["lease_token"], "a" * 64, 8192,
+            now=now + timedelta(seconds=5),
+        )
+
+        handoff = self.repository.get_legacy_task_handoff(execution["id"])
+        self.assertEqual(handoff["execution"]["state"], "HANDED_OFF")
+        self.assertEqual(len(handoff["scratch_records"]), 2)
+        self.assertEqual(handoff["scratch"]["record_id"], analysis_record_id)
+        self.assertEqual(handoff["scratch"]["purpose"], "input-analysis")
+        owners = {
+            record["record_id"]: record
+            for record in handoff["scratch_records"]
+        }
+        self.assertEqual(
+            owners[download_record_id]["worker_id"], "host-a"
+        )
+        self.assertEqual(owners[download_record_id]["boot_id"], "boot-a")
+        self.assertEqual(
+            owners[analysis_record_id]["worker_id"], "host-b"
+        )
+        self.assertEqual(owners[analysis_record_id]["boot_id"], "boot-b")
+        self.assertEqual(
+            owners[analysis_record_id]["process_pid"], 5252
+        )
+        self.assertNotIn("lease_token", handoff["execution"])
+
+
 if __name__ == "__main__":
     unittest.main()
