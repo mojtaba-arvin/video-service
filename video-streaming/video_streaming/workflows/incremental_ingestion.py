@@ -940,6 +940,10 @@ class IncrementalIngestionService:
             not isinstance(reason, str) or not _SCRATCH_ERROR_CODE.fullmatch(reason)
         ):
             raise ValueError("scratch cleanup reason must be a bounded safe error code")
+        if outcome in {"QUARANTINED", "CLEANUP_PENDING"} and reason is None:
+            raise ValueError("quarantine and retry states require a safe error code")
+        if outcome == "CLEANED" and reason is not None:
+            raise ValueError("cleaned scratch records cannot retain an error code")
         now = utcnow()
         with self._sessions.begin() as session:
             record = session.query(WorkflowScratchOwnershipRecord).filter_by(
