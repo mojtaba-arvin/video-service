@@ -2969,7 +2969,9 @@ class WorkflowRepository:
                 ).scalars().all()
                 return self._legacy_task_consumer_summary(execution, records)
 
-            if execution.state != "HANDED_OFF":
+            if (
+                    execution.task_family != "DOWNLOAD_INPUT"
+                    or execution.state != "HANDED_OFF"):
                 raise InvalidStateTransition(
                     "legacy task consumers can finish only after input handoff"
                 )
