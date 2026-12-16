@@ -283,6 +283,82 @@ class IncrementalIngestionTests(unittest.TestCase):
                 self.assertEqual(len(records), 1)
                 self.assertEqual(records[0].state, "ALLOCATING")
 
+    def test_finalize_removes_child_when_scratch_activation_fails(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT
+        original_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+
+        with tempfile.TemporaryDirectory() as scratch_root:
+            settings.WORKFLOW_INGESTION_SCRATCH_ROOT = scratch_root
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = "test-host-worker"
+            try:
+                with patch(
+                    "video_streaming.workflows.incremental_ingestion.read_boot_id",
+                    return_value="test-boot-id",
+                ), patch.object(
+                    self.service,
+                    "activate_scratch",
+                    side_effect=RuntimeError("activation lease lost"),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "activation lease lost"):
+                        self.service.finalize(ingestion_id)
+            finally:
+                settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_root
+                settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
+
+            with self.sessions() as session:
+                record = session.query(WorkflowScratchOwnershipRecord).filter_by(
+                    owner_kind="INGESTION",
+                    owner_id=ingestion_id,
+                    purpose="finalize",
+                ).one()
+                self.assertEqual(record.state, "MISSING")
+                self.assertEqual(
+                    record.last_error_code,
+                    "activation_failed_child_removed",
+                )
+                self.assertIsNone(record.child_device)
+                self.assertIsNone(record.child_inode)
+            self.assertEqual(os.listdir(scratch_root), [])
+
+    def test_finalize_records_cleanup_pending_when_child_removal_fails(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT
+        original_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+
+        with tempfile.TemporaryDirectory() as scratch_root:
+            settings.WORKFLOW_INGESTION_SCRATCH_ROOT = scratch_root
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = "test-host-worker"
+            try:
+                with patch(
+                    "video_streaming.workflows.incremental_ingestion.read_boot_id",
+                    return_value="test-boot-id",
+                ), patch(
+                    "video_streaming.execution.ingestion_scratch.remove_private_scratch_directory",
+                    side_effect=PermissionError("scratch cleanup denied"),
+                ):
+                    with self.assertRaisesRegex(PermissionError, "scratch cleanup denied"):
+                        self.service.finalize(ingestion_id)
+            finally:
+                settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_root
+                settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
+
+            with self.sessions() as session:
+                record = session.query(WorkflowScratchOwnershipRecord).filter_by(
+                    owner_kind="INGESTION",
+                    owner_id=ingestion_id,
+                    purpose="finalize",
+                ).one()
+                self.assertEqual(record.state, "CLEANUP_PENDING")
+                self.assertEqual(record.last_error_code, "directory_cleanup_failed")
+                self.assertIsNotNone(record.child_device)
+                self.assertIsNotNone(record.child_inode)
+                self.assertIsNotNone(record.next_retry_at)
+
     def test_finalize_reclaims_expired_lease_after_worker_restart(self):
         ingestion_id = self.create(b"abcdefgh")
         self.add(ingestion_id, 0, b"abcd")
