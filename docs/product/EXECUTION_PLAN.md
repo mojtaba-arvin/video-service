@@ -449,7 +449,9 @@ The previous exact-head run on `b72e8357dbd3f6c32c5607562a84d80e02291dca` expose
 
 The follow-up CodeRabbit implementation findings are addressed and all inline threads are resolved: PostgreSQL legacy-view DML and MISSING downgrade integration tests, child-identity-aware legacy state mapping with retained audit reason, Stage → Attempt → scratch lock order, root identity recheck before MISSING, isolated worker IDs for shared-PostgreSQL fixtures, and retryable ALLOCATING state/counting. The latest CodeRabbit check on repair code head `cbdb70a3a19f24a024184aeafb95768eb8d2d7ee` is neutral (`Review rate limited`), not a passing review. The follow-up formal `CHANGES_REQUESTED` decision was dismissed after all findings were fixed and all inline threads were resolved; this does not bypass required Quality gates on the exact current PR head. The active ruleset requires Quality gates and no approval count.
 
-The old candidate branch `work/issue-72-execution` at `44e4745cedcf96a802206395d18577cd7de01d40` has no open PR; all 15 changed paths are present in replacement PR #467. Guarded deletion request [#6687](https://github.com/mojtaba-arvin/github-agent-gateway/issues/6687) was rejected with `BRANCH_CONTENT_NOT_PRESERVED` because the replacement is not yet merged into `develop`. No branch was deleted. Re-submit a fresh exact-SHA request only after PR #467 merges normally and the new default-branch SHA is read back. The active PR branch auto-deletes on merge because repository metadata reports `delete_branch_on_merge=true`.
+Implementation update — 2026-12-16: PR #473 merged at `50d722d06400ab2e21be60ad2392ef5a866af0c8` with ingestion finalization lease fencing and migration 0028. PR #475 merged at `712a91db1d51f408ef49f8ead8f9e1308e1a5419` with legacy scratch path-component validation and terminal input-failure handling. Both merges used normal merge commits into protected `develop`.
+
+Branch lifecycle: all three obsolete implementation refs have been retired through qualified GH-005 requests. #6753 deleted the superseded #469 ref after five changed blobs were verified identical to current develop. #6754 explicitly discarded nine older/superseded path versions after file-by-file review; #6755 explicitly discarded one obsolete worker-mismatch test expectation. Direct Git ref reads returned 404 for all three refs. The target branch inventory now contains only protected develop and this documentation-only PR branch; after PR #476 merges, only develop remains. No archive tags, direct deletions, force-pushes, or protection bypasses were used. Gateway queue continuation is tracked by issue #6746 and the fix is in Gateway PR #6771.
 
 ### Remaining Issue #72 gates
 
@@ -457,8 +459,8 @@ The old candidate branch `work/issue-72-execution` at `44e4745cedcf96a802206395d
 2. Select the filesystem-boundary quota backend from actual mount, filesystem, and privilege evidence.
 3. Implement hard byte enforcement, typed quota-exceeded behavior, and current/high-water allocated-byte accounting.
 4. Verify Attempt-owned orphan recovery on the actual deployed worker; do not enable the reaper flag from CI evidence alone.
-5. Migrate remaining legacy Celery task scratch/download/processed paths to durable task ownership/lease semantics while preserving cross-task handoff and safe retry/revoke/worker-loss behavior.
-6. Persist incremental-ingestion session scratch identity and implement safe finalization fencing/orphan recovery.
+5. Complete #469 beyond PR #475's path-fencing increment: migrate legacy Celery task scratch/download/processed paths to durable per-execution ownership/lease semantics while preserving cross-task handoff, retry, revoke, duplicate delivery, and worker-loss recovery.
+6. Complete #470 beyond PR #473's finalization lease: persist scratch root/child device-and-inode identity and owning worker/boot/process scope, then implement safe host-local orphan recovery after abrupt worker loss.
 7. Complete privileged Linux acceptance against the selected backend.
 
 Keep `ATTEMPT_CGROUP_V2_ENABLED=false` and disk enforcement disabled until deployed-host acceptance passes. The reaper increment does not close #72 or imply filesystem quota enforcement.
