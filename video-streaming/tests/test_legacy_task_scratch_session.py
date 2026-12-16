@@ -97,7 +97,23 @@ class FakeS3Service:
             self, object_key, fileobj, bucket_name=None, callback=None):
         if self.result:
             fileobj.write(self.payload)
+            if callback is not None:
+                callback(len(self.payload))
         return self.result
+
+
+class FakeHeartbeat:
+    def __init__(self):
+        self.asserted = 0
+        self.progress = 0
+
+    def assert_owned(self):
+        self.asserted += 1
+        return True
+
+    def on_progress(self, *_args, **_kwargs):
+        self.progress += 1
+        return True
 
 
 class LegacyTaskScratchSessionTests(unittest.TestCase):
@@ -197,6 +213,24 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
                 for record in self.repository.records.values()
             )
         )
+
+    def test_download_renews_lease_during_transfer_and_before_handoff(self):
+        heartbeat = FakeHeartbeat()
+        payload = b"video-data"
+        result = self.session.download(
+            self.repository.execution["id"],
+            "lease-token",
+            FakeS3Service(payload),
+            "input-bucket",
+            "source/video.mp4",
+            "video.mp4",
+            len(payload),
+            heartbeat=heartbeat,
+        )
+
+        self.assertEqual(result["execution"]["state"], "HANDED_OFF")
+        self.assertEqual(heartbeat.progress, 1)
+        self.assertEqual(heartbeat.asserted, 3)
 
     def test_handoff_content_mismatch_fails_closed(self):
         payload = b"video-data"
