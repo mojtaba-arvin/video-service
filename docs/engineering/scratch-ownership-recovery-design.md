@@ -1,6 +1,6 @@
 # Scratch ownership and orphan recovery design
 
-Status: implementation contract for Issue #72; no cleanup or disk-enforcement flag is enabled.
+Status: implementation contract for Issue #72. Attempt reaping is implemented behind an opt-in; ingestion scratch registration and normal cleanup are implemented, but ingestion recovery/reaping and disk enforcement are not enabled.
 
 ## Ownership record
 
@@ -11,11 +11,14 @@ Persist one row per scratch directory and purpose in a dedicated
 - `INGESTION`: a foreign key to the independent ingestion session.
 
 The row records the opaque owner ID, bounded purpose, canonical configured-root identity,
-relative child name, host-stable worker ID, host boot ID, filesystem device/inode once
-known, state, timestamps, bounded retry metadata, and a safe error code. It does not
-store payload contents, signed URLs, lease tokens, or arbitrary caller paths. A unique
-(owner kind, owner ID, purpose) constraint makes registration idempotent; a retry may
-reuse only the same still-owned record and must never overwrite a different inode.
+relative child name, host-stable worker ID, host boot ID, a one-way finalization lease
+identity hash, filesystem device/inode once known, state, timestamps, bounded retry
+metadata, and a safe error code. The ingestion follow-up must also persist process ID
+and process start ticks (or equivalent supervisor-backed process-scope evidence) before
+reaping is enabled. It does not store payload contents, signed URLs, raw lease tokens,
+or arbitrary caller paths. The database enforces uniqueness for owner/purpose/child;
+the ingestion service serializes same-lease registration on the owner row and reuses
+only the exact still-owned record. A retry must never overwrite a different inode.
 
 States are `ALLOCATING`, `ACTIVE`, `CLEANUP_PENDING`, `CLEANED`, `MISSING`, and
 `QUARANTINED`. Missing device/inode values are valid only while `ALLOCATING`; a row
@@ -33,10 +36,12 @@ cannot become `ACTIVE` until both are durably recorded.
    worker ownership, mode, device and inode.
 5. In a second fenced transaction, persist device/inode and transition
    `ALLOCATING -> ACTIVE`. Only after this commit may the caller write payload data.
-6. On ordinary completion, wait for the existing process-tree/cgroup termination
-   boundary, remove only the verified child, then mark the row `CLEANED`. If removal
-   or identity verification is uncertain, retain the directory and mark it
-   `CLEANUP_PENDING` or `QUARANTINED`.
+6. On ordinary completion, wait for the owner-specific process-terminal boundary:
+   the Attempt cgroup/termination receipt for Attempt scratch, or verified ingestion
+   process ID/start ticks (or supervisor-backed evidence) for ingestion scratch.
+   Remove only the verified child, then mark the row `CLEANED`. If removal or identity
+   verification is uncertain, retain the directory and mark it `CLEANUP_PENDING`
+   or `QUARANTINED`.
 
 Crash handling is deliberately asymmetric. An `ALLOCATING` row whose child is absent
 can become `MISSING`. If the child exists but device/inode finalization never committed,
@@ -45,12 +50,16 @@ the random name and delete it.
 
 ## Worker and boot identity
 
-Persist a stable per-host worker identity and the Linux boot ID separately from the
-ephemeral process/Celery task ID. A container/process restart on the same host retains
-the worker identity but changes process identity; a host reboot changes the boot ID.
-A reaper may inspect only roots on its own configured scratch mount and matching
-worker identity. A different worker or unknown boot identity is a quarantine condition,
-not permission to delete. The configured worker identity must be explicit and stable
+Persist a stable per-host worker identity and Linux boot ID separately from the
+ephemeral process/Celery task ID. Ingestion ownership must additionally persist a
+process ID plus process start ticks (or equivalent supervisor-backed evidence), so
+the reaper can distinguish a live finalizer from an exited process and detect PID
+reuse. A lease identity hash fences writes but is not proof that a process has exited.
+A container/process restart on the same host retains worker identity but changes
+process identity; a host reboot changes the boot ID. A reaper may inspect only roots
+on its own configured scratch mount and matching worker identity. A different worker,
+unknown boot identity, or unverifiable process is a quarantine condition, not
+permission to delete. The configured worker identity must be explicit and stable
 for the host; a random per-process lease owner is not a host identity.
 
 ## Owner terminality and fencing
@@ -59,12 +68,14 @@ for the host; a random per-process lease owner is not a host identity.
   the existing process-supervision boundary to prove the Attempt process group/cgroup
   is empty. A missing termination receipt, unresolved scope ownership, or active lease
   prevents deletion. Attempt state alone is insufficient.
-- **Ingestion owner:** keep session ownership distinct from Attempt identity. Add a
-  fenced finalization lease (worker ID, boot ID, expiry/heartbeat) before assembly
-  begins. Cleanup is eligible for terminal `COMPLETE`, `CANCELLED`, or `FAILED`
-  sessions only after the finalization lease is released/expired and no active
-  finalizer owns the directory. An `OPEN` session is never reaped merely because its
-  scratch directory is old.
+- **Ingestion owner:** keep session ownership distinct from Attempt identity. A
+  fenced finalization lease (worker ID, boot ID, expiry/heartbeat and token hash) is
+  acquired before assembly. Cleanup is eligible for terminal `COMPLETE`, `CANCELLED`,
+  or `FAILED` sessions only after the lease is released/expired and persisted process
+  identity proves the prior finalizer has exited. The lease hash alone is not liveness
+  evidence. An `OPEN` session is never reaped merely because its scratch directory is
+  old; an expired `FINALIZING` lease is not sufficient for deletion or takeover
+  without process-terminal evidence.
 - Every register/finalize/cleanup transition locks the owner row and checks its
   current lease or finalization token. Stale workers cannot reactivate or clean a
   newer owner's path.
@@ -82,7 +93,9 @@ revalidates on the actual host:
 - no path component is a symlink; the final directory is still mode 0700 and owned
   by the worker;
 - the opened directory descriptor's device/inode match the persisted values; and
-- the Attempt/session terminality and process/finalizer conditions still hold.
+- the Attempt/session terminality and process/finalizer conditions still hold; for
+  ingestion, the recorded PID/start ticks (or equivalent) prove the exact finalizer
+  process is no longer alive.
 
 Only then may the reaper remove the directory through descriptor-relative traversal.
 A device/inode mismatch, symlink, path escape, unknown worker/boot identity, active
@@ -100,9 +113,10 @@ exhaustion remains quarantined for operator inspection.
 Tests must cover registration-before-create, crash before create, crash after create
 before identity finalization, duplicate registration, stale lease/token, active Attempt,
 terminal Attempt with missing termination evidence, verified empty process scope,
-OPEN/FINALIZING/terminal ingestion states, worker restart, host reboot, wrong worker,
-device/inode mismatch, symlink and traversal attacks, concurrent reapers, deletion
-retry, and audit-state idempotency. PostgreSQL concurrency tests must exercise the
+OPEN/FINALIZING/terminal ingestion states, live and exited finalizer processes, PID
+reuse with different start ticks, unreadable process state, worker restart, host reboot,
+wrong worker, device/inode mismatch, symlink and traversal attacks, concurrent reapers,
+deletion retry, and audit-state idempotency. PostgreSQL concurrency tests must exercise the
 actual row locks and claim lease. Filesystem tests must use real no-follow descriptors;
 mocks alone do not prove deletion safety.
 
@@ -113,31 +127,31 @@ enforcement disabled until deployed-host evidence is accepted.
 
 ## Current implementation boundary
 
-The first host-local Attempt reaper slice is implemented behind an explicit opt-in:
+The Attempt host-local reaper is implemented behind an explicit opt-in:
 
-- Migration `0027_host_local_scratch_reaper` generalizes the Attempt ledger to
-  `workflow_scratch_ownership`, preserving existing Attempt rows and reserving the
-  `INGESTION` owner shape for the session-owned follow-up.
+- Migration `0027_host_local_scratch_reaper` generalizes the ledger to
+  `workflow_scratch_ownership`, preserving legacy Attempt rows and allowing
+  independent `ATTEMPT` and `INGESTION` owners.
 - Attempt scratch creation and normal cleanup use no-follow directory descriptors.
   Recursive removal rejects symlinks, special files, hard links, foreign owners,
   device-boundary changes, and trees exceeding the depth/entry bounds.
-- `AttemptScratchReaper` claims rows with `FOR UPDATE SKIP LOCKED`, a hashed
-  expiring claim token, and bounded retry. It cleans only terminal Attempts whose
-  lease is released and whose exact worker/boot/lease identity has a persisted,
-  cleaned process-scope record plus matching authenticated termination receipt.
-- `ALLOCATING` rows are never guessed at: an absent child becomes `MISSING`; an
-  existing child without a committed inode identity is `QUARANTINED`.
-- Run it on the worker host, not in Celery:
-  `python -m video_streaming.execution.scratch_reaper --once`. The looping mode
-  uses `--interval-seconds`.
+- `AttemptScratchReaper` claims only terminal Attempts whose lease is released and
+  whose exact worker/boot/lease identity has a persisted cleaned process-scope record
+  plus a matching authenticated termination receipt. It uses bounded claims/retries.
+- PR #473 and migrations 0028/0029 add the ingestion finalization lease and persist
+  worker/boot identity while the lease is active.
+- PR #482 now creates `INGESTION` ownership rows before child creation when an
+  explicit `WORKFLOW_INGESTION_SCRATCH_ROOT` and known worker/boot identity are
+  configured. It records root and child device/inode, fences activation on the
+  finalization lease and root identity, and records owner-fenced normal cleanup
+  outcomes. The finalizer rejects symlinked roots.
+- The current `AttemptScratchReaper` still processes **Attempt-owned rows only**.
+  It does not recover expired ingestion finalizers, prove ingestion process
+  termination, reconcile already-published source objects, or reap `INGESTION`
+  rows. Those are tracked in #470/#483.
 
-The reaper remains disabled by default. Enabling it requires the already-accepted
-cgroup-v2 supervisor boundary, a stable `ATTEMPT_CGROUP_V2_WORKER_ID`, and an
-explicit pre-provisioned `WORKFLOW_ATTEMPT_SCRATCH_ROOT`. This feature flag does
-not enable cgroup policy or disk enforcement.
-
-The ingestion owner is not yet reaped by this first slice. Persisted ingestion
-finalization leases, session-owned scratch registration/recovery, hard filesystem
-quotas, current/high-water accounting, legacy Celery scratch migration, and
-deployed-host acceptance remain open. The generic ledger does not imply those
-features are complete.
+The Attempt reaper remains disabled by default. Ingestion scratch registration does
+not enable any reaper, cgroup policy, or disk enforcement. Hard filesystem quotas,
+current/high-water accounting, legacy Celery scratch migration, and deployed-host
+acceptance remain separate gates. The generic ledger does not imply those features
+are complete.
