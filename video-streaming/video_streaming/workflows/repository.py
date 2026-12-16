@@ -2922,7 +2922,8 @@ class WorkflowRepository:
         import ntpath
 
         purpose = str(purpose or "").strip()
-        root_path = os.path.normpath(str(root_path or ""))
+        raw_root_path = str(root_path or "")
+        root_path = os.path.normpath(raw_root_path)
         child_name = str(child_name or "")
         worker_id = str(worker_id or "").strip()
         boot_id = str(boot_id or "").strip()
@@ -2938,6 +2939,7 @@ class WorkflowRepository:
         drive, _ = ntpath.splitdrive(child_name)
         if (
                 purpose not in ("input-download", "input-analysis", "output-processing")
+                or not raw_root_path or raw_root_path != root_path
                 or not os.path.isabs(root_path)
                 or root_device <= 0 or root_inode <= 0
                 or not child_name or child_name in (".", "..")
@@ -2947,6 +2949,10 @@ class WorkflowRepository:
                 or not boot_id or len(boot_id) > 64
                 or min(process_pid, process_start_ticks, pid_namespace_inode) <= 0):
             raise ValueError("invalid legacy task scratch root, child or owner identity")
+        if not isinstance(lease_token, str) or not lease_token:
+            raise ValueError("lease_token is required")
+        if not isinstance(lease_token, str) or not lease_token:
+            raise ValueError("lease_token is required")
         now = now or utcnow()
         lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
         with self._session.begin() as session:
@@ -3146,8 +3152,13 @@ class WorkflowRepository:
                 ).with_for_update()
             ).scalars().all()
             for record in records:
-                record.state = "CLEANUP_PENDING"
-                record.next_retry_at = now
+                if record.state == "ALLOCATING":
+                    record.state = "QUARANTINED"
+                    record.last_error_code = "child_identity_missing"
+                    record.next_retry_at = None
+                else:
+                    record.state = "CLEANUP_PENDING"
+                    record.next_retry_at = now
                 record.updated_at = now
             return len(records)
 
