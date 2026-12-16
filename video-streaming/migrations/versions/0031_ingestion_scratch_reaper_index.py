@@ -1,6 +1,6 @@
 """Index terminal Ingestion scratch for bounded host-local reaping.
 
-Revision ID: 0031_ingestion_scratch_reaper_index
+Revision ID: 0031_ingestion_scratch_index
 Revises: 0030_ingestion_process_identity
 """
 from alembic import op
