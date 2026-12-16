@@ -74,8 +74,8 @@ def ingestion_scoped_object_key(logical_key, ingestion_id):
             or "\x00" in logical_key):
         raise ValueError("logical_key must be a safe relative object key")
     parts = logical_key.split("/")
-    if any(part in ("", ".", "..") for part in parts):
-        raise ValueError("logical_key must not contain empty or traversal segments")
+    if any(part in ("", ".", "..") for part in parts) or parts[0] == "ingestions":
+        raise ValueError("logical_key must be relative to the ingestion namespace")
     if not isinstance(ingestion_id, str) or not _INGESTION_ID.fullmatch(ingestion_id):
         raise ValueError("ingestion_id must be a bounded opaque identifier")
     return "ingestions/{}/{}".format(ingestion_id, logical_key)
