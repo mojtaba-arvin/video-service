@@ -114,7 +114,8 @@ class LegacyTaskScratchSession:
             file_name,
             expected_size,
             callback=None,
-            purpose="input-download"):
+            purpose="input-download",
+            complete_handoff=True):
         """Stream, fsync, hash and durably hand off one downloaded object."""
         scratch = None
         try:
@@ -150,12 +151,14 @@ class LegacyTaskScratchSession:
                 raise LegacyTaskScratchDownloadError(
                     "downloaded source size differs from object metadata"
                 )
-            execution = self.repository.complete_legacy_task_handoff(
-                execution_id,
-                lease_token,
-                verified["sha256"],
-                verified["size_bytes"],
-            )
+            execution = None
+            if complete_handoff:
+                execution = self.repository.complete_legacy_task_handoff(
+                    execution_id,
+                    lease_token,
+                    verified["sha256"],
+                    verified["size_bytes"],
+                )
             return {
                 "execution": execution,
                 "scratch": {
