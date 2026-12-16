@@ -112,6 +112,17 @@ def analyze_input(self,
             except ScratchPathIdentityError:
                 # A foreign or unverifiable path is never used; re-fetch below.
                 handoff_path = None
+            if handoff_path is not None:
+                handoff = repository.get_legacy_task_handoff(execution_id)
+                if handoff is None:
+                    raise RuntimeError(
+                        "durable legacy input handoff disappeared"
+                    )
+                handoff_digest = handoff["execution"]["handoff_sha256"]
+                handoff_size = handoff["execution"]["handoff_size_bytes"]
+            else:
+                handoff_digest = None
+                handoff_size = None
         else:
             execution = repository.create_legacy_task_execution(
                 request_id,
