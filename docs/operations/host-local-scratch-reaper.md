@@ -13,9 +13,13 @@ acceptance is complete.
 
 The `AttemptScratchReaper` in this runbook handles **Attempt-owned scratch
 only**. PR #482 also writes durable `INGESTION` ownership rows before child
-creation when an explicit `WORKFLOW_INGESTION_SCRATCH_ROOT` and known worker/boot
-identity are configured, and records root/child device+inode plus normal cleanup
-outcomes. Those ingestion rows are not processed by the Attempt reaper.
+creation only when an explicit `WORKFLOW_INGESTION_SCRATCH_ROOT`, known worker/boot
+identity, and readable finalizer PID, process start ticks, and PID-namespace
+identity are available. If any process-identity value is unavailable, scratch may
+still be created without an ownership row; operators must not assume that such
+scratch is recoverable by the reaper. Registered rows persist root/child
+device+inode and normal cleanup outcomes. Those ingestion rows are not processed
+by the Attempt reaper.
 
 PR #487 merged process-aware finalizer recovery, deterministic cancellation
 arbitration, and immutable published-object reconciliation; Issue #483 is
