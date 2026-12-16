@@ -1364,6 +1364,67 @@ class IncrementalIngestionTests(unittest.TestCase):
             self.assertIsNone(row.finalization_process_start_ticks)
             self.assertIsNone(row.finalization_pid_namespace_inode)
 
+    def test_cancel_refuses_expired_lease_while_prior_process_is_live(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        original_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+        settings.ATTEMPT_CGROUP_V2_WORKER_ID = "test-host-worker"
+        current_identity = read_process_identity(os.getpid())
+        prior_pid = 424247
+        prior_identity = {
+            "pid": prior_pid,
+            "state": "S",
+            "start_ticks": 222222,
+            "pid_namespace_inode": current_identity["pid_namespace_inode"],
+            "current_pid_namespace_inode": current_identity["pid_namespace_inode"],
+        }
+        with self.sessions.begin() as session:
+            row = session.get(IngestionSessionRecord, ingestion_id)
+            row.state = "FINALIZING"
+            row.finalization_token_sha256 = "8" * 64
+            row.finalization_lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            row.finalization_worker_id = "test-host-worker"
+            row.finalization_boot_id = "test-boot-id"
+            row.finalization_process_pid = prior_pid
+            row.finalization_process_start_ticks = prior_identity["start_ticks"]
+            row.finalization_pid_namespace_inode = prior_identity["pid_namespace_inode"]
+
+        def process_identity_for(pid):
+            if pid == os.getpid():
+                return current_identity
+            if pid == prior_pid:
+                return prior_identity
+            return None
+
+        try:
+            with patch(
+                "video_streaming.workflows.incremental_ingestion.read_boot_id",
+                return_value="test-boot-id",
+            ), patch(
+                "video_streaming.workflows.incremental_ingestion.read_process_identity",
+                side_effect=process_identity_for,
+            ):
+                with self.assertRaises(IngestionFinalizationBusy):
+                    self.service.cancel(ingestion_id)
+        finally:
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
+        self.assertEqual(self.service.get(ingestion_id)["state"], "FINALIZING")
+
+    def test_cancel_retains_source_object_with_foreign_ingestion_metadata(self):
+        ingestion_id = self.create(b"abcdefgh")
+        source_key = ingestion_scoped_object_key("source/source.mp4", ingestion_id)
+        self.s3.objects[("media-output", source_key)] = {
+            "body": b"foreign",
+            "Metadata": {"ingestion_id": "another-ingestion"},
+            "ContentType": "video/mp4",
+        }
+        result = self.service.cancel(ingestion_id)
+        self.assertEqual(result["state"], "CANCELLED")
+        self.assertIn(("media-output", source_key), self.s3.objects)
+        with self.sessions() as session:
+            row = session.get(IngestionSessionRecord, ingestion_id)
+            self.assertTrue(row.cleanup_pending)
+
     def test_cancel_cleans_only_its_own_provisional_chunks(self):
         first = self.create(b"abcdefgh")
         self.add(first, 0, b"abcd")
