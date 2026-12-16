@@ -2694,6 +2694,74 @@ class WorkflowRepository:
                 return None
             return self._legacy_task_execution_snapshot(record)
 
+    def get_legacy_task_handoff(self, execution_id):
+        """Return the single verified local scratch record for a completed download handoff.
+
+        The returned host/process identity is evidence for a caller to compare
+        with its current worker before opening the path. It is not permission
+        to use a foreign-host path or to delete scratch.
+        """
+        with self._session() as session:
+            execution = session.get(
+                LegacyTaskExecutionRecord, str(execution_id)
+            )
+            if (
+                    execution is None
+                    or execution.state != "HANDED_OFF"
+                    or execution.handoff_sha256 is None
+                    or execution.handoff_size_bytes is None):
+                return None
+
+            records = session.execute(
+                select(WorkflowScratchOwnershipRecord).where(
+                    WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
+                    WorkflowScratchOwnershipRecord.legacy_task_execution_id
+                    == execution.id,
+                    WorkflowScratchOwnershipRecord.purpose == "input-download",
+                    WorkflowScratchOwnershipRecord.state == "ACTIVE",
+                ).order_by(
+                    WorkflowScratchOwnershipRecord.registered_at,
+                    WorkflowScratchOwnershipRecord.id,
+                )
+            ).scalars().all()
+            if len(records) != 1:
+                raise InvalidStateTransition(
+                    "legacy task handoff must have exactly one active input scratch record"
+                )
+
+            record = records[0]
+            if (
+                    record.worker_id != execution.worker_id
+                    or record.boot_id != execution.boot_id
+                    or record.process_pid != execution.process_pid
+                    or record.process_start_ticks != execution.process_start_ticks
+                    or record.pid_namespace_inode != execution.pid_namespace_inode
+                    or record.child_device is None
+                    or record.child_inode is None):
+                raise InvalidStateTransition(
+                    "legacy task handoff scratch identity does not match its execution"
+                )
+
+            return {
+                "execution": self._legacy_task_execution_snapshot(execution),
+                "scratch": {
+                    "record_id": record.id,
+                    "purpose": record.purpose,
+                    "root_path": record.root_path,
+                    "root_device": record.root_device,
+                    "root_inode": record.root_inode,
+                    "child_name": record.child_name,
+                    "child_device": record.child_device,
+                    "child_inode": record.child_inode,
+                    "worker_id": record.worker_id,
+                    "boot_id": record.boot_id,
+                    "process_pid": record.process_pid,
+                    "process_start_ticks": record.process_start_ticks,
+                    "pid_namespace_inode": record.pid_namespace_inode,
+                    "state": record.state,
+                },
+            }
+
     def claim_legacy_task_execution(
             self, execution_id, worker_id, boot_id, process_identity,
             lease_ttl_seconds=300, now=None):
