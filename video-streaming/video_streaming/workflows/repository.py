@@ -1585,6 +1585,11 @@ class WorkflowScratchOwnershipRecord(Base):
             "worker_id", "boot_id", "state", "next_retry_at",
             "claim_expires_at", "updated_at",
         ),
+        Index(
+            "ix_workflow_ingestion_scratch_reaper",
+            "owner_kind", "state", "next_retry_at", "claim_expires_at",
+            "updated_at",
+        ),
         ForeignKeyConstraint(
             ["attempt_id", "stage_id"],
             ["workflow_attempts.id", "workflow_attempts.stage_id"],
