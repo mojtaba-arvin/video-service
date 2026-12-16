@@ -281,6 +281,7 @@ class IncrementalIngestionTests(unittest.TestCase):
     def test_ingestion_scratch_registration_is_idempotent_for_one_lease(self):
         ingestion_id = self.create(b"abcdefgh")
         token_hash = "c" * 64
+        process_identity = read_process_identity(os.getpid())
         with tempfile.TemporaryDirectory() as scratch_root:
             root_info = os.stat(scratch_root, follow_symlinks=False)
             with self.sessions.begin() as session:
@@ -292,6 +293,9 @@ class IncrementalIngestionTests(unittest.TestCase):
                 )
                 owner.finalization_worker_id = "test-host-worker"
                 owner.finalization_boot_id = "test-boot-id"
+                owner.finalization_process_pid = process_identity["pid"]
+                owner.finalization_process_start_ticks = process_identity["start_ticks"]
+                owner.finalization_pid_namespace_inode = process_identity["pid_namespace_inode"]
 
             args = {
                 "ingestion_id": ingestion_id,
@@ -304,6 +308,9 @@ class IncrementalIngestionTests(unittest.TestCase):
                 ),
                 "worker_id": "test-host-worker",
                 "boot_id": "test-boot-id",
+                "process_pid": process_identity["pid"],
+                "process_start_ticks": process_identity["start_ticks"],
+                "pid_namespace_inode": process_identity["pid_namespace_inode"],
             }
             first = self.service.register_scratch(**args)
             second = self.service.register_scratch(**args)
