@@ -21,7 +21,7 @@ from video_streaming.scratch_paths import (
 
 
 _LOG = logging.getLogger(__name__)
-_INGESTION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_INGESTION_ID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 _PURPOSE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
