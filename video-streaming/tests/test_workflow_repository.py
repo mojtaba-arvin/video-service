@@ -10034,5 +10034,44 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertNotIn("lease_token", handoff["execution"])
 
 
+    def test_legacy_task_execution_lease_renews_and_rejects_stale_tokens(self):
+        job_id = self.create_job()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:lease", "DOWNLOAD_INPUT", "1" * 64
+        )
+        now = utcnow()
+        process = {
+            "pid": 4245,
+            "start_ticks": 123459,
+            "pid_namespace_inode": 30,
+        }
+        claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-a", "boot-a", process,
+            lease_ttl_seconds=30, now=now,
+        )
+
+        renewed_until = self.repository.renew_legacy_task_execution(
+            execution["id"],
+            claim["lease_token"],
+            lease_ttl_seconds=60,
+            now=now + timedelta(seconds=5),
+        )
+        self.assertEqual(renewed_until, now + timedelta(seconds=65))
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.renew_legacy_task_execution(
+                execution["id"],
+                "wrong-lease-token",
+                lease_ttl_seconds=60,
+                now=now + timedelta(seconds=6),
+            )
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.renew_legacy_task_execution(
+                execution["id"],
+                claim["lease_token"],
+                lease_ttl_seconds=60,
+                now=now + timedelta(seconds=66),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
