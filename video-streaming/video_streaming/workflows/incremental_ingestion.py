@@ -66,13 +66,16 @@ def _previous_finalizer_is_terminal(row, worker_id, boot_id, current_pid_namespa
         or boot_id == "unknown"
         or row.finalization_worker_id != worker_id.strip()
         or not row.finalization_boot_id
-        or not row.finalization_process_pid
-        or not row.finalization_process_start_ticks
-        or not row.finalization_pid_namespace_inode
     ):
         return False
     if row.finalization_boot_id != boot_id:
         return True
+    if (
+        not row.finalization_process_pid
+        or not row.finalization_process_start_ticks
+        or not row.finalization_pid_namespace_inode
+    ):
+        return False
     if row.finalization_pid_namespace_inode != current_pid_namespace_inode:
         return False
     try:
