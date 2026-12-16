@@ -9768,5 +9768,59 @@ class WorkflowRepositoryTests(unittest.TestCase):
             self.assertIsNone(record.claim_token_sha256)
 
 
+    def test_legacy_task_handoff_returns_only_matching_active_scratch_identity(self):
+        job_id = self.create_job()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:0", "DOWNLOAD_INPUT", "a" * 64
+        )
+        self.assertIsNone(
+            self.repository.get_legacy_task_handoff(execution["id"])
+        )
+
+        now = utcnow()
+        process = {
+            "pid": 4242,
+            "start_ticks": 123456,
+            "pid_namespace_inode": 30,
+        }
+        claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-a", "boot-a", process,
+            lease_ttl_seconds=60, now=now,
+        )
+        record_id = self.repository.register_legacy_task_scratch(
+            execution["id"], claim["lease_token"], "input-download",
+            self.ingestion_scratch_root_path, 10, 20, "input-0",
+            "host-a", "boot-a", process, now=now,
+        )
+        self.assertEqual(
+            self.repository.activate_legacy_task_scratch(
+                record_id, execution["id"], claim["lease_token"],
+                10, 20, 10, 31, now=now + timedelta(seconds=1),
+            ),
+            "ACTIVE",
+        )
+        self.repository.complete_legacy_task_handoff(
+            execution["id"], claim["lease_token"], "b" * 64, 4096,
+            now=now + timedelta(seconds=2),
+        )
+
+        handoff = self.repository.get_legacy_task_handoff(execution["id"])
+        self.assertEqual(handoff["execution"]["state"], "HANDED_OFF")
+        self.assertEqual(handoff["execution"]["handoff_sha256"], "b" * 64)
+        self.assertEqual(handoff["execution"]["handoff_size_bytes"], 4096)
+        self.assertEqual(handoff["scratch"]["record_id"], record_id)
+        self.assertEqual(handoff["scratch"]["root_path"], self.ingestion_scratch_root_path)
+        self.assertEqual(handoff["scratch"]["child_name"], "input-0")
+        self.assertEqual(handoff["scratch"]["child_device"], 10)
+        self.assertEqual(handoff["scratch"]["child_inode"], 31)
+        self.assertEqual(handoff["scratch"]["worker_id"], "host-a")
+        self.assertEqual(handoff["scratch"]["boot_id"], "boot-a")
+        self.assertEqual(handoff["scratch"]["process_pid"], 4242)
+        self.assertEqual(handoff["scratch"]["process_start_ticks"], 123456)
+        self.assertEqual(handoff["scratch"]["pid_namespace_inode"], 30)
+        self.assertNotIn("lease_token", handoff["execution"])
+        self.assertNotIn("lease_identity_sha256", handoff["scratch"])
+
+
 if __name__ == "__main__":
     unittest.main()
