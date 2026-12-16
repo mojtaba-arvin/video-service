@@ -2913,6 +2913,244 @@ class WorkflowRepository:
             )
             return self._legacy_task_execution_snapshot(record)
 
+
+    def register_legacy_task_scratch(
+            self, execution_id, lease_token, purpose, root_path,
+            root_device, root_inode, child_name, worker_id, boot_id,
+            process_identity, now=None):
+        """Persist intended root/child ownership before creating the child directory."""
+        import ntpath
+
+        purpose = str(purpose or "").strip()
+        root_path = os.path.normpath(str(root_path or ""))
+        child_name = str(child_name or "")
+        worker_id = str(worker_id or "").strip()
+        boot_id = str(boot_id or "").strip()
+        process_identity = process_identity or {}
+        try:
+            root_device = int(root_device)
+            root_inode = int(root_inode)
+            process_pid = int(process_identity.get("pid"))
+            process_start_ticks = int(process_identity.get("start_ticks"))
+            pid_namespace_inode = int(process_identity.get("pid_namespace_inode"))
+        except (TypeError, ValueError):
+            raise ValueError("root and complete process identity are required")
+        drive, _ = ntpath.splitdrive(child_name)
+        if (
+                purpose not in ("input-download", "input-analysis", "output-processing")
+                or not os.path.isabs(root_path)
+                or root_device <= 0 or root_inode <= 0
+                or not child_name or child_name in (".", "..")
+                or drive or "/" in child_name or "\\" in child_name
+                or "\x00" in child_name
+                or not worker_id or len(worker_id) > 255
+                or not boot_id or len(boot_id) > 64
+                or min(process_pid, process_start_ticks, pid_namespace_inode) <= 0):
+            raise ValueError("invalid legacy task scratch root, child or owner identity")
+        now = now or utcnow()
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            execution = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if (
+                    execution is None
+                    or execution.state != "ACTIVE"
+                    or not execution.lease_token_sha256
+                    or not hmac.compare_digest(
+                        execution.lease_token_sha256, lease_hash
+                    )
+                    or execution.lease_expires_at is None
+                    or execution.lease_expires_at <= now):
+                raise AttemptLeaseLost("legacy task execution lease is no longer current")
+            if (
+                    execution.worker_id != worker_id
+                    or execution.boot_id != boot_id
+                    or execution.process_pid != process_pid
+                    or execution.process_start_ticks != process_start_ticks
+                    or execution.pid_namespace_inode != pid_namespace_inode):
+                raise InvalidStateTransition(
+                    "legacy task scratch owner differs from the claimed execution identity"
+                )
+
+            existing = session.execute(
+                select(WorkflowScratchOwnershipRecord).where(
+                    WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
+                    WorkflowScratchOwnershipRecord.owner_id == execution.id,
+                    WorkflowScratchOwnershipRecord.purpose == purpose,
+                    WorkflowScratchOwnershipRecord.child_name == child_name,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if existing is not None:
+                if (
+                        existing.root_path != root_path
+                        or existing.root_device != root_device
+                        or existing.root_inode != root_inode
+                        or existing.lease_identity_sha256 != lease_hash):
+                    raise IdempotencyConflict(
+                        "legacy task scratch child was registered with different identity"
+                    )
+                return existing.id
+
+            record = WorkflowScratchOwnershipRecord(
+                id=new_id(),
+                owner_kind="LEGACY_TASK",
+                owner_id=execution.id,
+                attempt_id=None,
+                stage_id=None,
+                ingestion_id=None,
+                legacy_task_execution_id=execution.id,
+                purpose=purpose,
+                root_path=root_path,
+                root_device=root_device,
+                root_inode=root_inode,
+                child_name=child_name,
+                child_device=None,
+                child_inode=None,
+                worker_id=worker_id,
+                boot_id=boot_id,
+                lease_identity_sha256=lease_hash,
+                process_pid=process_pid,
+                process_start_ticks=process_start_ticks,
+                pid_namespace_inode=pid_namespace_inode,
+                state="ALLOCATING",
+                cleanup_attempts=0,
+                registered_at=now,
+                updated_at=now,
+            )
+            session.add(record)
+            session.flush()
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == execution.job_id
+                )
+            ).scalar_one()
+            _record_event(
+                session,
+                execution.job_id,
+                workflow.id,
+                "LEGACY_TASK_SCRATCH_REGISTERED",
+                payload={
+                    "execution_id": execution.id,
+                    "record_id": record.id,
+                    "purpose": purpose,
+                    "child_name": child_name,
+                    "root_device": root_device,
+                    "root_inode": root_inode,
+                },
+            )
+            return record.id
+
+    def activate_legacy_task_scratch(
+            self, record_id, execution_id, lease_token,
+            child_device, child_inode, now=None):
+        """Commit child inode identity after no-follow creation and before payload writes."""
+        try:
+            child_device = int(child_device)
+            child_inode = int(child_inode)
+        except (TypeError, ValueError):
+            raise ValueError("positive child device and inode are required")
+        if child_device <= 0 or child_inode <= 0:
+            raise ValueError("positive child device and inode are required")
+        now = now or utcnow()
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            execution = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            record = session.execute(
+                select(WorkflowScratchOwnershipRecord).where(
+                    WorkflowScratchOwnershipRecord.id == str(record_id),
+                    WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
+                    WorkflowScratchOwnershipRecord.legacy_task_execution_id == str(execution_id),
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if (
+                    execution is None or record is None
+                    or execution.state != "ACTIVE"
+                    or not execution.lease_token_sha256
+                    or not hmac.compare_digest(execution.lease_token_sha256, lease_hash)
+                    or execution.lease_expires_at is None
+                    or execution.lease_expires_at <= now):
+                raise AttemptLeaseLost("legacy task scratch activation lost its execution lease")
+            if (
+                    record.worker_id != execution.worker_id
+                    or record.boot_id != execution.boot_id
+                    or record.process_pid != execution.process_pid
+                    or record.process_start_ticks != execution.process_start_ticks
+                    or record.pid_namespace_inode != execution.pid_namespace_inode
+                    or not hmac.compare_digest(record.lease_identity_sha256, lease_hash)):
+                raise InvalidStateTransition(
+                    "legacy task scratch activation identity does not match its execution"
+                )
+            if record.state == "ACTIVE":
+                if (
+                        record.child_device == child_device
+                        and record.child_inode == child_inode):
+                    return "ACTIVE"
+                raise IdempotencyConflict(
+                    "legacy task scratch child identity changed after activation"
+                )
+            if record.state != "ALLOCATING":
+                raise InvalidStateTransition(
+                    "legacy task scratch cannot activate from {}".format(record.state)
+                )
+            record.child_device = child_device
+            record.child_inode = child_inode
+            record.state = "ACTIVE"
+            record.updated_at = now
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == execution.job_id
+                )
+            ).scalar_one()
+            _record_event(
+                session,
+                execution.job_id,
+                workflow.id,
+                "LEGACY_TASK_SCRATCH_ACTIVATED",
+                payload={
+                    "execution_id": execution.id,
+                    "record_id": record.id,
+                    "child_device": child_device,
+                    "child_inode": child_inode,
+                },
+            )
+            return record.state
+
+    def mark_legacy_task_scratch_cleanup_pending(self, execution_id, now=None):
+        """Make scratch eligible for the future host-local reaper only after terminal execution."""
+        now = now or utcnow()
+        with self._session.begin() as session:
+            execution = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if execution is None:
+                raise InvalidStateTransition("legacy task execution does not exist")
+            if execution.state not in (
+                    "COMPLETE", "FAILED", "CANCELLED", "QUARANTINED"):
+                raise InvalidStateTransition(
+                    "legacy task scratch cannot be queued before terminal execution"
+                )
+            records = session.execute(
+                select(WorkflowScratchOwnershipRecord).where(
+                    WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
+                    WorkflowScratchOwnershipRecord.legacy_task_execution_id == execution.id,
+                    WorkflowScratchOwnershipRecord.state.in_(("ALLOCATING", "ACTIVE")),
+                ).with_for_update()
+            ).scalars().all()
+            for record in records:
+                record.state = "CLEANUP_PENDING"
+                record.next_retry_at = now
+                record.updated_at = now
+            return len(records)
+
     def claim_ingestion_scratch_cleanup(
             self, root_path, root_device, root_inode, worker_id, boot_id,
             pid_namespace_inode, limit=25, claim_ttl_seconds=600, now=None):
