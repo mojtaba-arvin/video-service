@@ -3008,7 +3008,12 @@ class WorkflowRepository:
                 execution.state = execution_outcome
                 execution.terminal_at = now
                 execution.last_error_code = (
-                    error_code if execution_outcome == "FAILED" else None
+                    next((
+                        item.last_error_code
+                        for item in records
+                        if item.state == "FAILED" and item.last_error_code
+                    ), "consumer_failed")
+                    if execution_outcome == "FAILED" else None
                 )
                 execution.updated_at = now
                 scratch_records = session.execute(
