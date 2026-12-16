@@ -1172,6 +1172,7 @@ class IncrementalIngestionService:
                 process_identity = None
             if (
                 process_identity is None
+                or process_identity["pid"] != os.getpid()
                 or process_identity["pid_namespace_inode"]
                 != process_identity["current_pid_namespace_inode"]
             ):
@@ -1393,6 +1394,7 @@ class IncrementalIngestionService:
         current_pid_namespace_inode = None
         if (
             current_identity is not None
+            and current_identity["pid"] == os.getpid()
             and current_identity["pid_namespace_inode"]
             == current_identity["current_pid_namespace_inode"]
         ):
