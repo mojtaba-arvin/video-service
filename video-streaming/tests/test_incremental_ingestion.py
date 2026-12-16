@@ -23,7 +23,8 @@ from video_streaming.workflows.incremental_ingestion import (
     IngestionSessionRecord,
 )
 from video_streaming.workflows.repository import (
-    ArtifactRecord, AttemptRecord, JobRecord, OutboxRecord, StageRecord, WorkflowRecord, WorkflowRepository,
+    ArtifactRecord, AttemptRecord, JobRecord, OutboxRecord, StageRecord,
+    WorkflowRecord, WorkflowRepository, WorkflowScratchOwnershipRecord,
 )
 from video_streaming.workflows.domain import InvalidStateTransition
 from video_streaming import settings
@@ -178,6 +179,186 @@ class IncrementalIngestionTests(unittest.TestCase):
             self.assertIsNone(row.finalization_worker_id)
             self.assertIsNone(row.finalization_boot_id)
 
+    def test_finalize_registers_ingestion_scratch_before_use_and_cleans_it(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT
+        original_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+        original_put = self.store.put_file_for_ingestion
+        observed_record_ids = []
+
+        with tempfile.TemporaryDirectory() as scratch_root:
+            settings.WORKFLOW_INGESTION_SCRATCH_ROOT = scratch_root
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = "test-host-worker"
+
+            def inspect_registered_scratch(path, *args, **kwargs):
+                with self.sessions() as session:
+                    owner = session.get(IngestionSessionRecord, ingestion_id)
+                    records = session.query(WorkflowScratchOwnershipRecord).filter_by(
+                        owner_kind="INGESTION",
+                        owner_id=ingestion_id,
+                        purpose="finalize",
+                    ).all()
+                    self.assertEqual(len(records), 1)
+                    record = records[0]
+                    child = os.path.dirname(path)
+                    child_info = os.stat(child, follow_symlinks=False)
+                    root_info = os.stat(scratch_root, follow_symlinks=False)
+                    self.assertEqual(record.state, "ACTIVE")
+                    self.assertEqual(record.root_path, os.path.normpath(scratch_root))
+                    self.assertEqual(record.root_device, root_info.st_dev)
+                    self.assertEqual(record.root_inode, root_info.st_ino)
+                    self.assertEqual(record.child_device, child_info.st_dev)
+                    self.assertEqual(record.child_inode, child_info.st_ino)
+                    self.assertEqual(record.worker_id, "test-host-worker")
+                    self.assertEqual(record.boot_id, "test-boot-id")
+                    self.assertEqual(
+                        record.lease_identity_sha256,
+                        owner.finalization_token_sha256,
+                    )
+                    observed_record_ids.append(record.id)
+                return original_put(path, *args, **kwargs)
+
+            self.store.put_file_for_ingestion = inspect_registered_scratch
+            try:
+                with patch(
+                    "video_streaming.workflows.incremental_ingestion.read_boot_id",
+                    return_value="test-boot-id",
+                ):
+                    result = self.service.finalize(ingestion_id)
+            finally:
+                self.store.put_file_for_ingestion = original_put
+                settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_root
+                settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
+
+            self.assertEqual(result["state"], "COMPLETE")
+            self.assertEqual(len(observed_record_ids), 1)
+            with self.sessions() as session:
+                record = session.get(
+                    WorkflowScratchOwnershipRecord,
+                    observed_record_ids[0],
+                )
+                self.assertEqual(record.state, "CLEANED")
+                self.assertIsNotNone(record.cleanup_completed_at)
+                self.assertIsNone(record.last_error_code)
+            self.assertEqual(os.listdir(scratch_root), [])
+
+    def test_ingestion_scratch_registration_is_idempotent_for_one_lease(self):
+        ingestion_id = self.create(b"abcdefgh")
+        token_hash = "c" * 64
+        with tempfile.TemporaryDirectory() as scratch_root:
+            root_info = os.stat(scratch_root, follow_symlinks=False)
+            with self.sessions.begin() as session:
+                owner = session.get(IngestionSessionRecord, ingestion_id)
+                owner.state = "FINALIZING"
+                owner.finalization_token_sha256 = token_hash
+                owner.finalization_lease_expires_at = (
+                    datetime.now(timezone.utc) + timedelta(minutes=5)
+                )
+                owner.finalization_worker_id = "test-host-worker"
+                owner.finalization_boot_id = "test-boot-id"
+
+            args = {
+                "ingestion_id": ingestion_id,
+                "token_hash": token_hash,
+                "purpose": "finalize",
+                "root_path": os.path.normpath(scratch_root),
+                "root_info": root_info,
+                "child_name": "ingestion-{}-finalize-{}".format(
+                    ingestion_id, "a" * 32
+                ),
+                "worker_id": "test-host-worker",
+                "boot_id": "test-boot-id",
+            }
+            first = self.service.register_scratch(**args)
+            second = self.service.register_scratch(**args)
+            self.assertEqual(first, second)
+            with self.sessions() as session:
+                records = session.query(WorkflowScratchOwnershipRecord).filter_by(
+                    owner_kind="INGESTION",
+                    owner_id=ingestion_id,
+                    lease_identity_sha256=token_hash,
+                ).all()
+                self.assertEqual(len(records), 1)
+                self.assertEqual(records[0].state, "ALLOCATING")
+
+    def test_finalize_removes_child_when_scratch_activation_fails(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT
+        original_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+
+        with tempfile.TemporaryDirectory() as scratch_root:
+            settings.WORKFLOW_INGESTION_SCRATCH_ROOT = scratch_root
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = "test-host-worker"
+            try:
+                with patch(
+                    "video_streaming.workflows.incremental_ingestion.read_boot_id",
+                    return_value="test-boot-id",
+                ), patch.object(
+                    self.service,
+                    "activate_scratch",
+                    side_effect=RuntimeError("activation lease lost"),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "activation lease lost"):
+                        self.service.finalize(ingestion_id)
+            finally:
+                settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_root
+                settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
+
+            with self.sessions() as session:
+                record = session.query(WorkflowScratchOwnershipRecord).filter_by(
+                    owner_kind="INGESTION",
+                    owner_id=ingestion_id,
+                    purpose="finalize",
+                ).one()
+                self.assertEqual(record.state, "MISSING")
+                self.assertEqual(
+                    record.last_error_code,
+                    "activation_failed_child_removed",
+                )
+                self.assertIsNone(record.child_device)
+                self.assertIsNone(record.child_inode)
+            self.assertEqual(os.listdir(scratch_root), [])
+
+    def test_finalize_records_cleanup_pending_when_child_removal_fails(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT
+        original_worker = settings.ATTEMPT_CGROUP_V2_WORKER_ID
+
+        with tempfile.TemporaryDirectory() as scratch_root:
+            settings.WORKFLOW_INGESTION_SCRATCH_ROOT = scratch_root
+            settings.ATTEMPT_CGROUP_V2_WORKER_ID = "test-host-worker"
+            try:
+                with patch(
+                    "video_streaming.workflows.incremental_ingestion.read_boot_id",
+                    return_value="test-boot-id",
+                ), patch(
+                    "video_streaming.execution.ingestion_scratch.remove_private_scratch_directory",
+                    side_effect=PermissionError("scratch cleanup denied"),
+                ):
+                    with self.assertRaisesRegex(PermissionError, "scratch cleanup denied"):
+                        self.service.finalize(ingestion_id)
+            finally:
+                settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_root
+                settings.ATTEMPT_CGROUP_V2_WORKER_ID = original_worker
+
+            with self.sessions() as session:
+                record = session.query(WorkflowScratchOwnershipRecord).filter_by(
+                    owner_kind="INGESTION",
+                    owner_id=ingestion_id,
+                    purpose="finalize",
+                ).one()
+                self.assertEqual(record.state, "CLEANUP_PENDING")
+                self.assertEqual(record.last_error_code, "directory_cleanup_failed")
+                self.assertIsNotNone(record.child_device)
+                self.assertIsNotNone(record.child_inode)
+                self.assertIsNotNone(record.next_retry_at)
+
     def test_finalize_reclaims_expired_lease_after_worker_restart(self):
         ingestion_id = self.create(b"abcdefgh")
         self.add(ingestion_id, 0, b"abcd")
@@ -285,6 +466,24 @@ class IncrementalIngestionTests(unittest.TestCase):
             settings.WORKFLOW_INGESTION_SCRATCH_ROOT = scratch_root
             try:
                 with self.assertRaises(ValueError):
+                    self.service.finalize(ingestion_id)
+            finally:
+                settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_root
+        self.assertEqual(self.service.get(ingestion_id)["state"], "OPEN")
+
+    def test_finalize_rejects_symlink_session_scratch_root_before_state_change(self):
+        ingestion_id = self.create(b"abcdefgh")
+        self.add(ingestion_id, 0, b"abcd")
+        self.add(ingestion_id, 1, b"efgh")
+        original_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT
+        with tempfile.TemporaryDirectory() as parent:
+            actual = os.path.join(parent, "actual")
+            alias = os.path.join(parent, "alias")
+            os.mkdir(actual, 0o700)
+            os.symlink(actual, alias)
+            settings.WORKFLOW_INGESTION_SCRATCH_ROOT = alias
+            try:
+                with self.assertRaisesRegex(ValueError, "symlink component"):
                     self.service.finalize(ingestion_id)
             finally:
                 settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_root

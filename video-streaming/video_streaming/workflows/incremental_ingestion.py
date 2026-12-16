@@ -14,7 +14,7 @@ import re
 import tempfile
 import threading
 import uuid
-from datetime import timedelta
+from datetime import timedelta, timezone
 from dataclasses import dataclass
 
 from sqlalchemy import (
@@ -29,18 +29,30 @@ from video_streaming.scratch_paths import (
     ensure_safe_scratch_root,
     read_boot_id,
 )
+from video_streaming.execution.ingestion_scratch import ingestion_temporary_directory
 
 from .artifact_store import parse_artifact_uri
 from .repository import (
     ArtifactRecord, Base, JobRecord, OutboxRecord, StageRecord,
-    WorkflowRecord, _ensure_tenant_dispatch_cursor, _record_event, new_id, utcnow,
+    WorkflowRecord, WorkflowScratchOwnershipRecord,
+    _ensure_tenant_dispatch_cursor, _record_event, new_id, utcnow,
 )
 
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_INGESTION_ID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,254}$")
 _MAX_CHUNKS = 100000
 _FINALIZATION_LEASE_SECONDS = 300
+_SCRATCH_ERROR_CODE = re.compile(r"^[a-z0-9_]{1,128}$")
+
+
+def _as_utc(value):
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 class IngestionError(RuntimeError):
@@ -758,6 +770,242 @@ class IncrementalIngestionService:
                 return False
         return True
 
+    def register_scratch(
+        self,
+        ingestion_id,
+        token_hash,
+        purpose,
+        root_path,
+        root_info,
+        child_name,
+        worker_id,
+        boot_id,
+    ):
+        """Commit ingestion scratch ownership before creating its child."""
+        now = utcnow()
+        if not isinstance(ingestion_id, str) or not _INGESTION_ID.fullmatch(ingestion_id):
+            raise ValueError("ingestion_id is invalid")
+        if not isinstance(token_hash, str) or not _SHA256.fullmatch(token_hash):
+            raise ValueError("finalization token hash must be lowercase SHA-256")
+        if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id.strip()) > 255:
+            raise ValueError("stable host worker identity is required")
+        if not isinstance(boot_id, str) or not boot_id or len(boot_id) > 64 or boot_id == "unknown":
+            raise ValueError("known host boot identity is required")
+        if not isinstance(purpose, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", purpose):
+            raise ValueError("scratch purpose is invalid")
+        if not isinstance(child_name, str) or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}", child_name
+        ):
+            raise ValueError("scratch child name is invalid")
+        if not os.path.isabs(root_path) or root_info.st_dev <= 0 or root_info.st_ino <= 0:
+            raise ValueError("scratch root identity is invalid")
+
+        with self._sessions.begin() as session:
+            owner = session.query(IngestionSessionRecord).filter_by(
+                id=ingestion_id
+            ).with_for_update().one_or_none()
+            if owner is None:
+                raise KeyError("ingestion not found")
+            if (
+                owner.state != "FINALIZING"
+                or owner.finalization_token_sha256 != token_hash
+                or owner.finalization_lease_expires_at is None
+                or _as_utc(owner.finalization_lease_expires_at) <= now
+                or owner.finalization_worker_id != worker_id.strip()
+                or owner.finalization_boot_id != boot_id
+            ):
+                raise IngestionFinalizationBusy(
+                    "ingestion finalization lease was lost before scratch registration"
+                )
+
+            existing = session.query(WorkflowScratchOwnershipRecord).filter_by(
+                owner_kind="INGESTION",
+                owner_id=ingestion_id,
+                ingestion_id=ingestion_id,
+                purpose=purpose,
+                lease_identity_sha256=token_hash,
+            ).with_for_update().all()
+            if len(existing) > 1:
+                raise IngestionConflict(
+                    "one finalization lease has multiple scratch ownership records"
+                )
+            if existing:
+                record = existing[0]
+                if (
+                    record.root_path != root_path
+                    or record.root_device != root_info.st_dev
+                    or record.root_inode != root_info.st_ino
+                    or record.worker_id != worker_id.strip()
+                    or record.boot_id != boot_id
+                ):
+                    raise IngestionConflict(
+                        "finalization scratch registration changed its root or host identity"
+                    )
+                if record.state != "ALLOCATING":
+                    raise IngestionFinalizationBusy(
+                        "finalization scratch registration is no longer allocatable"
+                    )
+                return {
+                    "record_id": record.id,
+                    "child_name": record.child_name,
+                    "state": record.state,
+                }
+
+            record = WorkflowScratchOwnershipRecord(
+                id=new_id(),
+                owner_kind="INGESTION",
+                owner_id=ingestion_id,
+                attempt_id=None,
+                stage_id=None,
+                ingestion_id=ingestion_id,
+                purpose=purpose,
+                root_path=root_path,
+                root_device=root_info.st_dev,
+                root_inode=root_info.st_ino,
+                child_name=child_name,
+                child_device=None,
+                child_inode=None,
+                worker_id=worker_id.strip(),
+                boot_id=boot_id,
+                lease_identity_sha256=token_hash,
+                state="ALLOCATING",
+                cleanup_attempts=0,
+                registered_at=now,
+                updated_at=now,
+            )
+            session.add(record)
+            session.flush()
+            return {
+                "record_id": record.id,
+                "child_name": record.child_name,
+                "state": record.state,
+            }
+
+    def activate_scratch(self, record_id, ingestion_id, token_hash, root_info, child_info):
+        """Fence ACTIVE publication on the current ingestion finalization lease."""
+        now = utcnow()
+        with self._sessions.begin() as session:
+            owner = session.query(IngestionSessionRecord).filter_by(
+                id=ingestion_id
+            ).with_for_update().one_or_none()
+            if owner is None:
+                raise KeyError("ingestion not found")
+            if (
+                owner.state != "FINALIZING"
+                or owner.finalization_token_sha256 != token_hash
+                or owner.finalization_lease_expires_at is None
+                or _as_utc(owner.finalization_lease_expires_at) <= now
+            ):
+                raise IngestionFinalizationBusy(
+                    "ingestion finalization lease was lost before scratch activation"
+                )
+            record = session.query(WorkflowScratchOwnershipRecord).filter_by(
+                id=record_id,
+                owner_kind="INGESTION",
+                owner_id=ingestion_id,
+                ingestion_id=ingestion_id,
+                lease_identity_sha256=token_hash,
+            ).with_for_update().one_or_none()
+            if record is None:
+                raise IngestionConflict("ingestion scratch ownership record was lost")
+            if (
+                record.worker_id != owner.finalization_worker_id
+                or record.boot_id != owner.finalization_boot_id
+                or root_info.st_dev != record.root_device
+                or root_info.st_ino != record.root_inode
+                or child_info.st_dev != record.root_device
+                or child_info.st_ino <= 0
+            ):
+                raise IngestionConflict(
+                    "ingestion scratch child or host identity does not match its registration"
+                )
+            if record.state == "ACTIVE":
+                if (
+                    record.child_device == child_info.st_dev
+                    and record.child_inode == child_info.st_ino
+                ):
+                    return record.id
+                raise IngestionConflict(
+                    "ingestion scratch activation attempted to replace a child identity"
+                )
+            if record.state != "ALLOCATING":
+                raise IngestionConflict(
+                    "ingestion scratch record is not in the allocating state"
+                )
+            record.child_device = child_info.st_dev
+            record.child_inode = child_info.st_ino
+            record.state = "ACTIVE"
+            record.updated_at = now
+            return record.id
+
+    def finish_scratch(
+        self, record_id, ingestion_id, token_hash, outcome, reason=None, child_info=None
+    ):
+        """Record cleanup for this exact lease-owned directory, never a newer one."""
+        transitions = {
+            "ALLOCATING": {"MISSING", "QUARANTINED"},
+            "ACTIVE": {"CLEANED", "MISSING", "QUARANTINED", "CLEANUP_PENDING"},
+            "CLEANUP_PENDING": {"CLEANED", "MISSING", "QUARANTINED"},
+        }
+        if outcome not in {"CLEANED", "MISSING", "QUARANTINED", "CLEANUP_PENDING"}:
+            raise ValueError("scratch cleanup outcome is invalid")
+        if reason is not None and (
+            not isinstance(reason, str) or not _SCRATCH_ERROR_CODE.fullmatch(reason)
+        ):
+            raise ValueError("scratch cleanup reason must be a bounded safe error code")
+        if outcome in {"QUARANTINED", "CLEANUP_PENDING"} and reason is None:
+            raise ValueError("quarantine and retry states require a safe error code")
+        if outcome == "CLEANED" and reason is not None:
+            raise ValueError("cleaned scratch records cannot retain an error code")
+        now = utcnow()
+        with self._sessions.begin() as session:
+            record = session.query(WorkflowScratchOwnershipRecord).filter_by(
+                id=record_id,
+                owner_kind="INGESTION",
+                owner_id=ingestion_id,
+                ingestion_id=ingestion_id,
+                lease_identity_sha256=token_hash,
+            ).with_for_update().one_or_none()
+            if record is None:
+                raise IngestionConflict("ingestion scratch ownership record was lost")
+            has_child_identity = (
+                record.child_device is not None and record.child_inode is not None
+            )
+            if has_child_identity:
+                if child_info is None or (
+                    record.child_device != child_info.st_dev
+                    or record.child_inode != child_info.st_ino
+                ):
+                    raise IngestionConflict(
+                        "ingestion scratch cleanup child identity does not match its owner record"
+                    )
+            elif child_info is not None and outcome not in {"MISSING", "QUARANTINED"}:
+                raise IngestionConflict(
+                    "uncommitted ingestion scratch cannot supply this cleanup child identity"
+                )
+            if record.state == outcome:
+                return record.state
+            if outcome not in transitions.get(record.state, set()):
+                raise IngestionConflict(
+                    "ingestion scratch cleanup attempted an invalid state transition"
+                )
+            if outcome in {"CLEANED", "CLEANUP_PENDING"} and (
+                record.child_device is None or record.child_inode is None
+            ):
+                raise IngestionConflict(
+                    "ingestion scratch cleanup requires a committed child identity"
+                )
+            record.state = outcome
+            record.last_error_code = reason
+            record.updated_at = now
+            record.cleanup_completed_at = now if outcome == "CLEANED" else None
+            if outcome == "CLEANUP_PENDING":
+                record.cleanup_attempts = (record.cleanup_attempts or 0) + 1
+                record.next_retry_at = now + timedelta(seconds=30)
+            else:
+                record.next_retry_at = None
+            return record.state
+
     def _renew_finalization_lease(self, ingestion_id, token_hash):
         now = utcnow()
         with self._sessions.begin() as session:
@@ -797,7 +1045,7 @@ class IncrementalIngestionService:
     def finalize(self, ingestion_id):
         configured_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT or tempfile.gettempdir()
         scratch_root = ensure_safe_scratch_root(
-            os.path.realpath(configured_root),
+            configured_root,
             create=False,
             reject_percent=False,
         )
@@ -866,12 +1114,16 @@ class IncrementalIngestionService:
 
         # The durable lease is acquired before any expensive assembly. A worker
         # crash leaves an expiring claim that another worker can safely reclaim.
-        session_key = hashlib.sha256(str(ingestion_id).encode("utf-8")).hexdigest()[:16]
-        with tempfile.TemporaryDirectory(
-            prefix="video-ingestion-{}-".format(session_key),
-            dir=scratch_root,
+        with ingestion_temporary_directory(
+            self,
+            ingestion_id,
+            token_hash,
+            worker_id,
+            boot_id,
+            scratch_root,
+            bool(settings.WORKFLOW_INGESTION_SCRATCH_ROOT),
+            purpose="finalize",
         ) as directory:
-            ensure_private_scratch_directory(directory, scratch_root)
             assembled = os.path.join(directory, "source")
             digest = hashlib.sha256()
             total = 0
