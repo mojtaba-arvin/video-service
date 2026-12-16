@@ -274,6 +274,6 @@ def source_reference_sha256(bucket_name, object_key, input_type):
     if not all(isinstance(value, str) and value for value in (
             bucket_name, object_key, input_type)):
         raise ValueError("bucket, object key and input type are required")
-    canonical = "\\0".join((input_type, bucket_name, object_key)).encode("utf-8")
+    canonical = "\0".join((input_type, bucket_name, object_key)).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()
 
