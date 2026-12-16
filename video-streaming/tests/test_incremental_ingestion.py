@@ -229,6 +229,10 @@ class IncrementalIngestionTests(unittest.TestCase):
                 settings.WORKFLOW_INGESTION_SCRATCH_ROOT = original_root
 
             self.assertEqual(result["state"], "COMPLETE")
+            self.assertEqual(
+                parse_artifact_uri(result["final_artifact_uri"])[1],
+                "ingestions/{}/source/source.mp4".format(ingestion_id),
+            )
             self.assertEqual(len(observed_paths), 1)
             self.assertFalse(os.listdir(scratch_root))
 
