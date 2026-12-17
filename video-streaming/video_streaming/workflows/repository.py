@@ -4002,9 +4002,9 @@ class WorkflowRepository:
             hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:24]
             if task_id is not None else None
         )
-        recovery_task_id_sha256 = (
+        task_id_sha256 = (
             hashlib.sha256(task_id.encode("utf-8")).hexdigest()
-            if lease_token is None else None
+            if task_id is not None else None
         )
         lease_hash = (
             hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
@@ -4068,7 +4068,7 @@ class WorkflowRepository:
                     select(LegacyTaskConsumerResultRecord)
                     .where(
                         LegacyTaskConsumerResultRecord.task_id_sha256
-                        == recovery_task_id_sha256
+                        == task_id_sha256
                     )
                     .with_for_update()
                 ).scalar_one_or_none()
