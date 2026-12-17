@@ -3,6 +3,7 @@ import hashlib
 import os
 import re
 import secrets
+from datetime import datetime, timezone
 
 from celery.exceptions import Retry
 
@@ -10,7 +11,6 @@ from video_streaming import settings
 from video_streaming.workflows.domain import (
     AttemptLeaseLost,
     StageAlreadyRunning,
-    utcnow,
 )
 from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.lease import LegacyTaskExecutionHeartbeat
@@ -620,7 +620,7 @@ class LegacyTaskConsumerHandoffMixin:
                                 min(
                                     300,
                                     int(
-                                        (lease_expires_at - utcnow()).total_seconds()
+                                        (lease_expires_at - datetime.now(timezone.utc)).total_seconds()
                                     ) + 1,
                                 ),
                             )
