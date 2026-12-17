@@ -10192,6 +10192,23 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 task_id, now=now + timedelta(seconds=4)
             )
         )
+        expired = self.repository.store_legacy_task_consumer_result(
+            "task-result-expired",
+            {"file_path": "/worker-private/expired.mp4"},
+            now=now,
+            ttl_seconds=60,
+        )
+        self.assertEqual(
+            self.repository.delete_expired_legacy_task_consumer_results(
+                now=now + timedelta(seconds=61)
+            ),
+            1,
+        )
+        self.assertIsNone(
+            self.repository.get_legacy_task_consumer_result(
+                "task-result-expired", now=now + timedelta(seconds=62)
+            )
+        )
 
     def test_legacy_task_consumer_completion_requires_prepared_result(self):
         job_id = self.create_job()
