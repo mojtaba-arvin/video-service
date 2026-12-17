@@ -2931,6 +2931,36 @@ class WorkflowRepository:
             ).scalars().all()
             return self._legacy_task_consumer_summary(execution, records)
 
+    def get_legacy_task_consumer(self, execution_id, consumer_key):
+        """Read one registered consumer without exposing source or lease material."""
+        consumer_key = str(consumer_key or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", consumer_key):
+            raise ValueError("legacy task consumer key is invalid")
+        with self._session() as session:
+            execution = session.get(
+                LegacyTaskExecutionRecord, str(execution_id)
+            )
+            if execution is None:
+                return None
+            record = session.execute(
+                select(LegacyTaskConsumerRecord).where(
+                    LegacyTaskConsumerRecord.execution_id == execution.id,
+                    LegacyTaskConsumerRecord.consumer_key == consumer_key,
+                )
+            ).scalar_one_or_none()
+            if record is None:
+                return None
+            return {
+                "execution_id": execution.id,
+                "consumer_key": record.consumer_key,
+                "state": record.state,
+                "last_error_code": record.last_error_code,
+                "created_at": record.created_at,
+                "updated_at": record.updated_at,
+                "terminal_at": record.terminal_at,
+                "execution_state": execution.state,
+            }
+
     def complete_legacy_task_consumer(
             self, execution_id, consumer_key, outcome="COMPLETE",
             error_code=None, now=None):
@@ -3244,6 +3274,67 @@ class WorkflowRepository:
                     "attempt_generation": record.attempt_generation,
                     "handoff_sha256": handoff_sha256,
                     "handoff_size_bytes": handoff_size_bytes,
+                },
+            )
+            return self._legacy_task_execution_snapshot(record)
+
+    def release_legacy_task_execution(
+            self, execution_id, lease_token, now=None):
+        """Release a verified handoff for retry after its current reader has stopped.
+
+        This is deliberately not a terminal transition: registered parent
+        consumers remain PENDING, and their source scratch stays ACTIVE. A
+        worker-loss/expired-lease case must use host-local process proof rather
+        than this cooperative release operation.
+        """
+        if not isinstance(lease_token, str) or not lease_token:
+            raise ValueError("lease_token is required")
+        now = now or utcnow()
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if (
+                    record is None
+                    or record.state != "ACTIVE"
+                    or not record.lease_token_sha256
+                    or not hmac.compare_digest(
+                        record.lease_token_sha256, lease_hash
+                    )
+                    or record.lease_expires_at is None
+                    or record.lease_expires_at <= now):
+                raise AttemptLeaseLost(
+                    "legacy task execution lease is no longer current"
+                )
+            if (
+                    record.task_family != "PROCESS_OUTPUT"
+                    or record.handoff_sha256 is None
+                    or record.handoff_size_bytes is None):
+                raise InvalidStateTransition(
+                    "only a PROCESS_OUTPUT execution with a verified handoff can release for retry"
+                )
+            record.state = "HANDED_OFF"
+            record.lease_token_sha256 = None
+            record.lease_expires_at = None
+            record.updated_at = now
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == record.job_id
+                )
+            ).scalar_one()
+            _record_event(
+                session,
+                record.job_id,
+                workflow.id,
+                "LEGACY_TASK_EXECUTION_LEASE_RELEASED",
+                payload={
+                    "execution_id": record.id,
+                    "stage_key": record.stage_key,
+                    "attempt_generation": record.attempt_generation,
+                    "state": record.state,
                 },
             )
             return self._legacy_task_execution_snapshot(record)

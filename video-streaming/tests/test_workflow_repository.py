@@ -9822,6 +9822,124 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertNotIn("lease_identity_sha256", handoff["scratch"])
 
 
+    def test_legacy_task_consumer_lookup_and_retry_release_preserve_pending_state(self):
+        job_id = self.create_job()
+        input_execution = self.repository.create_legacy_task_execution(
+            job_id, "input:retry", "DOWNLOAD_INPUT", "a" * 64
+        )
+        now = utcnow()
+        input_claim = self.repository.claim_legacy_task_execution(
+            input_execution["id"], "host-a", "boot-a",
+            {
+                "pid": 4250,
+                "start_ticks": 123460,
+                "pid_namespace_inode": 30,
+            },
+            lease_ttl_seconds=60, now=now,
+        )
+        self.repository.complete_legacy_task_handoff(
+            input_execution["id"], input_claim["lease_token"], "b" * 64, 4096,
+            now=now + timedelta(seconds=1),
+        )
+        self.repository.register_legacy_task_consumers(
+            input_execution["id"], ["playlist:0"],
+            now=now + timedelta(seconds=2),
+        )
+
+        consumer_execution = self.repository.create_legacy_task_execution(
+            job_id, "consumer:input-retry:playlist-0",
+            "PROCESS_OUTPUT", "c" * 64,
+        )
+        consumer_claim = self.repository.claim_legacy_task_execution(
+            consumer_execution["id"], "host-b", "boot-b",
+            {
+                "pid": 4251,
+                "start_ticks": 123461,
+                "pid_namespace_inode": 31,
+            },
+            lease_ttl_seconds=60,
+            now=now + timedelta(seconds=3),
+        )
+        self.repository.complete_legacy_task_handoff(
+            consumer_execution["id"], consumer_claim["lease_token"],
+            "d" * 64, 4096, now=now + timedelta(seconds=4),
+        )
+
+        consumer = self.repository.get_legacy_task_consumer(
+            input_execution["id"], "playlist:0"
+        )
+        self.assertEqual(consumer["state"], "PENDING")
+        self.assertEqual(consumer["execution_state"], "HANDED_OFF")
+        self.assertNotIn("lease_token", consumer)
+        self.assertIsNone(self.repository.get_legacy_task_consumer(
+            input_execution["id"], "missing"
+        ))
+        with self.assertRaises(ValueError):
+            self.repository.get_legacy_task_consumer(
+                input_execution["id"], "../unsafe"
+            )
+
+        retry_claim = self.repository.claim_legacy_task_execution(
+            consumer_execution["id"], "host-c", "boot-c",
+            {
+                "pid": 4252,
+                "start_ticks": 123462,
+                "pid_namespace_inode": 32,
+            },
+            lease_ttl_seconds=60,
+            now=now + timedelta(seconds=5),
+        )
+        released = self.repository.release_legacy_task_execution(
+            consumer_execution["id"], retry_claim["lease_token"],
+            now=now + timedelta(seconds=6),
+        )
+        self.assertEqual(released["state"], "HANDED_OFF")
+        self.assertIsNone(released["lease_expires_at"])
+        consumer = self.repository.get_legacy_task_consumer(
+            input_execution["id"], "playlist:0"
+        )
+        self.assertEqual(consumer["state"], "PENDING")
+        self.assertEqual(consumer["execution_state"], "HANDED_OFF")
+
+        resumed = self.repository.claim_legacy_task_execution(
+            consumer_execution["id"], "host-d", "boot-d",
+            {
+                "pid": 4253,
+                "start_ticks": 123463,
+                "pid_namespace_inode": 33,
+            },
+            lease_ttl_seconds=60,
+            now=now + timedelta(seconds=7),
+        )
+        self.assertTrue(resumed["lease_token"])
+        self.assertEqual(resumed["state"], "ACTIVE")
+
+    def test_legacy_task_execution_retry_release_is_lease_fenced(self):
+        job_id = self.create_job()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:retry-fence", "DOWNLOAD_INPUT", "c" * 64
+        )
+        now = utcnow()
+        claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-a", "boot-a",
+            {
+                "pid": 4260,
+                "start_ticks": 123470,
+                "pid_namespace_inode": 30,
+            },
+            lease_ttl_seconds=60, now=now,
+        )
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.release_legacy_task_execution(
+                execution["id"], "wrong-token",
+                now=now + timedelta(seconds=1),
+            )
+        with self.assertRaises(InvalidStateTransition):
+            self.repository.release_legacy_task_execution(
+                execution["id"], claim["lease_token"],
+                now=now + timedelta(seconds=2),
+            )
+
     def test_legacy_task_consumers_are_immutable_and_hold_scratch_until_all_complete(self):
         job_id = self.create_job()
         execution = self.repository.create_legacy_task_execution(
