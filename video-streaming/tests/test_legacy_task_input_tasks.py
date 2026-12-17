@@ -328,5 +328,29 @@ class LegacyInputFunnelTests(unittest.TestCase):
             )
 
 
+    def test_scratch_funnel_aggregates_video_and_watermark_from_one_callback(self):
+        task = FakeFunnelTask()
+        task.cache.set(
+            CacheKeysTemplates.JOB_DETAILS.format(request_id="job-1"),
+            {"total_inputs": 2},
+        )
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True):
+            result = inputs_funnel._orig_run.__func__(
+                task,
+                request_id="job-1",
+                legacy_video_execution_id="video-execution",
+                legacy_watermark_execution_id="watermark-execution",
+            )
+
+        self.assertEqual(
+            result,
+            {
+                "legacy_video_execution_id": "video-execution",
+                "legacy_watermark_execution_id": "watermark-execution",
+            },
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
