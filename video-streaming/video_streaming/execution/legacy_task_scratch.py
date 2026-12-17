@@ -7,7 +7,11 @@ import secrets
 from celery.exceptions import Retry
 
 from video_streaming import settings
-from video_streaming.workflows.domain import AttemptLeaseLost, StageAlreadyRunning
+from video_streaming.workflows.domain import (
+    AttemptLeaseLost,
+    StageAlreadyRunning,
+    utcnow,
+)
 from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.lease import LegacyTaskExecutionHeartbeat
 from video_streaming.scratch_paths import (
@@ -527,6 +531,8 @@ class LegacyTaskConsumerHandoffMixin:
         handoffs = []
         request_id = kwargs.get("request_id")
         output_id = kwargs.get("output_id")
+        current_execution_id = None
+        current_consumer_key = None
 
         try:
             for execution_arg, consumer_arg, path_arg in bindings:
@@ -571,6 +577,8 @@ class LegacyTaskConsumerHandoffMixin:
                         "completed consumer has no successful task result to replay"
                     )
 
+                current_execution_id = execution_id
+                current_consumer_key = consumer_key
                 handoff = session.acquire_consumer_handoff(
                     execution_id,
                     consumer_key,
@@ -594,9 +602,33 @@ class LegacyTaskConsumerHandoffMixin:
                     isinstance(exc, (AttemptLeaseLost, StageAlreadyRunning))
                     and self.request.retries
                     < settings.TASK_RETRY_FFMPEG_COMMAND_MAX):
+                retry_delay = 2
+                if current_execution_id and current_consumer_key:
+                    try:
+                        active_attempt = (
+                            repository.get_legacy_task_consumer_attempt(
+                                current_execution_id, current_consumer_key
+                            )
+                        )
+                        lease_expires_at = (
+                            active_attempt.get("lease_expires_at")
+                            if active_attempt else None
+                        )
+                        if lease_expires_at is not None:
+                            retry_delay = max(
+                                2,
+                                min(
+                                    300,
+                                    int(
+                                        (lease_expires_at - utcnow()).total_seconds()
+                                    ) + 1,
+                                ),
+                            )
+                    except Exception:
+                        retry_delay = 5
                 raise self.retry(
                     exc=exc,
-                    countdown=2,
+                    countdown=retry_delay,
                     max_retries=settings.TASK_RETRY_FFMPEG_COMMAND_MAX,
                 )
             raise
