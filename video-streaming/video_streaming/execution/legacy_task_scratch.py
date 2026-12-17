@@ -377,6 +377,7 @@ class LegacyTaskScratchSession:
             claim["lease_token"],
             lease_ttl_seconds=lease_ttl_seconds,
         )
+        heartbeat.start_background_renewal()
         if local_path is None:
             try:
                 downloaded = self.download(
@@ -404,19 +405,28 @@ class LegacyTaskScratchSession:
                     downloaded["size_bytes"],
                 )
                 local_path = downloaded["file_path"]
-            except Exception:
-                # The child execution owns only this consumer's scratch. A
-                # failed materialization is terminal for this generation; the
-                # parent consumer remains PENDING for a later retry generation.
+            except Exception as exc:
+                # Finish the child and parent consumer in one transaction. A
+                # retryable failure leaves the parent consumer PENDING; a
+                # terminal materialization failure closes it as FAILED.
+                retryable = isinstance(
+                    exc, (Retry, AttemptLeaseLost, StageAlreadyRunning)
+                )
                 try:
-                    self.finish(
+                    self.repository.finish_legacy_task_consumer_attempt(
+                        parent_execution_id,
+                        consumer_key,
                         child["id"],
                         claim["lease_token"],
-                        outcome="FAILED",
-                        error_code="consumer_input_materialization_failed",
+                        "RETRYABLE" if retryable else "FAILED",
+                        error_code=(
+                            "consumer_input_materialization_retryable"
+                            if retryable
+                            else "consumer_input_materialization_failed"
+                        ),
                     )
-                except Exception:
-                    pass
+                finally:
+                    heartbeat.stop_background_renewal()
                 raise
         heartbeat.assert_owned()
         return LegacyTaskConsumerHandoff(
@@ -456,6 +466,7 @@ class LegacyTaskScratchSession:
             error_code=error_code,
         )
         handoff._finished = True
+        handoff.heartbeat.stop_background_renewal()
         return consumer
 
 
@@ -595,6 +606,12 @@ class LegacyTaskConsumerHandoffMixin:
             outcome = self._legacy_consumer_outcome(
                 exc, request_id, output_id
             )
+            if (
+                    outcome == "RETRYABLE"
+                    and isinstance(exc, (AttemptLeaseLost, StageAlreadyRunning))
+                    and self.request.retries
+                    >= settings.TASK_RETRY_FFMPEG_COMMAND_MAX):
+                outcome = "FAILED"
             self._finish_legacy_consumer_handoffs(
                 session, handoffs, outcome
             )
@@ -651,8 +668,8 @@ class LegacyTaskConsumerHandoffMixin:
         error_codes = {
             "RETRYABLE": "consumer_task_retryable",
             "FAILED": "consumer_task_failed",
-            "CANCELLED": "consumer_task_cancelled",
         }
+        finalization_error = None
         for handoff in reversed(handoffs):
             try:
                 session.finish_consumer_handoff(
@@ -660,7 +677,8 @@ class LegacyTaskConsumerHandoffMixin:
                     outcome,
                     error_code=error_codes.get(outcome),
                 )
-            except Exception:
+            except Exception as exc:
+                handoff.heartbeat.stop_background_renewal()
                 self.logger.exception(
                     "Unable to finalize legacy input consumer handoff",
                     extra={
@@ -670,6 +688,10 @@ class LegacyTaskConsumerHandoffMixin:
                         "outcome": outcome,
                     },
                 )
+                if finalization_error is None:
+                    finalization_error = exc
+        if finalization_error is not None:
+            raise finalization_error
 
 
 def current_legacy_task_scratch_session(repository):
