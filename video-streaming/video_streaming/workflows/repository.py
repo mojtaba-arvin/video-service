@@ -3262,7 +3262,9 @@ class WorkflowRepository:
             raise ValueError("consumer attempt identity, outcome and lease are required")
         if error_code is not None:
             error_code = str(error_code).strip().lower()
-            if not re.fullmatch(r"[a-z0-9_.-]{1,128}", error_code):
+            if (
+                    outcome not in ("FAILED", "RETRYABLE")
+                    or not re.fullmatch(r"[a-z0-9_.-]{1,128}", error_code)):
                 raise ValueError("consumer attempt error_code is invalid")
         if outcome == "FAILED" and error_code is None:
             error_code = "consumer_task_failed"
@@ -3299,9 +3301,6 @@ class WorkflowRepository:
                 )
             if (
                     parent.task_family != "DOWNLOAD_INPUT"
-                    or parent.state != "HANDED_OFF"
-                    or parent.lease_token_sha256 is not None
-                    or parent.lease_expires_at is not None
                     or child.task_family != "PROCESS_OUTPUT"
                     or child.job_id != parent.job_id
                     or child.source_ref_sha256 != parent.source_ref_sha256):
@@ -3334,6 +3333,13 @@ class WorkflowRepository:
                     "consumer execution is terminal but parent consumer is pending"
                 )
 
+            if (
+                    parent.state != "HANDED_OFF"
+                    or parent.lease_token_sha256 is not None
+                    or parent.lease_expires_at is not None):
+                raise InvalidStateTransition(
+                    "parent input must remain handed off while consumers are pending"
+                )
             if consumer.state != "PENDING":
                 raise IdempotencyConflict(
                     "legacy task consumer already has a different terminal outcome"
