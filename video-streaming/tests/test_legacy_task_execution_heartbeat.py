@@ -1,4 +1,6 @@
 """Tests for process-local legacy execution lease renewal."""
+import threading
+import time
 import unittest
 
 from video_streaming.workflows.domain import AttemptLeaseLost
@@ -73,6 +75,27 @@ class LegacyTaskExecutionHeartbeatTests(unittest.TestCase):
         self.assertTrue(heartbeat.lost)
         with self.assertRaises(AttemptLeaseLost):
             heartbeat.on_progress()
+
+    def test_background_renewal_runs_without_progress_and_stops_cleanly(self):
+        repository = FakeRepository()
+        heartbeat = LegacyTaskExecutionHeartbeat(
+            repository,
+            "execution-background",
+            "secret-token",
+            lease_ttl_seconds=10,
+            renew_interval_seconds=0.01,
+        )
+
+        heartbeat.start_background_renewal()
+        deadline = time.monotonic() + 1
+        while not repository.renewals and time.monotonic() < deadline:
+            time.sleep(0.01)
+        heartbeat.stop_background_renewal()
+
+        self.assertTrue(repository.renewals)
+        renewals_after_stop = len(repository.renewals)
+        time.sleep(0.05)
+        self.assertEqual(len(repository.renewals), renewals_after_stop)
 
     def test_heartbeat_cannot_be_serialized(self):
         heartbeat = LegacyTaskExecutionHeartbeat(
