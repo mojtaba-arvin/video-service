@@ -83,25 +83,27 @@ def analyze_input(self,
     )
 
     if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
-        execution_id = (
+        parent_execution_id = (
             legacy_video_execution_id
             if input_type == InputType.VIDEO_INPUT
             else legacy_watermark_execution_id
         )
-        if not execution_id:
+        if not parent_execution_id:
             raise RuntimeError(
                 "durable legacy input execution identifier is missing"
             )
 
         repository = get_workflow_repository()
         session = current_legacy_task_scratch_session(repository)
-        parent_handoff = repository.get_legacy_task_handoff(execution_id)
+        parent_handoff = repository.get_legacy_task_handoff(
+            parent_execution_id
+        )
         if parent_handoff is None:
             raise RuntimeError(
                 "durable legacy input handoff disappeared"
             )
         source_reference = repository.get_legacy_task_source_reference(
-            execution_id
+            parent_execution_id
         )
         if source_reference is None:
             raise RuntimeError(
@@ -112,21 +114,29 @@ def analyze_input(self,
         legacy_file_name = source_reference["file_name"]
         handoff_digest = parent_handoff["execution"]["handoff_sha256"]
         handoff_size = parent_handoff["execution"]["handoff_size_bytes"]
-        handoff_path = None
 
+        handoff_path = None
         if getattr(self.request, "retries", 0) == 0:
             try:
                 handoff_path = session.verify_handoff(
-                    execution_id, legacy_file_name
+                    parent_execution_id, legacy_file_name
                 )
             except ScratchPathIdentityError:
                 # A foreign or unverifiable path is never used; re-fetch below.
                 handoff_path = None
-        else:
+
+        analysis_is_child = handoff_path is None
+        if analysis_is_child:
+            retry_kind = (
+                "analysis-rehydrate"
+                if getattr(self.request, "retries", 0) == 0
+                else "analysis-retry"
+            )
             execution = repository.create_legacy_task_execution(
                 request_id,
-                "legacy-input:{}:{}:analysis-retry:{}".format(
-                    input_type, input_number, self.request.retries
+                "legacy-input:{}:{}:{}:{}".format(
+                    input_type, input_number, retry_kind,
+                    getattr(self.request, "retries", 0),
                 ),
                 "DOWNLOAD_INPUT",
                 source_reference_sha256(
@@ -134,7 +144,8 @@ def analyze_input(self,
                 ),
             )
             execution_id = execution["id"]
-            handoff_path = None
+        else:
+            execution_id = parent_execution_id
 
         claim = repository.claim_legacy_task_execution(
             execution_id,
@@ -143,7 +154,7 @@ def analyze_input(self,
             session.process_identity,
             lease_ttl_seconds=300,
         )
-        if getattr(self.request, "retries", 0) > 0:
+        if analysis_is_child:
             repository.set_legacy_task_source_reference(
                 execution_id,
                 claim["lease_token"],
@@ -168,7 +179,7 @@ def analyze_input(self,
                 )
                 raise self.raise_revoke(request_id)
 
-            if handoff_path is None:
+            if analysis_is_child:
                 object_details = self.s3_service.head(
                     legacy_source_key,
                     bucket_name=legacy_source_bucket,
@@ -223,19 +234,35 @@ def analyze_input(self,
                 request_id,
             )
             heartbeat.assert_owned()
-            repository.complete_legacy_task_handoff(
-                execution_id,
-                claim["lease_token"],
-                handoff_digest,
-                handoff_size,
-            )
+            if analysis_is_child:
+                repository.complete_legacy_task_handoff(
+                    execution_id,
+                    claim["lease_token"],
+                    handoff_digest,
+                    handoff_size,
+                )
+                repository.finish_legacy_task_execution(
+                    execution_id,
+                    claim["lease_token"],
+                    outcome="COMPLETE",
+                )
+                repository.mark_legacy_task_scratch_cleanup_pending(
+                    execution_id
+                )
+            else:
+                repository.complete_legacy_task_handoff(
+                    execution_id,
+                    claim["lease_token"],
+                    handoff_digest,
+                    handoff_size,
+                )
             return {
                 input_type + "_path": input_path,
                 (
                     "legacy_video_execution_id"
                     if input_type == InputType.VIDEO_INPUT
                     else "legacy_watermark_execution_id"
-                ): execution_id,
+                ): parent_execution_id,
             }
         except Exception:
             try:
