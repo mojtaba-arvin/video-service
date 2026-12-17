@@ -789,7 +789,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
                 )
 
         self.session.finish_consumer_handoff.assert_called_once_with(
-            self.handoff, "CANCELLED", error_code="consumer_task_cancelled"
+            self.handoff, "CANCELLED"
         )
 
     def test_watermark_transform_owns_video_and_watermark_separately(self):
