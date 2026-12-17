@@ -6,7 +6,7 @@ The workflow at `.github/workflows/ci.yml` is designed around two principles:
 2. Make one stable aggregate check responsible for deciding whether the change
    class has passed.
 
-This document describes the workflow on `main` and the temporary compatibility branch `develop`; it is not a promise that a
+This document describes the workflow on `main` and the compatibility branch `develop`; it is not a promise that a
 CI run proves production deployment or performance.
 
 ## Change classification
