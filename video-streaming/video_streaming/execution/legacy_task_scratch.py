@@ -267,8 +267,10 @@ class LegacyTaskScratchSession:
             attempt_generation = int(attempt_generation)
         except (TypeError, ValueError):
             raise ValueError("attempt_generation must be a non-negative integer")
-        if attempt_generation < 0:
-            raise ValueError("attempt_generation must be a non-negative integer")
+        if not 0 <= attempt_generation <= 2147483647:
+            raise ValueError(
+                "attempt_generation must be a bounded non-negative integer"
+            )
         consumer_key = str(consumer_key or "").strip()
         consumer = self.repository.get_legacy_task_consumer(
             parent_execution_id, consumer_key
@@ -316,7 +318,7 @@ class LegacyTaskScratchSession:
 
         consumer_digest = hashlib.sha256(
             consumer_key.encode("utf-8")
-        ).hexdigest()[:32]
+        ).hexdigest()[:48]
         stage_key = "legacy-consumer:{}:{}:{}".format(
             parent_execution_id, consumer_digest, attempt_generation
         )
