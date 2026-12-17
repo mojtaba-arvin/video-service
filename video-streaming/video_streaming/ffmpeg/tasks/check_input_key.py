@@ -1,6 +1,7 @@
 from abc import ABC
 from video_streaming import settings
 from video_streaming.celery import celery_app
+from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.ffmpeg.constants import TASK_DECORATOR_KWARGS, \
     InputType
 from .base import BaseStreamingTask
@@ -33,7 +34,9 @@ def check_input_key(self,
                     s3_input_key: str = None,
                     s3_input_bucket: str = settings.S3_DEFAULT_INPUT_BUCKET_NAME,
                     request_id: str = None,
-                    input_type: str = InputType.VIDEO_INPUT
+                    input_type: str = InputType.VIDEO_INPUT,
+                    legacy_video_execution_id: str = None,
+                    legacy_watermark_execution_id: str = None
                     ) -> dict:
     """check s3_input_key is exist on s3_input_bucket
 
@@ -55,6 +58,28 @@ def check_input_key(self,
     Returns:
 
     """
+
+    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        execution_id = (
+            legacy_video_execution_id
+            if input_type == InputType.VIDEO_INPUT
+            else legacy_watermark_execution_id
+        )
+        if not execution_id:
+            raise RuntimeError(
+                "durable legacy input execution identifier is missing"
+            )
+        source_reference = get_workflow_repository().get_legacy_task_source_reference(
+            execution_id,
+            allow_pending=True,
+            allow_failed=True,
+        )
+        if source_reference is None:
+            raise RuntimeError(
+                "durable legacy input source reference is unavailable"
+            )
+        s3_input_key = source_reference["object_key"]
+        s3_input_bucket = source_reference["bucket_name"]
 
     self.check_input_key_requirements(
         request_id=request_id,
