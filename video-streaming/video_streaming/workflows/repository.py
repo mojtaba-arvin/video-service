@@ -3245,6 +3245,228 @@ class WorkflowRepository:
             )
             return self._legacy_task_consumer_summary(execution, records)
 
+    def finish_legacy_task_consumer_attempt(
+            self, parent_execution_id, consumer_key, consumer_execution_id,
+            lease_token, outcome, error_code=None, now=None):
+        """Atomically finish one PROCESS_OUTPUT attempt and its parent consumer."""
+        consumer_key = str(consumer_key or "").strip()
+        outcome = str(outcome or "").strip().upper()
+        if (
+                not re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", consumer_key
+                )
+                or outcome not in (
+                    "COMPLETE", "FAILED", "CANCELLED", "RETRYABLE"
+                )
+                or not isinstance(lease_token, str) or not lease_token):
+            raise ValueError("consumer attempt identity, outcome and lease are required")
+        if error_code is not None:
+            error_code = str(error_code).strip().lower()
+            if not re.fullmatch(r"[a-z0-9_.-]{1,128}", error_code):
+                raise ValueError("consumer attempt error_code is invalid")
+        if outcome == "FAILED" and error_code is None:
+            error_code = "consumer_task_failed"
+        if outcome == "RETRYABLE" and error_code is None:
+            error_code = "consumer_task_retryable"
+        now = now or utcnow()
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        child_outcome = "FAILED" if outcome == "RETRYABLE" else outcome
+        parent_outcome = None if outcome == "RETRYABLE" else outcome
+        with self._session.begin() as session:
+            parent = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(parent_execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            child = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(consumer_execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if parent is None or child is None:
+                raise InvalidStateTransition(
+                    "parent or consumer execution does not exist"
+                )
+            consumer = session.execute(
+                select(LegacyTaskConsumerRecord).where(
+                    LegacyTaskConsumerRecord.execution_id == parent.id,
+                    LegacyTaskConsumerRecord.consumer_key == consumer_key,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if consumer is None:
+                raise InvalidStateTransition(
+                    "legacy task consumer was not registered"
+                )
+            if (
+                    parent.task_family != "DOWNLOAD_INPUT"
+                    or parent.state != "HANDED_OFF"
+                    or parent.lease_token_sha256 is not None
+                    or parent.lease_expires_at is not None
+                    or child.task_family != "PROCESS_OUTPUT"
+                    or child.job_id != parent.job_id
+                    or child.source_ref_sha256 != parent.source_ref_sha256):
+                raise InvalidStateTransition(
+                    "consumer attempt is not bound to a handed-off parent input"
+                )
+
+            if child.state in ("COMPLETE", "FAILED", "CANCELLED"):
+                if child.state != child_outcome:
+                    raise IdempotencyConflict(
+                        "consumer execution already has a different terminal outcome"
+                    )
+                if outcome == "RETRYABLE" and consumer.state == "PENDING":
+                    return self._legacy_task_consumer_summary(
+                        parent,
+                        session.execute(
+                            select(LegacyTaskConsumerRecord).where(
+                                LegacyTaskConsumerRecord.execution_id == parent.id
+                            ).order_by(LegacyTaskConsumerRecord.consumer_key)
+                        ).scalars().all(),
+                    )
+                if consumer.state == parent_outcome:
+                    records = session.execute(
+                        select(LegacyTaskConsumerRecord).where(
+                            LegacyTaskConsumerRecord.execution_id == parent.id
+                        ).order_by(LegacyTaskConsumerRecord.consumer_key)
+                    ).scalars().all()
+                    return self._legacy_task_consumer_summary(parent, records)
+                raise InvalidStateTransition(
+                    "consumer execution is terminal but parent consumer is pending"
+                )
+
+            if consumer.state != "PENDING":
+                raise IdempotencyConflict(
+                    "legacy task consumer already has a different terminal outcome"
+                )
+            if (
+                    child.state != "ACTIVE"
+                    or not child.lease_token_sha256
+                    or not hmac.compare_digest(
+                        child.lease_token_sha256, lease_hash
+                    )
+                    or child.lease_expires_at is None
+                    or child.lease_expires_at <= now
+                    or child.handoff_sha256 is None
+                    or child.handoff_size_bytes is None
+                    or child.handoff_sha256 != parent.handoff_sha256
+                    or child.handoff_size_bytes != parent.handoff_size_bytes):
+                raise AttemptLeaseLost(
+                    "consumer attempt no longer owns the verified input handoff"
+                )
+
+            child.state = child_outcome
+            child.terminal_at = now
+            child.last_error_code = (
+                error_code if child_outcome == "FAILED" else None
+            )
+            child.lease_token_sha256 = None
+            child.lease_expires_at = None
+            child.updated_at = now
+            child_scratch = session.execute(
+                select(WorkflowScratchOwnershipRecord).where(
+                    WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
+                    WorkflowScratchOwnershipRecord.legacy_task_execution_id
+                    == child.id,
+                    WorkflowScratchOwnershipRecord.state.in_(
+                        ("ALLOCATING", "ACTIVE")
+                    ),
+                ).with_for_update()
+            ).scalars().all()
+            for scratch in child_scratch:
+                if scratch.state == "ALLOCATING":
+                    scratch.state = "QUARANTINED"
+                    scratch.last_error_code = "child_identity_missing"
+                    scratch.next_retry_at = None
+                else:
+                    scratch.state = "CLEANUP_PENDING"
+                    scratch.next_retry_at = now
+                scratch.updated_at = now
+
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == parent.job_id
+                )
+            ).scalar_one()
+            if parent_outcome is not None:
+                consumer.state = parent_outcome
+                consumer.last_error_code = (
+                    error_code if parent_outcome == "FAILED" else None
+                )
+                consumer.terminal_at = now
+                consumer.updated_at = now
+                session.flush()
+
+            records = session.execute(
+                select(LegacyTaskConsumerRecord).where(
+                    LegacyTaskConsumerRecord.execution_id == parent.id
+                ).order_by(LegacyTaskConsumerRecord.consumer_key)
+                .with_for_update()
+            ).scalars().all()
+            summary = self._legacy_task_consumer_summary(parent, records)
+            if summary["terminal"]:
+                if summary["failed_count"]:
+                    parent_outcome_final = "FAILED"
+                elif summary["cancelled_count"]:
+                    parent_outcome_final = "CANCELLED"
+                else:
+                    parent_outcome_final = "COMPLETE"
+                parent.state = parent_outcome_final
+                parent.terminal_at = now
+                parent.last_error_code = (
+                    next((
+                        item.last_error_code
+                        for item in records
+                        if item.state == "FAILED" and item.last_error_code
+                    ), "consumer_failed")
+                    if parent_outcome_final == "FAILED" else None
+                )
+                parent.updated_at = now
+                parent_scratch = session.execute(
+                    select(WorkflowScratchOwnershipRecord).where(
+                        WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
+                        WorkflowScratchOwnershipRecord.legacy_task_execution_id
+                        == parent.id,
+                        WorkflowScratchOwnershipRecord.state.in_(
+                            ("ALLOCATING", "ACTIVE")
+                        ),
+                    ).with_for_update()
+                ).scalars().all()
+                for scratch in parent_scratch:
+                    if scratch.state == "ALLOCATING":
+                        scratch.state = "QUARANTINED"
+                        scratch.last_error_code = "child_identity_missing"
+                        scratch.next_retry_at = None
+                    else:
+                        scratch.state = "CLEANUP_PENDING"
+                        scratch.next_retry_at = now
+                    scratch.updated_at = now
+
+            _record_event(
+                session,
+                parent.job_id,
+                workflow.id,
+                (
+                    "LEGACY_TASK_CONSUMER_ATTEMPT_RETRYABLE"
+                    if outcome == "RETRYABLE"
+                    else "LEGACY_TASK_CONSUMER_" + outcome
+                ),
+                payload={
+                    "parent_execution_id": parent.id,
+                    "consumer_execution_id": child.id,
+                    "consumer_key": consumer_key,
+                    "consumer_outcome": outcome,
+                    "consumer_execution_outcome": child_outcome,
+                    "expected_count": summary["expected_count"],
+                    "pending_count": summary["pending_count"],
+                    "completed_count": summary["completed_count"],
+                    "failed_count": summary["failed_count"],
+                    "cancelled_count": summary["cancelled_count"],
+                    "parent_execution_outcome": parent.state,
+                    "error_code": error_code,
+                },
+            )
+            return self._legacy_task_consumer_summary(parent, records)
+
     def claim_legacy_task_execution(
             self, execution_id, worker_id, boot_id, process_identity,
             lease_ttl_seconds=300, now=None):
