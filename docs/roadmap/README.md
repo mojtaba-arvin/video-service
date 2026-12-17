@@ -1,5 +1,7 @@
 # Outcome backlog and delivery strategy
 
+> **Current repository governance (2026-12-17):** `main` is the GitHub default at `f9f73df596fffc4e7acce1a87af2a5cfc6b39e61`. `develop` remains protected as a compatibility branch. Active ruleset #27483712 (`Protect main and develop`) requires strict `Quality gates` and review-thread resolution, and blocks deletion/non-fast-forward updates. Historical dated snapshots below retain their original branch state; see [the migration completion record](../engineering/branch-naming-legacy-audit.md#default-branch-migration-completion--2026-12-17).
+
 This document is a **live backlog of product outcomes**, not a mandatory phase sequence. The outcome areas are related but independently valuable; work is selected by current risk, value, dependency, and available evidence.
 
 The delivery sequence, release gates, parallel workstreams, product metrics, and
