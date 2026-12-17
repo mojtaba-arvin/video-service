@@ -62,13 +62,14 @@ class LegacyTaskConsumerHandoff:
         "heartbeat",
         "source_sha256",
         "source_size_bytes",
+        "task_id",
         "_finished",
     )
 
     def __init__(
             self, parent_execution_id, consumer_key, execution_id,
             lease_token, file_path, heartbeat, source_sha256,
-            source_size_bytes):
+            source_size_bytes, task_id=None):
         self.parent_execution_id = parent_execution_id
         self.consumer_key = consumer_key
         self.execution_id = execution_id
@@ -77,6 +78,7 @@ class LegacyTaskConsumerHandoff:
         self.heartbeat = heartbeat
         self.source_sha256 = source_sha256
         self.source_size_bytes = source_size_bytes
+        self.task_id = task_id
         self._finished = False
 
     def __reduce__(self):
@@ -465,6 +467,7 @@ class LegacyTaskScratchSession:
             heartbeat,
             source_digest,
             source_size,
+            task_id,
         )
 
     def finish_consumer_handoff(
@@ -472,13 +475,38 @@ class LegacyTaskScratchSession:
         """Atomically finish one consumer after its worker stopped reading input."""
         if not isinstance(handoff, LegacyTaskConsumerHandoff):
             raise TypeError("a process-local consumer handoff is required")
-        if handoff._finished:
-            raise LegacyTaskScratchDownloadError(
-                "legacy input consumer handoff was already finalized"
-            )
         outcome = str(outcome or "").strip().upper()
         if outcome not in ("COMPLETE", "FAILED", "CANCELLED", "RETRYABLE"):
             raise ValueError("unsupported legacy input consumer outcome")
+        if handoff._finished:
+            consumer = self.repository.get_legacy_task_consumer(
+                handoff.parent_execution_id, handoff.consumer_key
+            )
+            expected_state = (
+                "PENDING" if outcome == "RETRYABLE" else outcome
+            )
+            if consumer is not None and consumer["state"] == expected_state:
+                return consumer
+            raise LegacyTaskScratchDownloadError(
+                "legacy input consumer handoff was finalized with another outcome"
+            )
+        if outcome == "COMPLETE" and handoff.task_id:
+            consumer = self.repository.get_legacy_task_consumer(
+                handoff.parent_execution_id, handoff.consumer_key
+            )
+            attempt = self.repository.get_legacy_task_consumer_attempt(
+                handoff.parent_execution_id, handoff.consumer_key
+            )
+            if (
+                    consumer is not None
+                    and consumer["state"] == "COMPLETE"
+                    and attempt is not None
+                    and attempt.get("stage_key", "").endswith(
+                        ":" + legacy_task_consumer_task_id_digest(handoff.task_id)
+                    )):
+                handoff._finished = True
+                handoff.heartbeat.stop_background_renewal()
+                return consumer
         handoff.heartbeat.assert_owned()
         if error_code is not None:
             error_code = str(error_code).strip().lower()
