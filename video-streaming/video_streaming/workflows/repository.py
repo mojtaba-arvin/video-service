@@ -195,6 +195,16 @@ class LegacyTaskExecutionRecord(Base):
             name="ck_workflow_legacy_task_source_hash",
         ),
         CheckConstraint(
+            "(source_bucket IS NULL AND source_object_key IS NULL "
+            "AND source_file_name IS NULL AND source_input_type IS NULL) OR "
+            "(source_bucket IS NOT NULL AND length(source_bucket) > 0 "
+            "AND source_object_key IS NOT NULL AND length(source_object_key) > 0 "
+            "AND source_file_name IS NOT NULL AND length(source_file_name) > 0 "
+            "AND source_input_type IS NOT NULL "
+            "AND source_input_type IN ('video', 'watermark'))",
+            name="ck_workflow_legacy_task_source_reference",
+        ),
+        CheckConstraint(
             "(handoff_sha256 IS NULL AND handoff_size_bytes IS NULL) OR "
             "(handoff_sha256 IS NOT NULL AND length(handoff_sha256) = 64 "
             "AND handoff_size_bytes >= 0)",
@@ -237,6 +247,10 @@ class LegacyTaskExecutionRecord(Base):
     lease_token_sha256 = Column(String(64), nullable=True)
     lease_expires_at = Column(DateTime(timezone=True), nullable=True)
     source_ref_sha256 = Column(String(64), nullable=False)
+    source_bucket = Column(String(255), nullable=True)
+    source_object_key = Column(String(1024), nullable=True)
+    source_file_name = Column(String(255), nullable=True)
+    source_input_type = Column(String(32), nullable=True)
     handoff_sha256 = Column(String(64), nullable=True)
     handoff_size_bytes = Column(BigInteger, nullable=True)
     last_error_code = Column(String(128), nullable=True)
@@ -2655,8 +2669,48 @@ class WorkflowRepository:
             "created": created,
         }
 
+    @staticmethod
+    def _normalize_legacy_task_source_reference(
+            source_reference, expected_source_digest):
+        if source_reference is None:
+            return None
+        if not isinstance(source_reference, dict):
+            raise ValueError("source_reference must be an object")
+        bucket_name = str(source_reference.get("bucket_name") or "")
+        object_key = str(source_reference.get("object_key") or "")
+        file_name = str(source_reference.get("file_name") or "")
+        input_type = str(source_reference.get("input_type") or "").strip().lower()
+        if (
+                not bucket_name or len(bucket_name) > 255
+                or bucket_name != bucket_name.strip()
+                or not object_key
+                or len(object_key.encode("utf-8")) > 1024
+                or not file_name or len(file_name) > 255
+                or len(file_name.encode("utf-8")) > 255
+                or file_name in (".", "..")
+                or file_name != object_key.rpartition("/")[2]
+                or "/" in file_name or "\\" in file_name
+                or "\x00" in bucket_name + object_key + file_name
+                or input_type not in ("video", "watermark")):
+            raise ValueError("invalid legacy task source reference")
+        digest = hashlib.sha256(
+            "\0".join((input_type, bucket_name, object_key)).encode("utf-8")
+        ).hexdigest()
+        if not hmac.compare_digest(digest, expected_source_digest):
+            raise ValueError(
+                "source_reference does not match source_ref_sha256"
+            )
+        return {
+            "source_bucket": bucket_name,
+            "source_object_key": object_key,
+            "source_file_name": file_name,
+            "source_input_type": input_type,
+        }
+
     def create_legacy_task_execution(
-            self, job_id, stage_key, task_family, source_ref_sha256, now=None):
+            self, job_id, stage_key, task_family, source_ref_sha256,
+            now=None, source_reference=None, consumer_parent_id=None,
+            consumer_key=None):
         """Create or retrieve the durable idempotency record for one legacy task stage."""
         job_id = str(job_id or "").strip()
         stage_key = str(stage_key or "").strip()
@@ -2671,6 +2725,13 @@ class WorkflowRepository:
         if not re.fullmatch(r"[a-f0-9]{64}", source_ref_sha256):
             raise ValueError("source_ref_sha256 must be a SHA-256 digest")
 
+        source_fields = self._normalize_legacy_task_source_reference(
+            source_reference, source_ref_sha256
+        )
+        if source_fields is not None and task_family != "DOWNLOAD_INPUT":
+            raise ValueError(
+                "only DOWNLOAD_INPUT executions may own source locators"
+            )
         now = now or utcnow()
         with self._session.begin() as session:
             job = session.execute(
@@ -2690,6 +2751,54 @@ class WorkflowRepository:
                     "legacy task execution requires an existing Workflow"
                 )
 
+            consumer_prefix = None
+            if consumer_parent_id is not None or consumer_key is not None:
+                if (
+                        consumer_parent_id is None
+                        or consumer_key is None
+                        or task_family != "PROCESS_OUTPUT"):
+                    raise ValueError(
+                        "consumer parent and key are required for output claims"
+                    )
+                consumer_key = str(consumer_key or "").strip()
+                if not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", consumer_key):
+                    raise ValueError("consumer_key is invalid")
+                parent = session.execute(
+                    select(LegacyTaskExecutionRecord).where(
+                        LegacyTaskExecutionRecord.id == str(consumer_parent_id)
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                consumer = session.execute(
+                    select(LegacyTaskConsumerRecord).where(
+                        LegacyTaskConsumerRecord.execution_id
+                        == str(consumer_parent_id),
+                        LegacyTaskConsumerRecord.consumer_key == consumer_key,
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                if (
+                        parent is None
+                        or parent.job_id != job_id
+                        or parent.task_family != "DOWNLOAD_INPUT"
+                        or parent.state != "HANDED_OFF"
+                        or parent.lease_token_sha256 is not None
+                        or parent.lease_expires_at is not None
+                        or consumer is None
+                        or consumer.state != "PENDING"):
+                    raise InvalidStateTransition(
+                        "consumer child requires a pending handed-off parent"
+                    )
+                consumer_digest = hashlib.sha256(
+                    consumer_key.encode("utf-8")
+                ).hexdigest()[:48]
+                consumer_prefix = "legacy-consumer:{}:{}:".format(
+                    parent.id, consumer_digest
+                )
+                if not stage_key.startswith(consumer_prefix):
+                    raise ValueError(
+                        "consumer child stage key is not bound to its parent"
+                    )
+
             record = session.execute(
                 select(LegacyTaskExecutionRecord).where(
                     LegacyTaskExecutionRecord.job_id == job_id,
@@ -2703,7 +2812,47 @@ class WorkflowRepository:
                     raise IdempotencyConflict(
                         "legacy task stage was reused with a different task or source"
                     )
+                if source_fields is not None:
+                    existing_source_fields = (
+                        record.source_bucket,
+                        record.source_object_key,
+                        record.source_file_name,
+                        record.source_input_type,
+                    )
+                    requested_source_fields = (
+                        source_fields["source_bucket"],
+                        source_fields["source_object_key"],
+                        source_fields["source_file_name"],
+                        source_fields["source_input_type"],
+                    )
+                    if any(value is not None for value in existing_source_fields):
+                        if existing_source_fields != requested_source_fields:
+                            raise IdempotencyConflict(
+                                "legacy task stage source reference is immutable"
+                            )
+                    elif record.state in ("PENDING", "ACTIVE", "HANDED_OFF"):
+                        for field, value in source_fields.items():
+                            setattr(record, field, value)
+                        record.updated_at = now
                 return self._legacy_task_execution_snapshot(record, created=False)
+
+            if consumer_prefix is not None:
+                active_generation = session.execute(
+                    select(LegacyTaskExecutionRecord).where(
+                        LegacyTaskExecutionRecord.job_id == job_id,
+                        LegacyTaskExecutionRecord.task_family == "PROCESS_OUTPUT",
+                        LegacyTaskExecutionRecord.stage_key.like(
+                            consumer_prefix + "%"
+                        ),
+                        LegacyTaskExecutionRecord.state.in_(
+                            ("PENDING", "ACTIVE", "HANDED_OFF")
+                        ),
+                    ).with_for_update()
+                ).scalars().first()
+                if active_generation is not None:
+                    raise StageAlreadyRunning(
+                        "another generation already owns this consumer"
+                    )
 
             record = LegacyTaskExecutionRecord(
                 id=new_id(),
@@ -2715,6 +2864,7 @@ class WorkflowRepository:
                 source_ref_sha256=source_ref_sha256,
                 created_at=now,
                 updated_at=now,
+                **(source_fields or {}),
             )
             session.add(record)
             session.flush()
@@ -2731,6 +2881,393 @@ class WorkflowRepository:
                 },
             )
             return self._legacy_task_execution_snapshot(record, created=True)
+
+    def create_legacy_task_executions(self, job_id, specifications, now=None):
+        """Atomically create the initial source-backed input executions for a Job."""
+        job_id = str(job_id or "").strip()
+        specifications = list(specifications or [])
+        if not job_id:
+            raise ValueError("job_id is required")
+        if len(specifications) > 256:
+            raise ValueError("too many legacy task execution specifications")
+        normalized = []
+        seen_stage_keys = set()
+        for specification in specifications:
+            if not isinstance(specification, dict):
+                raise ValueError("legacy task execution specification must be an object")
+            stage_key = str(specification.get("stage_key") or "").strip()
+            task_family = str(
+                specification.get("task_family") or ""
+            ).strip().upper()
+            source_digest = str(
+                specification.get("source_ref_sha256") or ""
+            ).strip().lower()
+            if (
+                    not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", stage_key
+                    )
+                    or stage_key in seen_stage_keys
+                    or task_family != "DOWNLOAD_INPUT"
+                    or not re.fullmatch(r"[a-f0-9]{64}", source_digest)):
+                raise ValueError("invalid legacy input execution specification")
+            seen_stage_keys.add(stage_key)
+            source_fields = self._normalize_legacy_task_source_reference(
+                specification.get("source_reference"), source_digest
+            )
+            if source_fields is None:
+                raise ValueError("initial input execution requires a source reference")
+            normalized.append((
+                stage_key, task_family, source_digest, source_fields
+            ))
+
+        now = now or utcnow()
+        created_any = False
+        snapshots = []
+        with self._session.begin() as session:
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                raise InvalidStateTransition(
+                    "legacy task executions require an existing durable Job"
+                )
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if workflow is None:
+                raise InvalidStateTransition(
+                    "legacy task executions require an existing Workflow"
+                )
+
+            for stage_key, task_family, source_digest, source_fields in normalized:
+                record = session.execute(
+                    select(LegacyTaskExecutionRecord).where(
+                        LegacyTaskExecutionRecord.job_id == job_id,
+                        LegacyTaskExecutionRecord.stage_key == stage_key,
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                requested_source = (
+                    source_fields["source_bucket"],
+                    source_fields["source_object_key"],
+                    source_fields["source_file_name"],
+                    source_fields["source_input_type"],
+                )
+                created_record = False
+                if record is None:
+                    record = LegacyTaskExecutionRecord(
+                        id=new_id(),
+                        job_id=job_id,
+                        stage_key=stage_key,
+                        task_family=task_family,
+                        state="PENDING",
+                        attempt_generation=0,
+                        source_ref_sha256=source_digest,
+                        created_at=now,
+                        updated_at=now,
+                        **source_fields,
+                    )
+                    session.add(record)
+                    session.flush()
+                    created_any = True
+                    created_record = True
+                    _record_event(
+                        session,
+                        job_id,
+                        workflow.id,
+                        "LEGACY_TASK_EXECUTION_CREATED",
+                        payload={
+                            "execution_id": record.id,
+                            "stage_key": stage_key,
+                            "task_family": task_family,
+                            "source_ref_sha256": source_digest,
+                        },
+                    )
+                else:
+                    existing_source = (
+                        record.source_bucket,
+                        record.source_object_key,
+                        record.source_file_name,
+                        record.source_input_type,
+                    )
+                    if (
+                            record.task_family != task_family
+                            or record.source_ref_sha256 != source_digest):
+                        raise IdempotencyConflict(
+                            "legacy input execution source identity changed"
+                        )
+                    if any(value is not None for value in existing_source):
+                        if existing_source != requested_source:
+                            raise IdempotencyConflict(
+                                "legacy input execution source identity changed"
+                            )
+                    elif record.state in ("PENDING", "ACTIVE", "HANDED_OFF"):
+                        for field, value in source_fields.items():
+                            setattr(record, field, value)
+                        record.updated_at = now
+                        created_any = True
+                snapshots.append(
+                    self._legacy_task_execution_snapshot(
+                        record, created=created_record
+                    )
+                )
+        return {
+            "executions": snapshots,
+            "created_any": created_any,
+        }
+
+    def set_legacy_task_source_reference(
+            self, execution_id, lease_token, bucket_name, object_key,
+            file_name, input_type, now=None):
+        """Persist the private source locator under the current download lease.
+
+        The raw locator is kept in the internal execution row only. It is
+        excluded from execution snapshots, events, task results and cache
+        metadata; workers resolve it in-process by opaque execution ID.
+        """
+        bucket_name = str(bucket_name or "")
+        object_key = str(object_key or "")
+        file_name = str(file_name or "")
+        input_type = str(input_type or "").strip().lower()
+        if (
+                not bucket_name or len(bucket_name) > 255
+                or bucket_name != bucket_name.strip()
+                or not object_key
+                or len(object_key.encode("utf-8")) > 1024
+                or not file_name or len(file_name) > 255
+                or file_name in (".", "..")
+                or file_name != object_key.rpartition("/")[2]
+                or "/" in file_name or "\\" in file_name
+                or "\x00" in bucket_name + object_key + file_name
+                or input_type not in ("video", "watermark")):
+            raise ValueError("invalid legacy task source reference")
+        source_digest = hashlib.sha256(
+            "\0".join((input_type, bucket_name, object_key)).encode("utf-8")
+        ).hexdigest()
+        if not isinstance(lease_token, str) or not lease_token:
+            raise ValueError("lease_token is required")
+        now = now or utcnow()
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if (
+                    record is None
+                    or record.task_family != "DOWNLOAD_INPUT"
+                    or record.state != "ACTIVE"
+                    or record.source_ref_sha256 != source_digest
+                    or not record.lease_token_sha256
+                    or not hmac.compare_digest(
+                        record.lease_token_sha256, lease_hash
+                    )
+                    or record.lease_expires_at is None
+                    or record.lease_expires_at <= now):
+                raise AttemptLeaseLost(
+                    "legacy input source reference requires the current download lease"
+                )
+            existing = (
+                record.source_bucket,
+                record.source_object_key,
+                record.source_file_name,
+                record.source_input_type,
+            )
+            requested = (bucket_name, object_key, file_name, input_type)
+            if any(value is not None for value in existing) and existing != requested:
+                raise IdempotencyConflict(
+                    "legacy task execution source reference is immutable"
+                )
+            record.source_bucket = bucket_name
+            record.source_object_key = object_key
+            record.source_file_name = file_name
+            record.source_input_type = input_type
+            record.updated_at = now
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == record.job_id
+                )
+            ).scalar_one()
+            _record_event(
+                session,
+                record.job_id,
+                workflow.id,
+                "LEGACY_TASK_SOURCE_REFERENCE_REGISTERED",
+                payload={
+                    "execution_id": record.id,
+                    "stage_key": record.stage_key,
+                    "source_ref_sha256": record.source_ref_sha256,
+                    "input_type": input_type,
+                },
+            )
+            return self._legacy_task_execution_snapshot(record)
+
+    def clear_legacy_task_source_reference(self, execution_id, now=None):
+        """Erase a terminal input locator once no consumer still owns it."""
+        now = now or utcnow()
+        with self._session.begin() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if record is None or record.task_family != "DOWNLOAD_INPUT":
+                raise InvalidStateTransition(
+                    "source reference cleanup requires a download execution"
+                )
+            if record.state not in (
+                    "FAILED", "CANCELLED", "COMPLETE", "QUARANTINED"):
+                raise InvalidStateTransition(
+                    "source reference can be erased only after terminal execution"
+                )
+            pending = session.execute(
+                select(LegacyTaskConsumerRecord.id).where(
+                    LegacyTaskConsumerRecord.execution_id == record.id,
+                    LegacyTaskConsumerRecord.state == "PENDING",
+                ).limit(1)
+            ).scalar_one_or_none()
+            if pending is not None:
+                raise InvalidStateTransition(
+                    "source reference is still owned by pending consumers"
+                )
+            record.source_bucket = None
+            record.source_object_key = None
+            record.source_file_name = None
+            record.source_input_type = None
+            record.updated_at = now
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == record.job_id
+                )
+            ).scalar_one()
+            _record_event(
+                session,
+                record.job_id,
+                workflow.id,
+                "LEGACY_TASK_SOURCE_REFERENCE_CLEARED",
+                payload={
+                    "execution_id": record.id,
+                    "stage_key": record.stage_key,
+                    "source_ref_sha256": record.source_ref_sha256,
+                },
+            )
+            return self._legacy_task_execution_snapshot(record)
+
+    def get_legacy_task_source_reference(
+            self, execution_id, allow_pending=False, allow_failed=False):
+        """Resolve a private source locator for an authorized worker stage."""
+        with self._session() as session:
+            record = session.get(
+                LegacyTaskExecutionRecord, str(execution_id)
+            )
+            allowed_states = {"HANDED_OFF"}
+            if allow_pending:
+                allowed_states.add("PENDING")
+            if allow_failed:
+                allowed_states.add("FAILED")
+            if (
+                    record is None
+                    or record.task_family != "DOWNLOAD_INPUT"
+                    or record.state not in allowed_states
+                    or not record.source_bucket
+                    or not record.source_object_key
+                    or not record.source_file_name
+                    or not record.source_input_type):
+                return None
+            expected = hashlib.sha256(
+                "\0".join((
+                    record.source_input_type,
+                    record.source_bucket,
+                    record.source_object_key,
+                )).encode("utf-8")
+            ).hexdigest()
+            if (
+                    not hmac.compare_digest(expected, record.source_ref_sha256)
+                    or record.source_file_name
+                    != record.source_object_key.rpartition("/")[2]):
+                raise InvalidStateTransition(
+                    "legacy task source reference no longer matches its immutable identity"
+                )
+            return {
+                "bucket_name": record.source_bucket,
+                "object_key": record.source_object_key,
+                "file_name": record.source_file_name,
+                "input_type": record.source_input_type,
+                "source_ref_sha256": record.source_ref_sha256,
+            }
+
+    def fail_legacy_task_execution_if_pending(
+            self, execution_id, error_code="source_object_missing", now=None):
+        """Fail a missing-source execution only while it is still PENDING."""
+        now = now or utcnow()
+        error_code = str(error_code or "source_object_missing").strip().lower()
+        if not re.fullmatch(r"[a-z0-9._-]{1,128}", error_code):
+            raise ValueError("error_code is invalid")
+        with self._session.begin() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if record is None or record.task_family != "DOWNLOAD_INPUT":
+                raise InvalidStateTransition(
+                    "missing-source transition requires a download execution"
+                )
+            if record.state == "PENDING":
+                pending = session.execute(
+                    select(LegacyTaskConsumerRecord.id).where(
+                        LegacyTaskConsumerRecord.execution_id == record.id,
+                        LegacyTaskConsumerRecord.state == "PENDING",
+                    ).limit(1)
+                ).scalar_one_or_none()
+                if pending is not None:
+                    raise InvalidStateTransition(
+                        "pending consumers still own the source reference"
+                    )
+                record.state = "FAILED"
+                record.terminal_at = now
+                record.last_error_code = error_code
+                record.lease_token_sha256 = None
+                record.lease_expires_at = None
+                record.source_bucket = None
+                record.source_object_key = None
+                record.source_file_name = None
+                record.source_input_type = None
+                record.updated_at = now
+                workflow = session.execute(
+                    select(WorkflowRecord).where(
+                        WorkflowRecord.job_id == record.job_id
+                    )
+                ).scalar_one()
+                _record_event(
+                    session,
+                    record.job_id,
+                    workflow.id,
+                    "LEGACY_TASK_EXECUTION_FAILED",
+                    payload={
+                        "execution_id": record.id,
+                        "stage_key": record.stage_key,
+                        "error_code": error_code,
+                    },
+                )
+            return self._legacy_task_execution_snapshot(record)
+
+    def get_legacy_task_execution_by_stage(self, job_id, stage_key):
+        """Look up a deterministic legacy task stage without creating it."""
+        with self._session() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.job_id == str(job_id),
+                    LegacyTaskExecutionRecord.stage_key == str(stage_key),
+                )
+            ).scalar_one_or_none()
+            if record is None:
+                return None
+            return self._legacy_task_execution_snapshot(record)
 
     def get_legacy_task_execution(self, execution_id):
         with self._session() as session:
@@ -2758,13 +3295,23 @@ class WorkflowRepository:
                     or execution.handoff_size_bytes is None):
                 return None
 
+            expected_purposes = (
+                ("output-processing",)
+                if execution.task_family == "PROCESS_OUTPUT"
+                else ("input-download", "input-analysis")
+            )
+            required_purpose = (
+                "output-processing"
+                if execution.task_family == "PROCESS_OUTPUT"
+                else "input-download"
+            )
             records = session.execute(
                 select(WorkflowScratchOwnershipRecord).where(
                     WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
                     WorkflowScratchOwnershipRecord.legacy_task_execution_id
                     == execution.id,
                     WorkflowScratchOwnershipRecord.purpose.in_(
-                        ("input-download", "input-analysis")
+                        expected_purposes
                     ),
                     WorkflowScratchOwnershipRecord.state == "ACTIVE",
                 ).order_by(
@@ -2773,9 +3320,9 @@ class WorkflowRepository:
                 )
             ).scalars().all()
             if not records or not any(
-                    record.purpose == "input-download" for record in records):
+                    record.purpose == required_purpose for record in records):
                 raise InvalidStateTransition(
-                    "legacy task handoff has no active input download scratch record"
+                    "legacy task handoff has no active scratch record for its purpose"
                 )
 
             scratch_records = []
@@ -2931,6 +3478,55 @@ class WorkflowRepository:
             ).scalars().all()
             return self._legacy_task_consumer_summary(execution, records)
 
+    def assert_legacy_task_consumer_attempt_available(
+            self, parent_execution_id, consumer_key):
+        """Fence new retry generations while any prior consumer worker is active."""
+        consumer_key = str(consumer_key or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", consumer_key):
+            raise ValueError("legacy task consumer key is invalid")
+        consumer_digest = hashlib.sha256(
+            consumer_key.encode("utf-8")
+        ).hexdigest()[:48]
+        with self._session() as session:
+            parent = session.get(
+                LegacyTaskExecutionRecord, str(parent_execution_id)
+            )
+            if (
+                    parent is None
+                    or parent.task_family != "DOWNLOAD_INPUT"
+                    or parent.state != "HANDED_OFF"):
+                raise InvalidStateTransition(
+                    "consumer attempts require a handed-off input execution"
+                )
+            consumer = session.execute(
+                select(LegacyTaskConsumerRecord).where(
+                    LegacyTaskConsumerRecord.execution_id == parent.id,
+                    LegacyTaskConsumerRecord.consumer_key == consumer_key,
+                )
+            ).scalar_one_or_none()
+            if consumer is None or consumer.state != "PENDING":
+                raise InvalidStateTransition(
+                    "consumer is not pending for a new worker attempt"
+                )
+            stage_prefix = "legacy-consumer:{}:{}:".format(
+                parent.id, consumer_digest
+            )
+            active = session.execute(
+                select(LegacyTaskExecutionRecord.id).where(
+                    LegacyTaskExecutionRecord.job_id == parent.job_id,
+                    LegacyTaskExecutionRecord.task_family == "PROCESS_OUTPUT",
+                    LegacyTaskExecutionRecord.stage_key.like(
+                        stage_prefix + "%"
+                    ),
+                    LegacyTaskExecutionRecord.state == "ACTIVE",
+                ).limit(1)
+            ).scalar_one_or_none()
+            if active is not None:
+                raise StageAlreadyRunning(
+                    "legacy input consumer already has an active worker attempt"
+                )
+            return True
+
     def get_legacy_task_consumer(self, execution_id, consumer_key):
         """Read one registered consumer without exposing source or lease material."""
         consumer_key = str(consumer_key or "").strip()
@@ -3062,6 +3658,10 @@ class WorkflowRepository:
                     if execution_outcome == "FAILED" else None
                 )
                 execution.updated_at = now
+                execution.source_bucket = None
+                execution.source_object_key = None
+                execution.source_file_name = None
+                execution.source_input_type = None
                 scratch_records = session.execute(
                     select(WorkflowScratchOwnershipRecord).where(
                         WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
@@ -3107,6 +3707,258 @@ class WorkflowRepository:
                 },
             )
             return self._legacy_task_consumer_summary(execution, records)
+
+    def finish_legacy_task_consumer_attempt(
+            self, parent_execution_id, consumer_key, consumer_execution_id,
+            lease_token, outcome, error_code=None, now=None):
+        """Atomically finish one PROCESS_OUTPUT attempt and its parent consumer."""
+        consumer_key = str(consumer_key or "").strip()
+        outcome = str(outcome or "").strip().upper()
+        if (
+                not re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", consumer_key
+                )
+                or outcome not in (
+                    "COMPLETE", "FAILED", "CANCELLED", "RETRYABLE"
+                )
+                or not isinstance(lease_token, str) or not lease_token):
+            raise ValueError("consumer attempt identity, outcome and lease are required")
+        if error_code is not None:
+            error_code = str(error_code).strip().lower()
+            if (
+                    outcome not in ("FAILED", "RETRYABLE")
+                    or not re.fullmatch(r"[a-z0-9_.-]{1,128}", error_code)):
+                raise ValueError("consumer attempt error_code is invalid")
+        if outcome == "FAILED" and error_code is None:
+            error_code = "consumer_task_failed"
+        if outcome == "RETRYABLE" and error_code is None:
+            error_code = "consumer_task_retryable"
+        now = now or utcnow()
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        child_outcome = "FAILED" if outcome == "RETRYABLE" else outcome
+        parent_outcome = None if outcome == "RETRYABLE" else outcome
+        with self._session.begin() as session:
+            parent = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(parent_execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            child = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(consumer_execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if parent is None or child is None:
+                raise InvalidStateTransition(
+                    "parent or consumer execution does not exist"
+                )
+            consumer = session.execute(
+                select(LegacyTaskConsumerRecord).where(
+                    LegacyTaskConsumerRecord.execution_id == parent.id,
+                    LegacyTaskConsumerRecord.consumer_key == consumer_key,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if consumer is None:
+                raise InvalidStateTransition(
+                    "legacy task consumer was not registered"
+                )
+            consumer_digest = hashlib.sha256(
+                consumer_key.encode("utf-8")
+            ).hexdigest()[:48]
+            expected_stage_prefix = "legacy-consumer:{}:{}:".format(
+                parent.id, consumer_digest
+            )
+            if (
+                    parent.task_family != "DOWNLOAD_INPUT"
+                    or child.task_family != "PROCESS_OUTPUT"
+                    or child.job_id != parent.job_id
+                    or child.source_ref_sha256 != parent.source_ref_sha256
+                    or not child.stage_key.startswith(expected_stage_prefix)):
+                raise InvalidStateTransition(
+                    "consumer attempt is not bound to a handed-off parent input"
+                )
+
+            if child.state in ("COMPLETE", "FAILED", "CANCELLED"):
+                if child.state != child_outcome:
+                    raise IdempotencyConflict(
+                        "consumer execution already has a different terminal outcome"
+                    )
+                if (
+                        outcome == "RETRYABLE"
+                        and child.last_error_code == error_code):
+                    records = session.execute(
+                        select(LegacyTaskConsumerRecord).where(
+                            LegacyTaskConsumerRecord.execution_id == parent.id
+                        ).order_by(LegacyTaskConsumerRecord.consumer_key)
+                    ).scalars().all()
+                    return self._legacy_task_consumer_summary(parent, records)
+                if outcome == "RETRYABLE" and consumer.state == "PENDING":
+                    if parent.state != "HANDED_OFF":
+                        raise InvalidStateTransition(
+                            "retryable consumer attempts require a pending parent handoff"
+                        )
+                    return self._legacy_task_consumer_summary(
+                        parent,
+                        session.execute(
+                            select(LegacyTaskConsumerRecord).where(
+                                LegacyTaskConsumerRecord.execution_id == parent.id
+                            ).order_by(LegacyTaskConsumerRecord.consumer_key)
+                        ).scalars().all(),
+                    )
+                if consumer.state == parent_outcome:
+                    records = session.execute(
+                        select(LegacyTaskConsumerRecord).where(
+                            LegacyTaskConsumerRecord.execution_id == parent.id
+                        ).order_by(LegacyTaskConsumerRecord.consumer_key)
+                    ).scalars().all()
+                    return self._legacy_task_consumer_summary(parent, records)
+                raise InvalidStateTransition(
+                    "consumer execution is terminal but parent consumer is pending"
+                )
+
+            if (
+                    parent.state != "HANDED_OFF"
+                    or parent.lease_token_sha256 is not None
+                    or parent.lease_expires_at is not None):
+                raise InvalidStateTransition(
+                    "parent input must remain handed off while consumers are pending"
+                )
+            if consumer.state != "PENDING":
+                raise IdempotencyConflict(
+                    "legacy task consumer already has a different terminal outcome"
+                )
+            if (
+                    child.state != "ACTIVE"
+                    or not child.lease_token_sha256
+                    or not hmac.compare_digest(
+                        child.lease_token_sha256, lease_hash
+                    )
+                    or child.lease_expires_at is None
+                    or child.lease_expires_at <= now
+                    or child.handoff_sha256 is None
+                    or child.handoff_size_bytes is None
+                    or child.handoff_sha256 != parent.handoff_sha256
+                    or child.handoff_size_bytes != parent.handoff_size_bytes):
+                raise AttemptLeaseLost(
+                    "consumer attempt no longer owns the verified input handoff"
+                )
+
+            child.state = child_outcome
+            child.terminal_at = now
+            child.last_error_code = (
+                error_code if child_outcome == "FAILED" else None
+            )
+            child.lease_token_sha256 = None
+            child.lease_expires_at = None
+            child.updated_at = now
+            child_scratch = session.execute(
+                select(WorkflowScratchOwnershipRecord).where(
+                    WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
+                    WorkflowScratchOwnershipRecord.legacy_task_execution_id
+                    == child.id,
+                    WorkflowScratchOwnershipRecord.state.in_(
+                        ("ALLOCATING", "ACTIVE")
+                    ),
+                ).with_for_update()
+            ).scalars().all()
+            for scratch in child_scratch:
+                if scratch.state == "ALLOCATING":
+                    scratch.state = "QUARANTINED"
+                    scratch.last_error_code = "child_identity_missing"
+                    scratch.next_retry_at = None
+                else:
+                    scratch.state = "CLEANUP_PENDING"
+                    scratch.next_retry_at = now
+                scratch.updated_at = now
+
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == parent.job_id
+                )
+            ).scalar_one()
+            if parent_outcome is not None:
+                consumer.state = parent_outcome
+                consumer.last_error_code = (
+                    error_code if parent_outcome == "FAILED" else None
+                )
+                consumer.terminal_at = now
+                consumer.updated_at = now
+                session.flush()
+
+            records = session.execute(
+                select(LegacyTaskConsumerRecord).where(
+                    LegacyTaskConsumerRecord.execution_id == parent.id
+                ).order_by(LegacyTaskConsumerRecord.consumer_key)
+                .with_for_update()
+            ).scalars().all()
+            summary = self._legacy_task_consumer_summary(parent, records)
+            if summary["terminal"]:
+                if summary["failed_count"]:
+                    parent_outcome_final = "FAILED"
+                elif summary["cancelled_count"]:
+                    parent_outcome_final = "CANCELLED"
+                else:
+                    parent_outcome_final = "COMPLETE"
+                parent.state = parent_outcome_final
+                parent.terminal_at = now
+                parent.last_error_code = (
+                    next((
+                        item.last_error_code
+                        for item in records
+                        if item.state == "FAILED" and item.last_error_code
+                    ), "consumer_failed")
+                    if parent_outcome_final == "FAILED" else None
+                )
+                parent.updated_at = now
+                parent.source_bucket = None
+                parent.source_object_key = None
+                parent.source_file_name = None
+                parent.source_input_type = None
+                parent_scratch = session.execute(
+                    select(WorkflowScratchOwnershipRecord).where(
+                        WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
+                        WorkflowScratchOwnershipRecord.legacy_task_execution_id
+                        == parent.id,
+                        WorkflowScratchOwnershipRecord.state.in_(
+                            ("ALLOCATING", "ACTIVE")
+                        ),
+                    ).with_for_update()
+                ).scalars().all()
+                for scratch in parent_scratch:
+                    if scratch.state == "ALLOCATING":
+                        scratch.state = "QUARANTINED"
+                        scratch.last_error_code = "child_identity_missing"
+                        scratch.next_retry_at = None
+                    else:
+                        scratch.state = "CLEANUP_PENDING"
+                        scratch.next_retry_at = now
+                    scratch.updated_at = now
+
+            _record_event(
+                session,
+                parent.job_id,
+                workflow.id,
+                (
+                    "LEGACY_TASK_CONSUMER_ATTEMPT_RETRYABLE"
+                    if outcome == "RETRYABLE"
+                    else "LEGACY_TASK_CONSUMER_" + outcome
+                ),
+                payload={
+                    "parent_execution_id": parent.id,
+                    "consumer_execution_id": child.id,
+                    "consumer_key": consumer_key,
+                    "consumer_outcome": outcome,
+                    "consumer_execution_outcome": child_outcome,
+                    "expected_count": summary["expected_count"],
+                    "pending_count": summary["pending_count"],
+                    "completed_count": summary["completed_count"],
+                    "failed_count": summary["failed_count"],
+                    "cancelled_count": summary["cancelled_count"],
+                    "parent_execution_outcome": parent.state,
+                    "error_code": error_code,
+                },
+            )
+            return self._legacy_task_consumer_summary(parent, records)
 
     def claim_legacy_task_execution(
             self, execution_id, worker_id, boot_id, process_identity,
@@ -3278,6 +4130,73 @@ class WorkflowRepository:
             )
             return self._legacy_task_execution_snapshot(record)
 
+    def record_legacy_task_handoff_content(
+            self, execution_id, lease_token, handoff_sha256,
+            handoff_size_bytes, now=None):
+        """Persist verified consumer bytes without releasing the reader lease."""
+        handoff_sha256 = str(handoff_sha256 or "").strip().lower()
+        try:
+            handoff_size_bytes = int(handoff_size_bytes)
+        except (TypeError, ValueError):
+            raise ValueError("handoff_size_bytes must be a non-negative integer")
+        if (
+                not isinstance(lease_token, str) or not lease_token
+                or not re.fullmatch(r"[a-f0-9]{64}", handoff_sha256)
+                or handoff_size_bytes < 0):
+            raise ValueError("valid lease, SHA-256 and file size are required")
+        now = now or utcnow()
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if (
+                    record is None
+                    or record.task_family != "PROCESS_OUTPUT"
+                    or record.state != "ACTIVE"
+                    or not record.lease_token_sha256
+                    or not hmac.compare_digest(
+                        record.lease_token_sha256, lease_hash
+                    )
+                    or record.lease_expires_at is None
+                    or record.lease_expires_at <= now):
+                raise AttemptLeaseLost(
+                    "consumer handoff content requires the current PROCESS_OUTPUT lease"
+                )
+            if (
+                    record.handoff_sha256 is not None
+                    and (
+                        record.handoff_sha256 != handoff_sha256
+                        or record.handoff_size_bytes != handoff_size_bytes
+                    )):
+                raise IdempotencyConflict(
+                    "consumer execution handoff content is immutable"
+                )
+            record.handoff_sha256 = handoff_sha256
+            record.handoff_size_bytes = handoff_size_bytes
+            record.updated_at = now
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == record.job_id
+                )
+            ).scalar_one()
+            _record_event(
+                session,
+                record.job_id,
+                workflow.id,
+                "LEGACY_TASK_CONSUMER_HANDOFF_VERIFIED",
+                payload={
+                    "execution_id": record.id,
+                    "stage_key": record.stage_key,
+                    "attempt_generation": record.attempt_generation,
+                    "handoff_sha256": handoff_sha256,
+                    "handoff_size_bytes": handoff_size_bytes,
+                },
+            )
+            return self._legacy_task_execution_snapshot(record)
+
     def release_legacy_task_execution(
             self, execution_id, lease_token, now=None):
         """Release a verified handoff for retry after its current reader has stopped.
@@ -3310,11 +4229,11 @@ class WorkflowRepository:
                     "legacy task execution lease is no longer current"
                 )
             if (
-                    record.task_family != "PROCESS_OUTPUT"
+                    record.task_family not in ("DOWNLOAD_INPUT", "PROCESS_OUTPUT")
                     or record.handoff_sha256 is None
                     or record.handoff_size_bytes is None):
                 raise InvalidStateTransition(
-                    "only a PROCESS_OUTPUT execution with a verified handoff can release for retry"
+                    "only an input/output execution with a verified handoff can release for retry"
                 )
             record.state = "HANDED_OFF"
             record.lease_token_sha256 = None
@@ -3375,6 +4294,11 @@ class WorkflowRepository:
             record.last_error_code = (
                 str(error_code)[:128] if error_code else None
             )
+            if record.task_family == "DOWNLOAD_INPUT" and outcome != "FAILED":
+                record.source_bucket = None
+                record.source_object_key = None
+                record.source_file_name = None
+                record.source_input_type = None
             record.lease_token_sha256 = None
             record.lease_expires_at = None
             record.updated_at = now
@@ -3601,6 +4525,18 @@ class WorkflowRepository:
                 execution.lease_token_sha256 = None
                 execution.lease_expires_at = None
                 execution.updated_at = now
+                if execution.task_family == "DOWNLOAD_INPUT":
+                    pending_consumer = session.execute(
+                        select(LegacyTaskConsumerRecord.id).where(
+                            LegacyTaskConsumerRecord.execution_id == execution.id,
+                            LegacyTaskConsumerRecord.state == "PENDING",
+                        ).limit(1)
+                    ).scalar_one_or_none()
+                    if pending_consumer is None:
+                        execution.source_bucket = None
+                        execution.source_object_key = None
+                        execution.source_file_name = None
+                        execution.source_input_type = None
                 workflow = session.execute(
                     select(WorkflowRecord).where(
                         WorkflowRecord.job_id == execution.job_id

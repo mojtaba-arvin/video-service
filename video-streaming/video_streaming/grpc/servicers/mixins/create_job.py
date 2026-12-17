@@ -183,7 +183,6 @@ class CreateJobMixin(object):
         status and output-revoke compatibility; every internal node is durable.
         """
         from video_streaming.workflows.vod_plan import build_vod_execution_plan
-
         return build_vod_execution_plan(
             job_id=job_id,
             request=self._build_durable_vod_request(request),
@@ -490,35 +489,55 @@ class CreateJobMixin(object):
         if not request.video.s3_input.key or request.video.s3_input.key.isspace():
             raise exceptions.S3KeyCanNotBeEmptyException
 
+        input_specs = []
         for input_number, input_object, input_type in request_inputs:
             if not input_object.s3_input.key or input_object.s3_input.key.isspace():
                 # watermark is optional input, skip it if empty
                 continue
-            # is video exist on the cloud
-            first_level.append(
-                tasks.check_input_key.s(
-                    s3_input_key=input_object.s3_input.key,
-                    s3_input_bucket=input_object.s3_input.bucket,
-                    request_id=request_id,
-                    input_type=input_type)
-            )
-            third_level.append(
-                chain(
-                    # video or watermark object details will
-                    # come from previous levels
-                    tasks.download_input.s(
-                        request_id=request_id,
+            source_bucket = input_object.s3_input.bucket
+            source_key = input_object.s3_input.key
+            if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+                source_file_name = source_key.rpartition("/")[2]
+                if (
+                        not source_bucket
+                        or len(source_bucket) > 255
+                        or "/" in source_bucket
+                        or "\\" in source_bucket
+                        or len(source_key.encode("utf-8")) > 1024
+                        or not source_file_name
+                        or source_file_name in (".", "..")
+                        or len(source_file_name.encode("utf-8")) > 255
+                        or "\\" in source_file_name):
+                    raise ValueError("invalid legacy input source reference")
+            input_specs.append({
+                "input_number": input_number,
+                "input_type": input_type,
+                "bucket_name": source_bucket,
+                "object_key": source_key,
+            })
+            if not settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+                first_level.append(
+                    tasks.check_input_key.s(
                         s3_input_key=input_object.s3_input.key,
                         s3_input_bucket=input_object.s3_input.bucket,
-                        input_number=input_number,
-                        input_type=input_type)
-                    ,
-                    tasks.analyze_input.s(
                         request_id=request_id,
-                        input_number=input_number,
                         input_type=input_type)
                 )
-            )
+                third_level.append(
+                    chain(
+                        tasks.download_input.s(
+                            request_id=request_id,
+                            s3_input_key=input_object.s3_input.key,
+                            s3_input_bucket=input_object.s3_input.bucket,
+                            input_number=input_number,
+                            input_type=input_type)
+                        ,
+                        tasks.analyze_input.s(
+                            request_id=request_id,
+                            input_number=input_number,
+                            input_type=input_type)
+                    )
+                )
 
         fourth_level.append(
             tasks.inputs_funnel.s(request_id=request_id)
@@ -743,8 +762,16 @@ class CreateJobMixin(object):
                     ),
                     "result_details": {
                         "reference_id": request.reference_id,
-                        "total_checks": len(first_level) + len(second_level),
-                        "total_inputs": len(third_level),
+                        "total_checks": (
+                            len(input_specs) + len(first_level) + len(second_level)
+                            if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                            else len(first_level) + len(second_level)
+                        ),
+                        "total_inputs": (
+                            len(input_specs)
+                            if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                            else len(third_level)
+                        ),
                         "total_outputs": (
                             len(no_watermarked_tasks) + len(watermarked_tasks)
                         ),
@@ -761,13 +788,80 @@ class CreateJobMixin(object):
         )
         persisted_request_id = submission.job_id
         is_new_job = submission.created
-        if not is_new_job:
+        if (
+                settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                and not settings.WORKFLOW_DURABLE_DISPATCH_ENABLED):
+            source_specs = []
+            for input_spec in input_specs:
+                source_reference = {
+                    "bucket_name": input_spec["bucket_name"],
+                    "object_key": input_spec["object_key"],
+                    "file_name": input_spec["object_key"].rpartition("/")[2],
+                    "input_type": input_spec["input_type"],
+                }
+                source_specs.append({
+                    "stage_key": "legacy-input:{}:{}:download:0".format(
+                        input_spec["input_type"], input_spec["input_number"]
+                    ),
+                    "task_family": "DOWNLOAD_INPUT",
+                    "source_ref_sha256": hashlib.sha256(
+                        "\0".join((
+                            input_spec["input_type"].strip().lower(),
+                            input_spec["bucket_name"],
+                            input_spec["object_key"],
+                        )).encode("utf-8")
+                    ).hexdigest(),
+                    "source_reference": source_reference,
+                })
+            batch = get_workflow_repository().create_legacy_task_executions(
+                persisted_request_id, source_specs
+            )
+            for input_spec, execution in zip(
+                    input_specs, batch["executions"]):
+                execution_kwargs = (
+                    {"legacy_video_execution_id": execution["id"]}
+                    if input_spec["input_type"] == InputType.VIDEO_INPUT
+                    else {"legacy_watermark_execution_id": execution["id"]}
+                )
+                first_level.append(
+                    tasks.check_input_key.s(
+                        request_id=persisted_request_id,
+                        input_type=input_spec["input_type"],
+                        **execution_kwargs,
+                    )
+                )
+                third_level.append(
+                    chain(
+                        tasks.download_input.s(
+                            request_id=persisted_request_id,
+                            input_number=input_spec["input_number"],
+                            input_type=input_spec["input_type"],
+                            **execution_kwargs,
+                        ),
+                        tasks.analyze_input.s(
+                            request_id=persisted_request_id,
+                            input_number=input_spec["input_number"],
+                            input_type=input_spec["input_type"],
+                        ),
+                    )
+                )
+            if not is_new_job and not batch["created_any"]:
+                return self._job_response(persisted_request_id)
+        elif not is_new_job:
             return self._job_response(persisted_request_id)
 
         job_details = dict(
             reference_id=request.reference_id,
-            total_checks=len(first_level)+len(second_level),
-            total_inputs=len(third_level),
+            total_checks=(
+                len(input_specs) + len(first_level)
+                if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                else len(first_level)
+            ) + len(second_level),
+            total_inputs=(
+                len(input_specs)
+                if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                else len(third_level)
+            ),
             total_outputs=len(no_watermarked_tasks) + len(watermarked_tasks),
             total_playlists=len(request.playlists),
             total_thumbnails=len(request.thumbnails),

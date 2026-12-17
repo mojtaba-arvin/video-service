@@ -491,3 +491,19 @@ ADR 0022 was accepted in merged PR #491. The first runtime/schema implementation
 The host-local `LegacyTaskScratchReaper` merged in PR #495 at `679852f3cbb7cff978da8cbe4aa07e086cfb862f`. It adds terminal-execution-gated cleanup claims, host-scoped claims, bounded retry/quarantine, descriptor-relative no-follow deletion and exact PID/start-ticks checks. Its configuration is disabled by default; the operator instructions are in [the Legacy Task scratch reaper runbook](../runbooks/legacy-task-scratch-reaper.md). Its exact-head PostgreSQL repository/filesystem tests, Python 3.9/3.12 regression, docs links and Local Docker Compose smoke passed.
 
 This is not a production cutover: the legacy input download/analysis/funnel stages are wired behind the default-off task flag, but output-consumer fan-out and worker-owned input handoff remain open under #505/#506. Cross-host output re-fetch, per-consumer terminal accounting, worker-loss recovery, end-to-end retry/revoke/duplicate tests and migration rollback/owning-host acceptance remain required under #469. No legacy scratch root or Compose mount is removed, and no runtime flag is enabled.
+
+
+## 26. Opaque legacy input dispatch and worker-owned consumer handoff — 2026-12-17
+
+**Open implementation PR:** [#520](https://github.com/mojtaba-arvin/video-service/pull/520) advances #506; it is not counted as merged until exact-head required checks pass and the PR merges.
+
+- Initial input execution rows and immutable private source locators are registered atomically before legacy Celery dispatch. In scratch mode, `check_input_key` and `download_input` receive opaque execution IDs only; they resolve source bucket/key/name inside the worker and reject raw source-key task arguments.
+- Retryable input-download failures retain the internal source locator and create deterministic retry executions. Successful retry handoff clears the failed predecessor locator. Celery task results and cache metadata carry opaque execution IDs, not source keys, local paths, or lease tokens.
+- `analyze_input` resolves source references in the worker and verifies immutable content SHA-256 and size on cross-worker re-fetch. The process-local `LegacyTaskConsumerHandoff` creates deterministic `PROCESS_OUTPUT` child executions, verifies/re-fetches the handoff, and keeps local paths and lease capabilities out of serialization.
+- Consumer completion is atomic across the child execution and parent consumer ledger. Retryable failures leave the parent consumer pending; active child attempts fence later generations. Private source locators are erased after terminal ownership is complete.
+
+**Rollout remains disabled:** `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED=false`. The PR does not yet wire every output consumer to the handoff object and does not establish owning-host process-death recovery.
+
+**Remaining acceptance under #505/#506:** wire all output consumers; prove process-death detection and recovery on the owning host without reclaiming live work; test cross-worker re-fetch, duplicate delivery, retry generations, cancellation/revoke, cleanup/quarantine, and rollback; complete the full legacy VOD path on the exact merged head. Do not remove any legacy scratch root or mount, and do not enable the flag, until all gates pass.
+
+**Branch governance:** Gateway GH-005 request [#7884](https://github.com/mojtaba-arvin/github-agent-gateway/issues/7884) deleted the frozen `develop` ref after a live preflight verified no unique commits or remaining dependencies. `main` at `2affe9b567c17273586ac0556ad1f752bb1e071b` is the sole long-lived integration branch; active ruleset [#27483712](https://github.com/mojtaba-arvin/video-service/rules/27483712) is `Protect main`.

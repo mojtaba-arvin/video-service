@@ -1,6 +1,7 @@
 from abc import ABC
 from video_streaming import settings
 from video_streaming.celery import celery_app
+from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.ffmpeg.constants import TASK_DECORATOR_KWARGS, \
     InputType
 from .base import BaseStreamingTask
@@ -33,7 +34,9 @@ def check_input_key(self,
                     s3_input_key: str = None,
                     s3_input_bucket: str = settings.S3_DEFAULT_INPUT_BUCKET_NAME,
                     request_id: str = None,
-                    input_type: str = InputType.VIDEO_INPUT
+                    input_type: str = InputType.VIDEO_INPUT,
+                    legacy_video_execution_id: str = None,
+                    legacy_watermark_execution_id: str = None
                     ) -> dict:
     """check s3_input_key is exist on s3_input_bucket
 
@@ -56,6 +59,30 @@ def check_input_key(self,
 
     """
 
+    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        if s3_input_key is not None:
+            raise ValueError("raw source keys are not accepted in scratch mode")
+        execution_id = (
+            legacy_video_execution_id
+            if input_type == InputType.VIDEO_INPUT
+            else legacy_watermark_execution_id
+        )
+        if not execution_id:
+            raise RuntimeError(
+                "durable legacy input execution identifier is missing"
+            )
+        source_reference = get_workflow_repository().get_legacy_task_source_reference(
+            execution_id,
+            allow_pending=True,
+            allow_failed=True,
+        )
+        if source_reference is None:
+            raise RuntimeError(
+                "durable legacy input source reference is unavailable"
+            )
+        s3_input_key = source_reference["object_key"]
+        s3_input_bucket = source_reference["bucket_name"]
+
     self.check_input_key_requirements(
         request_id=request_id,
         s3_input_key=s3_input_key,
@@ -74,6 +101,31 @@ def check_input_key(self,
 
     # object_details is None for 404 or 403 reason
     if not object_details:
+        if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+            repository = get_workflow_repository()
+            execution_snapshot = (
+                repository.fail_legacy_task_execution_if_pending(
+                    execution_id,
+                    error_code="source_object_missing",
+                )
+            )
+            if execution_snapshot["state"] == "HANDED_OFF":
+                handoff = repository.get_legacy_task_handoff(execution_id)
+                if handoff is None:
+                    raise RuntimeError(
+                        "handed-off input has no durable content identity"
+                    )
+                object_details = {
+                    "ContentLength": handoff["execution"]["handoff_size_bytes"]
+                }
+                self.incr_passed_checks(request_id)
+                return {input_type + "_details": object_details}
+            if execution_snapshot["state"] == "FAILED":
+                repository.clear_legacy_task_source_reference(execution_id)
+            else:
+                raise RuntimeError(
+                    "input execution is owned by an active worker"
+                )
         self.save_primary_status(
             self.primary_status.FAILED,
             request_id)

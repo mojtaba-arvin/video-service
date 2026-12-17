@@ -95,58 +95,57 @@ def inputs_funnel(self,
             request_kwargs=self.request.kwargs)
     total_inputs: int = job_details['total_inputs']
 
-    if video_path:
-        self.cache.set(
-            CacheKeysTemplates.INPUT_VIDEO_PATH.format(
-                request_id=request_id),
-            video_path
-        )
-    if watermark_path:
-        self.cache.set(
-            CacheKeysTemplates.INPUT_WATERMARK_PATH.format(
-                request_id=request_id),
-            watermark_path
-        )
+    if not settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        if video_path:
+            self.cache.set(
+                CacheKeysTemplates.INPUT_VIDEO_PATH.format(
+                    request_id=request_id),
+                video_path
+            )
+        if watermark_path:
+            self.cache.set(
+                CacheKeysTemplates.INPUT_WATERMARK_PATH.format(
+                    request_id=request_id),
+                watermark_path
+            )
 
     if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
-        legacy_input_type = kwargs.get("legacy_input_type")
-        legacy_execution_id = kwargs.get("legacy_execution_id")
-        if (
-                not legacy_execution_id
-                or legacy_input_type not in (
-                    InputType.VIDEO_INPUT, InputType.WATERMARK_INPUT
-                )):
-            raise RuntimeError(
-                "durable legacy input reference is missing at the funnel"
-            )
-        legacy_values = {
-            CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID:
-                legacy_execution_id,
-            CacheKeysTemplates.INPUT_LEGACY_SOURCE_KEY:
-                kwargs.get("legacy_source_key"),
-            CacheKeysTemplates.INPUT_LEGACY_SOURCE_BUCKET:
-                kwargs.get("legacy_source_bucket"),
-            CacheKeysTemplates.INPUT_LEGACY_FILE_NAME:
-                kwargs.get("legacy_file_name"),
-            CacheKeysTemplates.INPUT_LEGACY_HANDOFF_SHA256:
-                kwargs.get("legacy_handoff_sha256"),
-            CacheKeysTemplates.INPUT_LEGACY_HANDOFF_SIZE:
-                kwargs.get("legacy_handoff_size_bytes"),
+        legacy_execution_ids = {
+            InputType.VIDEO_INPUT:
+                kwargs.get("legacy_video_execution_id"),
+            InputType.WATERMARK_INPUT:
+                kwargs.get("legacy_watermark_execution_id"),
         }
-        if any(value is None for value in legacy_values.values()):
+        if not any(legacy_execution_ids.values()):
             raise RuntimeError(
-                "durable legacy input reference metadata is incomplete"
+                "durable legacy input execution identifier is missing at the funnel"
             )
-        for template, value in legacy_values.items():
-            self.cache.set(
-                template.format(
-                    request_id=request_id,
-                    input_type=legacy_input_type,
-                ),
-                value,
-            )
+        for input_type, execution_id in legacy_execution_ids.items():
+            if execution_id:
+                self.cache.set(
+                    CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID.format(
+                        request_id=request_id,
+                        input_type=input_type,
+                    ),
+                    execution_id,
+                )
 
-    aggregated_inputs: int = self.incr("AGGREGATED_INPUTS", request_id)
+    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        aggregated_inputs = sum(
+            1
+            for input_type in (
+                InputType.VIDEO_INPUT,
+                InputType.WATERMARK_INPUT,
+            )
+            if self.cache.get(
+                CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID.format(
+                    request_id=request_id,
+                    input_type=input_type,
+                )
+            )
+        )
+    else:
+        aggregated_inputs = self.incr("AGGREGATED_INPUTS", request_id)
     if aggregated_inputs != total_inputs:
         # do not stop the job, just ignore this task
         raise self.raise_ignore(
@@ -154,45 +153,48 @@ def inputs_funnel(self,
             state=states.REVOKED,
             request_kwargs=self.request.kwargs)
 
-    result = dict(
-        video_path=self.cache.get(
-            CacheKeysTemplates.INPUT_VIDEO_PATH.format(
-                request_id=request_id),
-            decode=False
-        ),
-        watermark_path=self.cache.get(
-            CacheKeysTemplates.INPUT_WATERMARK_PATH.format(
-                request_id=request_id),
-            decode=False
+    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        result = {}
+    else:
+        result = dict(
+            video_path=self.cache.get(
+                CacheKeysTemplates.INPUT_VIDEO_PATH.format(
+                    request_id=request_id),
+                decode=False
+            ),
+            watermark_path=self.cache.get(
+                CacheKeysTemplates.INPUT_WATERMARK_PATH.format(
+                    request_id=request_id),
+                decode=False
+            )
         )
-    )
     if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
         for input_type, prefix in (
                 (InputType.VIDEO_INPUT, "legacy_video"),
                 (InputType.WATERMARK_INPUT, "legacy_watermark")):
-            templates = {
-                "execution_id": CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID,
-                "source_key": CacheKeysTemplates.INPUT_LEGACY_SOURCE_KEY,
-                "source_bucket": CacheKeysTemplates.INPUT_LEGACY_SOURCE_BUCKET,
-                "file_name": CacheKeysTemplates.INPUT_LEGACY_FILE_NAME,
-                "handoff_sha256": CacheKeysTemplates.INPUT_LEGACY_HANDOFF_SHA256,
-                "handoff_size_bytes": CacheKeysTemplates.INPUT_LEGACY_HANDOFF_SIZE,
-            }
-            for suffix, template in templates.items():
-                value = self.cache.get(
-                    template.format(
-                        request_id=request_id,
-                        input_type=input_type,
-                    )
+            execution_id = self.cache.get(
+                CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID.format(
+                    request_id=request_id,
+                    input_type=input_type,
                 )
-                if value is not None:
-                    result[prefix + "_" + suffix] = value
+            )
+            if execution_id is not None:
+                result[prefix + "_execution_id"] = execution_id
         if not result.get("legacy_video_execution_id"):
             raise RuntimeError(
                 "video input durable execution was not aggregated"
             )
-        if result.get("watermark_path") and not result.get(
-                "legacy_watermark_execution_id"):
+        watermark_required = any(
+            job_details.get(key)
+            for key in (
+                "watermarked_outputs_ids",
+                "watermarked_playlists_ids",
+                "watermarked_thumbnails_ids",
+            )
+        )
+        if (
+                watermark_required
+                and not result.get("legacy_watermark_execution_id")):
             raise RuntimeError(
                 "watermark input durable execution was not aggregated"
             )

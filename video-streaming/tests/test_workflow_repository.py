@@ -9822,6 +9822,460 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertNotIn("lease_identity_sha256", handoff["scratch"])
 
 
+    def test_initial_input_executions_atomically_store_opaque_source_references(self):
+        job_id = self.create_job()
+        source_reference = {
+            "bucket_name": "input-bucket",
+            "object_key": "source/video.mp4",
+            "file_name": "video.mp4",
+            "input_type": "video",
+        }
+        source_digest = hashlib.sha256(
+            "\0".join((
+                "video", "input-bucket", "source/video.mp4"
+            )).encode("utf-8")
+        ).hexdigest()
+        specification = {
+            "stage_key": "legacy-input:video:0:download:0",
+            "task_family": "DOWNLOAD_INPUT",
+            "source_ref_sha256": source_digest,
+            "source_reference": source_reference,
+        }
+        created = self.repository.create_legacy_task_executions(
+            job_id, [specification]
+        )
+        self.assertTrue(created["created_any"])
+        execution_id = created["executions"][0]["id"]
+        resolved = self.repository.get_legacy_task_source_reference(
+            execution_id, allow_pending=True
+        )
+        self.assertEqual(resolved["object_key"], "source/video.mp4")
+        self.assertEqual(resolved["bucket_name"], "input-bucket")
+
+        repeated = self.repository.create_legacy_task_executions(
+            job_id, [specification]
+        )
+        self.assertFalse(repeated["created_any"])
+        self.assertEqual(repeated["executions"][0]["id"], execution_id)
+
+        changed = dict(specification)
+        changed["source_ref_sha256"] = hashlib.sha256(
+            "\0".join((
+                "video", "input-bucket", "source/changed.mp4"
+            )).encode("utf-8")
+        ).hexdigest()
+        changed["source_reference"] = dict(
+            source_reference,
+            object_key="source/changed.mp4",
+            file_name="changed.mp4",
+        )
+        with self.assertRaises(IdempotencyConflict):
+            self.repository.create_legacy_task_executions(
+                job_id, [changed]
+            )
+
+    def test_legacy_task_source_reference_is_private_and_lease_fenced(self):
+        job_id = self.create_job()
+        source_digest = hashlib.sha256(
+            "\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:source-reference", "DOWNLOAD_INPUT", source_digest
+        )
+        now = utcnow()
+        claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-source", "boot-source",
+            {
+                "pid": 4310,
+                "start_ticks": 123510,
+                "pid_namespace_inode": 40,
+            },
+            lease_ttl_seconds=60, now=now,
+        )
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.set_legacy_task_source_reference(
+                execution["id"], "wrong-token", "input-bucket",
+                "source/video.mp4", "video.mp4", "video",
+                now=now + timedelta(seconds=1),
+            )
+
+        registered = self.repository.set_legacy_task_source_reference(
+            execution["id"], claim["lease_token"], "input-bucket",
+            "source/video.mp4", "video.mp4", "video",
+            now=now + timedelta(seconds=1),
+        )
+        self.assertEqual(registered["state"], "ACTIVE")
+        self.assertNotIn("source_bucket", registered)
+        self.assertNotIn("source_object_key", registered)
+        self.assertNotIn("source_file_name", registered)
+
+        self.repository.complete_legacy_task_handoff(
+            execution["id"], claim["lease_token"], "a" * 64, 4096,
+            now=now + timedelta(seconds=2),
+        )
+        resolved = self.repository.get_legacy_task_source_reference(
+            execution["id"]
+        )
+        self.assertEqual(
+            resolved,
+            {
+                "bucket_name": "input-bucket",
+                "object_key": "source/video.mp4",
+                "file_name": "video.mp4",
+                "input_type": "video",
+                "source_ref_sha256": source_digest,
+            },
+        )
+        snapshot = self.repository.get_legacy_task_execution(execution["id"])
+        self.assertNotIn("source_bucket", snapshot)
+        self.assertNotIn("source_object_key", snapshot)
+        self.assertNotIn("source_file_name", snapshot)
+
+        retry_claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-source-retry", "boot-source-retry",
+            {
+                "pid": 4313,
+                "start_ticks": 123513,
+                "pid_namespace_inode": 41,
+            },
+            lease_ttl_seconds=60,
+        )
+        released = self.repository.release_legacy_task_execution(
+            execution["id"], retry_claim["lease_token"]
+        )
+        self.assertEqual(released["state"], "HANDED_OFF")
+        self.assertEqual(
+            self.repository.get_legacy_task_source_reference(
+                execution["id"]
+            )["object_key"],
+            "source/video.mp4",
+        )
+
+    def test_missing_source_failure_only_transitions_pending_execution(self):
+        job_id = self.create_job()
+        source_digest = hashlib.sha256(
+            "\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        pending = self.repository.create_legacy_task_execution(
+            job_id, "input:missing-source-pending",
+            "DOWNLOAD_INPUT", source_digest,
+            source_reference={
+                "bucket_name": "input-bucket",
+                "object_key": "source/video.mp4",
+                "file_name": "video.mp4",
+                "input_type": "video",
+            },
+        )
+        failed = self.repository.fail_legacy_task_execution_if_pending(
+            pending["id"]
+        )
+        self.assertEqual(failed["state"], "FAILED")
+        self.assertIsNone(
+            self.repository.get_legacy_task_source_reference(
+                pending["id"], allow_failed=True
+            )
+        )
+
+        handed_off = self.repository.create_legacy_task_execution(
+            job_id, "input:missing-source-handed-off",
+            "DOWNLOAD_INPUT", source_digest,
+            source_reference={
+                "bucket_name": "input-bucket",
+                "object_key": "source/video.mp4",
+                "file_name": "video.mp4",
+                "input_type": "video",
+            },
+        )
+        claim = self.repository.claim_legacy_task_execution(
+            handed_off["id"], "host-check", "boot-check",
+            {
+                "pid": 4312,
+                "start_ticks": 123512,
+                "pid_namespace_inode": 40,
+            },
+            lease_ttl_seconds=60,
+        )
+        self.repository.complete_legacy_task_handoff(
+            handed_off["id"], claim["lease_token"], "a" * 64, 4096
+        )
+        preserved = self.repository.fail_legacy_task_execution_if_pending(
+            handed_off["id"]
+        )
+        self.assertEqual(preserved["state"], "HANDED_OFF")
+        self.assertEqual(
+            self.repository.get_legacy_task_source_reference(
+                handed_off["id"]
+            )["object_key"],
+            "source/video.mp4",
+        )
+
+    def test_legacy_task_source_reference_rejects_mutable_or_unsafe_locators(self):
+        job_id = self.create_job()
+        source_digest = hashlib.sha256(
+            "\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:source-reference-validation",
+            "DOWNLOAD_INPUT", source_digest,
+        )
+        claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-source", "boot-source",
+            {
+                "pid": 4311,
+                "start_ticks": 123511,
+                "pid_namespace_inode": 40,
+            },
+            lease_ttl_seconds=60,
+        )
+        with self.assertRaises(ValueError):
+            self.repository.set_legacy_task_source_reference(
+                execution["id"], claim["lease_token"], "input-bucket",
+                "../video.mp4", "../video.mp4", "video",
+            )
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.set_legacy_task_source_reference(
+                execution["id"], claim["lease_token"], "input-bucket",
+                "source/other.mp4", "other.mp4", "video",
+            )
+
+    def test_legacy_task_consumer_attempt_fence_blocks_parallel_generations(self):
+        job_id = self.create_job()
+        source_digest = hashlib.sha256(
+            "\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        parent = self.repository.create_legacy_task_execution(
+            job_id, "input:consumer-attempt-fence", "DOWNLOAD_INPUT",
+            source_digest,
+        )
+        now = utcnow()
+        parent_claim = self.repository.claim_legacy_task_execution(
+            parent["id"], "host-parent", "boot-parent",
+            {
+                "pid": 4330,
+                "start_ticks": 123530,
+                "pid_namespace_inode": 45,
+            },
+            lease_ttl_seconds=60, now=now,
+        )
+        self.repository.set_legacy_task_source_reference(
+            parent["id"], parent_claim["lease_token"], "input-bucket",
+            "source/video.mp4", "video.mp4", "video",
+            now=now + timedelta(seconds=1),
+        )
+        self.repository.complete_legacy_task_handoff(
+            parent["id"], parent_claim["lease_token"], "a" * 64, 4096,
+            now=now + timedelta(seconds=2),
+        )
+        self.repository.register_legacy_task_consumers(
+            parent["id"], ["playlist:0"], now=now + timedelta(seconds=3)
+        )
+        consumer_digest = hashlib.sha256(
+            b"playlist:0"
+        ).hexdigest()[:48]
+        child_stage_key = "legacy-consumer:{}:{}:0".format(
+            parent["id"], consumer_digest
+        )
+        child = self.repository.create_legacy_task_execution(
+            job_id,
+            child_stage_key,
+            "PROCESS_OUTPUT",
+            source_digest,
+            consumer_parent_id=parent["id"],
+            consumer_key="playlist:0",
+        )
+        with self.assertRaises(StageAlreadyRunning):
+            self.repository.create_legacy_task_execution(
+                job_id,
+                "legacy-consumer:{}:{}:1".format(
+                    parent["id"], consumer_digest
+                ),
+                "PROCESS_OUTPUT",
+                source_digest,
+                consumer_parent_id=parent["id"],
+                consumer_key="playlist:0",
+            )
+        child_claim = self.repository.claim_legacy_task_execution(
+            child["id"], "host-child", "boot-child",
+            {
+                "pid": 4331,
+                "start_ticks": 123531,
+                "pid_namespace_inode": 46,
+            },
+            lease_ttl_seconds=60, now=now + timedelta(seconds=4),
+        )
+        with self.assertRaises(StageAlreadyRunning):
+            self.repository.assert_legacy_task_consumer_attempt_available(
+                parent["id"], "playlist:0"
+            )
+
+        self.repository.finish_legacy_task_execution(
+            child["id"], child_claim["lease_token"], outcome="FAILED",
+            error_code="consumer_attempt_failed",
+            now=now + timedelta(seconds=5),
+        )
+        self.assertTrue(
+            self.repository.assert_legacy_task_consumer_attempt_available(
+                parent["id"], "playlist:0"
+            )
+        )
+
+    def test_legacy_task_consumer_handoff_content_keeps_reader_lease_active(self):
+        job_id = self.create_job()
+        source_digest = hashlib.sha256(
+            "\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        parent = self.repository.create_legacy_task_execution(
+            job_id, "input:consumer-content", "DOWNLOAD_INPUT", source_digest
+        )
+        now = utcnow()
+        parent_claim = self.repository.claim_legacy_task_execution(
+            parent["id"], "host-parent", "boot-parent",
+            {
+                "pid": 4320,
+                "start_ticks": 123520,
+                "pid_namespace_inode": 42,
+            },
+            lease_ttl_seconds=60, now=now,
+        )
+        self.repository.set_legacy_task_source_reference(
+            parent["id"], parent_claim["lease_token"], "input-bucket",
+            "source/video.mp4", "video.mp4", "video",
+            now=now + timedelta(seconds=1),
+        )
+        self.repository.complete_legacy_task_handoff(
+            parent["id"], parent_claim["lease_token"], "a" * 64, 4096,
+            now=now + timedelta(seconds=2),
+        )
+        self.repository.register_legacy_task_consumers(
+            parent["id"], ["playlist:0"], now=now + timedelta(seconds=3)
+        )
+
+        consumer_digest = hashlib.sha256(
+            b"playlist:0"
+        ).hexdigest()[:48]
+        child = self.repository.create_legacy_task_execution(
+            job_id,
+            "legacy-consumer:{}:{}:0".format(parent["id"], consumer_digest),
+            "PROCESS_OUTPUT",
+            source_digest,
+        )
+        child_claim = self.repository.claim_legacy_task_execution(
+            child["id"], "host-child", "boot-child",
+            {
+                "pid": 4321,
+                "start_ticks": 123521,
+                "pid_namespace_inode": 43,
+            },
+            lease_ttl_seconds=60, now=now + timedelta(seconds=4),
+        )
+        recorded = self.repository.record_legacy_task_handoff_content(
+            child["id"], child_claim["lease_token"], "a" * 64, 4096,
+            now=now + timedelta(seconds=5),
+        )
+        self.assertEqual(recorded["state"], "ACTIVE")
+        self.assertNotIn("lease_token", recorded)
+        self.assertEqual(
+            self.repository.get_legacy_task_consumer(
+                parent["id"], "playlist:0"
+            )["state"],
+            "PENDING",
+        )
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.record_legacy_task_handoff_content(
+                child["id"], "wrong-token", "a" * 64, 4096,
+                now=now + timedelta(seconds=6),
+            )
+
+        released = self.repository.release_legacy_task_execution(
+            child["id"], child_claim["lease_token"],
+            now=now + timedelta(seconds=7),
+        )
+        self.assertEqual(released["state"], "HANDED_OFF")
+        self.assertEqual(
+            self.repository.get_legacy_task_consumer(
+                parent["id"], "playlist:0"
+            )["state"],
+            "PENDING",
+        )
+
+        resumed = self.repository.claim_legacy_task_execution(
+            child["id"], "host-next", "boot-next",
+            {
+                "pid": 4322,
+                "start_ticks": 123522,
+                "pid_namespace_inode": 44,
+            },
+            lease_ttl_seconds=60, now=now + timedelta(seconds=8),
+        )
+        retry_summary = self.repository.finish_legacy_task_consumer_attempt(
+            parent["id"],
+            "playlist:0",
+            child["id"],
+            resumed["lease_token"],
+            "RETRYABLE",
+            error_code="s3_timeout",
+            now=now + timedelta(seconds=9),
+        )
+        self.assertEqual(retry_summary["pending_count"], 1)
+        self.assertEqual(
+            self.repository.get_legacy_task_consumer(
+                parent["id"], "playlist:0"
+            )["state"],
+            "PENDING",
+        )
+        self.assertTrue(
+            self.repository.assert_legacy_task_consumer_attempt_available(
+                parent["id"], "playlist:0"
+            )
+        )
+
+        retry_child = self.repository.create_legacy_task_execution(
+            job_id,
+            "legacy-consumer:{}:{}:1".format(parent["id"], consumer_digest),
+            "PROCESS_OUTPUT",
+            source_digest,
+        )
+        retry_child_claim = self.repository.claim_legacy_task_execution(
+            retry_child["id"], "host-retry", "boot-retry",
+            {
+                "pid": 4323,
+                "start_ticks": 123523,
+                "pid_namespace_inode": 47,
+            },
+            lease_ttl_seconds=60, now=now + timedelta(seconds=10),
+        )
+        self.repository.record_legacy_task_handoff_content(
+            retry_child["id"], retry_child_claim["lease_token"], "a" * 64,
+            4096, now=now + timedelta(seconds=11),
+        )
+        summary = self.repository.finish_legacy_task_consumer_attempt(
+            parent["id"],
+            "playlist:0",
+            retry_child["id"],
+            retry_child_claim["lease_token"],
+            "COMPLETE",
+            now=now + timedelta(seconds=12),
+        )
+        self.assertEqual(summary["completed_count"], 1)
+        consumer = self.repository.get_legacy_task_consumer(
+            parent["id"], "playlist:0"
+        )
+        self.assertEqual(consumer["state"], "COMPLETE")
+        self.assertEqual(consumer["execution_state"], "COMPLETE")
+        self.assertIsNone(
+            self.repository.get_legacy_task_source_reference(parent["id"])
+        )
+
     def test_legacy_task_consumer_lookup_and_retry_release_preserve_pending_state(self):
         job_id = self.create_job()
         input_execution = self.repository.create_legacy_task_execution(
