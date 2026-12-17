@@ -680,11 +680,17 @@ class LegacyTaskConsumerHandoffMixin:
             try:
                 for attempt in range(3):
                     try:
-                        session.finish_consumer_handoff(
-                            handoff,
-                            outcome,
-                            error_code=error_codes.get(outcome),
-                        )
+                        error_code = error_codes.get(outcome)
+                        if error_code is None:
+                            session.finish_consumer_handoff(
+                                handoff, outcome
+                            )
+                        else:
+                            session.finish_consumer_handoff(
+                                handoff,
+                                outcome,
+                                error_code=error_code,
+                            )
                         break
                     except SQLAlchemyError:
                         if attempt == 2:
