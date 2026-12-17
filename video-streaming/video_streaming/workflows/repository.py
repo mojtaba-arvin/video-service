@@ -2854,9 +2854,12 @@ class WorkflowRepository:
                     record.source_object_key,
                 )).encode("utf-8")
             ).hexdigest()
-            if not hmac.compare_digest(expected, record.source_ref_sha256):
+            if (
+                    not hmac.compare_digest(expected, record.source_ref_sha256)
+                    or record.source_file_name
+                    != record.source_object_key.rpartition("/")[2]):
                 raise InvalidStateTransition(
-                    "legacy task source reference no longer matches its immutable digest"
+                    "legacy task source reference no longer matches its immutable identity"
                 )
             return {
                 "bucket_name": record.source_bucket,
