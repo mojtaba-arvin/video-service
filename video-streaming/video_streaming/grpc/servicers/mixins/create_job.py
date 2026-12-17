@@ -473,6 +473,13 @@ class CreateJobMixin(object):
             request.watermark.upload_to.key
             and not request.watermark.upload_to.key.isspace()
         )
+        if upload_watermarked_video and not request_has_watermark:
+            raise exceptions.NoWatermarkToUseException
+        watermark_is_consumed = request_has_watermark and (
+            upload_watermarked_video
+            or any(output.use_watermark for output in request.playlists)
+            or any(output.use_watermark for output in request.thumbnails)
+        )
         watermarked_video_output_id: str = CacheKeysTemplates. \
             WATERMARKED_VIDEO_OUTPUT_ID.format(number=0)
         request_outputs: list = [
@@ -491,6 +498,11 @@ class CreateJobMixin(object):
 
         input_specs = []
         for input_number, input_object, input_type in request_inputs:
+            if (
+                    settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                    and input_type == InputType.WATERMARK_INPUT
+                    and not watermark_is_consumed):
+                continue
             if not input_object.s3_input.key or input_object.s3_input.key.isspace():
                 # watermark is optional input, skip it if empty
                 continue
@@ -640,6 +652,24 @@ class CreateJobMixin(object):
                 )
             )
 
+        # Register every original-input reader before the output fan-out starts.
+        video_consumer_keys = list(
+            no_watermarked_playlists_ids + no_watermarked_thumbnails_ids
+        )
+        watermark_consumer_keys = []
+        if request_has_watermark and watermarked_tasks:
+            video_consumer_keys.append("watermark-transform")
+            watermark_consumer_keys.append("watermark-transform")
+        if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+            if not video_consumer_keys:
+                raise RuntimeError(
+                    "scratch mode requires at least one video input consumer"
+                )
+            fourth_level[0].kwargs.update({
+                "legacy_video_consumer_keys": video_consumer_keys,
+                "legacy_watermark_consumer_keys": watermark_consumer_keys,
+            })
+
         # append add_watermark task to fifth_level
         if request_has_watermark and watermarked_tasks:
             fifth_level.append(
@@ -649,7 +679,9 @@ class CreateJobMixin(object):
                     tasks.add_watermark.s(
                         s3_output_key=request.watermark.upload_to.key,
                         request_id=request_id,
-                        output_id=watermarked_video_output_id
+                        output_id=watermarked_video_output_id,
+                        legacy_video_consumer_key="watermark-transform",
+                        legacy_watermark_consumer_key="watermark-transform",
                     ),
                     # add all watermarked outputs
                     group(*watermarked_tasks)
