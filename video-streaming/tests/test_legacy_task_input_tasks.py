@@ -62,19 +62,38 @@ class FakeFunnelTask:
 class LegacyInputFunnelTests(unittest.TestCase):
     def test_durable_input_references_survive_funnel_aggregation(self):
         task = FakeFunnelTask()
+        repository = Mock()
+        task.cache.set(
+            CacheKeysTemplates.JOB_DETAILS.format(request_id="job-1"),
+            {
+                "total_inputs": 1,
+                "watermarked_outputs_ids": [],
+                "no_watermarked_playlists_ids": ["playlist-0"],
+                "no_watermarked_thumbnails_ids": [],
+            },
+        )
         with patch.object(
-                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True):
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             patch.object(
+                inputs_funnel_module,
+                "get_workflow_repository",
+                return_value=repository):
             result = inputs_funnel._orig_run.__func__(
                 task,
                 request_id="job-1",
                 video_path="/private/video.mp4",
                 legacy_video_execution_id="execution-video",
+                legacy_video_consumer_keys=["playlist-0"],
+                legacy_watermark_consumer_keys=[],
             )
 
         self.assertNotIn("video_path", result)
         self.assertNotIn("/private/video.mp4", task.cache.values.values())
         self.assertEqual(
             result["legacy_video_execution_id"], "execution-video"
+        )
+        repository.register_legacy_task_consumers.assert_called_once_with(
+            "execution-video", ["playlist-0"]
         )
         self.assertFalse(any(
             "source/video.mp4" == value or "input-bucket" == value
@@ -507,17 +526,31 @@ class LegacyInputFunnelTests(unittest.TestCase):
 
     def test_scratch_funnel_aggregates_video_and_watermark_from_one_callback(self):
         task = FakeFunnelTask()
+        repository = Mock()
         task.cache.set(
             CacheKeysTemplates.JOB_DETAILS.format(request_id="job-1"),
-            {"total_inputs": 2},
+            {
+                "total_inputs": 2,
+                "watermarked_outputs_ids": ["watermarked-video-0"],
+                "no_watermarked_playlists_ids": ["playlist-0"],
+                "no_watermarked_thumbnails_ids": [],
+            },
         )
         with patch.object(
-                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True):
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             patch.object(
+                inputs_funnel_module,
+                "get_workflow_repository",
+                return_value=repository):
             result = inputs_funnel._orig_run.__func__(
                 task,
                 request_id="job-1",
                 legacy_video_execution_id="video-execution",
                 legacy_watermark_execution_id="watermark-execution",
+                legacy_video_consumer_keys=[
+                    "playlist-0", "watermark-transform"
+                ],
+                legacy_watermark_consumer_keys=["watermark-transform"],
             )
 
         self.assertEqual(
@@ -527,6 +560,7 @@ class LegacyInputFunnelTests(unittest.TestCase):
                 "legacy_watermark_execution_id": "watermark-execution",
             },
         )
+        self.assertEqual(repository.register_legacy_task_consumers.call_count, 2)
 
 
 class FakeCreateJobMixin(CreateJobMixin):
