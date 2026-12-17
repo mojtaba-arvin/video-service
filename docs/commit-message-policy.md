@@ -4,7 +4,7 @@
 
 This is the canonical policy for commit subjects and pull-request titles in
 video-service. It applies prospectively to commits submitted in pull
-requests and to PR titles. The protected default integration branch is `main`; `develop` remains a compatibility branch during migration;
+requests and to PR titles. The protected default integration branch is `main`; `develop` remains a protected compatibility branch;
 GitHub's squash merge method makes the PR title the resulting commit subject.
 
 This policy does not govern Git author identity. Follow
