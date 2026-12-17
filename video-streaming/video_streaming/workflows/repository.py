@@ -2709,7 +2709,8 @@ class WorkflowRepository:
 
     def create_legacy_task_execution(
             self, job_id, stage_key, task_family, source_ref_sha256,
-            now=None, source_reference=None):
+            now=None, source_reference=None, consumer_parent_id=None,
+            consumer_key=None):
         """Create or retrieve the durable idempotency record for one legacy task stage."""
         job_id = str(job_id or "").strip()
         stage_key = str(stage_key or "").strip()
@@ -2750,6 +2751,54 @@ class WorkflowRepository:
                     "legacy task execution requires an existing Workflow"
                 )
 
+            consumer_prefix = None
+            if consumer_parent_id is not None or consumer_key is not None:
+                if (
+                        consumer_parent_id is None
+                        or consumer_key is None
+                        or task_family != "PROCESS_OUTPUT"):
+                    raise ValueError(
+                        "consumer parent and key are required for output claims"
+                    )
+                consumer_key = str(consumer_key or "").strip()
+                if not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", consumer_key):
+                    raise ValueError("consumer_key is invalid")
+                parent = session.execute(
+                    select(LegacyTaskExecutionRecord).where(
+                        LegacyTaskExecutionRecord.id == str(consumer_parent_id)
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                consumer = session.execute(
+                    select(LegacyTaskConsumerRecord).where(
+                        LegacyTaskConsumerRecord.execution_id
+                        == str(consumer_parent_id),
+                        LegacyTaskConsumerRecord.consumer_key == consumer_key,
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                if (
+                        parent is None
+                        or parent.job_id != job_id
+                        or parent.task_family != "DOWNLOAD_INPUT"
+                        or parent.state != "HANDED_OFF"
+                        or parent.lease_token_sha256 is not None
+                        or parent.lease_expires_at is not None
+                        or consumer is None
+                        or consumer.state != "PENDING"):
+                    raise InvalidStateTransition(
+                        "consumer child requires a pending handed-off parent"
+                    )
+                consumer_digest = hashlib.sha256(
+                    consumer_key.encode("utf-8")
+                ).hexdigest()[:48]
+                consumer_prefix = "legacy-consumer:{}:{}:".format(
+                    parent.id, consumer_digest
+                )
+                if not stage_key.startswith(consumer_prefix):
+                    raise ValueError(
+                        "consumer child stage key is not bound to its parent"
+                    )
+
             record = session.execute(
                 select(LegacyTaskExecutionRecord).where(
                     LegacyTaskExecutionRecord.job_id == job_id,
@@ -2786,6 +2835,24 @@ class WorkflowRepository:
                             setattr(record, field, value)
                         record.updated_at = now
                 return self._legacy_task_execution_snapshot(record, created=False)
+
+            if consumer_prefix is not None:
+                active_generation = session.execute(
+                    select(LegacyTaskExecutionRecord).where(
+                        LegacyTaskExecutionRecord.job_id == job_id,
+                        LegacyTaskExecutionRecord.task_family == "PROCESS_OUTPUT",
+                        LegacyTaskExecutionRecord.stage_key.like(
+                            consumer_prefix + "%"
+                        ),
+                        LegacyTaskExecutionRecord.state.in_(
+                            ("PENDING", "ACTIVE", "HANDED_OFF")
+                        ),
+                    ).with_for_update()
+                ).scalars().first()
+                if active_generation is not None:
+                    raise StageAlreadyRunning(
+                        "another generation already owns this consumer"
+                    )
 
             record = LegacyTaskExecutionRecord(
                 id=new_id(),
