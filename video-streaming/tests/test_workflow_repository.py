@@ -10079,7 +10079,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         consumer_digest = hashlib.sha256(
             b"playlist:0"
-        ).hexdigest()[:48]
+        ).hexdigest()[:36]
         child_stage_key = "legacy-consumer:{}:{}:0".format(
             parent["id"], consumer_digest
         )
@@ -10137,7 +10137,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
             parent["job_id"],
             "legacy-consumer:{}:{}:1".format(
                 parent["id"],
-                hashlib.sha256(b"playlist:0").hexdigest()[:48],
+                hashlib.sha256(b"playlist:0").hexdigest()[:36],
             ),
             "PROCESS_OUTPUT",
             parent["source_ref_sha256"],
@@ -10187,7 +10187,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
 
         consumer_digest = hashlib.sha256(
             b"playlist:0"
-        ).hexdigest()[:48]
+        ).hexdigest()[:36]
         child = self.repository.create_legacy_task_execution(
             job_id,
             "legacy-consumer:{}:{}:0".format(parent["id"], consumer_digest),
