@@ -507,6 +507,15 @@ class LegacyTaskScratchSession:
                 handoff._finished = True
                 handoff.heartbeat.stop_background_renewal()
                 return consumer
+        result_record = None
+        if outcome == "COMPLETE" and handoff.task_id:
+            result_record = self.repository.get_legacy_task_consumer_result(
+                handoff.task_id
+            )
+            if result_record is None:
+                raise LegacyTaskScratchDownloadError(
+                    "consumer completion requires a durable prepared task result"
+                )
         handoff.heartbeat.assert_owned()
         if error_code is not None:
             error_code = str(error_code).strip().lower()
@@ -519,6 +528,10 @@ class LegacyTaskScratchSession:
             handoff.lease_token,
             outcome,
             error_code=error_code,
+            task_id=handoff.task_id,
+            result_sha256=(
+                result_record["result_sha256"] if result_record else None
+            ),
         )
         handoff._finished = True
         handoff.heartbeat.stop_background_renewal()
