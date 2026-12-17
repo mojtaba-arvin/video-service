@@ -3966,6 +3966,13 @@ class WorkflowRepository:
                     and (not isinstance(lease_token, str) or not lease_token)
                 )
                 or (
+                    task_id is not None
+                    and (
+                        not isinstance(task_id, str)
+                        or not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id)
+                    )
+                )
+                or (
                     outcome == "COMPLETE"
                     and task_id is not None
                     and (
