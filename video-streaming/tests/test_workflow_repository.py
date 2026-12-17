@@ -10131,7 +10131,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         self.assertEqual(latest_attempt["id"], child["id"])
         self.assertEqual(latest_attempt["state"], "FAILED")
-        self.assertEqual(latest_attempt["attempt_generation"], 0)
+        self.assertEqual(latest_attempt["attempt_generation"], 1)
 
         retry_child = self.repository.create_legacy_task_execution(
             parent["job_id"],
