@@ -3409,6 +3409,73 @@ class WorkflowRepository:
             )
             return self._legacy_task_execution_snapshot(record)
 
+    def record_legacy_task_handoff_content(
+            self, execution_id, lease_token, handoff_sha256,
+            handoff_size_bytes, now=None):
+        """Persist verified consumer bytes without releasing the reader lease."""
+        handoff_sha256 = str(handoff_sha256 or "").strip().lower()
+        try:
+            handoff_size_bytes = int(handoff_size_bytes)
+        except (TypeError, ValueError):
+            raise ValueError("handoff_size_bytes must be a non-negative integer")
+        if (
+                not isinstance(lease_token, str) or not lease_token
+                or not re.fullmatch(r"[a-f0-9]{64}", handoff_sha256)
+                or handoff_size_bytes < 0):
+            raise ValueError("valid lease, SHA-256 and file size are required")
+        now = now or utcnow()
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if (
+                    record is None
+                    or record.task_family != "PROCESS_OUTPUT"
+                    or record.state != "ACTIVE"
+                    or not record.lease_token_sha256
+                    or not hmac.compare_digest(
+                        record.lease_token_sha256, lease_hash
+                    )
+                    or record.lease_expires_at is None
+                    or record.lease_expires_at <= now):
+                raise AttemptLeaseLost(
+                    "consumer handoff content requires the current PROCESS_OUTPUT lease"
+                )
+            if (
+                    record.handoff_sha256 is not None
+                    and (
+                        record.handoff_sha256 != handoff_sha256
+                        or record.handoff_size_bytes != handoff_size_bytes
+                    )):
+                raise IdempotencyConflict(
+                    "consumer execution handoff content is immutable"
+                )
+            record.handoff_sha256 = handoff_sha256
+            record.handoff_size_bytes = handoff_size_bytes
+            record.updated_at = now
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == record.job_id
+                )
+            ).scalar_one()
+            _record_event(
+                session,
+                record.job_id,
+                workflow.id,
+                "LEGACY_TASK_CONSUMER_HANDOFF_VERIFIED",
+                payload={
+                    "execution_id": record.id,
+                    "stage_key": record.stage_key,
+                    "attempt_generation": record.attempt_generation,
+                    "handoff_sha256": handoff_sha256,
+                    "handoff_size_bytes": handoff_size_bytes,
+                },
+            )
+            return self._legacy_task_execution_snapshot(record)
+
     def release_legacy_task_execution(
             self, execution_id, lease_token, now=None):
         """Release a verified handoff for retry after its current reader has stopped.
