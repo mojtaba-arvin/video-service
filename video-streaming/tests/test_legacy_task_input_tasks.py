@@ -49,28 +49,26 @@ class LegacyInputFunnelTests(unittest.TestCase):
                 task,
                 request_id="job-1",
                 video_path="/private/video.mp4",
-                legacy_execution_id="execution-video",
-                legacy_input_type=InputType.VIDEO_INPUT,
-                legacy_source_key="source/video.mp4",
-                legacy_source_bucket="input-bucket",
-                legacy_file_name="video.mp4",
-                legacy_handoff_sha256="a" * 64,
-                legacy_handoff_size_bytes=1234,
+                legacy_video_execution_id="execution-video",
             )
 
         self.assertEqual(result["video_path"], "/private/video.mp4")
         self.assertEqual(
             result["legacy_video_execution_id"], "execution-video"
         )
-        self.assertEqual(
-            result["legacy_video_source_key"], "source/video.mp4"
-        )
-        self.assertEqual(
-            result["legacy_video_source_bucket"], "input-bucket"
-        )
-        self.assertEqual(result["legacy_video_file_name"], "video.mp4")
-        self.assertEqual(result["legacy_video_handoff_sha256"], "a" * 64)
-        self.assertEqual(result["legacy_video_handoff_size_bytes"], "1234")
+        self.assertFalse(any(
+            "source/video.mp4" == value or "input-bucket" == value
+            for value in result.values()
+        ))
+        self.assertFalse(any(
+            "source/video.mp4" == value or "input-bucket" == value
+            for value in task.cache.values.values()
+        ))
+        self.assertFalse(any(
+            key.endswith(("_source_key", "_source_bucket", "_file_name",
+                          "_handoff_sha256", "_handoff_size_bytes"))
+            for key in result
+        ))
 
     def test_task_path_flag_is_independent_of_reaper_flag(self):
         with patch.object(
