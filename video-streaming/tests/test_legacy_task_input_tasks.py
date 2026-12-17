@@ -101,8 +101,9 @@ class LegacyInputFunnelTests(unittest.TestCase):
         }
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
-             patch(
-                "video_streaming.ffmpeg.tasks.check_input_key.get_workflow_repository",
+             patch.object(
+                check_input_key._orig_run.__globals__,
+                "get_workflow_repository",
                 return_value=repository):
             result = check_input_key._orig_run.__func__(
                 task,
@@ -170,19 +171,24 @@ class LegacyInputFunnelTests(unittest.TestCase):
         }
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
-             patch(
-                "video_streaming.ffmpeg.tasks.download_input.get_workflow_repository",
+             patch.object(
+                download_input._orig_run.__globals__,
+                "get_workflow_repository",
                 return_value=repository), \
-             patch(
-                "video_streaming.ffmpeg.tasks.download_input.current_legacy_task_scratch_session",
+             patch.object(
+                download_input._orig_run.__globals__,
+                "current_legacy_task_scratch_session",
                 return_value=session), \
-             patch(
-                "video_streaming.ffmpeg.tasks.download_input.LegacyTaskExecutionHeartbeat"), \
-             patch(
-                "video_streaming.ffmpeg.tasks.download_input.S3Service.get_object_size",
+             patch.object(
+                download_input._orig_run.__globals__,
+                "LegacyTaskExecutionHeartbeat"), \
+             patch.object(
+                download_input._orig_run.__globals__["S3Service"],
+                "get_object_size",
                 return_value=4096), \
-             patch(
-                "video_streaming.ffmpeg.tasks.download_input.S3DownloadCallback",
+             patch.object(
+                download_input._orig_run.__globals__,
+                "S3DownloadCallback",
                 return_value=SimpleNamespace(progress=None)):
             result = download_input._orig_run.__func__(
                 task,
