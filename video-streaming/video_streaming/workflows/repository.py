@@ -3200,6 +3200,62 @@ class WorkflowRepository:
                 "source_ref_sha256": record.source_ref_sha256,
             }
 
+    def fail_legacy_task_execution_if_pending(
+            self, execution_id, error_code="source_object_missing", now=None):
+        """Fail a missing-source execution only while it is still PENDING."""
+        now = now or utcnow()
+        error_code = str(error_code or "source_object_missing").strip().lower()
+        if not re.fullmatch(r"[a-z0-9._-]{1,128}", error_code):
+            raise ValueError("error_code is invalid")
+        with self._session.begin() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if record is None or record.task_family != "DOWNLOAD_INPUT":
+                raise InvalidStateTransition(
+                    "missing-source transition requires a download execution"
+                )
+            if record.state == "PENDING":
+                pending = session.execute(
+                    select(LegacyTaskConsumerRecord.id).where(
+                        LegacyTaskConsumerRecord.execution_id == record.id,
+                        LegacyTaskConsumerRecord.state == "PENDING",
+                    ).limit(1)
+                ).scalar_one_or_none()
+                if pending is not None:
+                    raise InvalidStateTransition(
+                        "pending consumers still own the source reference"
+                    )
+                record.state = "FAILED"
+                record.terminal_at = now
+                record.last_error_code = error_code
+                record.lease_token_sha256 = None
+                record.lease_expires_at = None
+                record.source_bucket = None
+                record.source_object_key = None
+                record.source_file_name = None
+                record.source_input_type = None
+                record.updated_at = now
+                workflow = session.execute(
+                    select(WorkflowRecord).where(
+                        WorkflowRecord.job_id == record.job_id
+                    )
+                ).scalar_one()
+                _record_event(
+                    session,
+                    record.job_id,
+                    workflow.id,
+                    "LEGACY_TASK_EXECUTION_FAILED",
+                    payload={
+                        "execution_id": record.id,
+                        "stage_key": record.stage_key,
+                        "error_code": error_code,
+                    },
+                )
+            return self._legacy_task_execution_snapshot(record)
+
     def get_legacy_task_execution_by_stage(self, job_id, stage_key):
         """Look up a deterministic legacy task stage without creating it."""
         with self._session() as session:
