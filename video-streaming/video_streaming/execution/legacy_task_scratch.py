@@ -1,6 +1,7 @@
 """Safe scratch lifecycle helpers for legacy Celery input tasks."""
 import hashlib
 import os
+import re
 import secrets
 
 from video_streaming import settings
@@ -418,7 +419,7 @@ class LegacyTaskScratchSession:
         handoff.heartbeat.assert_owned()
         if error_code is not None:
             error_code = str(error_code).strip().lower()
-            if not error_code or len(error_code) > 64:
+            if not re.fullmatch(r"[a-z0-9._-]{1,64}", error_code):
                 error_code = "consumer_task_failed"
         if outcome == "RETRYABLE":
             self.repository.finish_legacy_task_execution(
