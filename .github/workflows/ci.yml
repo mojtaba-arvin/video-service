@@ -3,9 +3,10 @@ run-name: ${{ inputs.gateway_request_id || github.event.pull_request.number || g
 
 on:
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [develop, main]
+    branches: [main]
   workflow_dispatch:
     inputs:
       gateway_request_id:
@@ -419,7 +420,7 @@ jobs:
   vod-e2e:
     name: gRPC → Celery → FFmpeg → storage (Python ${{ matrix.python-version }})
     needs: [detect-changes]
-    # Full media/broker/process acceptance runs after merge on the protected default branch and on compatibility develop during migration, plus explicit integration dispatch.
+    # Full media/broker/process acceptance runs after merge on the protected default branch and on explicit integration dispatch.
     if: needs.detect-changes.outputs.runtime == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1162,9 +1163,7 @@ jobs:
       - name: Select trusted policy and complete-history validator
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1179,11 +1178,8 @@ jobs:
           if git cat-file -e "$BASE_SHA:scripts/check_commit_message_history.py" 2>/dev/null; then
             git show "$BASE_SHA:scripts/check_commit_message_history.py" > "$history_validator"
             echo "Using complete-history validator from trusted PR base $BASE_SHA."
-          elif [[ "$PR_NUMBER" == "386" && "$BASE_REF" == "develop" ]]; then
-            git show "$HEAD_SHA:scripts/check_commit_message_history.py" > "$history_validator"
-            echo "::warning::Bootstrapping the history validator only for its introduction PR #386."
           else
-            echo "::error::Trusted base complete-history validator is missing outside introduction PR #386."
+            echo "::error::Trusted PR base is missing the complete-history validator; refusing to fall back to untrusted PR code."
             exit 1
           fi
           echo "MESSAGE_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
@@ -1198,7 +1194,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 "$MESSAGE_HISTORY_VALIDATOR"
@@ -1222,7 +1217,6 @@ jobs:
       - name: Select trusted policy and complete-history validator
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         shell: bash
@@ -1230,26 +1224,17 @@ jobs:
           set -euo pipefail
           trusted_validator="$RUNNER_TEMP/check_commit_identity.py"
           history_validator="$RUNNER_TEMP/check_commit_identity_history.py"
-          if [[ ( "$PR_NUMBER" == "401" || "$PR_NUMBER" == "402" ) && "$BASE_REF" == "develop" ]]; then
-            git show "$HEAD_SHA:scripts/check_commit_identity.py" > "$trusted_validator"
-            echo "::warning::Bootstrapping the narrowly scoped Gateway merge identity policy migration PR #401."
-          elif git cat-file -e "$BASE_SHA:scripts/check_commit_identity.py" 2>/dev/null; then
+          if git cat-file -e "$BASE_SHA:scripts/check_commit_identity.py" 2>/dev/null; then
             git show "$BASE_SHA:scripts/check_commit_identity.py" > "$trusted_validator"
           else
             cp scripts/check_commit_identity.py "$trusted_validator"
-            echo "::warning::Bootstrapping the identity policy from this introduction PR."
+            echo "::warning::Bootstrapping the identity policy from its introduction PR."
           fi
-          if [[ "$PR_NUMBER" == "401" && "$BASE_REF" == "develop" ]]; then
-            git show "$HEAD_SHA:scripts/check_commit_identity_history.py" > "$history_validator"
-            echo "::warning::Bootstrapping the complete-history validator only for Gateway merge identity policy migration PR #401."
-          elif git cat-file -e "$BASE_SHA:scripts/check_commit_identity_history.py" 2>/dev/null; then
+          if git cat-file -e "$BASE_SHA:scripts/check_commit_identity_history.py" 2>/dev/null; then
             git show "$BASE_SHA:scripts/check_commit_identity_history.py" > "$history_validator"
             echo "Using complete-history validator from trusted PR base $BASE_SHA."
-          elif [[ "$PR_NUMBER" == "386" && "$BASE_REF" == "develop" ]]; then
-            git show "$HEAD_SHA:scripts/check_commit_identity_history.py" > "$history_validator"
-            echo "::warning::Bootstrapping the history validator only for its introduction PR #386."
           else
-            echo "::error::Trusted base complete-history validator is missing outside introduction PR #386."
+            echo "::error::Trusted PR base is missing the complete-history identity validator; refusing to fall back to untrusted PR code."
             exit 1
           fi
           echo "IDENTITY_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
@@ -1438,7 +1423,7 @@ jobs:
             fi
 
             # Full production-container, media/broker and privileged-kernel
-            # acceptance runs on develop/manual integration, not the PR fast path.
+            # acceptance runs on main/manual integration, not the PR fast path.
             if [[ "$IS_PULL_REQUEST" != "true" ]]; then
               [[ "$CONTAINER_RESULT" == "success" ]] || fail "Python 3.12 production container build and smoke test did not pass."
               [[ "$VOD_E2E_RESULT" == "success" ]] || fail "VOD end-to-end integration did not pass."
@@ -1448,7 +1433,7 @@ jobs:
 
           echo "All required checks passed for the detected change set." >> "$GITHUB_STEP_SUMMARY"
 
-      # The Protect develop ruleset requires a commit status named exactly
+      # The active branch ruleset requires a commit status named exactly
       # "Quality gates". A successful Actions job check-run alone does not
       # populate the legacy commit-status context consumed by this ruleset.
       # Publish only after the aggregate has evaluated every dependency.
