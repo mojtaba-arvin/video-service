@@ -278,6 +278,9 @@ def analyze_input(self,
                         outcome="FAILED",
                         error_code="input_analysis_failed",
                     )
+                    repository.clear_legacy_task_source_reference(
+                        execution_id
+                    )
             except Exception:
                 pass
             if analysis_is_child and not retryable:
@@ -298,6 +301,9 @@ def analyze_input(self,
                             else "FAILED"
                         ),
                         error_code="input_analysis_failed",
+                    )
+                    repository.clear_legacy_task_source_reference(
+                        parent_execution_id
                     )
                 except Exception:
                     pass
