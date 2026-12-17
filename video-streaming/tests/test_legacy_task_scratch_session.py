@@ -374,7 +374,9 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
             pickle.dumps(handoff)
 
         completed = session.finish_consumer_handoff(handoff, "COMPLETE")
-        self.assertEqual(completed["state"], "COMPLETE")
+        self.assertEqual(completed["execution_state"], "HANDED_OFF")
+        self.assertEqual(completed["pending_count"], 0)
+        self.assertTrue(completed["terminal"])
         self.assertEqual(repository.child["state"], "COMPLETE")
         self.assertTrue(all(
             record["state"] == "CLEANUP_PENDING"
@@ -407,7 +409,9 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
         pending = session.finish_consumer_handoff(
             handoff, "RETRYABLE", error_code="s3_timeout"
         )
-        self.assertEqual(pending["state"], "PENDING")
+        self.assertEqual(pending["execution_state"], "HANDED_OFF")
+        self.assertEqual(pending["pending_count"], 1)
+        self.assertFalse(pending["terminal"])
         self.assertEqual(repository.child["state"], "FAILED")
         self.assertTrue(all(
             record["state"] == "CLEANUP_PENDING"
