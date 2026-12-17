@@ -1,6 +1,6 @@
 # Outcome backlog and delivery strategy
 
-> **Current repository governance (2026-12-17):** `main` is the GitHub default at `892a0e1a83c1abeac40b93a03502549ca3e9b47c` and the only supported PR/CI integration branch. `develop` remains protected but frozen while outstanding Issue/workflow references are reconciled; it is not an integration target. Active ruleset #27483712 (`Protect main and develop`) requires strict `Quality gates` and review-thread resolution, and blocks deletion/non-fast-forward updates. Historical dated snapshots below retain their original branch state; see [the migration completion record](../engineering/branch-naming-legacy-audit.md#default-branch-migration-completion--2026-12-17).
+> **Current repository governance (2026-12-17):** `main` is the GitHub default at `2affe9b567c17273586ac0556ad1f752bb1e071b` and the only supported PR/CI integration branch. The former `develop` ref was deleted through Gateway GH-005 request [#7884](https://github.com/mojtaba-arvin/github-agent-gateway/issues/7884) after live preflight verified zero unique commits, no open PRs, no linked Issue work, and no active workflows. Active ruleset [#27483712](https://github.com/mojtaba-arvin/video-service/rules/27483712) is now `Protect main`, scoped to the default branch and `refs/heads/main`, with strict `Quality gates`, review-thread resolution, and deletion/non-fast-forward protection. Historical dated snapshots below retain their original branch state; see [the migration completion record](../engineering/branch-naming-legacy-audit.md#default-branch-migration-completion--2026-12-17).
 
 This document is a **live backlog of product outcomes**, not a mandatory phase sequence. The outcome areas are related but independently valuable; work is selected by current risk, value, dependency, and available evidence.
 
@@ -8,6 +8,15 @@ The delivery sequence, release gates, parallel workstreams, product metrics, and
 go/no-go decisions are maintained in the
 [Product execution plan](../product/EXECUTION_PLAN.md). This roadmap remains
 the issue-level outcome index and current implementation status.
+
+## Current execution status — 2026-12-17
+
+- **Branch lifecycle:** `main` is the sole long-lived integration branch at `2affe9b567c17273586ac0556ad1f752bb1e071b`. Gateway GH-005 request [#7884](https://github.com/mojtaba-arvin/github-agent-gateway/issues/7884) deleted the frozen `develop` ref after a live no-unique-content and no-dependency preflight. The only other current ref is the temporary head for open PR [#520](https://github.com/mojtaba-arvin/video-service/pull/520).
+- **Legacy task scratch — PR #520 open, not yet merged:** initial input executions and private source locators are registered before legacy Celery dispatch; scratch-mode `check_input_key`/`download_input` receive opaque execution IDs rather than raw source keys; worker-local consumer handoff, immutable-content verification, and retryable parent ownership are implemented in the PR. `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` remains default-off.
+- **Remaining scratch gates:** wire the consumer handoff through every output consumer under [#505](https://github.com/mojtaba-arvin/video-service/issues/505); complete owning-host process-death proof/recovery and end-to-end duplicate, retry, cancellation, and cleanup acceptance under [#506](https://github.com/mojtaba-arvin/video-service/issues/506). Do not enable the flag or remove legacy scratch roots/mounts until these gates pass.
+- **Issue #72 remains partial:** worker/container diagnostics, filesystem-boundary quota selection, hard byte enforcement, and current/high-water allocated-byte accounting remain separate acceptance work. The merged reaper does not imply hard quota enforcement or deployed-host acceptance.
+
+The dated implementation tables and branch inventories below are historical snapshots; this section is the current execution readout.
 
 ## Strategic-goal alignment (2026-12-16)
 
@@ -135,7 +144,7 @@ for this first reliability milestone, but remain independent product outcomes.
 
 - Work on a focused branch; every PR represents one independently reviewable behavior or vertical increment.
 - No behavioral change without regression or integration tests.
-- PRs must target `main` and require green CI; do not target the frozen legacy `develop` ref or merge while checks are pending, failing, or absent.
+- PRs must target `main` and require green CI; do not target the deleted legacy `develop` ref or merge while checks are pending, failing, or absent.
 - External systems used in tests must be mocked, containerized, or isolated behind replaceable adapters.
 - Record architecture choices that constrain future work in a short ADR under `docs/decisions/`.
 - Keep the implementation and tests in the same PR; don't defer test coverage to a later "testing phase".
