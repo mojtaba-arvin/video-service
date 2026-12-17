@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from celery.exceptions import Retry
 
+from video_streaming import settings
 from video_streaming.execution.legacy_task_scratch import (
     LegacyTaskConsumerAlreadyComplete,
     LegacyTaskScratchDownloadError,
