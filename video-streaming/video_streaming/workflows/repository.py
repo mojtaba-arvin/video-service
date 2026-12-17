@@ -4280,7 +4280,10 @@ class WorkflowRepository:
                     "parent_execution_outcome": parent.state,
                     "error_code": error_code,
                     "result_recovered_from_prepared_record": lease_token is None,
-                    "result_sha256": result_sha256 if lease_token is None else None,
+                    "result_sha256": (
+                        result_record.result_sha256
+                        if result_record is not None else None
+                    ),
                 },
             )
             return self._legacy_task_consumer_summary(parent, records)
