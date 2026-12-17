@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from celery.exceptions import Ignore, Retry
+from sqlalchemy.exc import SQLAlchemyError
 
 from video_streaming import settings
 from video_streaming.execution.legacy_task_scratch import (
@@ -826,6 +827,31 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
 
         self.session.finish_consumer_handoff.assert_called_once_with(
             self.handoff, "FAILED", error_code="consumer_task_failed"
+        )
+
+    def test_transient_finalization_failure_retries_without_rerunning_task(self):
+        task = ConsumerHandoffMixinTask()
+        self.session.finish_consumer_handoff.side_effect = [
+            SQLAlchemyError("temporary database failure"),
+            {"terminal": True},
+        ]
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            result = task(
+                request_id="job-1",
+                output_id="p0",
+                legacy_video_execution_id="input-execution",
+                legacy_video_consumer_key="p0",
+            )
+
+        self.assertEqual(result["video_path"], self.handoff.file_path)
+        self.session.finish_consumer_handoff.assert_called_with(
+            self.handoff, "COMPLETE", error_code=None
+        )
+        self.assertEqual(
+            self.session.finish_consumer_handoff.call_count, 2
         )
 
     def test_finalization_failure_does_not_return_task_success(self):
