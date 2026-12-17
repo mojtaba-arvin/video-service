@@ -1,5 +1,6 @@
 from abc import ABC
 from video_streaming import settings
+from video_streaming.core.services import S3Service
 from video_streaming.execution.legacy_task_scratch import (
     current_legacy_task_scratch_session,
     source_reference_sha256,
@@ -264,7 +265,7 @@ def analyze_input(self,
                     else "legacy_watermark_execution_id"
                 ): parent_execution_id,
             }
-        except Exception:
+        except Exception as exc:
             try:
                 session.finish(
                     execution_id,
@@ -274,6 +275,29 @@ def analyze_input(self,
                 )
             except Exception:
                 pass
+            if (
+                    analysis_is_child
+                    and not isinstance(exc, S3Service.RETRY_FOR)):
+                try:
+                    parent_claim = repository.claim_legacy_task_execution(
+                        parent_execution_id,
+                        session.worker_id,
+                        session.boot_id,
+                        session.process_identity,
+                        lease_ttl_seconds=300,
+                    )
+                    session.finish(
+                        parent_execution_id,
+                        parent_claim["lease_token"],
+                        outcome=(
+                            "CANCELLED"
+                            if self.is_forced_to_stop(request_id)
+                            else "FAILED"
+                        ),
+                        error_code="input_analysis_failed",
+                    )
+                except Exception:
+                    pass
             raise
 
     if input_type == InputType.VIDEO_INPUT:
