@@ -9822,6 +9822,96 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertNotIn("lease_identity_sha256", handoff["scratch"])
 
 
+    def test_legacy_task_source_reference_is_private_and_lease_fenced(self):
+        job_id = self.create_job()
+        source_digest = hashlib.sha256(
+            "\\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:source-reference", "DOWNLOAD_INPUT", source_digest
+        )
+        now = utcnow()
+        claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-source", "boot-source",
+            {
+                "pid": 4310,
+                "start_ticks": 123510,
+                "pid_namespace_inode": 40,
+            },
+            lease_ttl_seconds=60, now=now,
+        )
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.set_legacy_task_source_reference(
+                execution["id"], "wrong-token", "input-bucket",
+                "source/video.mp4", "video.mp4", "video",
+                now=now + timedelta(seconds=1),
+            )
+
+        registered = self.repository.set_legacy_task_source_reference(
+            execution["id"], claim["lease_token"], "input-bucket",
+            "source/video.mp4", "video.mp4", "video",
+            now=now + timedelta(seconds=1),
+        )
+        self.assertEqual(registered["state"], "ACTIVE")
+        self.assertNotIn("source_bucket", registered)
+        self.assertNotIn("source_object_key", registered)
+        self.assertNotIn("source_file_name", registered)
+
+        self.repository.complete_legacy_task_handoff(
+            execution["id"], claim["lease_token"], "a" * 64, 4096,
+            now=now + timedelta(seconds=2),
+        )
+        resolved = self.repository.get_legacy_task_source_reference(
+            execution["id"]
+        )
+        self.assertEqual(
+            resolved,
+            {
+                "bucket_name": "input-bucket",
+                "object_key": "source/video.mp4",
+                "file_name": "video.mp4",
+                "input_type": "video",
+                "source_ref_sha256": source_digest,
+            },
+        )
+        snapshot = self.repository.get_legacy_task_execution(execution["id"])
+        self.assertNotIn("source_bucket", snapshot)
+        self.assertNotIn("source_object_key", snapshot)
+        self.assertNotIn("source_file_name", snapshot)
+
+    def test_legacy_task_source_reference_rejects_mutable_or_unsafe_locators(self):
+        job_id = self.create_job()
+        source_digest = hashlib.sha256(
+            "\\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        execution = self.repository.create_legacy_task_execution(
+            job_id, "input:source-reference-validation",
+            "DOWNLOAD_INPUT", source_digest,
+        )
+        claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-source", "boot-source",
+            {
+                "pid": 4311,
+                "start_ticks": 123511,
+                "pid_namespace_inode": 40,
+            },
+            lease_ttl_seconds=60,
+        )
+        with self.assertRaises(ValueError):
+            self.repository.set_legacy_task_source_reference(
+                execution["id"], claim["lease_token"], "input-bucket",
+                "../video.mp4", "../video.mp4", "video",
+            )
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.set_legacy_task_source_reference(
+                execution["id"], claim["lease_token"], "input-bucket",
+                "source/other.mp4", "video.mp4", "video",
+            )
+
     def test_legacy_task_consumer_lookup_and_retry_release_preserve_pending_state(self):
         job_id = self.create_job()
         input_execution = self.repository.create_legacy_task_execution(
