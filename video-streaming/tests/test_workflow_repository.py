@@ -9822,6 +9822,58 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertNotIn("lease_identity_sha256", handoff["scratch"])
 
 
+    def test_initial_input_executions_atomically_store_opaque_source_references(self):
+        job_id = self.create_job()
+        source_reference = {
+            "bucket_name": "input-bucket",
+            "object_key": "source/video.mp4",
+            "file_name": "video.mp4",
+            "input_type": "video",
+        }
+        source_digest = hashlib.sha256(
+            "\0".join((
+                "video", "input-bucket", "source/video.mp4"
+            )).encode("utf-8")
+        ).hexdigest()
+        specification = {
+            "stage_key": "legacy-input:video:0:download:0",
+            "task_family": "DOWNLOAD_INPUT",
+            "source_ref_sha256": source_digest,
+            "source_reference": source_reference,
+        }
+        created = self.repository.create_legacy_task_executions(
+            job_id, [specification]
+        )
+        self.assertTrue(created["created_any"])
+        execution_id = created["executions"][0]["id"]
+        resolved = self.repository.get_legacy_task_source_reference(
+            execution_id, allow_pending=True
+        )
+        self.assertEqual(resolved["object_key"], "source/video.mp4")
+        self.assertEqual(resolved["bucket_name"], "input-bucket")
+
+        repeated = self.repository.create_legacy_task_executions(
+            job_id, [specification]
+        )
+        self.assertFalse(repeated["created_any"])
+        self.assertEqual(repeated["executions"][0]["id"], execution_id)
+
+        changed = dict(specification)
+        changed["source_ref_sha256"] = hashlib.sha256(
+            "\0".join((
+                "video", "input-bucket", "source/changed.mp4"
+            )).encode("utf-8")
+        ).hexdigest()
+        changed["source_reference"] = dict(
+            source_reference,
+            object_key="source/changed.mp4",
+            file_name="changed.mp4",
+        )
+        with self.assertRaises(IdempotencyConflict):
+            self.repository.create_legacy_task_executions(
+                job_id, [changed]
+            )
+
     def test_legacy_task_source_reference_is_private_and_lease_fenced(self):
         job_id = self.create_job()
         source_digest = hashlib.sha256(
