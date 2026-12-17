@@ -41,7 +41,7 @@ The `Commit identity` job in `.github/workflows/ci.yml` runs only for pull reque
 
 Git metadata is self-asserted: this policy cannot prove who physically typed code or detect every disguised agent identity. AI assistance must be disclosed honestly in the PR description.
 
-The `Commit identity` job is a required dependency of the existing `Quality gates` job for every pull request. The active `Protect develop` ruleset already requires `Quality gates`, so identity failures block merge without a separate ruleset mutation or additional owner-only check configuration.
+The `Commit identity` job is a required dependency of the existing `Quality gates` job for every pull request. The active default-branch ruleset requires `Quality gates`, so identity failures block merge on the protected default branch. Keep the same aggregate required on compatibility `develop` during migration.
 
 ## Local convenience only
 

@@ -8,7 +8,7 @@ on:
         description: Correlation ID injected by the central GitHub Actions Gateway
         required: false
         type: string
-  # Automatic develop integration is aggregated by the main CI workflow.
+  # Automatic default-branch and compatibility-develop integration is aggregated by the main CI workflow.
   # This dedicated workflow remains available for explicit manual acceptance.
 permissions:
   contents: read

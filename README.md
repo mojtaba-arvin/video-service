@@ -13,7 +13,7 @@ Requirements: Docker Engine/Desktop with the Docker Compose v2 plugin, Git, and 
 ```sh
 git clone https://github.com/mojtaba-arvin/video-service.git
 cd video-service
-git switch develop
+git switch main
 sh scripts/local-dev/prepare.sh
 LOCAL_GID="$(id -g)" docker compose up --build -d
 docker compose ps

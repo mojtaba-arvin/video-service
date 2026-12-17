@@ -2,8 +2,9 @@
 
 ## Supported versions
 
-Security fixes target the current develop branch. Older commits and historical
-branches are not maintained release lines.
+Security fixes target the current default branch (`main`). The protected `develop`
+branch is retained temporarily for compatibility during the default-branch
+migration; older commits and historical branches are not maintained release lines.
 
 ## Reporting a vulnerability
 

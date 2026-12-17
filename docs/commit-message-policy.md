@@ -4,7 +4,7 @@
 
 This is the canonical policy for commit subjects and pull-request titles in
 video-service. It applies prospectively to commits submitted in pull
-requests and to PR titles. The protected integration branch is develop;
+requests and to PR titles. The protected default integration branch is `main`; `develop` remains a compatibility branch during migration;
 GitHub's squash merge method makes the PR title the resulting commit subject.
 
 This policy does not govern Git author identity. Follow
@@ -111,7 +111,7 @@ Invalid:
 
 ## Legacy history and rollout
 
-The existing develop history predates this policy and contains legacy
+The existing `develop` and `main` history predates this policy and contains legacy
 subjects that do not meet the new format. Merged/public history is audit-only:
 never rewrite it to make the new validator pass. The validator applies to
 current PR inputs prospectively. Open PRs are inventoried and must satisfy the
