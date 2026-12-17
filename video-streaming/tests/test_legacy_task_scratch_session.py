@@ -4,6 +4,7 @@ import os
 import pickle
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from video_streaming.execution.legacy_task_scratch import (
     LegacyTaskConsumerAlreadyComplete,
