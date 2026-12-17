@@ -508,6 +508,7 @@ class LegacyTaskScratchSession:
                 handoff.task_id
             )
             if result_record is None:
+                handoff.heartbeat.stop_background_renewal()
                 raise LegacyTaskScratchDownloadError(
                     "consumer completion requires a durable prepared task result"
                 )
