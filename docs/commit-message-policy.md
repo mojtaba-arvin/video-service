@@ -4,8 +4,7 @@
 
 This is the canonical policy for commit subjects and pull-request titles in
 video-service. It applies prospectively to commits submitted in pull
-requests and to PR titles. The protected default integration branch is `main`; `develop` remains a protected compatibility branch;
-GitHub's squash merge method makes the PR title the resulting commit subject.
+requests and to PR titles. The protected default integration branch is `main`; `develop` is a frozen protected legacy ref and is not an integration target. For squash merges, GitHub uses the PR title as the resulting commit subject; merge-commit and rebase methods retain their corresponding commit subjects.
 
 This policy does not govern Git author identity. Follow
 [COMMIT_IDENTITY.md](../COMMIT_IDENTITY.md) for attribution and AI/bot
@@ -57,7 +56,8 @@ Deterministic requirements:
 
 A real multi-parent merge commit is the only subject-format exception. It is accepted
 only when GitHub reports at least two parents and its subject exactly matches
-one of these forms:
+one of these forms. The `Merge develop and ...` form below is retained solely to
+validate pre-migration historical commits; new synchronization work must use `main`:
 
     Merge branch '<source>' into <target>
     Merge pull request #<number> from <owner>/<branch>
@@ -77,7 +77,7 @@ Valid:
     test(workflows): cover cancellation retry fencing
     security(webhooks): reject unsafe redirect targets
     feat(ops,security)!: remove legacy secret transport
-    merge: sync develop into the isolated feature branch
+    merge: sync main into the isolated feature branch
 
 Invalid:
 
@@ -104,8 +104,9 @@ Invalid:
   PR base once available.
 - Commit message is a dependency of Quality gates. The aggregate uses
   scripts/check_commit_message_gate.py to fail on failed, skipped or cancelled
-  PR validation results; tests cover this failure propagation. The active Protect develop ruleset requires Quality
-  gates, so this is required-at-merge enforcement for PRs targeting develop.
+  PR validation results; tests cover this failure propagation. The active branch
+  protection rules require Quality gates for PRs targeting `main`; `develop` is
+  frozen and is not an integration target.
 - The PR workflow validates only after a PR exists; it does not prevent
   arbitrary branch/ref creation. Local hooks are not server-side enforcement.
 

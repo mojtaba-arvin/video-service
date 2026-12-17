@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/mojtaba-arvin/video-service/blob/develop/docs/schemas/codec-corpus-manifest.schema.json",
+  "$id": "https://github.com/mojtaba-arvin/video-service/blob/main/docs/schemas/codec-corpus-manifest.schema.json",
   "title": "Licensed codec benchmark corpus manifest",
   "type": "object",
   "additionalProperties": false,
