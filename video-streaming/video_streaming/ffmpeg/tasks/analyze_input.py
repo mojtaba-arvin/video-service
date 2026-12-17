@@ -17,6 +17,18 @@ from .base import BaseStreamingTask
 from .mixins import AnalyzeInputMixin
 
 
+def _sanitize_ffprobe_output(output):
+    """Keep local input paths out of shared cache metadata."""
+    if not isinstance(output, dict):
+        return output
+    sanitized = dict(output)
+    format_info = sanitized.get("format")
+    if isinstance(format_info, dict):
+        sanitized["format"] = dict(format_info)
+        sanitized["format"].pop("filename", None)
+    return sanitized
+
+
 class AnalyzeInputTask(
         ChainCallbackMixin,
         AnalyzeInputMixin,
@@ -226,7 +238,7 @@ def analyze_input(self,
                         request_id=request_id,
                         input_number=input_number,
                     ),
-                    ffprobe.out,
+                    _sanitize_ffprobe_output(ffprobe.out),
                 )
 
             self.save_input_status(
