@@ -234,7 +234,8 @@ class LegacyInputFunnelTests(unittest.TestCase):
         }
         repository.get_legacy_task_source_reference.return_value = source_reference
         repository.create_legacy_task_execution.return_value = {
-            "id": "retry-execution-2"
+            "id": "retry-execution-2",
+            "state": "PENDING",
         }
         repository.claim_legacy_task_execution.return_value = {
             "lease_token": "retry-lease-token"
