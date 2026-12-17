@@ -10196,7 +10196,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
     def test_legacy_task_consumer_completion_requires_prepared_result(self):
         job_id = self.create_job()
         source_digest = hashlib.sha256(
-            "\\0".join(("video", "input-bucket", "source/complete.mp4")).encode(
+            "\0".join(("video", "input-bucket", "source/complete.mp4")).encode(
                 "utf-8"
             )
         ).hexdigest()
