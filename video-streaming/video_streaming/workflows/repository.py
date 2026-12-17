@@ -4029,7 +4029,8 @@ class WorkflowRepository:
                         or not isinstance(result_sha256, str)
                         or not re.fullmatch(r"[a-f0-9]{64}", result_sha256)
                     )
-                )):
+                )
+                or (outcome == "PROCESSING_COMPLETE" and task_id is None)):
             raise ValueError(
                 "consumer attempt identity, outcome and lease or task-result proof are required"
             )
