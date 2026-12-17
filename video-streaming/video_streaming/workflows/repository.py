@@ -3989,9 +3989,9 @@ class WorkflowRepository:
         if outcome == "RETRYABLE" and error_code is None:
             error_code = "consumer_task_retryable"
         now = now or utcnow()
-        recovery_task_id_digest = (
+        task_id_digest = (
             hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:24]
-            if lease_token is None else None
+            if task_id is not None else None
         )
         recovery_task_id_sha256 = (
             hashlib.sha256(task_id.encode("utf-8")).hexdigest()
@@ -4048,7 +4048,7 @@ class WorkflowRepository:
                     outcome == "COMPLETE"
                     and task_id is not None
                     and not child.stage_key.endswith(
-                        ":" + recovery_task_id_digest
+                        ":" + task_id_digest
                     )):
                 raise IdempotencyConflict(
                     "consumer child attempt belongs to another Celery task identity"
@@ -4080,7 +4080,7 @@ class WorkflowRepository:
                     )
                     or (outcome == "FAILED" and child.state == "FAILED")
                 )
-                and child.stage_key.endswith(":" + recovery_task_id_digest)
+                and child.stage_key.endswith(":" + task_id_digest)
             )
             if (
                     child.state in ("COMPLETE", "FAILED", "CANCELLED")
@@ -4143,7 +4143,7 @@ class WorkflowRepository:
             )
             task_result_recovery_valid = (
                 lease_token is None
-                and child.stage_key.endswith(":" + recovery_task_id_digest)
+                and child.stage_key.endswith(":" + task_id_digest)
                 and (
                     (
                         outcome == "COMPLETE"
