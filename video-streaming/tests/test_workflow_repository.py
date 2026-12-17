@@ -10133,6 +10133,25 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(latest_attempt["state"], "FAILED")
         self.assertEqual(latest_attempt["attempt_generation"], 0)
 
+        retry_child = self.repository.create_legacy_task_execution(
+            parent["job_id"],
+            "legacy-consumer:{}:{}:1".format(
+                parent["id"],
+                hashlib.sha256(b"playlist:0").hexdigest()[:48],
+            ),
+            "PROCESS_OUTPUT",
+            parent["source_ref_sha256"],
+            consumer_parent_id=parent["id"],
+            consumer_key="playlist:0",
+        )
+        self.assertEqual(retry_child["attempt_generation"], 1)
+        self.assertNotEqual(retry_child["id"], child["id"])
+        latest_attempt = self.repository.get_legacy_task_consumer_attempt(
+            parent["id"], "playlist:0"
+        )
+        self.assertEqual(latest_attempt["id"], retry_child["id"])
+        self.assertEqual(latest_attempt["attempt_generation"], 1)
+
     def test_legacy_task_consumer_handoff_content_keeps_reader_lease_active(self):
         job_id = self.create_job()
         source_digest = hashlib.sha256(
