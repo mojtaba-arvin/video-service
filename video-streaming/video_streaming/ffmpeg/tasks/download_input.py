@@ -192,7 +192,6 @@ def download_input(self,
         )
         self.incr_ready_inputs(request_id)
         return {
-            input_type + "_path": result["file_path"],
             (
                 "legacy_video_execution_id"
                 if input_type == InputType.VIDEO_INPUT
