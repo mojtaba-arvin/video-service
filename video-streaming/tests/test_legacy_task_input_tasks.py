@@ -441,6 +441,8 @@ class LegacyInputFunnelTests(unittest.TestCase):
             result = inputs_funnel._orig_run.__func__(
                 task,
                 request_id="job-1",
+                legacy_video_execution_id="video-execution",
+                legacy_watermark_execution_id="watermark-execution",
                 legacy_video_consumer_keys=[
                     "playlist-0",
                     "thumbnail-0",
