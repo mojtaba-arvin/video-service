@@ -569,8 +569,17 @@ class LegacyTaskConsumerHandoffMixin:
         handoffs = []
         request_id = kwargs.get("request_id")
         output_id = kwargs.get("output_id")
+        task_id = getattr(self.request, "id", None)
+        task_result = {}
+        if task_id:
+            try:
+                task_result = self.backend.get_task_meta(task_id) or {}
+            except Exception:
+                task_result = {}
+        replayed = False
         current_execution_id = None
         current_consumer_key = None
+        retries = int(getattr(self.request, "retries", 0) or 0)
 
         try:
             for execution_arg, consumer_arg, path_arg in bindings:
@@ -590,27 +599,34 @@ class LegacyTaskConsumerHandoffMixin:
                     raise LegacyTaskScratchDownloadError(
                         "legacy input consumer is not registered"
                     )
-                if consumer["state"] == "COMPLETE":
-                    try:
-                        previous = self.backend.get_task_meta(
-                            getattr(self.request, "id", None)
-                        )
-                    except Exception:
-                        previous = {}
-                    previous = previous or {}
-                    if previous.get("status") == "SUCCESS":
-                        return previous.get("result")
+
+                if task_result.get("status") == "SUCCESS" and task_id:
+                    attempt = repository.get_legacy_task_consumer_attempt(
+                        execution_id, consumer_key
+                    )
+                    task_digest = legacy_task_consumer_task_id_digest(task_id)
                     if (
-                            previous.get("status") in ("PENDING", "RETRY")
-                            and self.request.retries
-                            < settings.TASK_RETRY_FFMPEG_COMMAND_MAX):
-                        raise self.retry(
-                            exc=LegacyTaskConsumerAlreadyComplete(
-                                "waiting for completed consumer task result"
-                            ),
-                            countdown=2,
-                            max_retries=settings.TASK_RETRY_FFMPEG_COMMAND_MAX,
+                            attempt is None
+                            or not attempt.get("stage_key", "").endswith(
+                                ":" + task_digest
+                            )
+                            or consumer["state"] not in ("PENDING", "COMPLETE")):
+                        raise LegacyTaskConsumerAlreadyComplete(
+                            "Celery SUCCESS is not bound to this input consumer"
                         )
+                    if consumer["state"] == "PENDING":
+                        repository.finish_legacy_task_consumer_attempt(
+                            execution_id,
+                            consumer_key,
+                            attempt["execution_id"],
+                            None,
+                            "COMPLETE",
+                            task_id=task_id,
+                        )
+                    replayed = True
+                    continue
+
+                if consumer["state"] == "COMPLETE":
                     raise LegacyTaskConsumerAlreadyComplete(
                         "completed consumer has no successful task result to replay"
                     )
@@ -621,12 +637,18 @@ class LegacyTaskConsumerHandoffMixin:
                     execution_id,
                     consumer_key,
                     self.s3_service,
-                    attempt_generation=int(
-                        getattr(self.request, "retries", 0) or 0
-                    ),
+                    attempt_generation=retries,
+                    task_id=task_id,
                 )
                 handoffs.append(handoff)
                 kwargs[path_arg] = handoff.file_path
+
+            if replayed:
+                if handoffs:
+                    raise LegacyTaskConsumerAlreadyComplete(
+                        "task result replay cannot be mixed with a new consumer acquisition"
+                    )
+                return task_result.get("result")
 
             result = super().__call__(*args, **kwargs)
         except Exception as exc:
@@ -635,17 +657,17 @@ class LegacyTaskConsumerHandoffMixin:
             )
             if (
                     outcome == "RETRYABLE"
-                    and isinstance(exc, (AttemptLeaseLost, StageAlreadyRunning))
-                    and self.request.retries
-                    >= settings.TASK_RETRY_FFMPEG_COMMAND_MAX):
+                    and isinstance(
+                        exc, (Retry, AttemptLeaseLost, StageAlreadyRunning)
+                    )
+                    and retries >= settings.TASK_RETRY_FFMPEG_COMMAND_MAX):
                 outcome = "FAILED"
             self._finish_legacy_consumer_handoffs(
                 session, handoffs, outcome
             )
             if (
                     isinstance(exc, (AttemptLeaseLost, StageAlreadyRunning))
-                    and self.request.retries
-                    < settings.TASK_RETRY_FFMPEG_COMMAND_MAX):
+                    and retries < settings.TASK_RETRY_FFMPEG_COMMAND_MAX):
                 retry_delay = 2
                 if current_execution_id and current_consumer_key:
                     try:
@@ -677,10 +699,50 @@ class LegacyTaskConsumerHandoffMixin:
                 )
             raise
 
-        self._finish_legacy_consumer_handoffs(
-            session, handoffs, "COMPLETE"
-        )
+        if handoffs:
+            if getattr(self.request, "called_directly", True):
+                self._finish_legacy_consumer_handoffs(
+                    session, handoffs, "COMPLETE"
+                )
+            else:
+                _LEGACY_TASK_CONSUMER_HANDOFFS.set((session, handoffs))
         return result
+
+    def on_success(self, retval, task_id, args, kwargs):
+        context = _LEGACY_TASK_CONSUMER_HANDOFFS.get()
+        if context is not None:
+            session, handoffs = context
+            task_result = self.backend.get_task_meta(task_id) or {}
+            if task_result.get("status") != "SUCCESS":
+                raise LegacyTaskConsumerAlreadyComplete(
+                    "consumer completion requires a persisted Celery SUCCESS result"
+                )
+            self._finish_legacy_consumer_handoffs(
+                session, handoffs, "COMPLETE"
+            )
+            _LEGACY_TASK_CONSUMER_HANDOFFS.set(None)
+        return super().on_success(retval, task_id, args, kwargs)
+
+    def after_return(self, status, retval, task_id, args, kwargs, einfo):
+        context = _LEGACY_TASK_CONSUMER_HANDOFFS.get()
+        if context is not None:
+            session, handoffs = context
+            try:
+                task_result = self.backend.get_task_meta(task_id) or {}
+                if status == "SUCCESS" and task_result.get("status") == "SUCCESS":
+                    self._finish_legacy_consumer_handoffs(
+                        session, handoffs, "COMPLETE"
+                    )
+            except Exception:
+                self.logger.exception(
+                    "Unable to finalize successful legacy consumer after result persistence",
+                    extra={"task_id": task_id, "status": status},
+                )
+            finally:
+                _LEGACY_TASK_CONSUMER_HANDOFFS.set(None)
+        return super().after_return(
+            status, retval, task_id, args, kwargs, einfo
+        )
 
     def _legacy_consumer_outcome(self, exc, request_id, output_id):
         if (
