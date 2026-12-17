@@ -183,6 +183,8 @@ class CreateJobMixin(object):
         status and output-revoke compatibility; every internal node is durable.
         """
         from video_streaming.workflows.vod_plan import build_vod_execution_plan
+from video_streaming.execution.legacy_task_scratch import source_reference_sha256
+from video_streaming.workflows.service import get_workflow_repository
 
         return build_vod_execution_plan(
             job_id=job_id,
@@ -490,35 +492,40 @@ class CreateJobMixin(object):
         if not request.video.s3_input.key or request.video.s3_input.key.isspace():
             raise exceptions.S3KeyCanNotBeEmptyException
 
+        input_specs = []
         for input_number, input_object, input_type in request_inputs:
             if not input_object.s3_input.key or input_object.s3_input.key.isspace():
                 # watermark is optional input, skip it if empty
                 continue
-            # is video exist on the cloud
-            first_level.append(
-                tasks.check_input_key.s(
-                    s3_input_key=input_object.s3_input.key,
-                    s3_input_bucket=input_object.s3_input.bucket,
-                    request_id=request_id,
-                    input_type=input_type)
-            )
-            third_level.append(
-                chain(
-                    # video or watermark object details will
-                    # come from previous levels
-                    tasks.download_input.s(
-                        request_id=request_id,
+            input_specs.append({
+                "input_number": input_number,
+                "input_type": input_type,
+                "bucket_name": input_object.s3_input.bucket,
+                "object_key": input_object.s3_input.key,
+            })
+            if not settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+                first_level.append(
+                    tasks.check_input_key.s(
                         s3_input_key=input_object.s3_input.key,
                         s3_input_bucket=input_object.s3_input.bucket,
-                        input_number=input_number,
-                        input_type=input_type)
-                    ,
-                    tasks.analyze_input.s(
                         request_id=request_id,
-                        input_number=input_number,
                         input_type=input_type)
                 )
-            )
+                third_level.append(
+                    chain(
+                        tasks.download_input.s(
+                            request_id=request_id,
+                            s3_input_key=input_object.s3_input.key,
+                            s3_input_bucket=input_object.s3_input.bucket,
+                            input_number=input_number,
+                            input_type=input_type)
+                        ,
+                        tasks.analyze_input.s(
+                            request_id=request_id,
+                            input_number=input_number,
+                            input_type=input_type)
+                    )
+                )
 
         fourth_level.append(
             tasks.inputs_funnel.s(request_id=request_id)
