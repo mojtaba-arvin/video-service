@@ -52,9 +52,7 @@ The initial audit is recorded in [the branch inventory](branch-naming-legacy-aud
 
 ## Default branch migration
 
-The policy requires GitHub's default branch to be `main`. At the 2026-11-29 audit, GitHub reported `develop` as default at `0aed87f2516d63708a9ab49207e002ba31dccc90`. The active `Protect develop` ruleset (ID `27483712`) protects the current default. The connected GitHub integration can read repository metadata and rulesets but exposes neither repository-settings writes nor the supported default-branch rename operation; branch-protection reads return HTTP 403. No ref was moved to simulate a rename.
-
-**Outstanding administrative blocker:** a repository administrator must use GitHub's supported default-branch rename from `develop` to `main`, verify that GitHub reports `main` as default, and ensure the ruleset protects `main`. PR triggers are intentionally unfiltered so the branch-name gate covers all PR bases; push CI covers both `develop` and `main` during migration. Existing develop protection and all open PR heads/bases remain untouched. Until the default is actually `main` and its protection is verified, this repository is not fully compliant.
+GitHub's required default branch is `main`. The migration is tracked by [Issue #292](https://github.com/mojtaba-arvin/video-service/issues/292). PR #507 has advanced the configured Gateway pin to `0.1.0-rc.7`, which provides the guarded GH-026 default-branch update operation. The live repository still reports `develop` as default and has no `main` ref at this stage. Before changing the default, create `main` from the exact release-ready `develop` SHA, preserve the active `Protect develop` ruleset and all required checks, include `main` in the protection scope, and verify CI/workflow coverage on both branches. Keep `develop` as a protected compatibility branch; do not delete or force-update either ref. Change the repository default only through the supported, precondition-guarded Gateway operation after these prerequisites pass.
 
 ## Ownership and changes
 
