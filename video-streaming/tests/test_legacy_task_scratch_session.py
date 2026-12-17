@@ -282,6 +282,16 @@ class FakeHeartbeat:
     def __init__(self):
         self.asserted = 0
         self.progress = 0
+        self.started = 0
+        self.stopped = 0
+
+    def start_background_renewal(self):
+        self.started += 1
+        return True
+
+    def stop_background_renewal(self):
+        self.stopped += 1
+        return True
 
     def assert_owned(self):
         self.asserted += 1
@@ -388,6 +398,8 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
         self.assertEqual(handoff.file_path and os.path.basename(handoff.file_path),
                          "video.mp4")
         self.assertEqual(repository.child["state"], "ACTIVE")
+        self.assertEqual(handoff.heartbeat.started, 1)
+        self.assertEqual(handoff.heartbeat.stopped, 0)
         self.assertEqual(repository.child["handoff_sha256"], repository.payload_digest)
         self.assertEqual(repository.consumer_state, "PENDING")
         self.assertNotIn("source/video.mp4", repr(handoff))
@@ -400,6 +412,7 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
         self.assertEqual(completed["pending_count"], 0)
         self.assertTrue(completed["terminal"])
         self.assertEqual(repository.child["state"], "COMPLETE")
+        self.assertEqual(handoff.heartbeat.stopped, 1)
         self.assertTrue(all(
             record["state"] == "CLEANUP_PENDING"
             for record in repository.records.values()
@@ -510,7 +523,7 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
                     attempt_generation=0,
                 )
         self.assertEqual(repository.child["state"], "FAILED")
-        self.assertEqual(repository.consumer_state, "PENDING")
+        self.assertEqual(repository.consumer_state, "FAILED")
         self.assertTrue(all(
             record["state"] == "CLEANUP_PENDING"
             for record in repository.records.values()
@@ -699,6 +712,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             parent_execution_id="input-execution",
             consumer_key="p0",
             execution_id="child-execution",
+            heartbeat=FakeHeartbeat(),
         )
         self.session.acquire_consumer_handoff.return_value = self.handoff
 
@@ -791,6 +805,47 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         self.session.finish_consumer_handoff.assert_called_once_with(
             self.handoff, "CANCELLED"
         )
+
+    def test_retry_exhaustion_marks_consumer_failed(self):
+        task = ConsumerHandoffMixinTask(
+            raise_error=AttemptLeaseLost("lease expired")
+        )
+        task.request.retries = settings.TASK_RETRY_FFMPEG_COMMAND_MAX
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            with self.assertRaises(AttemptLeaseLost):
+                task(
+                    request_id="job-1",
+                    output_id="p0",
+                    legacy_video_execution_id="input-execution",
+                    legacy_video_consumer_key="p0",
+                )
+
+        self.session.finish_consumer_handoff.assert_called_once_with(
+            self.handoff, "FAILED", error_code="consumer_task_failed"
+        )
+
+    def test_finalization_failure_does_not_return_task_success(self):
+        task = ConsumerHandoffMixinTask()
+        self.session.finish_consumer_handoff.side_effect = RuntimeError(
+            "database unavailable"
+        )
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            with self.assertRaisesRegex(RuntimeError, "database unavailable"):
+                task(
+                    request_id="job-1",
+                    output_id="p0",
+                    legacy_video_execution_id="input-execution",
+                    legacy_video_consumer_key="p0",
+                )
+
+        self.session.finish_consumer_handoff.assert_called_once()
+        self.handoff.heartbeat.stop_background_renewal.assert_not_called()
 
     def test_watermark_transform_owns_video_and_watermark_separately(self):
         class WatermarkTask(ConsumerHandoffMixinTask):
