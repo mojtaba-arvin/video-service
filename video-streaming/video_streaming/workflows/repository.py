@@ -2760,9 +2760,11 @@ class WorkflowRepository:
         input_type = str(input_type or "").strip().lower()
         if (
                 not bucket_name or len(bucket_name) > 255
-                or not object_key or len(object_key) > 1024
+                or not object_key
+                or len(object_key.encode("utf-8")) > 1024
                 or not file_name or len(file_name) > 255
                 or file_name in (".", "..")
+                or file_name != object_key.rpartition("/")[2]
                 or "/" in file_name or "\\" in file_name
                 or "\x00" in bucket_name + object_key + file_name
                 or input_type not in ("video", "watermark")):
