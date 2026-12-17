@@ -93,11 +93,11 @@ human feedback can be handled asynchronously as follow-up work.
 Delete only after checking open PRs, linked Issue work, active workflow runs,
 and comparing the branch with the current default branch. Merged PR branches,
 abandoned experiments superseded by merged changes, and historical branches
-with zero unique commits are candidates. Do not delete the frozen `develop` ref
-until its outstanding Issue/workflow dependencies are reconciled and Gateway
-GH-005 confirms the guarded deletion preflight. Never delete an open PR head or
-a branch with unique work not yet integrated. Prefer the GitHub automatic
-head-branch deletion setting for future merges.
+with zero unique commits are candidates. The former `develop` ref was deleted
+under Gateway GH-005 after its dependencies and exact target SHA were checked;
+there is no remaining `develop` ref to retire. Never recreate it, delete an
+open PR head, or delete a branch with unique work not yet integrated. Prefer
+the GitHub automatic head-branch deletion setting for future merges.
 
 ## CI execution policy and cost controls
 
@@ -141,7 +141,7 @@ redundant services and irrelevant test categories first.
 
 ## Administrative settings outside repository code
 
-The active `Protect main and develop` ruleset has been read back through the configured Gateway. It continues to protect the default branch and the frozen legacy ref; automatic PR/CI integration is main-only. The qualified Gateway GH-014 ruleset update and GH-026 default-branch operation are available through the target's pinned Gateway instance and were used for this migration. Other repository-level settings (security switches, default token permissions,
+The active `Protect main` ruleset has been read back through the configured Gateway. It protects the default branch and `refs/heads/main` only; the former `develop` scope has been removed. Gateway GH-014 removed that scope after GH-005 deleted the legacy ref, and GH-026 completed the default-branch migration. Other repository-level settings (security switches, default token permissions,
 automatic head-branch deletion, and allowed Actions) remain administrative
 settings. Do not create owner-only follow-up tasks for a check that can be
 enforced through the existing required `Quality gates` aggregate.
