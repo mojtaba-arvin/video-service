@@ -3200,6 +3200,19 @@ class WorkflowRepository:
                 "source_ref_sha256": record.source_ref_sha256,
             }
 
+    def get_legacy_task_execution_by_stage(self, job_id, stage_key):
+        """Look up a deterministic legacy task stage without creating it."""
+        with self._session() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.job_id == str(job_id),
+                    LegacyTaskExecutionRecord.stage_key == str(stage_key),
+                )
+            ).scalar_one_or_none()
+            if record is None:
+                return None
+            return self._legacy_task_execution_snapshot(record)
+
     def get_legacy_task_execution(self, execution_id):
         with self._session() as session:
             record = session.get(LegacyTaskExecutionRecord, str(execution_id))
