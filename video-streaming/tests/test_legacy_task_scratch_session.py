@@ -437,6 +437,45 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
             for record in repository.records.values()
         ))
 
+    def test_success_recovery_is_idempotent_for_original_handoff(self):
+        repository = FakeConsumerRepository(b"video-data")
+        session = LegacyTaskScratchSession(
+            repository,
+            self.root_path,
+            "worker-c",
+            "boot-c",
+            {
+                "pid": 5359,
+                "start_ticks": 223463,
+                "pid_namespace_inode": 33,
+            },
+        )
+        with patch(
+                "video_streaming.execution.legacy_task_scratch.LegacyTaskExecutionHeartbeat",
+                return_value=FakeHeartbeat()):
+            handoff = session.acquire_consumer_handoff(
+                repository.parent_id,
+                "playlist:0",
+                FakeS3Service(b"video-data"),
+                attempt_generation=0,
+                task_id="task-result-recovery-123",
+            )
+
+        repository.finish_legacy_task_consumer_attempt(
+            repository.parent_id,
+            "playlist:0",
+            handoff.execution_id,
+            None,
+            "COMPLETE",
+            task_id="task-result-recovery-123",
+        )
+        consumer = session.finish_consumer_handoff(handoff, "COMPLETE")
+
+        self.assertEqual(consumer["state"], "COMPLETE")
+        self.assertEqual(repository.child["state"], "COMPLETE")
+        self.assertEqual(handoff.heartbeat.stopped, 1)
+        self.assertTrue(handoff._finished)
+
     def test_retryable_consumer_failure_keeps_parent_consumer_pending(self):
         payload = b"video-data"
         repository = FakeConsumerRepository(payload)
