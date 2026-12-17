@@ -2,7 +2,6 @@ from abc import ABC
 from video_streaming import settings
 from video_streaming.celery import celery_app
 from video_streaming.workflows.service import get_workflow_repository
-from video_streaming.execution.legacy_task_scratch import current_legacy_task_scratch_session
 from video_streaming.ffmpeg.constants import TASK_DECORATOR_KWARGS, \
     InputType
 from .base import BaseStreamingTask
