@@ -2725,6 +2725,10 @@ class WorkflowRepository:
         source_fields = self._normalize_legacy_task_source_reference(
             source_reference, source_ref_sha256
         )
+        if source_fields is not None and task_family != "DOWNLOAD_INPUT":
+            raise ValueError(
+                "only DOWNLOAD_INPUT executions may own source locators"
+            )
         now = now or utcnow()
         with self._session.begin() as session:
             job = session.execute(
@@ -2896,16 +2900,22 @@ class WorkflowRepository:
             )
             return self._legacy_task_execution_snapshot(record)
 
-    def get_legacy_task_source_reference(self, execution_id):
-        """Resolve a private source locator only for a durable handed-off input."""
+    def get_legacy_task_source_reference(
+            self, execution_id, allow_pending=False, allow_failed=False):
+        """Resolve a private source locator for an authorized worker stage."""
         with self._session() as session:
             record = session.get(
                 LegacyTaskExecutionRecord, str(execution_id)
             )
+            allowed_states = {"HANDED_OFF"}
+            if allow_pending:
+                allowed_states.add("PENDING")
+            if allow_failed:
+                allowed_states.add("FAILED")
             if (
                     record is None
                     or record.task_family != "DOWNLOAD_INPUT"
-                    or record.state != "HANDED_OFF"
+                    or record.state not in allowed_states
                     or not record.source_bucket
                     or not record.source_object_key
                     or not record.source_file_name
