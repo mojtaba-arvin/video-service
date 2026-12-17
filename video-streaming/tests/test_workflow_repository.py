@@ -10017,21 +10017,20 @@ class WorkflowRepositoryTests(unittest.TestCase):
             },
             lease_ttl_seconds=60, now=now + timedelta(seconds=8),
         )
-        self.repository.finish_legacy_task_execution(
-            child["id"], resumed["lease_token"], outcome="COMPLETE",
+        summary = self.repository.finish_legacy_task_consumer_attempt(
+            parent["id"],
+            "playlist:0",
+            child["id"],
+            resumed["lease_token"],
+            "COMPLETE",
             now=now + timedelta(seconds=9),
         )
-        self.repository.mark_legacy_task_scratch_cleanup_pending(child["id"])
-        self.repository.complete_legacy_task_consumer(
-            parent["id"], "playlist:0", outcome="COMPLETE",
-            now=now + timedelta(seconds=10),
+        self.assertEqual(summary["completed_count"], 1)
+        consumer = self.repository.get_legacy_task_consumer(
+            parent["id"], "playlist:0"
         )
-        self.assertEqual(
-            self.repository.get_legacy_task_consumer(
-                parent["id"], "playlist:0"
-            )["state"],
-            "COMPLETE",
-        )
+        self.assertEqual(consumer["state"], "COMPLETE")
+        self.assertEqual(consumer["execution_state"], "COMPLETE")
 
     def test_legacy_task_consumer_lookup_and_retry_release_preserve_pending_state(self):
         job_id = self.create_job()
