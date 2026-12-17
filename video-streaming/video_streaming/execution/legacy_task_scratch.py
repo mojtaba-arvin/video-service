@@ -324,29 +324,33 @@ class LegacyTaskScratchSession:
         consumer_digest = hashlib.sha256(
             consumer_key.encode("utf-8")
         ).hexdigest()[:48]
-        while True:
-            stage_key = "legacy-consumer:{}:{}:{}".format(
-                parent_execution_id, consumer_digest, attempt_generation
-            )
-            previous = self.repository.get_legacy_task_execution_by_stage(
-                parent["job_id"], stage_key
-            )
-            if previous is None or previous["state"] not in (
-                    "FAILED", "CANCELLED"):
-                break
-            attempt_generation += 1
+        previous = self.repository.get_legacy_task_consumer_attempt(
+            parent_execution_id, consumer_key
+        )
+        if previous is not None and previous["state"] in (
+                "PENDING", "ACTIVE", "HANDED_OFF"):
+            child = previous
+        else:
+            if previous is not None:
+                attempt_generation = max(
+                    attempt_generation,
+                    int(previous.get("attempt_generation", 0)) + 1,
+                )
             if attempt_generation > 2147483647:
                 raise LegacyTaskScratchDownloadError(
                     "consumer retry generation limit was exhausted"
                 )
-        child = self.repository.create_legacy_task_execution(
-            parent["job_id"],
-            stage_key,
-            "PROCESS_OUTPUT",
-            parent["source_ref_sha256"],
-            consumer_parent_id=parent_execution_id,
-            consumer_key=consumer_key,
-        )
+            stage_key = "legacy-consumer:{}:{}:{}".format(
+                parent_execution_id, consumer_digest, attempt_generation
+            )
+            child = self.repository.create_legacy_task_execution(
+                parent["job_id"],
+                stage_key,
+                "PROCESS_OUTPUT",
+                parent["source_ref_sha256"],
+                consumer_parent_id=parent_execution_id,
+                consumer_key=consumer_key,
+            )
         local_path = None
         if child["state"] == "HANDED_OFF":
             try:
