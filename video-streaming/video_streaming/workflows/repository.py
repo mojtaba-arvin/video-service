@@ -2668,8 +2668,46 @@ class WorkflowRepository:
             "created": created,
         }
 
+    @staticmethod
+    def _normalize_legacy_task_source_reference(
+            source_reference, expected_source_digest):
+        if source_reference is None:
+            return None
+        if not isinstance(source_reference, dict):
+            raise ValueError("source_reference must be an object")
+        bucket_name = str(source_reference.get("bucket_name") or "")
+        object_key = str(source_reference.get("object_key") or "")
+        file_name = str(source_reference.get("file_name") or "")
+        input_type = str(source_reference.get("input_type") or "").strip().lower()
+        if (
+                not bucket_name or len(bucket_name) > 255
+                or bucket_name != bucket_name.strip()
+                or not object_key
+                or len(object_key.encode("utf-8")) > 1024
+                or not file_name or len(file_name) > 255
+                or file_name in (".", "..")
+                or file_name != object_key.rpartition("/")[2]
+                or "/" in file_name or "\\" in file_name
+                or "\x00" in bucket_name + object_key + file_name
+                or input_type not in ("video", "watermark")):
+            raise ValueError("invalid legacy task source reference")
+        digest = hashlib.sha256(
+            "\0".join((input_type, bucket_name, object_key)).encode("utf-8")
+        ).hexdigest()
+        if not hmac.compare_digest(digest, expected_source_digest):
+            raise ValueError(
+                "source_reference does not match source_ref_sha256"
+            )
+        return {
+            "source_bucket": bucket_name,
+            "source_object_key": object_key,
+            "source_file_name": file_name,
+            "source_input_type": input_type,
+        }
+
     def create_legacy_task_execution(
-            self, job_id, stage_key, task_family, source_ref_sha256, now=None):
+            self, job_id, stage_key, task_family, source_ref_sha256,
+            now=None, source_reference=None):
         """Create or retrieve the durable idempotency record for one legacy task stage."""
         job_id = str(job_id or "").strip()
         stage_key = str(stage_key or "").strip()
@@ -2684,6 +2722,9 @@ class WorkflowRepository:
         if not re.fullmatch(r"[a-f0-9]{64}", source_ref_sha256):
             raise ValueError("source_ref_sha256 must be a SHA-256 digest")
 
+        source_fields = self._normalize_legacy_task_source_reference(
+            source_reference, source_ref_sha256
+        )
         now = now or utcnow()
         with self._session.begin() as session:
             job = session.execute(
@@ -2716,6 +2757,28 @@ class WorkflowRepository:
                     raise IdempotencyConflict(
                         "legacy task stage was reused with a different task or source"
                     )
+                if source_fields is not None:
+                    existing_source_fields = (
+                        record.source_bucket,
+                        record.source_object_key,
+                        record.source_file_name,
+                        record.source_input_type,
+                    )
+                    requested_source_fields = (
+                        source_fields["source_bucket"],
+                        source_fields["source_object_key"],
+                        source_fields["source_file_name"],
+                        source_fields["source_input_type"],
+                    )
+                    if any(value is not None for value in existing_source_fields):
+                        if existing_source_fields != requested_source_fields:
+                            raise IdempotencyConflict(
+                                "legacy task stage source reference is immutable"
+                            )
+                    else:
+                        for field, value in source_fields.items():
+                            setattr(record, field, value)
+                        record.updated_at = now
                 return self._legacy_task_execution_snapshot(record, created=False)
 
             record = LegacyTaskExecutionRecord(
@@ -2728,6 +2791,7 @@ class WorkflowRepository:
                 source_ref_sha256=source_ref_sha256,
                 created_at=now,
                 updated_at=now,
+                **(source_fields or {}),
             )
             session.add(record)
             session.flush()
