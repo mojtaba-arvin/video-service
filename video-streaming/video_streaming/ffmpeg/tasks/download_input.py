@@ -136,6 +136,15 @@ def download_input(self,
             session.process_identity,
             lease_ttl_seconds=300,
         )
+        file_name = s3_input_key.rpartition("/")[2]
+        repository.set_legacy_task_source_reference(
+            execution_id,
+            claim["lease_token"],
+            s3_input_bucket,
+            s3_input_key,
+            file_name,
+            input_type,
+        )
         heartbeat = LegacyTaskExecutionHeartbeat(
             repository,
             execution_id,
@@ -143,7 +152,6 @@ def download_input(self,
             lease_ttl_seconds=300,
             renew_interval_seconds=100,
         )
-        file_name = s3_input_key.rpartition("/")[2]
         progress = S3DownloadCallback(
             object_size,
             task=self,
@@ -185,13 +193,11 @@ def download_input(self,
         self.incr_ready_inputs(request_id)
         return {
             input_type + "_path": result["file_path"],
-            "legacy_execution_id": execution_id,
-            "legacy_source_key": s3_input_key,
-            "legacy_source_bucket": s3_input_bucket,
-            "legacy_file_name": file_name,
-            "legacy_handoff_sha256": result["sha256"],
-            "legacy_handoff_size_bytes": result["size_bytes"],
-            "legacy_input_type": input_type,
+            (
+                "legacy_video_execution_id"
+                if input_type == InputType.VIDEO_INPUT
+                else "legacy_watermark_execution_id"
+            ): execution_id,
         }
 
     # generate input_path
