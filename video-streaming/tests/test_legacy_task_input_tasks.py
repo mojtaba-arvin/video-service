@@ -10,7 +10,10 @@ from video_streaming.ffmpeg.constants import InputType
 from video_streaming.ffmpeg.tasks.inputs_funnel import inputs_funnel
 from video_streaming.ffmpeg.tasks.download_input import download_input
 from video_streaming.ffmpeg.tasks.check_input_key import check_input_key
-from video_streaming.ffmpeg.tasks.analyze_input import analyze_input
+from video_streaming.ffmpeg.tasks.analyze_input import (
+    analyze_input,
+    _sanitize_ffprobe_output,
+)
 
 
 class FakeCache:
@@ -340,6 +343,25 @@ class LegacyInputFunnelTests(unittest.TestCase):
             "legacy-input:video:0:download-retry:celery-task-2:2",
         )
         repository.create_legacy_task_execution.assert_not_called()
+
+    def test_ffprobe_cache_payload_does_not_retain_worker_local_filename(self):
+        original = {
+            "format": {
+                "filename": "/private/scratch/video.mp4",
+                "duration": "1.0",
+                "size": "4096",
+            },
+            "streams": [{"codec_type": "video"}],
+        }
+
+        sanitized = _sanitize_ffprobe_output(original)
+
+        self.assertNotIn("filename", sanitized["format"])
+        self.assertEqual(sanitized["format"]["duration"], "1.0")
+        self.assertEqual(
+            original["format"]["filename"],
+            "/private/scratch/video.mp4",
+        )
 
     def test_analyze_input_accepts_execution_ids_not_raw_source_locators(self):
         parameters = inspect.signature(
