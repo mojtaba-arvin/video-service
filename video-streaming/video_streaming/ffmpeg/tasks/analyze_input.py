@@ -266,18 +266,22 @@ def analyze_input(self,
                 ): parent_execution_id,
             }
         except Exception as exc:
+            retryable = isinstance(exc, S3Service.RETRY_FOR)
             try:
-                session.finish(
-                    execution_id,
-                    claim["lease_token"],
-                    outcome="FAILED",
-                    error_code="input_analysis_failed",
-                )
+                if retryable and not analysis_is_child:
+                    repository.release_legacy_task_execution(
+                        execution_id, claim["lease_token"]
+                    )
+                else:
+                    session.finish(
+                        execution_id,
+                        claim["lease_token"],
+                        outcome="FAILED",
+                        error_code="input_analysis_failed",
+                    )
             except Exception:
                 pass
-            if (
-                    analysis_is_child
-                    and not isinstance(exc, S3Service.RETRY_FOR)):
+            if analysis_is_child and not retryable:
                 try:
                     parent_claim = repository.claim_legacy_task_execution(
                         parent_execution_id,
