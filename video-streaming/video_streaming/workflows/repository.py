@@ -3348,11 +3348,18 @@ class WorkflowRepository:
                 raise InvalidStateTransition(
                     "legacy task consumer was not registered"
                 )
+            consumer_digest = hashlib.sha256(
+                consumer_key.encode("utf-8")
+            ).hexdigest()[:48]
+            expected_stage_prefix = "legacy-consumer:{}:{}:".format(
+                parent.id, consumer_digest
+            )
             if (
                     parent.task_family != "DOWNLOAD_INPUT"
                     or child.task_family != "PROCESS_OUTPUT"
                     or child.job_id != parent.job_id
-                    or child.source_ref_sha256 != parent.source_ref_sha256):
+                    or child.source_ref_sha256 != parent.source_ref_sha256
+                    or not child.stage_key.startswith(expected_stage_prefix)):
                 raise InvalidStateTransition(
                     "consumer attempt is not bound to a handed-off parent input"
                 )
