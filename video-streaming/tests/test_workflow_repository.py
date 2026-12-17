@@ -9932,6 +9932,107 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 "source/other.mp4", "video.mp4", "video",
             )
 
+    def test_legacy_task_consumer_handoff_content_keeps_reader_lease_active(self):
+        job_id = self.create_job()
+        source_digest = hashlib.sha256(
+            "\\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        parent = self.repository.create_legacy_task_execution(
+            job_id, "input:consumer-content", "DOWNLOAD_INPUT", source_digest
+        )
+        now = utcnow()
+        parent_claim = self.repository.claim_legacy_task_execution(
+            parent["id"], "host-parent", "boot-parent",
+            {
+                "pid": 4320,
+                "start_ticks": 123520,
+                "pid_namespace_inode": 42,
+            },
+            lease_ttl_seconds=60, now=now,
+        )
+        self.repository.set_legacy_task_source_reference(
+            parent["id"], parent_claim["lease_token"], "input-bucket",
+            "source/video.mp4", "video.mp4", "video",
+            now=now + timedelta(seconds=1),
+        )
+        self.repository.complete_legacy_task_handoff(
+            parent["id"], parent_claim["lease_token"], "a" * 64, 4096,
+            now=now + timedelta(seconds=2),
+        )
+        self.repository.register_legacy_task_consumers(
+            parent["id"], ["playlist:0"], now=now + timedelta(seconds=3)
+        )
+
+        child = self.repository.create_legacy_task_execution(
+            job_id, "consumer:input-consumer-content:playlist-0",
+            "PROCESS_OUTPUT", source_digest,
+        )
+        child_claim = self.repository.claim_legacy_task_execution(
+            child["id"], "host-child", "boot-child",
+            {
+                "pid": 4321,
+                "start_ticks": 123521,
+                "pid_namespace_inode": 43,
+            },
+            lease_ttl_seconds=60, now=now + timedelta(seconds=4),
+        )
+        recorded = self.repository.record_legacy_task_handoff_content(
+            child["id"], child_claim["lease_token"], "a" * 64, 4096,
+            now=now + timedelta(seconds=5),
+        )
+        self.assertEqual(recorded["state"], "ACTIVE")
+        self.assertNotIn("lease_token", recorded)
+        self.assertEqual(
+            self.repository.get_legacy_task_consumer(
+                parent["id"], "playlist:0"
+            )["state"],
+            "PENDING",
+        )
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.record_legacy_task_handoff_content(
+                child["id"], "wrong-token", "a" * 64, 4096,
+                now=now + timedelta(seconds=6),
+            )
+
+        released = self.repository.release_legacy_task_execution(
+            child["id"], child_claim["lease_token"],
+            now=now + timedelta(seconds=7),
+        )
+        self.assertEqual(released["state"], "HANDED_OFF")
+        self.assertEqual(
+            self.repository.get_legacy_task_consumer(
+                parent["id"], "playlist:0"
+            )["state"],
+            "PENDING",
+        )
+
+        resumed = self.repository.claim_legacy_task_execution(
+            child["id"], "host-next", "boot-next",
+            {
+                "pid": 4322,
+                "start_ticks": 123522,
+                "pid_namespace_inode": 44,
+            },
+            lease_ttl_seconds=60, now=now + timedelta(seconds=8),
+        )
+        self.repository.finish_legacy_task_execution(
+            child["id"], resumed["lease_token"], outcome="COMPLETE",
+            now=now + timedelta(seconds=9),
+        )
+        self.repository.mark_legacy_task_scratch_cleanup_pending(child["id"])
+        self.repository.complete_legacy_task_consumer(
+            parent["id"], "playlist:0", outcome="COMPLETE",
+            now=now + timedelta(seconds=10),
+        )
+        self.assertEqual(
+            self.repository.get_legacy_task_consumer(
+                parent["id"], "playlist:0"
+            )["state"],
+            "COMPLETE",
+        )
+
     def test_legacy_task_consumer_lookup_and_retry_release_preserve_pending_state(self):
         job_id = self.create_job()
         input_execution = self.repository.create_legacy_task_execution(
