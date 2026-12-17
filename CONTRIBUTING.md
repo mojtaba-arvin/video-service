@@ -5,7 +5,7 @@
 - Work on a focused branch; do not push feature work directly to `main`.
 - Keep each pull request to one independently reviewable behavior or vertical increment.
 - A behavior change must include regression tests that fail before the fix and pass after it.
-- All new pull requests must target `main` and have all required CI checks green before merge. `develop` is a frozen legacy ref, not an accepted PR target.
+- All new pull requests must target `main` and have all required CI checks green before merge. `develop` has been deleted and is not an accepted PR target.
 - Do not merge while checks are pending, failing, or unavailable. A green check is evidence for the commands it actually ran, not for untested runtime or production behavior.
 - Record material architecture or compatibility decisions in a short ADR under `docs/decisions/`.
 - Do not claim performance, cost, or quality improvements without a reproducible benchmark and its workload definition.
@@ -71,4 +71,4 @@ python3 scripts/validate_branch_name.py "$(git branch --show-current)"
 python3 -m unittest discover -s scripts -p 'test_validate_branch_name.py' -v
 ```
 
-The required `Quality gates` aggregate validates the actual PR head name after branch creation. This CI check is not a ref-creation hook. Existing nonconforming PR heads are inventoried and preserved; see the [legacy branch audit](docs/engineering/branch-naming-legacy-audit.md). `main` is the GitHub default and the only supported PR/CI integration branch. The protected `develop` ref is frozen pending retirement; see the completed [Issue #292 migration record](https://github.com/mojtaba-arvin/video-service/issues/292).
+The required `Quality gates` aggregate validates the actual PR head name after branch creation. This CI check is not a ref-creation hook. Existing nonconforming PR heads are inventoried and preserved; see the [legacy branch audit](docs/engineering/branch-naming-legacy-audit.md). `main` is the GitHub default and the only supported PR/CI integration branch. `develop` has been deleted and removed from the active ruleset scope; see the [Issue #292 migration record](https://github.com/mojtaba-arvin/video-service/issues/292) and [legacy branch audit](docs/engineering/branch-naming-legacy-audit.md).
