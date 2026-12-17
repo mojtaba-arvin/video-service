@@ -87,11 +87,58 @@ def download_input(self,
             raise RuntimeError(
                 "legacy input execution is not eligible for download"
             )
-        source_reference = repository.get_legacy_task_source_reference(
-            input_execution_id,
-            allow_pending=True,
-            allow_failed=True,
-        )
+        retries = int(getattr(self.request, "retries", 0) or 0)
+        execution_id = input_execution_id
+        if retries > 0 or original_execution["state"] == "FAILED":
+            task_id = str(getattr(self.request, "id", None) or request_id)
+            stage_key = "legacy-input:{}:{}:download-retry:{}:{}".format(
+                input_type, input_number, task_id, retries
+            )
+            source_reference = repository.get_legacy_task_source_reference(
+                input_execution_id,
+                allow_pending=True,
+                allow_failed=True,
+            )
+            execution = repository.get_legacy_task_execution_by_stage(
+                request_id, stage_key
+            )
+            if execution is None:
+                if source_reference is None:
+                    raise RuntimeError(
+                        "durable legacy input source reference is unavailable"
+                    )
+                execution = repository.create_legacy_task_execution(
+                    request_id,
+                    stage_key,
+                    "DOWNLOAD_INPUT",
+                    original_execution["source_ref_sha256"],
+                    source_reference=source_reference,
+                )
+            execution_id = execution["id"]
+            if execution["state"] == "HANDED_OFF":
+                return {
+                    (
+                        "legacy_video_execution_id"
+                        if input_type == InputType.VIDEO_INPUT
+                        else "legacy_watermark_execution_id"
+                    ): execution_id,
+                }
+            if execution["state"] not in ("PENDING", "ACTIVE"):
+                raise RuntimeError(
+                    "deterministic retry execution is not eligible for download"
+                )
+            if source_reference is None:
+                source_reference = repository.get_legacy_task_source_reference(
+                    execution_id,
+                    allow_pending=True,
+                    allow_failed=True,
+                )
+        else:
+            source_reference = repository.get_legacy_task_source_reference(
+                input_execution_id,
+                allow_pending=True,
+                allow_failed=True,
+            )
         if source_reference is None:
             raise RuntimeError(
                 "durable legacy input source reference is unavailable"
@@ -131,22 +178,6 @@ def download_input(self,
     )
 
     if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
-        retries = int(getattr(self.request, "retries", 0) or 0)
-        execution_id = input_execution_id
-        if retries > 0 or original_execution["state"] == "FAILED":
-            task_id = str(getattr(self.request, "id", None) or request_id)
-            stage_key = "legacy-input:{}:{}:download-retry:{}:{}".format(
-                input_type, input_number, task_id, retries
-            )
-            execution = repository.create_legacy_task_execution(
-                request_id,
-                stage_key,
-                "DOWNLOAD_INPUT",
-                source_reference["source_ref_sha256"],
-                source_reference=source_reference,
-            )
-            execution_id = execution["id"]
-
         session = current_legacy_task_scratch_session(repository)
         claim = repository.claim_legacy_task_execution(
             execution_id,
