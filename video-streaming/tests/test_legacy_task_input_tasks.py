@@ -224,13 +224,28 @@ class LegacyInputFunnelTests(unittest.TestCase):
         repository.claim_legacy_task_execution.return_value = {
             "lease_token": "retry-lease-token"
         }
-        task = self.make_download_task(
-            repository=repository,
+        task = SimpleNamespace(
             request=SimpleNamespace(
                 id="celery-task-2",
                 retries=2,
                 kwargs={},
             ),
+            primary_status=SimpleNamespace(INPUTS_DOWNLOADING="downloading"),
+            input_status=SimpleNamespace(
+                PREPARATION_DOWNLOAD="preparing",
+                DOWNLOADING_FINISHED="downloaded",
+                INPUT_FAILED="failed",
+            ),
+            stop_reason=SimpleNamespace(INPUT_VIDEO_ON_S3_IS_404_OR_403="missing"),
+            error_messages=SimpleNamespace(INPUT_VIDEO_404_OR_403="missing"),
+            s3_service=object(),
+            check_download_requirements=Mock(),
+            is_forced_to_stop=Mock(return_value=False),
+            save_primary_status=Mock(),
+            save_input_status=Mock(),
+            save_job_stop_reason=Mock(),
+            incr_ready_inputs=Mock(),
+            raise_ignore=Mock(side_effect=AssertionError("unexpected ignore")),
         )
         session = Mock()
         session.worker_id = "worker"
@@ -239,6 +254,11 @@ class LegacyInputFunnelTests(unittest.TestCase):
             "pid": 42,
             "start_ticks": 123,
             "pid_namespace_inode": 5,
+        }
+        session.download.return_value = {
+            "file_path": "/private/scratch/video.mp4",
+            "sha256": "a" * 64,
+            "size_bytes": 4096,
         }
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
