@@ -215,6 +215,7 @@ class LegacyInputFunnelTests(unittest.TestCase):
     def test_download_retry_creates_new_execution_from_private_source_reference(self):
         repository = Mock()
         repository.get_legacy_task_execution.return_value = {"state": "FAILED"}
+        repository.get_legacy_task_execution_by_stage.return_value = None
         source_reference = {
             "bucket_name": "input-bucket",
             "object_key": "source/video.mp4",
