@@ -9953,6 +9953,66 @@ class WorkflowRepositoryTests(unittest.TestCase):
             "source/video.mp4",
         )
 
+    def test_missing_source_failure_only_transitions_pending_execution(self):
+        job_id = self.create_job()
+        source_digest = hashlib.sha256(
+            "\\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        pending = self.repository.create_legacy_task_execution(
+            job_id, "input:missing-source-pending",
+            "DOWNLOAD_INPUT", source_digest,
+            source_reference={
+                "bucket_name": "input-bucket",
+                "object_key": "source/video.mp4",
+                "file_name": "video.mp4",
+                "input_type": "video",
+            },
+        )
+        failed = self.repository.fail_legacy_task_execution_if_pending(
+            pending["id"]
+        )
+        self.assertEqual(failed["state"], "FAILED")
+        self.assertIsNone(
+            self.repository.get_legacy_task_source_reference(
+                pending["id"], allow_failed=True
+            )
+        )
+
+        handed_off = self.repository.create_legacy_task_execution(
+            job_id, "input:missing-source-handed-off",
+            "DOWNLOAD_INPUT", source_digest,
+            source_reference={
+                "bucket_name": "input-bucket",
+                "object_key": "source/video.mp4",
+                "file_name": "video.mp4",
+                "input_type": "video",
+            },
+        )
+        claim = self.repository.claim_legacy_task_execution(
+            handed_off["id"], "host-check", "boot-check",
+            {
+                "pid": 4312,
+                "start_ticks": 123512,
+                "pid_namespace_inode": 40,
+            },
+            lease_ttl_seconds=60,
+        )
+        self.repository.complete_legacy_task_handoff(
+            handed_off["id"], claim["lease_token"], "a" * 64, 4096
+        )
+        preserved = self.repository.fail_legacy_task_execution_if_pending(
+            handed_off["id"]
+        )
+        self.assertEqual(preserved["state"], "HANDED_OFF")
+        self.assertEqual(
+            self.repository.get_legacy_task_source_reference(
+                handed_off["id"]
+            )["object_key"],
+            "source/video.mp4",
+        )
+
     def test_legacy_task_source_reference_rejects_mutable_or_unsafe_locators(self):
         job_id = self.create_job()
         source_digest = hashlib.sha256(
