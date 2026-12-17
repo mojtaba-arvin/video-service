@@ -3986,7 +3986,7 @@ class WorkflowRepository:
             self, parent_execution_id, consumer_key, consumer_execution_id,
             lease_token, outcome, error_code=None, now=None, task_id=None,
             result_sha256=None):
-        """Atomically finish one PROCESS_OUTPUT attempt and its parent consumer."""
+        """Finish processing or publication while preserving the parent consumer fence."""
         consumer_key = str(consumer_key or "").strip()
         outcome = str(outcome or "").strip().upper()
         if (
@@ -3994,14 +3994,19 @@ class WorkflowRepository:
                     r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", consumer_key
                 )
                 or outcome not in (
-                    "COMPLETE", "FAILED", "CANCELLED", "RETRYABLE"
+                    "COMPLETE", "PROCESSING_COMPLETE", "FAILED",
+                    "CANCELLED", "RETRYABLE"
                 )
                 or (
                     lease_token is None
                     and (
-                        outcome not in ("COMPLETE", "FAILED")
+                        outcome not in (
+                            "COMPLETE", "PROCESSING_COMPLETE", "FAILED", "CANCELLED"
+                        )
                         or not isinstance(task_id, str)
                         or not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id)
+                        or not isinstance(result_sha256, str)
+                        or not re.fullmatch(r"[a-f0-9]{64}", result_sha256)
                     )
                 )
                 or (
@@ -4016,7 +4021,7 @@ class WorkflowRepository:
                     )
                 )
                 or (
-                    outcome == "COMPLETE"
+                    outcome in ("COMPLETE", "PROCESSING_COMPLETE")
                     and task_id is not None
                     and (
                         not isinstance(task_id, str)
@@ -4051,8 +4056,15 @@ class WorkflowRepository:
             hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
             if lease_token is not None else None
         )
-        child_outcome = "FAILED" if outcome == "RETRYABLE" else outcome
-        parent_outcome = None if outcome == "RETRYABLE" else outcome
+        child_outcome = (
+            "FAILED" if outcome == "RETRYABLE"
+            else "COMPLETE" if outcome == "PROCESSING_COMPLETE"
+            else outcome
+        )
+        parent_outcome = (
+            None if outcome in ("RETRYABLE", "PROCESSING_COMPLETE")
+            else outcome
+        )
         with self._session.begin() as session:
             parent = session.execute(
                 select(LegacyTaskExecutionRecord).where(
@@ -4095,7 +4107,7 @@ class WorkflowRepository:
                 )
 
             if (
-                    outcome == "COMPLETE"
+                    outcome in ("COMPLETE", "PROCESSING_COMPLETE")
                     and task_id is not None
                     and not child.stage_key.endswith(
                         ":" + task_id_digest
@@ -4104,7 +4116,16 @@ class WorkflowRepository:
                     "consumer child attempt belongs to another Celery task identity"
                 )
             result_record = None
-            if outcome == "COMPLETE" and task_id is not None:
+            if (
+                    task_id is not None
+                    and (
+                        outcome in ("COMPLETE", "PROCESSING_COMPLETE")
+                        or (
+                            lease_token is None
+                            and outcome in ("FAILED", "CANCELLED")
+                        )
+                    )):
+
                 result_record = session.execute(
                     select(LegacyTaskConsumerResultRecord)
                     .where(
@@ -4123,14 +4144,12 @@ class WorkflowRepository:
             recovered_terminal = (
                 lease_token is None
                 and consumer.state == "PENDING"
-                and (
-                    (
-                        outcome == "COMPLETE"
-                        and child.state in ("FAILED", "COMPLETE")
-                    )
-                    or (outcome == "FAILED" and child.state == "FAILED")
-                )
+                and result_record is not None
+                and child.state in ("FAILED", "COMPLETE")
                 and child.stage_key.endswith(":" + task_id_digest)
+                and outcome in (
+                    "COMPLETE", "PROCESSING_COMPLETE", "FAILED", "CANCELLED"
+                )
             )
             if (
                     child.state in ("COMPLETE", "FAILED", "CANCELLED")
@@ -4193,14 +4212,17 @@ class WorkflowRepository:
             )
             task_result_recovery_valid = (
                 lease_token is None
+                and result_record is not None
                 and child.stage_key.endswith(":" + task_id_digest)
                 and (
                     (
-                        outcome == "COMPLETE"
+                        outcome in ("COMPLETE", "PROCESSING_COMPLETE")
                         and child.state in ("ACTIVE", "FAILED", "COMPLETE")
-                        and result_record is not None
                     )
-                    or (outcome == "FAILED" and child.state == "FAILED")
+                    or (
+                        outcome in ("FAILED", "CANCELLED")
+                        and child.state in ("FAILED", "COMPLETE")
+                    )
                 )
             )
             verified_handoff = (
@@ -4211,11 +4233,22 @@ class WorkflowRepository:
             )
             if (
                     not (lease_ownership_valid or task_result_recovery_valid)
-                    or (outcome == "COMPLETE" and not verified_handoff)):
+                    or (
+                        (
+                            outcome in ("COMPLETE", "PROCESSING_COMPLETE")
+                            or lease_token is None
+                        )
+                        and not verified_handoff
+                    )):
                 raise AttemptLeaseLost(
                     "consumer attempt no longer owns the verified input handoff"
                 )
 
+            if (
+                    lease_token is None
+                    and outcome in ("FAILED", "CANCELLED")
+                    and child.state == "COMPLETE"):
+                child_outcome = "COMPLETE"
             child.state = child_outcome
             child.terminal_at = now
             child.last_error_code = (
