@@ -207,6 +207,80 @@ class LegacyInputFunnelTests(unittest.TestCase):
         repository.set_legacy_task_source_reference.assert_not_called()
         repository.create_legacy_task_execution.assert_not_called()
 
+    def test_download_retry_creates_new_execution_from_private_source_reference(self):
+        repository = Mock()
+        repository.get_legacy_task_execution.return_value = {"state": "FAILED"}
+        source_reference = {
+            "bucket_name": "input-bucket",
+            "object_key": "source/video.mp4",
+            "file_name": "video.mp4",
+            "input_type": "video",
+            "source_ref_sha256": "b" * 64,
+        }
+        repository.get_legacy_task_source_reference.return_value = source_reference
+        repository.create_legacy_task_execution.return_value = {
+            "id": "retry-execution-2"
+        }
+        repository.claim_legacy_task_execution.return_value = {
+            "lease_token": "retry-lease-token"
+        }
+        task = self.make_download_task(
+            repository=repository,
+            request=SimpleNamespace(
+                id="celery-task-2",
+                retries=2,
+                kwargs={},
+            ),
+        )
+        session = Mock()
+        session.worker_id = "worker"
+        session.boot_id = "boot"
+        session.process_identity = {
+            "pid": 42,
+            "start_ticks": 123,
+            "pid_namespace_inode": 5,
+        }
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             patch(
+                "video_streaming.ffmpeg.tasks.download_input.get_workflow_repository",
+                return_value=repository), \
+             patch(
+                "video_streaming.ffmpeg.tasks.download_input.current_legacy_task_scratch_session",
+                return_value=session), \
+             patch(
+                "video_streaming.ffmpeg.tasks.download_input.LegacyTaskExecutionHeartbeat"), \
+             patch(
+                "video_streaming.ffmpeg.tasks.download_input.S3Service.get_object_size",
+                return_value=4096), \
+             patch(
+                "video_streaming.ffmpeg.tasks.download_input.S3DownloadCallback",
+                return_value=SimpleNamespace(progress=None)):
+            result = download_input._orig_run.__func__(
+                task,
+                request_id="job-1",
+                input_number=0,
+                video_details={"ContentLength": 4096},
+                input_type=InputType.VIDEO_INPUT,
+                legacy_video_execution_id="original-execution",
+            )
+
+        self.assertEqual(
+            result,
+            {"legacy_video_execution_id": "retry-execution-2"},
+        )
+        repository.create_legacy_task_execution.assert_called_once_with(
+            "job-1",
+            "legacy-input:video:0:download-retry:celery-task-2:2",
+            "DOWNLOAD_INPUT",
+            "b" * 64,
+            source_reference=source_reference,
+        )
+        repository.clear_legacy_task_source_reference.assert_called_once_with(
+            "original-execution"
+        )
+        session.download.assert_called_once()
+
     def test_analyze_input_accepts_execution_ids_not_raw_source_locators(self):
         parameters = inspect.signature(
             analyze_input._orig_run.__func__
