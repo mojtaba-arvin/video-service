@@ -56,7 +56,8 @@ class LegacyInputFunnelTests(unittest.TestCase):
                 legacy_video_execution_id="execution-video",
             )
 
-        self.assertEqual(result["video_path"], "/private/video.mp4")
+        self.assertNotIn("video_path", result)
+        self.assertNotIn("/private/video.mp4", task.cache.values.values())
         self.assertEqual(
             result["legacy_video_execution_id"], "execution-video"
         )
@@ -139,7 +140,8 @@ class LegacyInputFunnelTests(unittest.TestCase):
             )
 
         self.assertEqual(result["legacy_video_execution_id"], "execution-1")
-        self.assertEqual(result["video_path"], "/private/scratch/video.mp4")
+        self.assertNotIn("video_path", result)
+        self.assertNotIn("/private/scratch/video.mp4", result.values())
         self.assertNotIn("source/video.mp4", result.values())
         self.assertNotIn("input-bucket", result.values())
         self.assertNotIn("private-lease-token", result.values())
