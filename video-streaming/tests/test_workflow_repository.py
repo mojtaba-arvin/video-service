@@ -10155,7 +10155,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
     def test_legacy_task_consumer_backend_success_recovers_failed_child(self):
         job_id = self.create_job()
         source_digest = hashlib.sha256(
-            "\\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+            "\0".join(("video", "input-bucket", "source/video.mp4")).encode(
                 "utf-8"
             )
         ).hexdigest()
