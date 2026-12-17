@@ -1,7 +1,7 @@
 # Verified current-state architecture
 
 **Snapshot:** 2026-12-17  
-**Repository baseline reviewed:** `main` at `892a0e1a83c1abeac40b93a03502549ca3e9b47c`  
+**Repository baseline reviewed:** `main` at `70c7dd4eee1fd12dc3b6bffb7356a91f5045e946`  
 **Authority:** merged source and tests describe implementation; [roadmap](../roadmap/README.md) and [execution plan](../product/EXECUTION_PLAN.md) describe delivery state.
 
 This document is an implementation inventory. It is not the target architecture and does not claim production deployment acceptance.
