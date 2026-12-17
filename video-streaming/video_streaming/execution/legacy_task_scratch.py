@@ -471,7 +471,9 @@ class LegacyTaskScratchSession:
         if not isinstance(handoff, LegacyTaskConsumerHandoff):
             raise TypeError("a process-local consumer handoff is required")
         outcome = str(outcome or "").strip().upper()
-        if outcome not in ("COMPLETE", "FAILED", "CANCELLED", "RETRYABLE"):
+        if outcome not in (
+                "COMPLETE", "PROCESSING_COMPLETE", "FAILED", "CANCELLED", "RETRYABLE"
+        ):
             raise ValueError("unsupported legacy input consumer outcome")
         if handoff._finished:
             consumer = self.repository.get_legacy_task_consumer(
@@ -485,25 +487,38 @@ class LegacyTaskScratchSession:
             raise LegacyTaskScratchDownloadError(
                 "legacy input consumer handoff was finalized with another outcome"
             )
-        if outcome == "COMPLETE" and handoff.task_id:
+        if outcome in ("COMPLETE", "PROCESSING_COMPLETE") and handoff.task_id:
             consumer = self.repository.get_legacy_task_consumer(
                 handoff.parent_execution_id, handoff.consumer_key
             )
             attempt = self.repository.get_legacy_task_consumer_attempt(
                 handoff.parent_execution_id, handoff.consumer_key
             )
+            task_identity_matches = (
+                attempt is not None
+                and attempt.get("stage_key", "").endswith(
+                    ":" + legacy_task_consumer_task_id_digest(handoff.task_id)
+                )
+            )
             if (
                     consumer is not None
                     and consumer["state"] == "COMPLETE"
+                    and task_identity_matches):
+                handoff._finished = True
+                handoff.heartbeat.stop_background_renewal()
+                return consumer
+            if (
+                    outcome == "PROCESSING_COMPLETE"
+                    and consumer is not None
+                    and consumer["state"] == "PENDING"
                     and attempt is not None
-                    and attempt.get("stage_key", "").endswith(
-                        ":" + legacy_task_consumer_task_id_digest(handoff.task_id)
-                    )):
+                    and attempt.get("state") == "COMPLETE"
+                    and task_identity_matches):
                 handoff._finished = True
                 handoff.heartbeat.stop_background_renewal()
                 return consumer
         result_record = None
-        if outcome == "COMPLETE" and handoff.task_id:
+        if outcome in ("COMPLETE", "PROCESSING_COMPLETE") and handoff.task_id:
             result_record = self.repository.get_legacy_task_consumer_result(
                 handoff.task_id
             )
