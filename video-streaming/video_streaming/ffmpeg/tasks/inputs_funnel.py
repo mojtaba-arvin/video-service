@@ -95,18 +95,19 @@ def inputs_funnel(self,
             request_kwargs=self.request.kwargs)
     total_inputs: int = job_details['total_inputs']
 
-    if video_path:
-        self.cache.set(
-            CacheKeysTemplates.INPUT_VIDEO_PATH.format(
-                request_id=request_id),
-            video_path
-        )
-    if watermark_path:
-        self.cache.set(
-            CacheKeysTemplates.INPUT_WATERMARK_PATH.format(
-                request_id=request_id),
-            watermark_path
-        )
+    if not settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        if video_path:
+            self.cache.set(
+                CacheKeysTemplates.INPUT_VIDEO_PATH.format(
+                    request_id=request_id),
+                video_path
+            )
+        if watermark_path:
+            self.cache.set(
+                CacheKeysTemplates.INPUT_WATERMARK_PATH.format(
+                    request_id=request_id),
+                watermark_path
+            )
 
     if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
         legacy_execution_ids = {
@@ -137,18 +138,21 @@ def inputs_funnel(self,
             state=states.REVOKED,
             request_kwargs=self.request.kwargs)
 
-    result = dict(
-        video_path=self.cache.get(
-            CacheKeysTemplates.INPUT_VIDEO_PATH.format(
-                request_id=request_id),
-            decode=False
-        ),
-        watermark_path=self.cache.get(
-            CacheKeysTemplates.INPUT_WATERMARK_PATH.format(
-                request_id=request_id),
-            decode=False
+    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        result = {}
+    else:
+        result = dict(
+            video_path=self.cache.get(
+                CacheKeysTemplates.INPUT_VIDEO_PATH.format(
+                    request_id=request_id),
+                decode=False
+            ),
+            watermark_path=self.cache.get(
+                CacheKeysTemplates.INPUT_WATERMARK_PATH.format(
+                    request_id=request_id),
+                decode=False
+            )
         )
-    )
     if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
         for input_type, prefix in (
                 (InputType.VIDEO_INPUT, "legacy_video"),
