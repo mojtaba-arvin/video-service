@@ -10,6 +10,7 @@ from video_streaming.core.constants import CacheKeysTemplates
 from video_streaming.ffmpeg.constants import InputType
 from video_streaming.ffmpeg.tasks.inputs_funnel import inputs_funnel
 from video_streaming.ffmpeg.tasks.download_input import download_input
+from video_streaming.ffmpeg.tasks.inputs_funnel import inputs_funnel
 
 from video_streaming.ffmpeg.tasks.check_input_key import check_input_key
 from video_streaming.ffmpeg.tasks.analyze_input import (
@@ -19,6 +20,9 @@ from video_streaming.ffmpeg.tasks.analyze_input import (
 
 download_input_module = importlib.import_module(
     "video_streaming.ffmpeg.tasks.download_input"
+)
+inputs_funnel_module = importlib.import_module(
+    "video_streaming.ffmpeg.tasks.inputs_funnel"
 )
 
 
@@ -378,6 +382,102 @@ class LegacyInputFunnelTests(unittest.TestCase):
             original["format"]["filename"],
             "/private/scratch/video.mp4",
         )
+
+    def test_inputs_funnel_registers_complete_video_and_watermark_consumers(self):
+        repository = Mock()
+        task = FakeFunnelTask()
+        task.cache.set(
+            CacheKeysTemplates.JOB_DETAILS.format(request_id="job-1"),
+            {
+                "total_inputs": 2,
+                "watermarked_outputs_ids": ["watermarked-video-0"],
+                "no_watermarked_playlists_ids": ["playlist-0"],
+                "no_watermarked_thumbnails_ids": ["thumbnail-0"],
+            },
+        )
+        task.cache.set(
+            CacheKeysTemplates.LEGACY_VIDEO_EXECUTION_ID.format(
+                request_id="job-1"
+            ),
+            "video-execution",
+        )
+        task.cache.set(
+            CacheKeysTemplates.LEGACY_WATERMARK_EXECUTION_ID.format(
+                request_id="job-1"
+            ),
+            "watermark-execution",
+        )
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             patch.object(
+                inputs_funnel_module,
+                "get_workflow_repository",
+                return_value=repository):
+            result = inputs_funnel._orig_run.__func__(
+                task,
+                request_id="job-1",
+                legacy_video_consumer_keys=[
+                    "playlist-0",
+                    "thumbnail-0",
+                    "watermark-transform",
+                ],
+                legacy_watermark_consumer_keys=["watermark-transform"],
+            )
+
+        self.assertEqual(
+            result["legacy_video_execution_id"], "video-execution"
+        )
+        self.assertEqual(
+            result["legacy_watermark_execution_id"], "watermark-execution"
+        )
+        repository.register_legacy_task_consumers.assert_any_call(
+            "video-execution",
+            [
+                "playlist-0",
+                "thumbnail-0",
+                "watermark-transform",
+            ],
+        )
+        repository.register_legacy_task_consumers.assert_any_call(
+            "watermark-execution", ["watermark-transform"]
+        )
+        self.assertEqual(
+            repository.register_legacy_task_consumers.call_count, 2
+        )
+
+    def test_inputs_funnel_rejects_incomplete_consumer_set_before_registration(self):
+        repository = Mock()
+        task = FakeFunnelTask()
+        task.cache.set(
+            CacheKeysTemplates.JOB_DETAILS.format(request_id="job-1"),
+            {
+                "total_inputs": 1,
+                "watermarked_outputs_ids": [],
+                "no_watermarked_playlists_ids": ["playlist-0"],
+                "no_watermarked_thumbnails_ids": ["thumbnail-0"],
+            },
+        )
+        task.cache.set(
+            CacheKeysTemplates.LEGACY_VIDEO_EXECUTION_ID.format(
+                request_id="job-1"
+            ),
+            "video-execution",
+        )
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             patch.object(
+                inputs_funnel_module,
+                "get_workflow_repository",
+                return_value=repository):
+            with self.assertRaises(RuntimeError):
+                inputs_funnel._orig_run.__func__(
+                    task,
+                    request_id="job-1",
+                    legacy_video_consumer_keys=["playlist-0"],
+                    legacy_watermark_consumer_keys=[],
+                )
+
+        repository.register_legacy_task_consumers.assert_not_called()
 
     def test_analyze_input_accepts_execution_ids_not_raw_source_locators(self):
         parameters = inspect.signature(
