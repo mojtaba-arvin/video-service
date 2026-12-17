@@ -500,6 +500,10 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
                 task_id="task-result-recovery-123",
             )
 
+        prepared_result = repository.store_legacy_task_consumer_result(
+            "task-result-recovery-123",
+            {"file_path": "/worker-private/playlist.m3u8"},
+        )
         repository.finish_legacy_task_consumer_attempt(
             repository.parent_id,
             "playlist:0",
@@ -507,7 +511,7 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
             None,
             "COMPLETE",
             task_id="task-result-recovery-123",
-            result_sha256="b" * 64,
+            result_sha256=prepared_result["result_sha256"],
         )
         consumer = session.finish_consumer_handoff(handoff, "COMPLETE")
 
