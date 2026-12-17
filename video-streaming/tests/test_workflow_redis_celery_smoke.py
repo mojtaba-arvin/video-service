@@ -1,7 +1,7 @@
 """Small real-broker subset used by the automatic Docker Compose smoke gate.
 
 The full durable Redis/Celery suite remains available in the manual full
-acceptance workflow and runs in the develop VOD integration matrix.
+acceptance workflow and runs in the main-branch VOD integration matrix.
 """
 import unittest
 
