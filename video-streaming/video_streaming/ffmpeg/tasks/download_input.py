@@ -4,7 +4,6 @@ from video_streaming.core.services import S3Service
 from video_streaming.execution.legacy_task_scratch import (
     LegacyTaskScratchDownloadError,
     current_legacy_task_scratch_session,
-    source_reference_sha256,
 )
 from video_streaming.ffmpeg.utils import S3DownloadCallback
 from video_streaming.workflows.lease import LegacyTaskExecutionHeartbeat
