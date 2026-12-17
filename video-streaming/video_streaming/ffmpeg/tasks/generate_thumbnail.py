@@ -4,6 +4,9 @@ from abc import ABC
 from pathlib import Path
 from video_streaming import settings
 from video_streaming.execution.attempt_scope import attempt_cgroup_scope
+from video_streaming.execution.legacy_task_scratch import (
+    LegacyTaskConsumerHandoffMixin,
+)
 from video_streaming.celery import celery_app
 from video_streaming.core.tasks import ChainCallbackMixin
 from video_streaming.ffmpeg.constants import TASK_DECORATOR_KWARGS
@@ -27,7 +30,12 @@ from .mixins import GenerateThumbnailMixin
 
 class GenerateThumbnailTask(
         ChainCallbackMixin,
+        LegacyTaskConsumerHandoffMixin,
         GenerateThumbnailMixin,
+    legacy_input_consumer_bindings = (
+        ("legacy_video_execution_id", "legacy_video_consumer_key", "video_path"),
+    )
+
         BaseStreamingTask,
         ABC
         ):
