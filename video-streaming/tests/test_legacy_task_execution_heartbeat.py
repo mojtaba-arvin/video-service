@@ -22,12 +22,14 @@ class FakeRepository:
     def __init__(self):
         self.renewals = []
         self.failure = None
+        self.renewed_event = threading.Event()
 
     def renew_legacy_task_execution(
             self, execution_id, lease_token, lease_ttl_seconds=300):
         if self.failure:
             raise self.failure
         self.renewals.append((execution_id, lease_token, lease_ttl_seconds))
+        self.renewed_event.set()
         return True
 
 
@@ -87,9 +89,7 @@ class LegacyTaskExecutionHeartbeatTests(unittest.TestCase):
         )
 
         heartbeat.start_background_renewal()
-        deadline = time.monotonic() + 1
-        while not repository.renewals and time.monotonic() < deadline:
-            time.sleep(0.01)
+        self.assertTrue(repository.renewed_event.wait(timeout=1))
         heartbeat.stop_background_renewal()
 
         self.assertTrue(repository.renewals)
