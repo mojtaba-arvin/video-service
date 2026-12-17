@@ -10126,6 +10126,12 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 parent["id"], "playlist:0"
             )
         )
+        latest_attempt = self.repository.get_legacy_task_consumer_attempt(
+            parent["id"], "playlist:0"
+        )
+        self.assertEqual(latest_attempt["id"], child["id"])
+        self.assertEqual(latest_attempt["state"], "FAILED")
+        self.assertEqual(latest_attempt["attempt_generation"], 0)
 
     def test_legacy_task_consumer_handoff_content_keeps_reader_lease_active(self):
         job_id = self.create_job()
