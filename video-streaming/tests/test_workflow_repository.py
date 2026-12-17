@@ -9825,7 +9825,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
     def test_legacy_task_source_reference_is_private_and_lease_fenced(self):
         job_id = self.create_job()
         source_digest = hashlib.sha256(
-            "\\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+            "\0".join(("video", "input-bucket", "source/video.mp4")).encode(
                 "utf-8"
             )
         ).hexdigest()
@@ -9904,7 +9904,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
     def test_legacy_task_source_reference_rejects_mutable_or_unsafe_locators(self):
         job_id = self.create_job()
         source_digest = hashlib.sha256(
-            "\\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+            "\0".join(("video", "input-bucket", "source/video.mp4")).encode(
                 "utf-8"
             )
         ).hexdigest()
@@ -9935,7 +9935,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
     def test_legacy_task_consumer_handoff_content_keeps_reader_lease_active(self):
         job_id = self.create_job()
         source_digest = hashlib.sha256(
-            "\\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+            "\0".join(("video", "input-bucket", "source/video.mp4")).encode(
                 "utf-8"
             )
         ).hexdigest()
