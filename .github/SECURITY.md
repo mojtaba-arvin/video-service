@@ -3,8 +3,9 @@
 ## Supported versions
 
 Security fixes target the current default branch (`main`). The protected `develop`
-branch is retained temporarily for compatibility during the default-branch
-migration; older commits and historical branches are not maintained release lines.
+branch is a frozen legacy ref retained only while outstanding Issue and workflow
+references are reconciled. It is not a supported release or integration line;
+older commits and historical branches are not maintained release lines.
 
 ## Reporting a vulnerability
 

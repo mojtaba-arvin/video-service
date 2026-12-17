@@ -3,7 +3,7 @@
 ## Verified current state
 
 As of 17 December 2026, GitHub reports `main` as the repository default at
-`892a0e1a83c1abeac40b93a03502549ca3e9b47c`. The active ruleset is
+`589665997cdd8963ed3ea2c1d075074de5553971`. The active ruleset is
 `Protect main and develop` (ID 27483712); it targets `~DEFAULT_BRANCH` and
 explicitly includes `refs/heads/main` and `refs/heads/develop`. Gateway GH-026
 changed the default from `develop` to `main` with an exact expected target SHA
