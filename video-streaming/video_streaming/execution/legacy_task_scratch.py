@@ -4,6 +4,7 @@ import os
 import re
 import secrets
 import time
+from contextvars import ContextVar
 from datetime import datetime, timezone
 
 from celery.exceptions import Retry
@@ -26,6 +27,19 @@ from video_streaming.scratch_paths import (
     read_boot_id,
     read_process_identity,
 )
+
+
+_LEGACY_TASK_CONSUMER_HANDOFFS = ContextVar(
+    "legacy_task_consumer_handoffs", default=None
+)
+
+
+def legacy_task_consumer_task_id_digest(task_id):
+    """Return a bounded opaque identity for a Celery task result."""
+    if not isinstance(task_id, str) or not re.fullmatch(
+            r"[A-Za-z0-9._:-]{1,255}", task_id):
+        raise ValueError("Celery task ID is invalid")
+    return hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:24]
 
 
 class LegacyTaskScratchDownloadError(RuntimeError):
@@ -268,7 +282,7 @@ class LegacyTaskScratchSession:
 
     def acquire_consumer_handoff(
             self, parent_execution_id, consumer_key, s3_service,
-            attempt_generation=0, lease_ttl_seconds=300):
+            attempt_generation=0, lease_ttl_seconds=300, task_id=None):
         """Acquire a worker-owned, verified input copy for one pending consumer.
 
         Only the opaque parent execution and consumer key cross Celery. The
@@ -333,7 +347,11 @@ class LegacyTaskScratchSession:
 
         consumer_digest = hashlib.sha256(
             consumer_key.encode("utf-8")
-        ).hexdigest()[:48]
+        ).hexdigest()[:36]
+        task_id_digest = (
+            legacy_task_consumer_task_id_digest(task_id)
+            if task_id is not None else None
+        )
         previous = self.repository.get_legacy_task_consumer_attempt(
             parent_execution_id, consumer_key
         )
@@ -350,8 +368,11 @@ class LegacyTaskScratchSession:
                 raise LegacyTaskScratchDownloadError(
                     "consumer retry generation limit was exhausted"
                 )
-            stage_key = "legacy-consumer:{}:{}:{}".format(
-                parent_execution_id, consumer_digest, attempt_generation
+            stage_key = "legacy-consumer:{}:{}:{}{}".format(
+                parent_execution_id,
+                consumer_digest,
+                attempt_generation,
+                ":" + task_id_digest if task_id_digest else "",
             )
             child = self.repository.create_legacy_task_execution(
                 parent["job_id"],
