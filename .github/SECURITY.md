@@ -2,10 +2,10 @@
 
 ## Supported versions
 
-Security fixes target the current default branch (`main`). The protected `develop`
-branch is a frozen legacy ref retained only while outstanding Issue and workflow
-references are reconciled. It is not a supported release or integration line;
-older commits and historical branches are not maintained release lines.
+Security fixes target the current default branch (`main`). The `develop` branch
+has been deleted and removed from the active ruleset scope. It is not a supported
+release or integration line; older commits and historical branches are not
+maintained release lines.
 
 ## Reporting a vulnerability
 
