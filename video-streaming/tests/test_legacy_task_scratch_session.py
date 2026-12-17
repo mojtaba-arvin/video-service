@@ -1,10 +1,12 @@
 """Unit tests for safe legacy task scratch sessions."""
 import hashlib
 import os
+import pickle
 import tempfile
 import unittest
 
 from video_streaming.execution.legacy_task_scratch import (
+    LegacyTaskConsumerAlreadyComplete,
     LegacyTaskScratchDownloadError,
     LegacyTaskScratchSession,
     source_reference_sha256,
@@ -87,6 +89,124 @@ class FakeRepository:
             if record["state"] == "ACTIVE":
                 record["state"] = "CLEANUP_PENDING"
         return len(self.records)
+
+
+class FakeConsumerRepository(FakeRepository):
+    def __init__(self, payload):
+        super().__init__()
+        self.parent_id = "parent-execution"
+        self.child_id = "consumer-execution"
+        self.payload = payload
+        self.source_digest = hashlib.sha256(
+            b"video\\0input-bucket\\0source/video.mp4"
+        ).hexdigest()
+        self.payload_digest = hashlib.sha256(payload).hexdigest()
+        self.parent = {
+            "id": self.parent_id,
+            "job_id": "job-1",
+            "task_family": "DOWNLOAD_INPUT",
+            "state": "HANDED_OFF",
+            "source_ref_sha256": self.source_digest,
+            "handoff_sha256": self.payload_digest,
+            "handoff_size_bytes": len(payload),
+        }
+        self.child = None
+        self.consumer_state = "PENDING"
+        self.source_reference = {
+            "bucket_name": "input-bucket",
+            "object_key": "source/video.mp4",
+            "file_name": "video.mp4",
+            "input_type": "video",
+            "source_ref_sha256": self.source_digest,
+        }
+
+    def get_legacy_task_consumer(self, execution_id, consumer_key):
+        if execution_id != self.parent_id or consumer_key != "playlist:0":
+            return None
+        return {
+            "execution_id": self.parent_id,
+            "consumer_key": consumer_key,
+            "state": self.consumer_state,
+            "execution_state": "HANDED_OFF",
+        }
+
+    def get_legacy_task_handoff(self, execution_id):
+        if execution_id == self.parent_id:
+            return {
+                "execution": dict(self.parent),
+                "scratch_records": [],
+            }
+        if self.child is not None and execution_id == self.child_id:
+            return {
+                "execution": dict(self.child),
+                "scratch_records": [],
+            }
+        return None
+
+    def get_legacy_task_source_reference(self, execution_id):
+        if execution_id == self.parent_id:
+            return dict(self.source_reference)
+        return None
+
+    def create_legacy_task_execution(
+            self, job_id, stage_key, task_family, source_ref_sha256):
+        if self.child is None:
+            self.child = {
+                "id": self.child_id,
+                "job_id": job_id,
+                "stage_key": stage_key,
+                "task_family": task_family,
+                "state": "PENDING",
+                "source_ref_sha256": source_ref_sha256,
+                "handoff_sha256": None,
+                "handoff_size_bytes": None,
+            }
+        else:
+            self.assertEqual_child_identity(
+                job_id, stage_key, task_family, source_ref_sha256
+            )
+        return dict(self.child)
+
+    def assertEqual_child_identity(
+            self, job_id, stage_key, task_family, source_ref_sha256):
+        assert self.child["job_id"] == job_id
+        assert self.child["stage_key"] == stage_key
+        assert self.child["task_family"] == task_family
+        assert self.child["source_ref_sha256"] == source_ref_sha256
+
+    def claim_legacy_task_execution(
+            self, execution_id, worker_id, boot_id, process_identity,
+            lease_ttl_seconds=300):
+        if self.child is None or execution_id != self.child_id:
+            raise AssertionError("unexpected consumer execution")
+        if self.child["state"] not in ("PENDING", "HANDED_OFF"):
+            raise AssertionError("consumer execution is not claimable")
+        self.child["state"] = "ACTIVE"
+        return {"lease_token": "consumer-lease-token"}
+
+    def record_legacy_task_handoff_content(
+            self, execution_id, lease_token, handoff_sha256,
+            handoff_size_bytes):
+        assert execution_id == self.child_id
+        assert lease_token == "consumer-lease-token"
+        self.child["handoff_sha256"] = handoff_sha256
+        self.child["handoff_size_bytes"] = handoff_size_bytes
+        return dict(self.child)
+
+    def finish_legacy_task_execution(
+            self, execution_id, lease_token, outcome, error_code=None):
+        assert execution_id == self.child_id
+        assert lease_token == "consumer-lease-token"
+        self.child["state"] = outcome
+        self.child["last_error_code"] = error_code
+        return dict(self.child)
+
+    def complete_legacy_task_consumer(
+            self, execution_id, consumer_key, outcome, error_code=None):
+        assert execution_id == self.parent_id
+        assert consumer_key == "playlist:0"
+        self.consumer_state = outcome
+        return self.get_legacy_task_consumer(execution_id, consumer_key)
 
 
 class FakeS3Service:
@@ -185,6 +305,103 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
             result["size_bytes"],
         )
         self.assertEqual(self.repository.execution["state"], "HANDED_OFF")
+
+    def test_consumer_handoff_refetches_on_worker_and_keeps_capabilities_local(self):
+        payload = b"video-data"
+        repository = FakeConsumerRepository(payload)
+        session = LegacyTaskScratchSession(
+            repository,
+            self.root_path,
+            "worker-b",
+            "boot-b",
+            {
+                "pid": 5353,
+                "start_ticks": 223457,
+                "pid_namespace_inode": 32,
+            },
+        )
+        with patch(
+                "video_streaming.execution.legacy_task_scratch.LegacyTaskExecutionHeartbeat",
+                return_value=FakeHeartbeat()):
+            handoff = session.acquire_consumer_handoff(
+                repository.parent_id,
+                "playlist:0",
+                FakeS3Service(payload),
+                attempt_generation=0,
+            )
+
+        self.assertEqual(handoff.file_path and os.path.basename(handoff.file_path),
+                         "video.mp4")
+        self.assertEqual(repository.child["state"], "ACTIVE")
+        self.assertEqual(repository.child["handoff_sha256"], repository.payload_digest)
+        self.assertEqual(repository.consumer_state, "PENDING")
+        self.assertNotIn("source/video.mp4", repr(handoff))
+        self.assertNotIn("consumer-lease-token", repr(handoff))
+        with self.assertRaises(TypeError):
+            pickle.dumps(handoff)
+
+        completed = session.finish_consumer_handoff(handoff, "COMPLETE")
+        self.assertEqual(completed["state"], "COMPLETE")
+        self.assertEqual(repository.child["state"], "COMPLETE")
+        self.assertTrue(all(
+            record["state"] == "CLEANUP_PENDING"
+            for record in repository.records.values()
+        ))
+
+    def test_retryable_consumer_failure_keeps_parent_consumer_pending(self):
+        payload = b"video-data"
+        repository = FakeConsumerRepository(payload)
+        session = LegacyTaskScratchSession(
+            repository,
+            self.root_path,
+            "worker-b",
+            "boot-b",
+            {
+                "pid": 5354,
+                "start_ticks": 223458,
+                "pid_namespace_inode": 32,
+            },
+        )
+        with patch(
+                "video_streaming.execution.legacy_task_scratch.LegacyTaskExecutionHeartbeat",
+                return_value=FakeHeartbeat()):
+            handoff = session.acquire_consumer_handoff(
+                repository.parent_id,
+                "playlist:0",
+                FakeS3Service(payload),
+                attempt_generation=0,
+            )
+        pending = session.finish_consumer_handoff(
+            handoff, "RETRYABLE", error_code="s3_timeout"
+        )
+        self.assertEqual(pending["state"], "PENDING")
+        self.assertEqual(repository.child["state"], "FAILED")
+        self.assertTrue(all(
+            record["state"] == "CLEANUP_PENDING"
+            for record in repository.records.values()
+        ))
+
+    def test_completed_consumer_duplicate_is_not_reacquired(self):
+        repository = FakeConsumerRepository(b"video-data")
+        repository.consumer_state = "COMPLETE"
+        session = LegacyTaskScratchSession(
+            repository,
+            self.root_path,
+            "worker-b",
+            "boot-b",
+            {
+                "pid": 5355,
+                "start_ticks": 223459,
+                "pid_namespace_inode": 32,
+            },
+        )
+        with self.assertRaises(LegacyTaskConsumerAlreadyComplete):
+            session.acquire_consumer_handoff(
+                repository.parent_id,
+                "playlist:0",
+                FakeS3Service(b"video-data"),
+                attempt_generation=1,
+            )
 
     def test_source_reference_hash_is_stable_and_scoped(self):
         first = source_reference_sha256(
