@@ -293,7 +293,10 @@ class CreateJobMixin(object):
                     custom_qualities=custom_qualities,
                     request_id=request_id,
                     output_id=output_id,
-                    is_hls=output.protocol == self.pb2.Protocol.HLS
+                    is_hls=output.protocol == self.pb2.Protocol.HLS,
+                    legacy_video_consumer_key=(
+                        output_id if not output.use_watermark else None
+                    ),
                 ),
                 # directory will come from create playlist task and callback
                 tasks.upload_directory.s(
@@ -348,7 +351,10 @@ class CreateJobMixin(object):
                     output_id=output_id,
                     thumbnail_time=output.thumbnail_time,
                     scale_width=output.options.scale_width,
-                    scale_height=output.options.scale_height
+                    scale_height=output.options.scale_height,
+                    legacy_video_consumer_key=(
+                        output_id if not output.use_watermark else None
+                    ),
                 ),
                 # file_path will come from generate_thumbnail task
                 tasks.upload_file.s(
