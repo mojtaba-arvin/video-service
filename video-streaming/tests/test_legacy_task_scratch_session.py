@@ -1,5 +1,6 @@
 """Unit tests for safe legacy task scratch sessions."""
 import hashlib
+import re
 import importlib
 import os
 import pickle
