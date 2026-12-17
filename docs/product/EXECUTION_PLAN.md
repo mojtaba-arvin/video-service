@@ -502,7 +502,7 @@ PR [#520](https://github.com/mojtaba-arvin/video-service/pull/520) merged at `70
 - `analyze_input` resolves source references in the worker and verifies immutable content SHA-256 and size on cross-worker re-fetch. The process-local `LegacyTaskConsumerHandoff` creates deterministic `PROCESS_OUTPUT` child executions, verifies/re-fetches the handoff, and keeps local paths and lease capabilities out of serialization.
 - Consumer completion is atomic across the child execution and parent consumer ledger. Retryable failures leave the parent consumer pending; active child attempts fence later generations. Private source locators are erased after terminal ownership is complete.
 
-**Active follow-on:** branch `work/issue-505-execution` is wiring the complete immutable output-consumer set before fan-out and worker-owned handoffs into `create_playlist`, `generate_thumbnail`, and `add_watermark`. It is not merged yet.
+**Active PR #521:** branch `work/issue-505-execution` wires the complete immutable output-consumer set before fan-out and worker-owned handoffs into `create_playlist`, `generate_thumbnail`, and `add_watermark`. It also requires Celery backend `SUCCESS` before consumer `COMPLETE` and can atomically reconcile a pending consumer from the exact task-ID-digest-bound result after duplicate delivery, without rerunning media work. Recovery is limited to the matching child attempt, including a reaper-marked `FAILED` child. Exact-head CI and fresh review are pending; the work is not merged yet.
 
 **Rollout remains disabled:** `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED=false` and `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED=false`. Do not remove legacy roots or mounts.
 
