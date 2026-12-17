@@ -169,8 +169,17 @@ def inputs_funnel(self,
             raise RuntimeError(
                 "video input durable execution was not aggregated"
             )
-        if result.get("watermark_path") and not result.get(
-                "legacy_watermark_execution_id"):
+        watermark_required = any(
+            job_details.get(key)
+            for key in (
+                "watermarked_outputs_ids",
+                "watermarked_playlists_ids",
+                "watermarked_thumbnails_ids",
+            )
+        )
+        if (
+                watermark_required
+                and not result.get("legacy_watermark_execution_id")):
             raise RuntimeError(
                 "watermark input durable execution was not aggregated"
             )
