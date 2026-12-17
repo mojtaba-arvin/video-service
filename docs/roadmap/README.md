@@ -1,5 +1,7 @@
 # Outcome backlog and delivery strategy
 
+> **Current repository governance (2026-12-17):** `main` is the GitHub default at `f9f73df596fffc4e7acce1a87af2a5cfc6b39e61`. `develop` remains protected as a compatibility branch. Active ruleset #27483712 (`Protect main and develop`) requires strict `Quality gates` and review-thread resolution, and blocks deletion/non-fast-forward updates. Historical dated snapshots below retain their original branch state; see [the migration completion record](../engineering/branch-naming-legacy-audit.md#default-branch-migration-completion--2026-12-17).
+
 This document is a **live backlog of product outcomes**, not a mandatory phase sequence. The outcome areas are related but independently valuable; work is selected by current risk, value, dependency, and available evidence.
 
 The delivery sequence, release gates, parallel workstreams, product metrics, and
@@ -65,7 +67,7 @@ guards), and the Attempt scratch isolation increments in PR #435, #440 and
 
 | Priority | Outcome lane | Verified state | Next acceptance evidence |
 |---|---|---|---|
-| P0 | Engineering foundation | **Partial** — pinned CI actions, Python 3.9/3.12 regression lanes, synthetic VOD fixtures, Dependency Review, Dependabot, agent guidance and stable aggregate `Quality gates` check (PR #88). Active `Protect develop` now requires PRs and `Quality gates`, while retaining deletion/non-fast-forward protection and no bypass actors | Verify the exact required check on a PR targeting `develop`; keep it green |
+| P0 | Engineering foundation | **Partial** — pinned CI actions, Python 3.9/3.12 regression lanes, synthetic VOD fixtures, Dependency Review, Dependabot, agent guidance and stable aggregate `Quality gates` check (PR #88). Active `Protect main and develop` requires PRs, strict `Quality gates`, review-thread resolution, deletion/non-fast-forward protection and no bypass actors | Verify the exact required check on a PR targeting `main`; keep it green |
 | P0 | Configuration and repository hygiene | **Done** — settings regressions and safe environment template/ignore checks (PR #55/#56) | Confirm historic development broker credentials are no longer accepted by any shared service |
 | P0 | Thumbnail correctness | **Done** — actual FFmpeg render plus FFprobe checks before completion (PR #57/#59) | Add failure/cancellation coverage to the complete workflow |
 | P0 | HLS/DASH correctness and publication | **Done** — package graph validation, expected rendition checks, bounded metadata probing, storage readback and manifest-last publication (PR #62/#64) | Add adversarial tests for cleanup/partial failure as the package contract evolves |

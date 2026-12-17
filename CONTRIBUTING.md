@@ -71,4 +71,4 @@ python3 scripts/validate_branch_name.py "$(git branch --show-current)"
 python3 -m unittest discover -s scripts -p 'test_validate_branch_name.py' -v
 ```
 
-The required `Quality gates` aggregate validates the actual PR head name after branch creation. This CI check is not a ref-creation hook. Existing nonconforming PR heads are inventoried and preserved; see the [legacy branch audit](docs/engineering/branch-naming-legacy-audit.md). The default-branch migration is tracked by [Issue #292](https://github.com/mojtaba-arvin/video-service/issues/292); keep `develop` protected as a compatibility branch.
+The required `Quality gates` aggregate validates the actual PR head name after branch creation. This CI check is not a ref-creation hook. Existing nonconforming PR heads are inventoried and preserved; see the [legacy branch audit](docs/engineering/branch-naming-legacy-audit.md). `main` is the GitHub default branch. `develop` remains protected for compatibility; see the completed [Issue #292 migration record](https://github.com/mojtaba-arvin/video-service/issues/292).
