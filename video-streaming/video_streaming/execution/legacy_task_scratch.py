@@ -3,9 +3,12 @@ import hashlib
 import os
 import re
 import secrets
+import time
 from datetime import datetime, timezone
 
 from celery.exceptions import Retry
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from video_streaming import settings
 from video_streaming.workflows.domain import (
@@ -672,11 +675,18 @@ class LegacyTaskConsumerHandoffMixin:
         finalization_error = None
         for handoff in reversed(handoffs):
             try:
-                session.finish_consumer_handoff(
-                    handoff,
-                    outcome,
-                    error_code=error_codes.get(outcome),
-                )
+                for attempt in range(3):
+                    try:
+                        session.finish_consumer_handoff(
+                            handoff,
+                            outcome,
+                            error_code=error_codes.get(outcome),
+                        )
+                        break
+                    except SQLAlchemyError:
+                        if attempt == 2:
+                            raise
+                        time.sleep(0.2 * (2 ** attempt))
             except Exception as exc:
                 handoff.heartbeat.stop_background_renewal()
                 self.logger.exception(
