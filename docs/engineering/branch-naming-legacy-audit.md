@@ -191,3 +191,13 @@ The historical inventories above remain immutable snapshots of their audit dates
 - PR #507 upgraded the target Gateway pin; PR #508 merged CI/workflow, contributor-guidance, and branch-sync updates. Push CI and Dependency Review include both `main` and compatibility `develop`.
 
 `develop` remained a protected compatibility branch immediately after the Issue #292 migration. **Current follow-up policy (2026-12-17):** `main` is the only supported PR/CI integration branch; `develop` is frozen and retained only while outstanding Issue/workflow references are reconciled. The current workflow and contributor guidance no longer target it. Its deletion remains a separate guarded lifecycle operation and must pass Gateway GH-005 preflight.
+
+## Final follow-up — 2026-12-17: frozen develop ref deleted
+
+This section supersedes the earlier 2026-12-17 follow-up paragraph that described `develop` as frozen and awaiting a separate deletion request. All earlier inventories remain immutable historical snapshots.
+
+- GitHub default branch is `main` at `2affe9b567c17273586ac0556ad1f752bb1e071b`; it remains protected.
+- Gateway GH-005 request [#7884](https://github.com/mojtaba-arvin/github-agent-gateway/issues/7884) deleted `refs/heads/develop` at expected SHA `f9f73df596fffc4e7acce1a87af2a5cfc6b39e61`. Its live preflight verified `ahead_by=0`, `behind_by=53`, `changed_path_count=0`, no open PRs, no linked Issue work, and no active/queued workflows. The response records `unique_content_discarded=false`; no unique commit or changed path was discarded.
+- Gateway GH-014 request [#7820](https://github.com/mojtaba-arvin/github-agent-gateway/issues/7820) removed the dedicated `develop` ruleset scope. The live ruleset read now reports [#27483712](https://github.com/mojtaba-arvin/video-service/rules/27483712) as `Protect main`, active and scoped to `~DEFAULT_BRANCH` and `refs/heads/main`, retaining strict `Quality gates`, review-thread resolution, deletion/non-fast-forward protection, and no bypass actors.
+- Post-deletion branch inventory contains `main` and the temporary PR #520 head `work/issue-506-execution`; `main` is the only long-lived integration branch. PR #520 must merge or its branch must be deleted under the normal branch-lifecycle policy.
+- No archive tag, force-push, direct default-branch push, or protection bypass was used.
