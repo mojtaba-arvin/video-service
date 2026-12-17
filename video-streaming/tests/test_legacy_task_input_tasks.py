@@ -419,14 +419,16 @@ class LegacyInputFunnelTests(unittest.TestCase):
             },
         )
         task.cache.set(
-            CacheKeysTemplates.LEGACY_VIDEO_EXECUTION_ID.format(
-                request_id="job-1"
+            CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID.format(
+                request_id="job-1",
+                input_type=InputType.VIDEO_INPUT,
             ),
             "video-execution",
         )
         task.cache.set(
-            CacheKeysTemplates.LEGACY_WATERMARK_EXECUTION_ID.format(
-                request_id="job-1"
+            CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID.format(
+                request_id="job-1",
+                input_type=InputType.WATERMARK_INPUT,
             ),
             "watermark-execution",
         )
@@ -481,8 +483,9 @@ class LegacyInputFunnelTests(unittest.TestCase):
             },
         )
         task.cache.set(
-            CacheKeysTemplates.LEGACY_VIDEO_EXECUTION_ID.format(
-                request_id="job-1"
+            CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID.format(
+                request_id="job-1",
+                input_type=InputType.VIDEO_INPUT,
             ),
             "video-execution",
         )
