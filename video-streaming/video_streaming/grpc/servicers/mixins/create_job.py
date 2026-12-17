@@ -495,11 +495,26 @@ class CreateJobMixin(object):
             if not input_object.s3_input.key or input_object.s3_input.key.isspace():
                 # watermark is optional input, skip it if empty
                 continue
+            source_bucket = input_object.s3_input.bucket
+            source_key = input_object.s3_input.key
+            if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+                source_file_name = source_key.rpartition("/")[2]
+                if (
+                        not source_bucket
+                        or len(source_bucket) > 255
+                        or "/" in source_bucket
+                        or "\\" in source_bucket
+                        or len(source_key.encode("utf-8")) > 1024
+                        or not source_file_name
+                        or source_file_name in (".", "..")
+                        or len(source_file_name.encode("utf-8")) > 255
+                        or "\\" in source_file_name):
+                    raise ValueError("invalid legacy input source reference")
             input_specs.append({
                 "input_number": input_number,
                 "input_type": input_type,
-                "bucket_name": input_object.s3_input.bucket,
-                "object_key": input_object.s3_input.key,
+                "bucket_name": source_bucket,
+                "object_key": source_key,
             })
             if not settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
                 first_level.append(
