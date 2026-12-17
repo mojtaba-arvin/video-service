@@ -3256,6 +3256,36 @@ class WorkflowRepository:
                 )
             return self._legacy_task_execution_snapshot(record)
 
+    def get_legacy_task_consumer_attempt(
+            self, parent_execution_id, consumer_key):
+        """Return the latest durable child attempt for one registered consumer."""
+        consumer_key = str(consumer_key or "").strip()
+        digest = hashlib.sha256(consumer_key.encode("utf-8")).hexdigest()[:48]
+        prefix = "legacy-consumer:{}:{}:".format(
+            str(parent_execution_id), digest
+        )
+        with self._session() as session:
+            parent = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(parent_execution_id)
+                )
+            ).scalar_one_or_none()
+            if parent is None:
+                return None
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.job_id == parent.job_id,
+                    LegacyTaskExecutionRecord.task_family == "PROCESS_OUTPUT",
+                    LegacyTaskExecutionRecord.stage_key.like(prefix + "%"),
+                ).order_by(
+                    LegacyTaskExecutionRecord.attempt_generation.desc(),
+                    LegacyTaskExecutionRecord.created_at.desc(),
+                ).limit(1)
+            ).scalar_one_or_none()
+            if record is None:
+                return None
+            return self._legacy_task_execution_snapshot(record)
+
     def get_legacy_task_execution_by_stage(self, job_id, stage_key):
         """Look up a deterministic legacy task stage without creating it."""
         with self._session() as session:
