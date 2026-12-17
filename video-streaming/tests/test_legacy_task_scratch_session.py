@@ -98,7 +98,7 @@ class FakeConsumerRepository(FakeRepository):
         self.child_id = "consumer-execution"
         self.payload = payload
         self.source_digest = hashlib.sha256(
-            b"video\\0input-bucket\\0source/video.mp4"
+            b"video\0input-bucket\0source/video.mp4"
         ).hexdigest()
         self.payload_digest = hashlib.sha256(payload).hexdigest()
         self.parent = {
