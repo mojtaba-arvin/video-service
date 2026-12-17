@@ -35,14 +35,15 @@ class AddWatermarkTask(
         ChainCallbackMixin,
         LegacyTaskConsumerHandoffMixin,
         AddWatermarkMixin,
-    legacy_input_consumer_bindings = (
-        ("legacy_video_execution_id", "legacy_video_consumer_key", "video_path"),
-        ("legacy_watermark_execution_id", "legacy_watermark_consumer_key", "watermark_path"),
-    )
 
         BaseStreamingTask,
         ABC
         ):
+
+    legacy_input_consumer_bindings = (
+        ("legacy_video_execution_id", "legacy_video_consumer_key", "video_path"),
+        ("legacy_watermark_execution_id", "legacy_watermark_consumer_key", "watermark_path"),
+    )
 
     # rewrite BaseOutputMixin.save_failed
     def save_failed(self, request_id, output_id):
