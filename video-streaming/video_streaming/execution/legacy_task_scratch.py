@@ -436,11 +436,16 @@ class LegacyTaskScratchSession:
                 handoff.parent_execution_id, handoff.consumer_key
             )
 
+        terminal_error_code = (
+            error_code if outcome == "FAILED" else None
+        )
+        if outcome == "FAILED" and terminal_error_code is None:
+            terminal_error_code = "consumer_task_failed"
         self.repository.finish_legacy_task_execution(
             handoff.execution_id,
             handoff.lease_token,
             outcome=outcome,
-            error_code=error_code,
+            error_code=terminal_error_code,
         )
         self.repository.mark_legacy_task_scratch_cleanup_pending(
             handoff.execution_id
@@ -449,7 +454,7 @@ class LegacyTaskScratchSession:
             handoff.parent_execution_id,
             handoff.consumer_key,
             outcome=outcome,
-            error_code=error_code,
+            error_code=terminal_error_code,
         )
         handoff._finished = True
         return consumer
