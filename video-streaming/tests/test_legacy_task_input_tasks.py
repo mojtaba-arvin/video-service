@@ -1,4 +1,5 @@
 """Tests for legacy task input metadata propagation."""
+import importlib
 import inspect
 import unittest
 from types import SimpleNamespace
@@ -9,6 +10,10 @@ from video_streaming.core.constants import CacheKeysTemplates
 from video_streaming.ffmpeg.constants import InputType
 from video_streaming.ffmpeg.tasks.inputs_funnel import inputs_funnel
 from video_streaming.ffmpeg.tasks.download_input import download_input
+
+download_input_module = importlib.import_module(
+    "video_streaming.ffmpeg.tasks.download_input"
+)
 from video_streaming.ffmpeg.tasks.check_input_key import check_input_key
 from video_streaming.ffmpeg.tasks.analyze_input import (
     analyze_input,
@@ -214,7 +219,10 @@ class LegacyInputFunnelTests(unittest.TestCase):
 
     def test_download_retry_creates_new_execution_from_private_source_reference(self):
         repository = Mock()
-        repository.get_legacy_task_execution.return_value = {"state": "FAILED"}
+        repository.get_legacy_task_execution.return_value = {
+            "state": "FAILED",
+            "source_ref_sha256": "b" * 64,
+        }
         repository.get_legacy_task_execution_by_stage.return_value = None
         source_reference = {
             "bucket_name": "input-bucket",
@@ -268,19 +276,23 @@ class LegacyInputFunnelTests(unittest.TestCase):
         }
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
-             patch(
-                "video_streaming.ffmpeg.tasks.download_input.get_workflow_repository",
+             patch.object(
+                download_input_module,
+                "get_workflow_repository",
                 return_value=repository), \
-             patch(
-                "video_streaming.ffmpeg.tasks.download_input.current_legacy_task_scratch_session",
+             patch.object(
+                download_input_module,
+                "current_legacy_task_scratch_session",
                 return_value=session), \
              patch(
                 "video_streaming.ffmpeg.tasks.download_input.LegacyTaskExecutionHeartbeat"), \
-             patch(
-                "video_streaming.ffmpeg.tasks.download_input.S3Service.get_object_size",
+             patch.object(
+                download_input_module.S3Service,
+                "get_object_size",
                 return_value=4096), \
-             patch(
-                "video_streaming.ffmpeg.tasks.download_input.S3DownloadCallback",
+             patch.object(
+                download_input_module,
+                "S3DownloadCallback",
                 return_value=SimpleNamespace(progress=None)):
             result = download_input._orig_run.__func__(
                 task,
@@ -323,8 +335,9 @@ class LegacyInputFunnelTests(unittest.TestCase):
         )
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
-             patch(
-                "video_streaming.ffmpeg.tasks.download_input.get_workflow_repository",
+             patch.object(
+                download_input_module,
+                "get_workflow_repository",
                 return_value=repository):
             result = download_input._orig_run.__func__(
                 task,
