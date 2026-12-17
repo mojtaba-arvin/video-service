@@ -178,8 +178,15 @@ class FakeConsumerRepository(FakeRepository):
             consumer_parent_id=None, consumer_key=None):
         if self.child is None or self.child["state"] in (
                 "FAILED", "CANCELLED"):
+            stage_parts = stage_key.split(":")
+            generation_text = (
+                stage_parts[-2]
+                if len(stage_parts) >= 5
+                and re.fullmatch(r"[a-f0-9]{24}", stage_parts[-1])
+                else stage_parts[-1]
+            )
             self.child_id = "consumer-execution-{}".format(
-                int(stage_key.rsplit(":", 1)[1])
+                int(generation_text)
             )
             self.child = {
                 "id": self.child_id,
@@ -187,7 +194,7 @@ class FakeConsumerRepository(FakeRepository):
                 "stage_key": stage_key,
                 "task_family": task_family,
                 "state": "PENDING",
-                "attempt_generation": int(stage_key.rsplit(":", 1)[1]),
+                "attempt_generation": int(generation_text),
                 "source_ref_sha256": source_ref_sha256,
                 "handoff_sha256": None,
                 "handoff_size_bytes": None,
@@ -241,12 +248,20 @@ class FakeConsumerRepository(FakeRepository):
 
     def finish_legacy_task_consumer_attempt(
             self, parent_execution_id, consumer_key, consumer_execution_id,
-            lease_token, outcome, error_code=None):
+            lease_token, outcome, error_code=None, task_id=None):
         assert parent_execution_id == self.parent_id
         assert consumer_key == "playlist:0"
         assert consumer_execution_id == self.child_id
-        assert lease_token == "consumer-lease-token"
-        assert self.child["state"] == "ACTIVE"
+        if lease_token is None:
+            assert outcome == "COMPLETE"
+            assert task_id
+            assert self.child["stage_key"].endswith(
+                ":" + legacy_task_scratch_module.legacy_task_consumer_task_id_digest(task_id)
+            )
+            assert self.child["state"] in ("ACTIVE", "FAILED", "COMPLETE")
+        else:
+            assert lease_token == "consumer-lease-token"
+            assert self.child["state"] == "ACTIVE"
         self.child["state"] = (
             "FAILED" if outcome == "RETRYABLE" else outcome
         )
