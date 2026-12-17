@@ -270,7 +270,11 @@ def current_legacy_task_scratch_session(repository):
     )
 
 def source_reference_sha256(bucket_name, object_key, input_type):
-    """Hash a canonical source reference without persisting the raw object key."""
+    """Hash a canonical source locator for immutable execution binding.
+
+    The caller may persist the locator only in the internal execution record;
+    it must never be copied into Celery arguments, results or cache metadata.
+    """
     if not all(isinstance(value, str) and value for value in (
             bucket_name, object_key, input_type)):
         raise ValueError("bucket, object key and input type are required")
