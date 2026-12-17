@@ -5,7 +5,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [develop]
+    branches: [develop, main]
   workflow_dispatch:
     inputs:
       gateway_request_id:
@@ -419,7 +419,7 @@ jobs:
   vod-e2e:
     name: gRPC → Celery → FFmpeg → storage (Python ${{ matrix.python-version }})
     needs: [detect-changes]
-    # Full media/broker/process acceptance runs after merge on develop and on explicit integration dispatch.
+    # Full media/broker/process acceptance runs after merge on the protected default branch and on compatibility develop during migration, plus explicit integration dispatch.
     if: needs.detect-changes.outputs.runtime == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
