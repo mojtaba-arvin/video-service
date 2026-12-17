@@ -195,6 +195,15 @@ class LegacyTaskExecutionRecord(Base):
             name="ck_workflow_legacy_task_source_hash",
         ),
         CheckConstraint(
+            "(source_bucket IS NULL AND source_object_key IS NULL "
+            "AND source_file_name IS NULL AND source_input_type IS NULL) OR "
+            "(source_bucket IS NOT NULL AND length(source_bucket) > 0 "
+            "AND source_object_key IS NOT NULL AND length(source_object_key) > 0 "
+            "AND source_file_name IS NOT NULL AND length(source_file_name) > 0 "
+            "AND source_input_type IN ('video', 'watermark'))",
+            name="ck_workflow_legacy_task_source_reference",
+        ),
+        CheckConstraint(
             "(handoff_sha256 IS NULL AND handoff_size_bytes IS NULL) OR "
             "(handoff_sha256 IS NOT NULL AND length(handoff_sha256) = 64 "
             "AND handoff_size_bytes >= 0)",
@@ -237,6 +246,10 @@ class LegacyTaskExecutionRecord(Base):
     lease_token_sha256 = Column(String(64), nullable=True)
     lease_expires_at = Column(DateTime(timezone=True), nullable=True)
     source_ref_sha256 = Column(String(64), nullable=False)
+    source_bucket = Column(String(255), nullable=True)
+    source_object_key = Column(String(1024), nullable=True)
+    source_file_name = Column(String(255), nullable=True)
+    source_input_type = Column(String(32), nullable=True)
     handoff_sha256 = Column(String(64), nullable=True)
     handoff_size_bytes = Column(BigInteger, nullable=True)
     last_error_code = Column(String(128), nullable=True)
@@ -2731,6 +2744,124 @@ class WorkflowRepository:
                 },
             )
             return self._legacy_task_execution_snapshot(record, created=True)
+
+    def set_legacy_task_source_reference(
+            self, execution_id, lease_token, bucket_name, object_key,
+            file_name, input_type, now=None):
+        """Persist the private source locator under the current download lease.
+
+        The raw locator is kept in the internal execution row only. It is
+        excluded from execution snapshots, events, task results and cache
+        metadata; workers resolve it in-process by opaque execution ID.
+        """
+        bucket_name = str(bucket_name or "").strip()
+        object_key = str(object_key or "").strip()
+        file_name = str(file_name or "").strip()
+        input_type = str(input_type or "").strip().lower()
+        if (
+                not bucket_name or len(bucket_name) > 255
+                or not object_key or len(object_key) > 1024
+                or not file_name or len(file_name) > 255
+                or file_name in (".", "..")
+                or "/" in file_name or "\\" in file_name
+                or "\\x00" in bucket_name + object_key + file_name
+                or input_type not in ("video", "watermark")):
+            raise ValueError("invalid legacy task source reference")
+        source_digest = hashlib.sha256(
+            "\\0".join((input_type, bucket_name, object_key)).encode("utf-8")
+        ).hexdigest()
+        if not isinstance(lease_token, str) or not lease_token:
+            raise ValueError("lease_token is required")
+        now = now or utcnow()
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        with self._session.begin() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if (
+                    record is None
+                    or record.task_family != "DOWNLOAD_INPUT"
+                    or record.state != "ACTIVE"
+                    or record.source_ref_sha256 != source_digest
+                    or not record.lease_token_sha256
+                    or not hmac.compare_digest(
+                        record.lease_token_sha256, lease_hash
+                    )
+                    or record.lease_expires_at is None
+                    or record.lease_expires_at <= now):
+                raise AttemptLeaseLost(
+                    "legacy input source reference requires the current download lease"
+                )
+            existing = (
+                record.source_bucket,
+                record.source_object_key,
+                record.source_file_name,
+                record.source_input_type,
+            )
+            requested = (bucket_name, object_key, file_name, input_type)
+            if any(value is not None for value in existing) and existing != requested:
+                raise IdempotencyConflict(
+                    "legacy task execution source reference is immutable"
+                )
+            record.source_bucket = bucket_name
+            record.source_object_key = object_key
+            record.source_file_name = file_name
+            record.source_input_type = input_type
+            record.updated_at = now
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == record.job_id
+                )
+            ).scalar_one()
+            _record_event(
+                session,
+                record.job_id,
+                workflow.id,
+                "LEGACY_TASK_SOURCE_REFERENCE_REGISTERED",
+                payload={
+                    "execution_id": record.id,
+                    "stage_key": record.stage_key,
+                    "source_ref_sha256": record.source_ref_sha256,
+                    "input_type": input_type,
+                },
+            )
+            return self._legacy_task_execution_snapshot(record)
+
+    def get_legacy_task_source_reference(self, execution_id):
+        """Resolve a private source locator only for a durable handed-off input."""
+        with self._session() as session:
+            record = session.get(
+                LegacyTaskExecutionRecord, str(execution_id)
+            )
+            if (
+                    record is None
+                    or record.task_family != "DOWNLOAD_INPUT"
+                    or record.state != "HANDED_OFF"
+                    or not record.source_bucket
+                    or not record.source_object_key
+                    or not record.source_file_name
+                    or not record.source_input_type):
+                return None
+            expected = hashlib.sha256(
+                "\\0".join((
+                    record.source_input_type,
+                    record.source_bucket,
+                    record.source_object_key,
+                )).encode("utf-8")
+            ).hexdigest()
+            if not hmac.compare_digest(expected, record.source_ref_sha256):
+                raise InvalidStateTransition(
+                    "legacy task source reference no longer matches its immutable digest"
+                )
+            return {
+                "bucket_name": record.source_bucket,
+                "object_key": record.source_object_key,
+                "file_name": record.source_file_name,
+                "input_type": record.source_input_type,
+                "source_ref_sha256": record.source_ref_sha256,
+            }
 
     def get_legacy_task_execution(self, execution_id):
         with self._session() as session:
