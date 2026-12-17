@@ -2,14 +2,13 @@
 
 ## Verified current state
 
-As of 17 December 2026, the repository has one active repository ruleset named
-`Protect develop` (ID 27483712) targeting `~DEFAULT_BRANCH`. The live payload
-requires pull requests and the strict `Quality gates` status check, blocks
-branch deletion and non-fast-forward updates, permits merge and rebase methods,
-and has no bypass actors. It currently requires zero approving reviews and
-has review-thread resolution disabled. Issue #292 requires review-thread
-resolution to be enabled as part of the migration; do not describe it as active
-until Gateway read-back confirms the updated rule.
+As of 17 December 2026, GitHub reports `main` as the repository default at
+`f9f73df596fffc4e7acce1a87af2a5cfc6b39e61`. The active ruleset is
+`Protect main and develop` (ID 27483712); it targets `~DEFAULT_BRANCH` and
+explicitly includes `refs/heads/main` and `refs/heads/develop`. Gateway GH-026
+changed the default from `develop` to `main` with an exact expected target SHA
+and verified read-back. The `main` and `develop` refs are identical at the
+migration point.
 
 The `Commit identity` validator is enforced as a dependency of the required
 `Quality gates` job for pull requests. This avoids requiring an additional
@@ -20,15 +19,15 @@ validator after its initial installation.
 
 ## Verified active ruleset contract
 
-The active `Protect develop` ruleset (ID 27483712) currently enforces:
+The active `Protect main and develop` ruleset (ID 27483712) enforces:
 
 - Pull requests before merging; merge and rebase are allowed. Preserve this non-squash path.
 - Strict required status check: exactly `Quality gates`.
-- Review-thread resolution is currently disabled in the live payload; enable it during the Issue #292 migration and verify the read-back.
+- All pull-request review conversations must be resolved.
 - Branch deletion and non-fast-forward updates are blocked.
 - No bypass actors are configured.
 - Required approving review count is zero, code-owner approval is disabled, and last-push approval is disabled. This is intentional for the single-maintainer repository; do not add a self-approval requirement that the maintainer cannot satisfy.
-- `require_extra_approval_for_unattributed_changes` is enabled by GitHub, but it only adds an approval when Copilot opens a PR without a human collaborator and the configured approval count is non-zero. With the current approval count of zero, it does not add an owner-only approval gate.
+- `require_extra_approval_for_unattributed_changes` is disabled; it adds no extra approval gate.
 
 The read-only `Commit identity` job runs on every PR and is a dependency of
 `Quality gates`. The aggregate explicitly fails when the identity job fails
@@ -48,7 +47,7 @@ a required ruleset status check. Do not silently change this contract.
 
 ## Additional recommended repository settings (not verified in this ruleset audit)
 
-1. Migrate the default branch from `develop` to `main` through the guarded Gateway GH-026 operation tracked in [Issue #292](https://github.com/mojtaba-arvin/video-service/issues/292); keep both branches protected during the transition.
+1. Completed 17 December 2026: `main` is the default branch and `develop` remains explicitly protected as a compatibility branch. See [Issue #292](https://github.com/mojtaba-arvin/video-service/issues/292).
 2. Enable automatic deletion of head branches after PR merge.
 3. Preserve merge commits and rebase merges. Do not require squash merging; maintainers use non-squash history-preserving merges.
 4. Set the default GITHUB_TOKEN permission to read-only; each workflow declares
@@ -136,12 +135,12 @@ redundant services and irrelevant test categories first.
 
 ## Administrative settings outside repository code
 
-The active `Protect develop` ruleset has been read back through the configured Gateway. The ordinary GitHub connector does not expose ruleset writes; use the qualified Gateway GH-014 operation for the exact ruleset update. Other repository-level settings (security switches, default token permissions,
+The active `Protect main and develop` ruleset has been read back through the configured Gateway. The qualified Gateway GH-014 ruleset update and GH-026 default-branch operation are available through the target's pinned Gateway instance and were used for this migration. Other repository-level settings (security switches, default token permissions,
 automatic head-branch deletion, and allowed Actions) remain administrative
 settings. Do not create owner-only follow-up tasks for a check that can be
 enforced through the existing required `Quality gates` aggregate.
 
 
-## Default-branch migration blocker
+## Default-branch migration completed
 
-The canonical branch policy requires `main` as the default branch. The repository still reports `develop` as default at this stage. The pinned Gateway GH-026 operation is now available through the upgraded target pin. Before switching, create `main` from the exact release-ready `develop` SHA, add explicit protection coverage for both `main` and `develop`, retain strict `Quality gates`, deletion and non-fast-forward protection, and enable review-thread resolution as required by Issue #292. Verify both the updated ruleset and target branch SHA before the GH-026 default-branch update. Keep `develop` as a protected compatibility branch.
+Issue #292 completed on 2026-12-17. `main` is the GitHub default at `f9f73df596fffc4e7acce1a87af2a5cfc6b39e61`; `develop` remains protected as a compatibility branch. Gateway request [#7610](https://github.com/mojtaba-arvin/github-agent-gateway/issues/7610) changed the repository default from `develop` to `main` only after verifying the exact target SHA, and the result read back `default_branch=main` with `verified=true`. Gateway request [#7609](https://github.com/mojtaba-arvin/github-agent-gateway/issues/7609) updated ruleset #27483712 to `Protect main and develop`, explicitly covering both refs and `~DEFAULT_BRANCH`. The final ruleset retains strict `Quality gates`, deletion protection, non-fast-forward protection, merge/rebase methods and no bypass actors; it requires review-thread resolution. Push CI and Dependency Review now include both branches, and PR synchronization supports both bases. Keep `develop` until dependent work is migrated; do not delete or force-update it as part of this completed default-branch change.
