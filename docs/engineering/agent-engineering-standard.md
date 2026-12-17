@@ -31,7 +31,7 @@ Default to one writer per shared file, interface, migration, protobuf contract, 
 
 ## 3. Task lifecycle
 
-1. **Discover:** read `AGENTS.md`, relevant skills, current-state docs, owning Issue/ADR, latest `develop`, open PRs and branches. Search for overlapping work and unmerged predecessors.
+1. **Discover:** read `AGENTS.md`, relevant skills, current-state docs, owning Issue/ADR, latest `main`, open PRs and branches. Search for overlapping work and unmerged predecessors.
 2. **Frame:** write one outcome, explicit non-goals, acceptance criteria, affected paths, risk class, dependencies, rollback and verification plan.
 3. **Design:** inspect implementation and tests; document state transitions and compatibility before persistence/API/security changes. Record material decisions in an ADR.
 4. **Assign:** split only independent deliverables. Name one owner per mutable surface and define exact file/path boundaries and handoff dependencies.
