@@ -2791,7 +2791,7 @@ class WorkflowRepository:
                     )
                 consumer_digest = hashlib.sha256(
                     consumer_key.encode("utf-8")
-                ).hexdigest()[:48]
+                ).hexdigest()[:36]
                 consumer_prefix = "legacy-consumer:{}:{}:".format(
                     parent.id, consumer_digest
                 )
@@ -2799,12 +2799,23 @@ class WorkflowRepository:
                     raise ValueError(
                         "consumer child stage key is not bound to its parent"
                     )
-                generation_text = stage_key[len(consumer_prefix):]
-                if not re.fullmatch(r"(?:0|[1-9][0-9]{0,9})", generation_text):
+                generation_parts = stage_key[len(consumer_prefix):].split(":")
+                if (
+                        len(generation_parts) not in (1, 2)
+                        or not re.fullmatch(
+                            r"(?:0|[1-9][0-9]{0,9})", generation_parts[0]
+                        )
+                        or (
+                            len(generation_parts) == 2
+                            and not re.fullmatch(
+                                r"[a-f0-9]{24}", generation_parts[1]
+                            )
+                        )):
                     raise ValueError(
-                        "consumer child stage key must include a numeric generation"
+                        "consumer child stage key must include a generation "
+                        "and optional Celery task identity digest"
                     )
-                consumer_attempt_generation = int(generation_text)
+                consumer_attempt_generation = int(generation_parts[0])
                 if consumer_attempt_generation > 2147483647:
                     raise ValueError("consumer attempt generation is out of range")
 
@@ -3269,7 +3280,7 @@ class WorkflowRepository:
             self, parent_execution_id, consumer_key):
         """Return the latest durable child attempt for one registered consumer."""
         consumer_key = str(consumer_key or "").strip()
-        digest = hashlib.sha256(consumer_key.encode("utf-8")).hexdigest()[:48]
+        digest = hashlib.sha256(consumer_key.encode("utf-8")).hexdigest()[:36]
         prefix = "legacy-consumer:{}:{}:".format(
             str(parent_execution_id), digest
         )
@@ -3525,7 +3536,7 @@ class WorkflowRepository:
             raise ValueError("legacy task consumer key is invalid")
         consumer_digest = hashlib.sha256(
             consumer_key.encode("utf-8")
-        ).hexdigest()[:48]
+        ).hexdigest()[:36]
         with self._session() as session:
             parent = session.get(
                 LegacyTaskExecutionRecord, str(parent_execution_id)
@@ -3749,7 +3760,7 @@ class WorkflowRepository:
 
     def finish_legacy_task_consumer_attempt(
             self, parent_execution_id, consumer_key, consumer_execution_id,
-            lease_token, outcome, error_code=None, now=None):
+            lease_token, outcome, error_code=None, now=None, task_id=None):
         """Atomically finish one PROCESS_OUTPUT attempt and its parent consumer."""
         consumer_key = str(consumer_key or "").strip()
         outcome = str(outcome or "").strip().upper()
@@ -3760,8 +3771,21 @@ class WorkflowRepository:
                 or outcome not in (
                     "COMPLETE", "FAILED", "CANCELLED", "RETRYABLE"
                 )
-                or not isinstance(lease_token, str) or not lease_token):
-            raise ValueError("consumer attempt identity, outcome and lease are required")
+                or (
+                    lease_token is None
+                    and (
+                        outcome != "COMPLETE"
+                        or not isinstance(task_id, str)
+                        or not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id)
+                    )
+                )
+                or (
+                    lease_token is not None
+                    and (not isinstance(lease_token, str) or not lease_token)
+                )):
+            raise ValueError(
+                "consumer attempt identity, outcome and lease or task-result proof are required"
+            )
         if error_code is not None:
             error_code = str(error_code).strip().lower()
             if (
@@ -3773,7 +3797,14 @@ class WorkflowRepository:
         if outcome == "RETRYABLE" and error_code is None:
             error_code = "consumer_task_retryable"
         now = now or utcnow()
-        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        recovery_task_id_digest = (
+            hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:24]
+            if lease_token is None else None
+        )
+        lease_hash = (
+            hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+            if lease_token is not None else None
+        )
         child_outcome = "FAILED" if outcome == "RETRYABLE" else outcome
         parent_outcome = None if outcome == "RETRYABLE" else outcome
         with self._session.begin() as session:
@@ -3803,7 +3834,7 @@ class WorkflowRepository:
                 )
             consumer_digest = hashlib.sha256(
                 consumer_key.encode("utf-8")
-            ).hexdigest()[:48]
+            ).hexdigest()[:36]
             expected_stage_prefix = "legacy-consumer:{}:{}:".format(
                 parent.id, consumer_digest
             )
@@ -3817,7 +3848,16 @@ class WorkflowRepository:
                     "consumer attempt is not bound to a handed-off parent input"
                 )
 
-            if child.state in ("COMPLETE", "FAILED", "CANCELLED"):
+            recovered_terminal = (
+                lease_token is None
+                and outcome == "COMPLETE"
+                and consumer.state == "PENDING"
+                and child.state in ("FAILED", "COMPLETE")
+                and child.stage_key.endswith(":" + recovery_task_id_digest)
+            )
+            if (
+                    child.state in ("COMPLETE", "FAILED", "CANCELLED")
+                    and not recovered_terminal):
                 if child.state != child_outcome:
                     raise IdempotencyConflict(
                         "consumer execution already has a different terminal outcome"
@@ -3866,24 +3906,29 @@ class WorkflowRepository:
                 raise IdempotencyConflict(
                     "legacy task consumer already has a different terminal outcome"
                 )
+            lease_ownership_valid = (
+                lease_token is not None
+                and child.state == "ACTIVE"
+                and bool(child.lease_token_sha256)
+                and hmac.compare_digest(child.lease_token_sha256, lease_hash)
+                and child.lease_expires_at is not None
+                and child.lease_expires_at > now
+            )
+            task_result_recovery_valid = (
+                lease_token is None
+                and outcome == "COMPLETE"
+                and child.state in ("ACTIVE", "FAILED", "COMPLETE")
+                and child.stage_key.endswith(":" + recovery_task_id_digest)
+            )
+            verified_handoff = (
+                child.handoff_sha256 is not None
+                and child.handoff_size_bytes is not None
+                and child.handoff_sha256 == parent.handoff_sha256
+                and child.handoff_size_bytes == parent.handoff_size_bytes
+            )
             if (
-                    child.state != "ACTIVE"
-                    or not child.lease_token_sha256
-                    or not hmac.compare_digest(
-                        child.lease_token_sha256, lease_hash
-                    )
-                    or child.lease_expires_at is None
-                    or child.lease_expires_at <= now
-                    or (
-                        outcome == "COMPLETE"
-                        and (
-                            child.handoff_sha256 is None
-                            or child.handoff_size_bytes is None
-                            or child.handoff_sha256 != parent.handoff_sha256
-                            or child.handoff_size_bytes != parent.handoff_size_bytes
-                        )
-                    )):
-
+                    not (lease_ownership_valid or task_result_recovery_valid)
+                    or (outcome == "COMPLETE" and not verified_handoff)):
                 raise AttemptLeaseLost(
                     "consumer attempt no longer owns the verified input handoff"
                 )
@@ -4001,6 +4046,7 @@ class WorkflowRepository:
                     "cancelled_count": summary["cancelled_count"],
                     "parent_execution_outcome": parent.state,
                     "error_code": error_code,
+                    "result_recovered_from_backend": lease_token is None,
                 },
             )
             return self._legacy_task_consumer_summary(parent, records)
