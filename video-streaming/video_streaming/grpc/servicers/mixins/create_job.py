@@ -762,8 +762,16 @@ class CreateJobMixin(object):
                     ),
                     "result_details": {
                         "reference_id": request.reference_id,
-                        "total_checks": len(first_level) + len(second_level),
-                        "total_inputs": len(third_level),
+                        "total_checks": (
+                            len(input_specs) + len(first_level) + len(second_level)
+                            if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                            else len(first_level) + len(second_level)
+                        ),
+                        "total_inputs": (
+                            len(input_specs)
+                            if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                            else len(third_level)
+                        ),
                         "total_outputs": (
                             len(no_watermarked_tasks) + len(watermarked_tasks)
                         ),
@@ -806,7 +814,7 @@ class CreateJobMixin(object):
                     "source_reference": source_reference,
                 })
             batch = get_workflow_repository().create_legacy_task_executions(
-                request_id, source_specs
+                persisted_request_id, source_specs
             )
             for input_spec, execution in zip(
                     input_specs, batch["executions"]):
@@ -817,7 +825,7 @@ class CreateJobMixin(object):
                 )
                 first_level.append(
                     tasks.check_input_key.s(
-                        request_id=request_id,
+                        request_id=persisted_request_id,
                         input_type=input_spec["input_type"],
                         **execution_kwargs,
                     )
@@ -825,13 +833,13 @@ class CreateJobMixin(object):
                 third_level.append(
                     chain(
                         tasks.download_input.s(
-                            request_id=request_id,
+                            request_id=persisted_request_id,
                             input_number=input_spec["input_number"],
                             input_type=input_spec["input_type"],
                             **execution_kwargs,
                         ),
                         tasks.analyze_input.s(
-                            request_id=request_id,
+                            request_id=persisted_request_id,
                             input_number=input_spec["input_number"],
                             input_type=input_spec["input_type"],
                         ),
@@ -845,7 +853,7 @@ class CreateJobMixin(object):
         job_details = dict(
             reference_id=request.reference_id,
             total_checks=(
-                len(input_specs)
+                len(input_specs) + len(first_level)
                 if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
                 else len(first_level)
             ) + len(second_level),
