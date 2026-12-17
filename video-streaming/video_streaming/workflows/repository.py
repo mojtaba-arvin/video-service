@@ -3956,11 +3956,16 @@ class WorkflowRepository:
                 or (
                     lease_token is None
                     and (
-                        outcome != "COMPLETE"
+                        outcome not in ("COMPLETE", "FAILED")
                         or not isinstance(task_id, str)
                         or not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id)
-                        or not isinstance(result_sha256, str)
-                        or not re.fullmatch(r"[a-f0-9]{64}", result_sha256)
+                        or (
+                            outcome == "COMPLETE"
+                            and (
+                                not isinstance(result_sha256, str)
+                                or not re.fullmatch(r"[a-f0-9]{64}", result_sha256)
+                            )
+                        )
                     )
                 )
                 or (
@@ -4036,7 +4041,8 @@ class WorkflowRepository:
                     "consumer attempt is not bound to a handed-off parent input"
                 )
 
-            if lease_token is None:
+            result_record = None
+            if lease_token is None and outcome == "COMPLETE":
                 result_record = session.execute(
                     select(LegacyTaskConsumerResultRecord)
                     .where(
@@ -4054,9 +4060,14 @@ class WorkflowRepository:
                     )
             recovered_terminal = (
                 lease_token is None
-                and outcome == "COMPLETE"
                 and consumer.state == "PENDING"
-                and child.state in ("FAILED", "COMPLETE")
+                and (
+                    (
+                        outcome == "COMPLETE"
+                        and child.state in ("FAILED", "COMPLETE")
+                    )
+                    or (outcome == "FAILED" and child.state == "FAILED")
+                )
                 and child.stage_key.endswith(":" + recovery_task_id_digest)
             )
             if (
@@ -4120,9 +4131,15 @@ class WorkflowRepository:
             )
             task_result_recovery_valid = (
                 lease_token is None
-                and outcome == "COMPLETE"
-                and child.state in ("ACTIVE", "FAILED", "COMPLETE")
                 and child.stage_key.endswith(":" + recovery_task_id_digest)
+                and (
+                    (
+                        outcome == "COMPLETE"
+                        and child.state in ("ACTIVE", "FAILED", "COMPLETE")
+                        and result_record is not None
+                    )
+                    or (outcome == "FAILED" and child.state == "FAILED")
+                )
             )
             verified_handoff = (
                 child.handoff_sha256 is not None
