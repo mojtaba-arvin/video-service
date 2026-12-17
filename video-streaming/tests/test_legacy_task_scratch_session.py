@@ -1030,7 +1030,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             "result_sha256": "a" * 64,
         }
         self.repository.get_legacy_task_consumer_attempt.return_value = {
-            "execution_id": "child-execution",
+            "id": "child-execution",
             "stage_key": "legacy-consumer:parent:consumer:0:{}".format(
                 legacy_task_scratch_module.legacy_task_consumer_task_id_digest(
                     "task-1"
@@ -1246,7 +1246,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             "result_sha256": "a" * 64,
         }
         self.repository.get_legacy_task_consumer_attempt.return_value = {
-            "execution_id": "child-execution",
+            "id": "child-execution",
             "stage_key": "legacy-consumer:parent:consumer:0:{}".format(
                 legacy_task_scratch_module.legacy_task_consumer_task_id_digest(
                     "task-1"
