@@ -60,6 +60,8 @@ def check_input_key(self,
     """
 
     if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        if s3_input_key is not None:
+            raise ValueError("raw source keys are not accepted in scratch mode")
         execution_id = (
             legacy_video_execution_id
             if input_type == InputType.VIDEO_INPUT
