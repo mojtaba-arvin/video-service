@@ -330,6 +330,7 @@ class LegacyTaskConsumerResultRecord(Base):
 
     task_id_sha256 = Column(String(64), primary_key=True)
     result_json = Column(JSON, nullable=False)
+    consumer_bindings = Column(JSON, nullable=False, default=list)
     result_sha256 = Column(String(64), nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     expires_at = Column(DateTime(timezone=True), nullable=False)
