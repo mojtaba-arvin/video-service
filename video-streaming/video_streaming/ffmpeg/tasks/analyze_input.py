@@ -44,13 +44,8 @@ def analyze_input(self,
                   request_id: str = None,
                   input_number: int = None,
                   input_type: str = InputType.VIDEO_INPUT,
-                  legacy_execution_id: str = None,
-                  legacy_source_key: str = None,
-                  legacy_source_bucket: str = None,
-                  legacy_file_name: str = None,
-                  legacy_handoff_sha256: str = None,
-                  legacy_handoff_size_bytes: int = None,
-                  legacy_input_type: str = None
+                  legacy_video_execution_id: str = None,
+                  legacy_watermark_execution_id: str = None
                   ) -> dict:
     """analyze input with ffprobe/.. to save input information on the cache
 
@@ -88,30 +83,38 @@ def analyze_input(self,
     )
 
     if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
-        if (
-                not legacy_execution_id
-                or not legacy_source_key
-                or not legacy_source_bucket
-                or not legacy_file_name
-                or legacy_input_type != input_type):
+        execution_id = (
+            legacy_video_execution_id
+            if input_type == InputType.VIDEO_INPUT
+            else legacy_watermark_execution_id
+        )
+        if not execution_id:
             raise RuntimeError(
-                "durable legacy input handoff metadata is incomplete"
+                "durable legacy input execution identifier is missing"
             )
 
         repository = get_workflow_repository()
         session = current_legacy_task_scratch_session(repository)
-        execution_id = legacy_execution_id
+        parent_handoff = repository.get_legacy_task_handoff(execution_id)
+        if parent_handoff is None:
+            raise RuntimeError(
+                "durable legacy input handoff disappeared"
+            )
+        source_reference = repository.get_legacy_task_source_reference(
+            execution_id
+        )
+        if source_reference is None:
+            raise RuntimeError(
+                "durable legacy input source reference is missing"
+            )
+        legacy_source_key = source_reference["object_key"]
+        legacy_source_bucket = source_reference["bucket_name"]
+        legacy_file_name = source_reference["file_name"]
+        handoff_digest = parent_handoff["execution"]["handoff_sha256"]
+        handoff_size = parent_handoff["execution"]["handoff_size_bytes"]
         handoff_path = None
-        handoff_digest = legacy_handoff_sha256
-        handoff_size = legacy_handoff_size_bytes
+
         if getattr(self.request, "retries", 0) == 0:
-            handoff = repository.get_legacy_task_handoff(execution_id)
-            if handoff is None:
-                raise RuntimeError(
-                    "durable legacy input handoff disappeared"
-                )
-            handoff_digest = handoff["execution"]["handoff_sha256"]
-            handoff_size = handoff["execution"]["handoff_size_bytes"]
             try:
                 handoff_path = session.verify_handoff(
                     execution_id, legacy_file_name
@@ -120,10 +123,6 @@ def analyze_input(self,
                 # A foreign or unverifiable path is never used; re-fetch below.
                 handoff_path = None
         else:
-            if not handoff_digest or handoff_size is None:
-                raise RuntimeError(
-                    "retry is missing the immutable input content identity"
-                )
             execution = repository.create_legacy_task_execution(
                 request_id,
                 "legacy-input:{}:{}:analysis-retry:{}".format(
@@ -136,8 +135,6 @@ def analyze_input(self,
             )
             execution_id = execution["id"]
             handoff_path = None
-            handoff_digest = None
-            handoff_size = None
 
         claim = repository.claim_legacy_task_execution(
             execution_id,
@@ -146,6 +143,15 @@ def analyze_input(self,
             session.process_identity,
             lease_ttl_seconds=300,
         )
+        if getattr(self.request, "retries", 0) > 0:
+            repository.set_legacy_task_source_reference(
+                execution_id,
+                claim["lease_token"],
+                legacy_source_bucket,
+                legacy_source_key,
+                legacy_file_name,
+                input_type,
+            )
         heartbeat = LegacyTaskExecutionHeartbeat(
             repository,
             execution_id,
@@ -177,29 +183,19 @@ def analyze_input(self,
                     legacy_source_key,
                     legacy_file_name,
                     expected_size,
-                    purpose=(
-                        "input-download"
-                        if getattr(self.request, "retries", 0) > 0
-                        else "input-analysis"
-                    ),
+                    purpose="input-analysis",
                     complete_handoff=False,
                     heartbeat=heartbeat,
                 )
                 input_path = downloaded["file_path"]
                 if (
-                        handoff_digest is not None
-                        and downloaded["sha256"] != handoff_digest):
+                        downloaded["sha256"] != handoff_digest
+                        or downloaded["size_bytes"] != handoff_size):
                     raise RuntimeError(
                         "re-fetched source content differs from immutable handoff"
                     )
-                handoff_digest = downloaded["sha256"]
-                handoff_size = downloaded["size_bytes"]
             else:
                 input_path = handoff_path
-                if handoff_digest is None or handoff_size is None:
-                    raise RuntimeError(
-                        "durable legacy input handoff digest is missing"
-                    )
 
             heartbeat.assert_owned()
             if input_type == InputType.VIDEO_INPUT:
@@ -235,13 +231,11 @@ def analyze_input(self,
             )
             return {
                 input_type + "_path": input_path,
-                "legacy_execution_id": execution_id,
-                "legacy_source_key": legacy_source_key,
-                "legacy_source_bucket": legacy_source_bucket,
-                "legacy_file_name": legacy_file_name,
-                "legacy_handoff_sha256": handoff_digest,
-                "legacy_handoff_size_bytes": handoff_size,
-                "legacy_input_type": input_type,
+                (
+                    "legacy_video_execution_id"
+                    if input_type == InputType.VIDEO_INPUT
+                    else "legacy_watermark_execution_id"
+                ): execution_id,
             }
         except Exception:
             try:
