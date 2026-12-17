@@ -10152,6 +10152,102 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(latest_attempt["id"], retry_child["id"])
         self.assertEqual(latest_attempt["attempt_generation"], 1)
 
+    def test_legacy_task_consumer_backend_success_recovers_failed_child(self):
+        job_id = self.create_job()
+        source_digest = hashlib.sha256(
+            "\\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        parent = self.repository.create_legacy_task_execution(
+            job_id, "input:consumer-result-recovery", "DOWNLOAD_INPUT",
+            source_digest,
+        )
+        now = utcnow()
+        parent_claim = self.repository.claim_legacy_task_execution(
+            parent["id"], "host-parent", "boot-parent",
+            {
+                "pid": 4340,
+                "start_ticks": 123540,
+                "pid_namespace_inode": 48,
+            },
+            lease_ttl_seconds=60, now=now,
+        )
+        self.repository.set_legacy_task_source_reference(
+            parent["id"], parent_claim["lease_token"], "input-bucket",
+            "source/video.mp4", "video.mp4", "video",
+            now=now + timedelta(seconds=1),
+        )
+        self.repository.complete_legacy_task_handoff(
+            parent["id"], parent_claim["lease_token"], "a" * 64, 4096,
+            now=now + timedelta(seconds=2),
+        )
+        self.repository.register_legacy_task_consumers(
+            parent["id"], ["playlist:0"], now=now + timedelta(seconds=3)
+        )
+
+        task_id = "task-result-recovery-123"
+        consumer_digest = hashlib.sha256(
+            b"playlist:0"
+        ).hexdigest()[:36]
+        task_id_digest = hashlib.sha256(
+            task_id.encode("utf-8")
+        ).hexdigest()[:24]
+        child = self.repository.create_legacy_task_execution(
+            job_id,
+            "legacy-consumer:{}:{}:0:{}".format(
+                parent["id"], consumer_digest, task_id_digest
+            ),
+            "PROCESS_OUTPUT",
+            source_digest,
+            consumer_parent_id=parent["id"],
+            consumer_key="playlist:0",
+        )
+        child_claim = self.repository.claim_legacy_task_execution(
+            child["id"], "host-child", "boot-child",
+            {
+                "pid": 4341,
+                "start_ticks": 123541,
+                "pid_namespace_inode": 49,
+            },
+            lease_ttl_seconds=60, now=now + timedelta(seconds=4),
+        )
+        self.repository.record_legacy_task_handoff_content(
+            child["id"], child_claim["lease_token"], "a" * 64, 4096,
+            now=now + timedelta(seconds=5),
+        )
+        self.repository.finish_legacy_task_execution(
+            child["id"], child_claim["lease_token"], outcome="FAILED",
+            error_code="worker_process_lost",
+            now=now + timedelta(seconds=6),
+        )
+
+        recovered = self.repository.finish_legacy_task_consumer_attempt(
+            parent["id"],
+            "playlist:0",
+            child["id"],
+            None,
+            "COMPLETE",
+            now=now + timedelta(seconds=7),
+            task_id=task_id,
+        )
+        self.assertEqual(recovered["completed_count"], 1)
+        self.assertEqual(
+            self.repository.get_legacy_task_consumer(
+                parent["id"], "playlist:0"
+            )["state"],
+            "COMPLETE",
+        )
+        self.assertEqual(
+            self.repository.get_legacy_task_consumer_attempt(
+                parent["id"], "playlist:0"
+            )["state"],
+            "COMPLETE",
+        )
+        self.assertIsNone(
+            self.repository.get_legacy_task_source_reference(parent["id"])
+        )
+
     def test_legacy_task_consumer_handoff_content_keeps_reader_lease_active(self):
         job_id = self.create_job()
         source_digest = hashlib.sha256(
