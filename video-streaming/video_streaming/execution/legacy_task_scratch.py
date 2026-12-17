@@ -611,7 +611,7 @@ class LegacyTaskConsumerHandoffMixin:
                 self.is_forced_to_stop(request_id)
                 or self.is_output_forced_to_stop(request_id, output_id)):
             return "CANCELLED"
-        if isinstance(exc, (Retry, AttemptLeaseLost)):
+        if isinstance(exc, (Retry, AttemptLeaseLost, StageAlreadyRunning)):
             return "RETRYABLE"
         return "FAILED"
 
