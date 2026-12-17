@@ -470,6 +470,7 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
             None,
             "COMPLETE",
             task_id="task-result-recovery-123",
+            result_sha256="b" * 64,
         )
         consumer = session.finish_consumer_handoff(handoff, "COMPLETE")
 
@@ -851,13 +852,10 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             self.handoff, "COMPLETE"
         )
 
-    def test_consumer_success_finalizes_only_after_backend_success(self):
+    def test_consumer_result_is_durable_before_completion(self):
         task = ConsumerHandoffMixinTask()
         task.request.called_directly = False
-        task.backend.get_task_meta.side_effect = [
-            {"status": "PENDING"},
-            {"status": "SUCCESS"},
-        ]
+        task.backend.get_task_meta.return_value = {"status": "PENDING"}
         repo_patch, session_patch = self._patch_session()
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
@@ -868,15 +866,15 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
                 legacy_video_execution_id="input-execution",
                 legacy_video_consumer_key="p0",
             )
-            self.session.finish_consumer_handoff.assert_not_called()
-            task.on_success(result, "task-1", (), {})
 
+        self.repository.store_legacy_task_consumer_result.assert_called_once_with(
+            "task-1", result
+        )
         self.session.finish_consumer_handoff.assert_called_once_with(
             self.handoff, "COMPLETE"
         )
-        self.assertTrue(task.success_hook_called)
 
-    def test_after_return_fallback_requires_backend_success(self):
+    def test_after_return_deletes_result_only_after_backend_success(self):
         task = ConsumerHandoffMixinTask()
         task.request.called_directly = False
         task.backend.get_task_meta.side_effect = [
@@ -893,20 +891,22 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
                 legacy_video_execution_id="input-execution",
                 legacy_video_consumer_key="p0",
             )
-            self.session.finish_consumer_handoff.assert_not_called()
+            self.session.finish_consumer_handoff.assert_called_once_with(
+                self.handoff, "COMPLETE"
+            )
             task.after_return("SUCCESS", result, "task-1", (), {}, None)
 
-        self.session.finish_consumer_handoff.assert_called_once_with(
-            self.handoff, "COMPLETE"
+        self.repository.delete_legacy_task_consumer_result.assert_called_once_with(
+            "task-1"
         )
         self.assertTrue(task.after_return_called)
 
     def test_pending_consumer_replays_backend_success_without_rerunning_task(self):
         task = ConsumerHandoffMixinTask()
         cached_result = {"directory": "/durable/output/playlist"}
-        task.backend.get_task_meta.return_value = {
-            "status": "SUCCESS",
+        self.repository.get_legacy_task_consumer_result.return_value = {
             "result": cached_result,
+            "result_sha256": "a" * 64,
         }
         self.repository.get_legacy_task_consumer_attempt.return_value = {
             "execution_id": "child-execution",
@@ -937,6 +937,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             None,
             "COMPLETE",
             task_id="task-1",
+            result_sha256="a" * 64,
         )
 
     def test_retry_exception_keeps_consumer_pending(self):
