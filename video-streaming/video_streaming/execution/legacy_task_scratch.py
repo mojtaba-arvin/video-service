@@ -251,16 +251,19 @@ class LegacyTaskScratchSession:
                 "file_inode": verified["inode"],
             }
         except Exception:
-            try:
-                self.finish(
-                    execution_id,
-                    lease_token,
-                    outcome="FAILED",
-                    error_code="input_download_failed",
-                )
-            except Exception:
-                # The reaper remains the recovery path if the lease was lost.
-                pass
+            if purpose != "output-processing" or complete_handoff:
+                try:
+                    self.finish(
+                        execution_id,
+                        lease_token,
+                        outcome="FAILED",
+                        error_code="input_download_failed",
+                    )
+                except Exception:
+                    # The reaper remains the recovery path if the lease was lost.
+                    pass
+            # Output-consumer acquisition owns the parent consumer transition;
+            # it finalizes child and parent atomically after this reader stops.
             raise
 
     def acquire_consumer_handoff(
