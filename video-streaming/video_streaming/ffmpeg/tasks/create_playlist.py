@@ -4,6 +4,9 @@ import re
 import shlex
 from video_streaming import settings
 from video_streaming.execution.attempt_scope import attempt_cgroup_scope
+from video_streaming.execution.legacy_task_scratch import (
+    LegacyTaskConsumerHandoffMixin,
+)
 from video_streaming.celery import celery_app
 from video_streaming.core.constants import CacheKeysTemplates
 from video_streaming.core.tasks import ChainCallbackMixin
@@ -30,7 +33,12 @@ from .mixins import CreatePlaylistMixin
 
 class CreatePlaylistTask(
         ChainCallbackMixin,
+        LegacyTaskConsumerHandoffMixin,
         CreatePlaylistMixin,
+    legacy_input_consumer_bindings = (
+        ("legacy_video_execution_id", "legacy_video_consumer_key", "video_path"),
+    )
+
         BaseStreamingTask,
         ABC
         ):
