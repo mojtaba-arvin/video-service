@@ -2939,6 +2939,7 @@ class WorkflowRepository:
                         for field, value in source_fields.items():
                             setattr(record, field, value)
                         record.updated_at = now
+                        created_any = True
                 snapshots.append(
                     self._legacy_task_execution_snapshot(
                         record, created=created_record
