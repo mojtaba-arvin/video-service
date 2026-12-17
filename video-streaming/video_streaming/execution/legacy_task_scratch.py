@@ -672,7 +672,7 @@ class LegacyTaskConsumerHandoffMixin:
                         repository.finish_legacy_task_consumer_attempt(
                             execution_id,
                             consumer_key,
-                            attempt["execution_id"],
+                            attempt["id"],
                             None,
                             "COMPLETE",
                             task_id=task_id,
