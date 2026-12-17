@@ -556,6 +556,7 @@ class LegacyTaskConsumerHandoffMixin:
     legacy_input_consumer_bindings = ()
 
     def __call__(self, *args, **kwargs):
+        _LEGACY_TASK_CONSUMER_HANDOFFS.set(None)
         if not settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
             return super().__call__(*args, **kwargs)
 
