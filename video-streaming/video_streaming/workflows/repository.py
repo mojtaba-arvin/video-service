@@ -2813,6 +2813,132 @@ class WorkflowRepository:
             )
             return self._legacy_task_execution_snapshot(record, created=True)
 
+    def create_legacy_task_executions(self, job_id, specifications, now=None):
+        """Atomically create the initial source-backed input executions for a Job."""
+        job_id = str(job_id or "").strip()
+        specifications = list(specifications or [])
+        if not job_id:
+            raise ValueError("job_id is required")
+        if len(specifications) > 256:
+            raise ValueError("too many legacy task execution specifications")
+        normalized = []
+        seen_stage_keys = set()
+        for specification in specifications:
+            if not isinstance(specification, dict):
+                raise ValueError("legacy task execution specification must be an object")
+            stage_key = str(specification.get("stage_key") or "").strip()
+            task_family = str(
+                specification.get("task_family") or ""
+            ).strip().upper()
+            source_digest = str(
+                specification.get("source_ref_sha256") or ""
+            ).strip().lower()
+            if (
+                    not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", stage_key
+                    )
+                    or stage_key in seen_stage_keys
+                    or task_family != "DOWNLOAD_INPUT"
+                    or not re.fullmatch(r"[a-f0-9]{64}", source_digest)):
+                raise ValueError("invalid legacy input execution specification")
+            seen_stage_keys.add(stage_key)
+            source_fields = self._normalize_legacy_task_source_reference(
+                specification.get("source_reference"), source_digest
+            )
+            if source_fields is None:
+                raise ValueError("initial input execution requires a source reference")
+            normalized.append((
+                stage_key, task_family, source_digest, source_fields
+            ))
+
+        now = now or utcnow()
+        created_any = False
+        snapshots = []
+        with self._session.begin() as session:
+            job = session.execute(
+                select(JobRecord).where(
+                    JobRecord.id == job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                raise InvalidStateTransition(
+                    "legacy task executions require an existing durable Job"
+                )
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == job_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if workflow is None:
+                raise InvalidStateTransition(
+                    "legacy task executions require an existing Workflow"
+                )
+
+            for stage_key, task_family, source_digest, source_fields in normalized:
+                record = session.execute(
+                    select(LegacyTaskExecutionRecord).where(
+                        LegacyTaskExecutionRecord.job_id == job_id,
+                        LegacyTaskExecutionRecord.stage_key == stage_key,
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                requested_source = (
+                    source_fields["source_bucket"],
+                    source_fields["source_object_key"],
+                    source_fields["source_file_name"],
+                    source_fields["source_input_type"],
+                )
+                if record is None:
+                    record = LegacyTaskExecutionRecord(
+                        id=new_id(),
+                        job_id=job_id,
+                        stage_key=stage_key,
+                        task_family=task_family,
+                        state="PENDING",
+                        attempt_generation=0,
+                        source_ref_sha256=source_digest,
+                        created_at=now,
+                        updated_at=now,
+                        **source_fields,
+                    )
+                    session.add(record)
+                    session.flush()
+                    created_any = True
+                    _record_event(
+                        session,
+                        job_id,
+                        workflow.id,
+                        "LEGACY_TASK_EXECUTION_CREATED",
+                        payload={
+                            "execution_id": record.id,
+                            "stage_key": stage_key,
+                            "task_family": task_family,
+                            "source_ref_sha256": source_digest,
+                        },
+                    )
+                else:
+                    existing_source = (
+                        record.source_bucket,
+                        record.source_object_key,
+                        record.source_file_name,
+                        record.source_input_type,
+                    )
+                    if (
+                            record.task_family != task_family
+                            or record.source_ref_sha256 != source_digest
+                            or existing_source != requested_source):
+                        raise IdempotencyConflict(
+                            "legacy input execution source identity changed"
+                        )
+                snapshots.append(
+                    self._legacy_task_execution_snapshot(
+                        record, created=record.created_at == now
+                    )
+                )
+        return {
+            "executions": snapshots,
+            "created_any": created_any,
+        }
+
     def set_legacy_task_source_reference(
             self, execution_id, lease_token, bucket_name, object_key,
             file_name, input_type, now=None):
