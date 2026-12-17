@@ -10193,6 +10193,104 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
         )
 
+    def test_legacy_task_consumer_completion_requires_prepared_result(self):
+        job_id = self.create_job()
+        source_digest = hashlib.sha256(
+            "\\0".join(("video", "input-bucket", "source/complete.mp4")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        parent = self.repository.create_legacy_task_execution(
+            job_id, "input:consumer-prepared-result", "DOWNLOAD_INPUT",
+            source_digest,
+        )
+        now = utcnow()
+        parent_claim = self.repository.claim_legacy_task_execution(
+            parent["id"], "host-parent", "boot-parent",
+            {
+                "pid": 4342,
+                "start_ticks": 123542,
+                "pid_namespace_inode": 50,
+            },
+            lease_ttl_seconds=60, now=now,
+        )
+        self.repository.set_legacy_task_source_reference(
+            parent["id"], parent_claim["lease_token"], "input-bucket",
+            "source/complete.mp4", "complete.mp4", "video",
+            now=now + timedelta(seconds=1),
+        )
+        self.repository.complete_legacy_task_handoff(
+            parent["id"], parent_claim["lease_token"], "c" * 64, 4096,
+            now=now + timedelta(seconds=2),
+        )
+        self.repository.register_legacy_task_consumers(
+            parent["id"], ["playlist:0"], now=now + timedelta(seconds=3)
+        )
+
+        task_id = "task-prepared-result-456"
+        consumer_digest = hashlib.sha256(b"playlist:0").hexdigest()[:36]
+        task_id_digest = hashlib.sha256(
+            task_id.encode("utf-8")
+        ).hexdigest()[:24]
+        child = self.repository.create_legacy_task_execution(
+            job_id,
+            "legacy-consumer:{}:{}:0:{}".format(
+                parent["id"], consumer_digest, task_id_digest
+            ),
+            "PROCESS_OUTPUT",
+            source_digest,
+            consumer_parent_id=parent["id"],
+            consumer_key="playlist:0",
+        )
+        child_claim = self.repository.claim_legacy_task_execution(
+            child["id"], "host-child", "boot-child",
+            {
+                "pid": 4343,
+                "start_ticks": 123543,
+                "pid_namespace_inode": 51,
+            },
+            lease_ttl_seconds=60, now=now + timedelta(seconds=4),
+        )
+        self.repository.record_legacy_task_handoff_content(
+            child["id"], child_claim["lease_token"], "c" * 64, 4096,
+            now=now + timedelta(seconds=5),
+        )
+
+        with self.assertRaises(IdempotencyConflict):
+            self.repository.finish_legacy_task_consumer_attempt(
+                parent["id"],
+                "playlist:0",
+                child["id"],
+                child_claim["lease_token"],
+                "COMPLETE",
+                now=now + timedelta(seconds=6),
+                task_id=task_id,
+                result_sha256="b" * 64,
+            )
+
+        prepared = self.repository.store_legacy_task_consumer_result(
+            task_id,
+            {"file_path": "/durable/output/playlist.m3u8"},
+            now=now + timedelta(seconds=7),
+        )
+        completed = self.repository.finish_legacy_task_consumer_attempt(
+            parent["id"],
+            "playlist:0",
+            child["id"],
+            child_claim["lease_token"],
+            "COMPLETE",
+            now=now + timedelta(seconds=8),
+            task_id=task_id,
+            result_sha256=prepared["result_sha256"],
+        )
+        self.assertEqual(completed["completed_count"], 1)
+        self.assertEqual(
+            self.repository.get_legacy_task_consumer(
+                parent["id"], "playlist:0"
+            )["state"],
+            "COMPLETE",
+        )
+
     def test_legacy_task_consumer_backend_success_recovers_failed_child(self):
         job_id = self.create_job()
         source_digest = hashlib.sha256(
