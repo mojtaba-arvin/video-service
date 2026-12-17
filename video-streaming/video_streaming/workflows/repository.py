@@ -3609,7 +3609,8 @@ class WorkflowRepository:
             return True
 
     def store_legacy_task_consumer_result(
-            self, task_id, result, now=None, ttl_seconds=604800):
+            self, task_id, result, now=None, ttl_seconds=604800,
+            consumer_bindings=None):
         """Persist a bounded JSON result before committing its consumers."""
         task_id = str(task_id or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id):
@@ -3634,6 +3635,38 @@ class WorkflowRepository:
             raise ValueError(
                 "legacy consumer result must be JSON serializable"
             ) from exc
+        normalized_bindings = []
+        seen_bindings = set()
+        if consumer_bindings is None:
+            consumer_bindings = []
+        if not isinstance(consumer_bindings, (list, tuple)) or len(consumer_bindings) > 16:
+            raise ValueError("legacy consumer result bindings are invalid")
+        for binding in consumer_bindings:
+            if not isinstance(binding, dict):
+                raise ValueError("legacy consumer result binding must be an object")
+            parent_id = str(binding.get("parent_execution_id") or "").strip()
+            consumer_key = str(binding.get("consumer_key") or "").strip()
+            child_id = str(binding.get("child_execution_id") or "").strip()
+            if (
+                    not re.fullmatch(
+                        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                        parent_id,
+                    )
+                    or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", consumer_key)
+                    or not re.fullmatch(
+                        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                        child_id,
+                    )):
+                raise ValueError("legacy consumer result binding identity is invalid")
+            identity = (parent_id, consumer_key)
+            if identity in seen_bindings:
+                raise ValueError("legacy consumer result contains duplicate bindings")
+            seen_bindings.add(identity)
+            normalized_bindings.append({
+                "parent_execution_id": parent_id,
+                "consumer_key": consumer_key,
+                "child_execution_id": child_id,
+            })
         task_digest = hashlib.sha256(
             task_id.encode("utf-8")
         ).hexdigest()
@@ -3654,13 +3687,16 @@ class WorkflowRepository:
                     .with_for_update()
                 ).scalar_one_or_none()
                 if record is not None and record.expires_at > now:
-                    if record.result_sha256 != result_digest:
+                    if (
+                            record.result_sha256 != result_digest
+                            or record.consumer_bindings != normalized_bindings):
                         raise IdempotencyConflict(
-                            "Celery task identity already has another durable result"
+                            "Celery task identity already has another durable result or binding"
                         )
                     return {
                         "task_id_sha256": record.task_id_sha256,
                         "result": record.result_json,
+                        "consumer_bindings": record.consumer_bindings,
                         "result_sha256": record.result_sha256,
                         "created_at": record.created_at,
                         "expires_at": record.expires_at,
@@ -3669,6 +3705,7 @@ class WorkflowRepository:
                     record = LegacyTaskConsumerResultRecord(
                         task_id_sha256=task_digest,
                         result_json=result_json,
+                        consumer_bindings=normalized_bindings,
                         result_sha256=result_digest,
                         created_at=now,
                         expires_at=expires_at,
@@ -3676,6 +3713,7 @@ class WorkflowRepository:
                     session.add(record)
                 else:
                     record.result_json = result_json
+                    record.consumer_bindings = normalized_bindings
                     record.result_sha256 = result_digest
                     record.created_at = now
                     record.expires_at = expires_at
@@ -3683,6 +3721,7 @@ class WorkflowRepository:
                 return {
                     "task_id_sha256": record.task_id_sha256,
                     "result": record.result_json,
+                    "consumer_bindings": record.consumer_bindings,
                     "result_sha256": record.result_sha256,
                     "created_at": record.created_at,
                     "expires_at": record.expires_at,
@@ -3706,6 +3745,7 @@ class WorkflowRepository:
             return {
                 "task_id_sha256": record.task_id_sha256,
                 "result": record.result_json,
+                "consumer_bindings": record.consumer_bindings,
                 "result_sha256": record.result_sha256,
                 "created_at": record.created_at,
                 "expires_at": record.expires_at,
