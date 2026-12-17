@@ -8,11 +8,12 @@ from unittest.mock import Mock, patch
 from video_streaming import settings
 from video_streaming.core.constants import CacheKeysTemplates
 from video_streaming.ffmpeg.constants import InputType
-from video_streaming.ffmpeg.tasks.inputs_funnel import inputs_funnel
 from video_streaming.ffmpeg.tasks.download_input import download_input
 from video_streaming.ffmpeg.tasks.inputs_funnel import inputs_funnel
 
 from video_streaming.ffmpeg.tasks.check_input_key import check_input_key
+from video_streaming.grpc.protos import streaming_pb2
+from video_streaming.grpc.servicers.mixins.create_job import CreateJobMixin
 from video_streaming.ffmpeg.tasks.analyze_input import (
     analyze_input,
     _sanitize_ffprobe_output,
@@ -526,6 +527,109 @@ class LegacyInputFunnelTests(unittest.TestCase):
                 "legacy_watermark_execution_id": "watermark-execution",
             },
         )
+
+
+class FakeCreateJobMixin(CreateJobMixin):
+    pb2 = streaming_pb2
+
+    def _get_format(self, _output):
+        return "h264", None, None
+
+    def _parse_quality_names(self, _quality_names):
+        return []
+
+    def _parse_custom_qualities(self, _custom_qualities):
+        return []
+
+
+class LegacyTaskConsumerGraphTests(unittest.TestCase):
+    def setUp(self):
+        self.mixin = FakeCreateJobMixin()
+
+    def test_non_watermarked_playlist_and_thumbnail_get_stable_consumer_keys(self):
+        playlist = SimpleNamespace(
+            use_watermark=False,
+            protocol=streaming_pb2.Protocol.HLS,
+            upload_to=SimpleNamespace(key="playlist.m3u8", bucket="output"),
+            options=SimpleNamespace(
+                fmp4=False,
+                quality_names=[],
+                custom_qualities=[],
+            ),
+        )
+        thumbnail = SimpleNamespace(
+            use_watermark=False,
+            upload_to=SimpleNamespace(key="thumbnail.jpg", bucket="output"),
+            thumbnail_time=2.0,
+            options=SimpleNamespace(scale_width=320, scale_height=180),
+        )
+        no_watermarked_tasks = []
+        watermarked_tasks = []
+        playlist_ids = []
+        thumbnail_ids = []
+
+        self.mixin._append_playlists_tasks(
+            "job-1", [playlist], no_watermarked_tasks, watermarked_tasks,
+            False, playlist_ids, [],
+        )
+        self.mixin._append_thumbnails_tasks(
+            "job-1", [thumbnail], no_watermarked_tasks, watermarked_tasks,
+            False, thumbnail_ids, [],
+        )
+
+        playlist_task = no_watermarked_tasks[0].tasks[0]
+        thumbnail_task = no_watermarked_tasks[1].tasks[0]
+        self.assertEqual(
+            playlist_task.kwargs["legacy_video_consumer_key"],
+            playlist_ids[0],
+        )
+        self.assertEqual(
+            thumbnail_task.kwargs["legacy_video_consumer_key"],
+            thumbnail_ids[0],
+        )
+
+    def test_watermarked_outputs_do_not_claim_original_video_consumer(self):
+        playlist = SimpleNamespace(
+            use_watermark=True,
+            protocol=streaming_pb2.Protocol.HLS,
+            upload_to=SimpleNamespace(key="watermarked.m3u8", bucket="output"),
+            options=SimpleNamespace(
+                fmp4=False,
+                quality_names=[],
+                custom_qualities=[],
+            ),
+        )
+        thumbnail = SimpleNamespace(
+            use_watermark=True,
+            upload_to=SimpleNamespace(key="watermarked.jpg", bucket="output"),
+            thumbnail_time=2.0,
+            options=SimpleNamespace(scale_width=320, scale_height=180),
+        )
+        no_watermarked_tasks = []
+        watermarked_tasks = []
+        playlist_ids = []
+        thumbnail_ids = []
+
+        self.mixin._append_playlists_tasks(
+            "job-1", [playlist], no_watermarked_tasks, watermarked_tasks,
+            True, [], playlist_ids,
+        )
+        self.mixin._append_thumbnails_tasks(
+            "job-1", [thumbnail], no_watermarked_tasks, watermarked_tasks,
+            True, [], thumbnail_ids,
+        )
+
+        self.assertIsNone(
+            watermarked_tasks[0].tasks[0].kwargs[
+                "legacy_video_consumer_key"
+            ]
+        )
+        self.assertIsNone(
+            watermarked_tasks[1].tasks[0].kwargs[
+                "legacy_video_consumer_key"
+            ]
+        )
+
 
 
 if __name__ == "__main__":
