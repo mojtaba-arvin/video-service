@@ -3370,6 +3370,10 @@ class WorkflowRepository:
                         "consumer execution already has a different terminal outcome"
                     )
                 if outcome == "RETRYABLE" and consumer.state == "PENDING":
+                    if parent.state != "HANDED_OFF":
+                        raise InvalidStateTransition(
+                            "retryable consumer attempts require a pending parent handoff"
+                        )
                     return self._legacy_task_consumer_summary(
                         parent,
                         session.execute(
