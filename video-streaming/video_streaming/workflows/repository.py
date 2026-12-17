@@ -3704,6 +3704,15 @@ class WorkflowRepository:
                     raise IdempotencyConflict(
                         "consumer execution already has a different terminal outcome"
                     )
+                if (
+                        outcome == "RETRYABLE"
+                        and child.last_error_code == error_code):
+                    records = session.execute(
+                        select(LegacyTaskConsumerRecord).where(
+                            LegacyTaskConsumerRecord.execution_id == parent.id
+                        ).order_by(LegacyTaskConsumerRecord.consumer_key)
+                    ).scalars().all()
+                    return self._legacy_task_consumer_summary(parent, records)
                 if outcome == "RETRYABLE" and consumer.state == "PENDING":
                     if parent.state != "HANDED_OFF":
                         raise InvalidStateTransition(
