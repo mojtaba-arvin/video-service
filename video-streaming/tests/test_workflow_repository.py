@@ -9881,6 +9881,26 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertNotIn("source_object_key", snapshot)
         self.assertNotIn("source_file_name", snapshot)
 
+        retry_claim = self.repository.claim_legacy_task_execution(
+            execution["id"], "host-source-retry", "boot-source-retry",
+            {
+                "pid": 4313,
+                "start_ticks": 123513,
+                "pid_namespace_inode": 41,
+            },
+            lease_ttl_seconds=60,
+        )
+        released = self.repository.release_legacy_task_execution(
+            execution["id"], retry_claim["lease_token"]
+        )
+        self.assertEqual(released["state"], "HANDED_OFF")
+        self.assertEqual(
+            self.repository.get_legacy_task_source_reference(
+                execution["id"]
+            )["object_key"],
+            "source/video.mp4",
+        )
+
     def test_legacy_task_source_reference_rejects_mutable_or_unsafe_locators(self):
         job_id = self.create_job()
         source_digest = hashlib.sha256(
