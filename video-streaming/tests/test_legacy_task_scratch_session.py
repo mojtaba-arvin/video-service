@@ -19,6 +19,7 @@ from video_streaming.execution.legacy_task_scratch import (
     source_reference_sha256,
 )
 from video_streaming.scratch_paths import ScratchPathIdentityError
+from video_streaming.workflows.domain import AttemptLeaseLost
 
 legacy_task_scratch_module = importlib.import_module(
     "video_streaming.execution.legacy_task_scratch"
@@ -845,7 +846,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
                 )
 
         self.session.finish_consumer_handoff.assert_called_once()
-        self.handoff.heartbeat.stop_background_renewal.assert_not_called()
+        self.assertEqual(self.handoff.heartbeat.stopped, 1)
 
     def test_watermark_transform_owns_video_and_watermark_separately(self):
         class WatermarkTask(ConsumerHandoffMixinTask):
