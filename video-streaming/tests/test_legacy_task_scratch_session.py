@@ -24,73 +24,6 @@ from video_streaming.execution.legacy_task_scratch import (
 from video_streaming.scratch_paths import ScratchPathIdentityError
 from video_streaming.workflows.domain import AttemptLeaseLost
 
-    def test_consumer_completion_requires_prepared_result_record(self):
-        repository = FakeConsumerRepository(b"video-data")
-        session = LegacyTaskScratchSession(
-            repository,
-            self.root_path,
-            "worker-result",
-            "boot-result",
-            {
-                "pid": 5360,
-                "start_ticks": 223464,
-                "pid_namespace_inode": 34,
-            },
-        )
-        heartbeat = FakeHeartbeat()
-        with patch(
-                "video_streaming.execution.legacy_task_scratch.LegacyTaskExecutionHeartbeat",
-                return_value=heartbeat):
-            handoff = session.acquire_consumer_handoff(
-                repository.parent_id,
-                "playlist:0",
-                FakeS3Service(b"video-data"),
-                attempt_generation=0,
-                task_id="task-result-required",
-            )
-
-        with self.assertRaises(LegacyTaskScratchDownloadError):
-            session.finish_consumer_handoff(handoff, "COMPLETE")
-
-        self.assertEqual(repository.consumer_state, "PENDING")
-        self.assertEqual(repository.child["state"], "ACTIVE")
-        self.assertEqual(heartbeat.stopped, 1)
-
-    def test_consumer_completion_commits_after_prepared_result(self):
-        repository = FakeConsumerRepository(b"video-data")
-        session = LegacyTaskScratchSession(
-            repository,
-            self.root_path,
-            "worker-result",
-            "boot-result",
-            {
-                "pid": 5361,
-                "start_ticks": 223465,
-                "pid_namespace_inode": 35,
-            },
-        )
-        heartbeat = FakeHeartbeat()
-        task_id = "task-result-ready"
-        with patch(
-                "video_streaming.execution.legacy_task_scratch.LegacyTaskExecutionHeartbeat",
-                return_value=heartbeat):
-            handoff = session.acquire_consumer_handoff(
-                repository.parent_id,
-                "playlist:0",
-                FakeS3Service(b"video-data"),
-                attempt_generation=0,
-                task_id=task_id,
-            )
-        repository.store_legacy_task_consumer_result(
-            task_id, {"file_path": "/worker-private/playlist.m3u8"}
-        )
-
-        consumer = session.finish_consumer_handoff(handoff, "COMPLETE")
-
-        self.assertEqual(consumer["state"], "COMPLETE")
-        self.assertEqual(repository.child["state"], "COMPLETE")
-        self.assertEqual(heartbeat.stopped, 1)
-
 
 
 legacy_task_scratch_module = importlib.import_module(
@@ -871,6 +804,73 @@ legacy_task_scratch_module = importlib.import_module(
     "video_streaming.execution.legacy_task_scratch"
 )
 
+
+    def test_consumer_completion_requires_prepared_result_record(self):
+        repository = FakeConsumerRepository(b"video-data")
+        session = LegacyTaskScratchSession(
+            repository,
+            self.root_path,
+            "worker-result",
+            "boot-result",
+            {
+                "pid": 5360,
+                "start_ticks": 223464,
+                "pid_namespace_inode": 34,
+            },
+        )
+        heartbeat = FakeHeartbeat()
+        with patch(
+                "video_streaming.execution.legacy_task_scratch.LegacyTaskExecutionHeartbeat",
+                return_value=heartbeat):
+            handoff = session.acquire_consumer_handoff(
+                repository.parent_id,
+                "playlist:0",
+                FakeS3Service(b"video-data"),
+                attempt_generation=0,
+                task_id="task-result-required",
+            )
+
+        with self.assertRaises(LegacyTaskScratchDownloadError):
+            session.finish_consumer_handoff(handoff, "COMPLETE")
+
+        self.assertEqual(repository.consumer_state, "PENDING")
+        self.assertEqual(repository.child["state"], "ACTIVE")
+        self.assertEqual(heartbeat.stopped, 1)
+
+    def test_consumer_completion_commits_after_prepared_result(self):
+        repository = FakeConsumerRepository(b"video-data")
+        session = LegacyTaskScratchSession(
+            repository,
+            self.root_path,
+            "worker-result",
+            "boot-result",
+            {
+                "pid": 5361,
+                "start_ticks": 223465,
+                "pid_namespace_inode": 35,
+            },
+        )
+        heartbeat = FakeHeartbeat()
+        task_id = "task-result-ready"
+        with patch(
+                "video_streaming.execution.legacy_task_scratch.LegacyTaskExecutionHeartbeat",
+                return_value=heartbeat):
+            handoff = session.acquire_consumer_handoff(
+                repository.parent_id,
+                "playlist:0",
+                FakeS3Service(b"video-data"),
+                attempt_generation=0,
+                task_id=task_id,
+            )
+        repository.store_legacy_task_consumer_result(
+            task_id, {"file_path": "/worker-private/playlist.m3u8"}
+        )
+
+        consumer = session.finish_consumer_handoff(handoff, "COMPLETE")
+
+        self.assertEqual(consumer["state"], "COMPLETE")
+        self.assertEqual(repository.child["state"], "COMPLETE")
+        self.assertEqual(heartbeat.stopped, 1)
 
 class ConsumerHandoffMixinBase:
     def __call__(self, *args, **kwargs):
