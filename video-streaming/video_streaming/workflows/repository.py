@@ -2887,6 +2887,7 @@ class WorkflowRepository:
                     source_fields["source_file_name"],
                     source_fields["source_input_type"],
                 )
+                created_record = False
                 if record is None:
                     record = LegacyTaskExecutionRecord(
                         id=new_id(),
@@ -2903,6 +2904,7 @@ class WorkflowRepository:
                     session.add(record)
                     session.flush()
                     created_any = True
+                    created_record = True
                     _record_event(
                         session,
                         job_id,
@@ -2931,7 +2933,7 @@ class WorkflowRepository:
                         )
                 snapshots.append(
                     self._legacy_task_execution_snapshot(
-                        record, created=record.created_at == now
+                        record, created=created_record
                     )
                 )
         return {
