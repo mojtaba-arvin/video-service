@@ -2764,11 +2764,11 @@ class WorkflowRepository:
                 or not file_name or len(file_name) > 255
                 or file_name in (".", "..")
                 or "/" in file_name or "\\" in file_name
-                or "\\x00" in bucket_name + object_key + file_name
+                or "\x00" in bucket_name + object_key + file_name
                 or input_type not in ("video", "watermark")):
             raise ValueError("invalid legacy task source reference")
         source_digest = hashlib.sha256(
-            "\\0".join((input_type, bucket_name, object_key)).encode("utf-8")
+            "\0".join((input_type, bucket_name, object_key)).encode("utf-8")
         ).hexdigest()
         if not isinstance(lease_token, str) or not lease_token:
             raise ValueError("lease_token is required")
@@ -2845,7 +2845,7 @@ class WorkflowRepository:
                     or not record.source_input_type):
                 return None
             expected = hashlib.sha256(
-                "\\0".join((
+                "\0".join((
                     record.source_input_type,
                     record.source_bucket,
                     record.source_object_key,
