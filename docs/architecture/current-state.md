@@ -112,3 +112,12 @@ PR #503 wires the legacy download_input and analyze_input stages through durable
 **Still incomplete:** output-side cross-host re-fetch for create_playlist, generate_thumbnail and add_watermark; immutable output-consumer registration and completion only after artifact publication; terminal failure/cancellation accounting for each consumer; end-to-end retry/duplicate/revoke/worker-loss tests; and actual owning-host reaper acceptance. The old shared TMP_DOWNLOADED_DIR/TMP_PROCESSED_DIR paths and Compose mounts remain in place.
 
 Keep both WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED=false and WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED=false. Do not remove legacy roots, enable cleanup, or claim Issue #469 complete until #505/#506 output-consumer integration, secure source-reference resolution, the full task graph, worker-loss recovery, compatibility/rollback and owning-host acceptance pass.
+
+
+## 26. Opaque legacy input dispatch and worker-owned consumer handoff — 2026-12-17
+
+**Open PR #520; not yet part of the merged implementation.** The PR advances #506 by atomically pre-registering input execution rows and private source locators before legacy Celery dispatch. In scratch mode, `check_input_key` and `download_input` receive opaque execution IDs and resolve source locators inside the worker; raw source-key task arguments are rejected. Retryable download failures retain the internal locator for a new deterministic attempt, while successful retry handoff clears the failed predecessor locator.
+
+The PR also adds the process-local `LegacyTaskConsumerHandoff` for deterministic `PROCESS_OUTPUT` child executions, immutable SHA-256/size verification, cross-worker re-fetch, atomic consumer completion, retryable parent ownership, and source-locator cleanup after terminal completion. Local paths and lease capabilities are not serialized into task results or cache metadata.
+
+**Remaining:** PR #520 must pass exact-head required CI and merge. Output-consumer wiring through `create_playlist`, `generate_thumbnail`, and `add_watermark` remains under [#505](https://github.com/mojtaba-arvin/video-service/issues/505); owning-host process-death recovery, duplicate/retry/revoke/cleanup acceptance, and compatibility/rollback remain under [#506](https://github.com/mojtaba-arvin/video-service/issues/506). Both `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` and `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` remain false. Keep legacy scratch roots/mounts until all gates pass.
