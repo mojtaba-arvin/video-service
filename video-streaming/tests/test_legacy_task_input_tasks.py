@@ -1,11 +1,15 @@
 """Tests for legacy task input metadata propagation."""
+import inspect
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from video_streaming import settings
 from video_streaming.core.constants import CacheKeysTemplates
 from video_streaming.ffmpeg.constants import InputType
 from video_streaming.ffmpeg.tasks.inputs_funnel import inputs_funnel
+from video_streaming.ffmpeg.tasks.download_input import download_input
+from video_streaming.ffmpeg.tasks.analyze_input import analyze_input
 
 
 class FakeCache:
@@ -69,6 +73,98 @@ class LegacyInputFunnelTests(unittest.TestCase):
                           "_handoff_sha256", "_handoff_size_bytes"))
             for key in result
         ))
+
+    def test_download_result_contains_only_the_opaque_execution_identifier(self):
+        task = SimpleNamespace(
+            request=SimpleNamespace(id="task-1", kwargs={}),
+            primary_status=SimpleNamespace(INPUTS_DOWNLOADING="downloading"),
+            input_status=SimpleNamespace(
+                PREPARATION_DOWNLOAD="preparing",
+                DOWNLOADING_FINISHED="downloaded",
+                INPUT_FAILED="failed",
+            ),
+            stop_reason=SimpleNamespace(INPUT_VIDEO_ON_S3_IS_404_OR_403="missing"),
+            error_messages=SimpleNamespace(INPUT_VIDEO_404_OR_403="missing"),
+            s3_service=object(),
+            check_download_requirements=Mock(),
+            is_forced_to_stop=Mock(return_value=False),
+            save_primary_status=Mock(),
+            save_input_status=Mock(),
+            save_job_stop_reason=Mock(),
+            incr_ready_inputs=Mock(),
+            raise_ignore=Mock(side_effect=AssertionError("unexpected ignore")),
+        )
+        repository = Mock()
+        repository.create_legacy_task_execution.return_value = {"id": "execution-1"}
+        repository.claim_legacy_task_execution.return_value = {
+            "lease_token": "private-lease-token"
+        }
+        session = Mock()
+        session.worker_id = "worker-a"
+        session.boot_id = "boot-a"
+        session.process_identity = {
+            "pid": 4312,
+            "start_ticks": 123512,
+            "pid_namespace_inode": 40,
+        }
+        session.download.return_value = {
+            "file_path": "/private/scratch/video.mp4",
+            "sha256": "a" * 64,
+            "size_bytes": 4096,
+        }
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             patch(
+                "video_streaming.ffmpeg.tasks.download_input.get_workflow_repository",
+                return_value=repository), \
+             patch(
+                "video_streaming.ffmpeg.tasks.download_input.current_legacy_task_scratch_session",
+                return_value=session), \
+             patch(
+                "video_streaming.ffmpeg.tasks.download_input.LegacyTaskExecutionHeartbeat"), \
+             patch(
+                "video_streaming.ffmpeg.tasks.download_input.S3Service.get_object_size",
+                return_value=4096), \
+             patch(
+                "video_streaming.ffmpeg.tasks.download_input.S3DownloadCallback",
+                return_value=SimpleNamespace(progress=None)):
+            result = download_input._orig_run.__func__(
+                task,
+                request_id="job-1",
+                s3_input_key="source/video.mp4",
+                s3_input_bucket="input-bucket",
+                input_number=0,
+                video_details={"ContentLength": 4096},
+                input_type=InputType.VIDEO_INPUT,
+            )
+
+        self.assertEqual(result["legacy_video_execution_id"], "execution-1")
+        self.assertEqual(result["video_path"], "/private/scratch/video.mp4")
+        self.assertNotIn("source/video.mp4", result.values())
+        self.assertNotIn("input-bucket", result.values())
+        self.assertNotIn("private-lease-token", result.values())
+        repository.set_legacy_task_source_reference.assert_called_once_with(
+            "execution-1",
+            "private-lease-token",
+            "input-bucket",
+            "source/video.mp4",
+            "video.mp4",
+            InputType.VIDEO_INPUT,
+        )
+
+    def test_analyze_input_accepts_execution_ids_not_raw_source_locators(self):
+        parameters = inspect.signature(
+            analyze_input._orig_run.__func__
+        ).parameters
+        self.assertIn("legacy_video_execution_id", parameters)
+        self.assertIn("legacy_watermark_execution_id", parameters)
+        for forbidden in (
+                "legacy_source_key",
+                "legacy_source_bucket",
+                "legacy_file_name",
+                "legacy_handoff_sha256",
+                "legacy_handoff_size_bytes"):
+            self.assertNotIn(forbidden, parameters)
 
     def test_task_path_flag_is_independent_of_reaper_flag(self):
         with patch.object(
