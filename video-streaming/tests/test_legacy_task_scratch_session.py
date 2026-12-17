@@ -800,11 +800,6 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
             )
 
 
-legacy_task_scratch_module = importlib.import_module(
-    "video_streaming.execution.legacy_task_scratch"
-)
-
-
 class LegacyTaskConsumerPreparedResultTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
@@ -877,6 +872,7 @@ class LegacyTaskConsumerPreparedResultTests(unittest.TestCase):
         self.assertEqual(consumer["state"], "COMPLETE")
         self.assertEqual(repository.child["state"], "COMPLETE")
         self.assertEqual(heartbeat.stopped, 1)
+
 
 class ConsumerHandoffMixinBase:
     def __call__(self, *args, **kwargs):
