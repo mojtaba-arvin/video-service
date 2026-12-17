@@ -15,6 +15,12 @@ def upgrade():
         "workflow_legacy_task_consumer_results",
         sa.Column("task_id_sha256", sa.String(length=64), primary_key=True, nullable=False),
         sa.Column("result_json", sa.JSON(), nullable=False),
+        sa.Column(
+            "consumer_bindings",
+            sa.JSON(),
+            nullable=False,
+            server_default=sa.text("'[]'::json"),
+        ),
         sa.Column("result_sha256", sa.String(length=64), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
