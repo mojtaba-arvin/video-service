@@ -1,5 +1,6 @@
 """Unit tests for safe legacy task scratch sessions."""
 import hashlib
+import json
 import re
 import importlib
 import os
@@ -82,6 +83,37 @@ class FakeRepository:
         })
         return dict(self.execution)
 
+    def store_legacy_task_consumer_result(self, task_id, result):
+        canonical = json.dumps(
+            result, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+        task_digest = hashlib.sha256(task_id.encode("utf-8")).hexdigest()
+        result_digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        record = {
+            "result": json.loads(canonical),
+            "result_sha256": result_digest,
+        }
+        existing = self.consumer_results.get(task_digest)
+        if existing is not None:
+            assert existing == record
+        self.consumer_results[task_digest] = record
+        return dict(record)
+
+    def get_legacy_task_consumer_result(self, task_id):
+        task_digest = hashlib.sha256(task_id.encode("utf-8")).hexdigest()
+        record = self.consumer_results.get(task_digest)
+        return dict(record) if record is not None else None
+
+    def delete_legacy_task_consumer_result(self, task_id, result_sha256=None):
+        task_digest = hashlib.sha256(task_id.encode("utf-8")).hexdigest()
+        record = self.consumer_results.get(task_digest)
+        if record is None:
+            return False
+        if result_sha256 is not None and record["result_sha256"] != result_sha256:
+            return False
+        del self.consumer_results[task_digest]
+        return True
+
     def get_legacy_task_handoff(self, execution_id):
         return {
             "execution": dict(self.execution),
@@ -126,6 +158,7 @@ class FakeConsumerRepository(FakeRepository):
         }
         self.child = None
         self.consumer_state = "PENDING"
+        self.consumer_results = {}
         self.source_reference = {
             "bucket_name": "input-bucket",
             "object_key": "source/video.mp4",
@@ -254,6 +287,10 @@ class FakeConsumerRepository(FakeRepository):
         assert parent_execution_id == self.parent_id
         assert consumer_key == "playlist:0"
         assert consumer_execution_id == self.child_id
+        if outcome == "COMPLETE" and task_id is not None:
+            prepared = self.get_legacy_task_consumer_result(task_id)
+            assert prepared is not None
+            assert prepared["result_sha256"] == result_sha256
         if lease_token is None:
             assert outcome == "COMPLETE"
             assert task_id
