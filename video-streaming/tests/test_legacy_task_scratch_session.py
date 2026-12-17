@@ -148,6 +148,12 @@ class FakeConsumerRepository(FakeRepository):
             return dict(self.source_reference)
         return None
 
+    def assert_legacy_task_consumer_attempt_available(
+            self, parent_execution_id, consumer_key):
+        assert parent_execution_id == self.parent_id
+        assert consumer_key == "playlist:0"
+        return True
+
     def create_legacy_task_execution(
             self, job_id, stage_key, task_family, source_ref_sha256):
         if self.child is None:
