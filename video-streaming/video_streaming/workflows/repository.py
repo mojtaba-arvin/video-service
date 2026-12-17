@@ -3607,6 +3607,157 @@ class WorkflowRepository:
                 )
             return True
 
+    def store_legacy_task_consumer_result(
+            self, task_id, result, now=None, ttl_seconds=604800):
+        """Persist a bounded JSON result before committing its consumers."""
+        task_id = str(task_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id):
+            raise ValueError("legacy consumer task ID is invalid")
+        if (
+                not isinstance(ttl_seconds, int)
+                or isinstance(ttl_seconds, bool)
+                or not 60 <= ttl_seconds <= 604800):
+            raise ValueError("legacy consumer result TTL is invalid")
+        try:
+            canonical = json.dumps(
+                result,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+            result_json = json.loads(canonical)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "legacy consumer result must be JSON serializable"
+            ) from exc
+        task_digest = hashlib.sha256(
+            task_id.encode("utf-8")
+        ).hexdigest()
+        result_digest = hashlib.sha256(
+            canonical.encode("utf-8")
+        ).hexdigest()
+        now = now or utcnow()
+        expires_at = now + timedelta(seconds=ttl_seconds)
+
+        with self._session() as session:
+            with session.begin():
+                record = session.execute(
+                    select(LegacyTaskConsumerResultRecord)
+                    .where(
+                        LegacyTaskConsumerResultRecord.task_id_sha256
+                        == task_digest
+                    )
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if record is not None and record.expires_at > now:
+                    if record.result_sha256 != result_digest:
+                        raise IdempotencyConflict(
+                            "Celery task identity already has another durable result"
+                        )
+                    return {
+                        "task_id_sha256": record.task_id_sha256,
+                        "result": record.result_json,
+                        "result_sha256": record.result_sha256,
+                        "created_at": record.created_at,
+                        "expires_at": record.expires_at,
+                    }
+                if record is None:
+                    record = LegacyTaskConsumerResultRecord(
+                        task_id_sha256=task_digest,
+                        result_json=result_json,
+                        result_sha256=result_digest,
+                        created_at=now,
+                        expires_at=expires_at,
+                    )
+                    session.add(record)
+                else:
+                    record.result_json = result_json
+                    record.result_sha256 = result_digest
+                    record.created_at = now
+                    record.expires_at = expires_at
+                session.flush()
+                return {
+                    "task_id_sha256": record.task_id_sha256,
+                    "result": record.result_json,
+                    "result_sha256": record.result_sha256,
+                    "created_at": record.created_at,
+                    "expires_at": record.expires_at,
+                }
+
+    def get_legacy_task_consumer_result(self, task_id, now=None):
+        """Return a non-expired prepared result for one Celery task identity."""
+        task_id = str(task_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id):
+            raise ValueError("legacy consumer task ID is invalid")
+        task_digest = hashlib.sha256(
+            task_id.encode("utf-8")
+        ).hexdigest()
+        now = now or utcnow()
+        with self._session() as session:
+            record = session.get(
+                LegacyTaskConsumerResultRecord, task_digest
+            )
+            if record is None or record.expires_at <= now:
+                return None
+            return {
+                "task_id_sha256": record.task_id_sha256,
+                "result": record.result_json,
+                "result_sha256": record.result_sha256,
+                "created_at": record.created_at,
+                "expires_at": record.expires_at,
+            }
+
+    def delete_legacy_task_consumer_result(
+            self, task_id, result_sha256=None, now=None):
+        """Delete a prepared result only after its Celery SUCCESS is durable."""
+        task_id = str(task_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id):
+            raise ValueError("legacy consumer task ID is invalid")
+        if result_sha256 is not None and not re.fullmatch(
+                r"[a-f0-9]{64}", str(result_sha256)):
+            raise ValueError("legacy consumer result digest is invalid")
+        task_digest = hashlib.sha256(
+            task_id.encode("utf-8")
+        ).hexdigest()
+        with self._session() as session:
+            with session.begin():
+                record = session.execute(
+                    select(LegacyTaskConsumerResultRecord)
+                    .where(
+                        LegacyTaskConsumerResultRecord.task_id_sha256
+                        == task_digest
+                    )
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if record is None:
+                    return False
+                if (
+                        result_sha256 is not None
+                        and record.result_sha256 != result_sha256):
+                    return False
+                session.delete(record)
+                return True
+
+    def delete_expired_legacy_task_consumer_results(
+            self, now=None, limit=500):
+        """Bounded cleanup for prepared results whose replay window elapsed."""
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 5000:
+            raise ValueError("legacy consumer result cleanup limit is invalid")
+        now = now or utcnow()
+        with self._session() as session:
+            with session.begin():
+                records = session.execute(
+                    select(LegacyTaskConsumerResultRecord)
+                    .where(LegacyTaskConsumerResultRecord.expires_at <= now)
+                    .order_by(LegacyTaskConsumerResultRecord.expires_at)
+                    .limit(limit)
+                    .with_for_update(skip_locked=True)
+                ).scalars().all()
+                for record in records:
+                    session.delete(record)
+                return len(records)
+
     def get_legacy_task_consumer(self, execution_id, consumer_key):
         """Read one registered consumer without exposing source or lease material."""
         consumer_key = str(consumer_key or "").strip()
