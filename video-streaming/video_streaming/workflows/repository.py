@@ -3295,13 +3295,23 @@ class WorkflowRepository:
                     or execution.handoff_size_bytes is None):
                 return None
 
+            expected_purposes = (
+                ("output-processing",)
+                if execution.task_family == "PROCESS_OUTPUT"
+                else ("input-download", "input-analysis")
+            )
+            required_purpose = (
+                "output-processing"
+                if execution.task_family == "PROCESS_OUTPUT"
+                else "input-download"
+            )
             records = session.execute(
                 select(WorkflowScratchOwnershipRecord).where(
                     WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
                     WorkflowScratchOwnershipRecord.legacy_task_execution_id
                     == execution.id,
                     WorkflowScratchOwnershipRecord.purpose.in_(
-                        ("input-download", "input-analysis")
+                        expected_purposes
                     ),
                     WorkflowScratchOwnershipRecord.state == "ACTIVE",
                 ).order_by(
@@ -3310,9 +3320,9 @@ class WorkflowRepository:
                 )
             ).scalars().all()
             if not records or not any(
-                    record.purpose == "input-download" for record in records):
+                    record.purpose == required_purpose for record in records):
                 raise InvalidStateTransition(
-                    "legacy task handoff has no active input download scratch record"
+                    "legacy task handoff has no active scratch record for its purpose"
                 )
 
             scratch_records = []
