@@ -104,8 +104,11 @@ def check_input_key(self,
     if not object_details:
         if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
             repository = get_workflow_repository()
-            execution_snapshot = repository.get_legacy_task_execution(
-                execution_id
+            execution_snapshot = (
+                repository.fail_legacy_task_execution_if_pending(
+                    execution_id,
+                    error_code="source_object_missing",
+                )
             )
             if execution_snapshot["state"] == "HANDED_OFF":
                 handoff = repository.get_legacy_task_handoff(execution_id)
@@ -118,22 +121,7 @@ def check_input_key(self,
                 }
                 self.incr_passed_checks(request_id)
                 return {input_type + "_details": object_details}
-            if execution_snapshot["state"] == "PENDING":
-                session = current_legacy_task_scratch_session(repository)
-                claim = repository.claim_legacy_task_execution(
-                    execution_id,
-                    session.worker_id,
-                    session.boot_id,
-                    session.process_identity,
-                    lease_ttl_seconds=300,
-                )
-                repository.finish_legacy_task_execution(
-                    execution_id,
-                    claim["lease_token"],
-                    outcome="FAILED",
-                    error_code="source_object_missing",
-                )
-            if execution_snapshot["state"] in ("PENDING", "FAILED"):
+            if execution_snapshot["state"] == "FAILED":
                 repository.clear_legacy_task_source_reference(execution_id)
             else:
                 raise RuntimeError(
