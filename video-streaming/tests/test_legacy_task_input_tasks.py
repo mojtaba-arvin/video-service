@@ -96,7 +96,14 @@ class LegacyInputFunnelTests(unittest.TestCase):
             raise_ignore=Mock(side_effect=AssertionError("unexpected ignore")),
         )
         repository = Mock()
-        repository.create_legacy_task_execution.return_value = {"id": "execution-1"}
+        repository.get_legacy_task_execution.return_value = {"state": "PENDING"}
+        repository.get_legacy_task_source_reference.return_value = {
+            "bucket_name": "input-bucket",
+            "object_key": "source/video.mp4",
+            "file_name": "video.mp4",
+            "input_type": "video",
+            "source_ref_sha256": "b" * 64,
+        }
         repository.claim_legacy_task_execution.return_value = {
             "lease_token": "private-lease-token"
         }
@@ -132,11 +139,10 @@ class LegacyInputFunnelTests(unittest.TestCase):
             result = download_input._orig_run.__func__(
                 task,
                 request_id="job-1",
-                s3_input_key="source/video.mp4",
-                s3_input_bucket="input-bucket",
                 input_number=0,
                 video_details={"ContentLength": 4096},
                 input_type=InputType.VIDEO_INPUT,
+                legacy_video_execution_id="execution-1",
             )
 
         self.assertEqual(result["legacy_video_execution_id"], "execution-1")
@@ -145,14 +151,13 @@ class LegacyInputFunnelTests(unittest.TestCase):
         self.assertNotIn("source/video.mp4", result.values())
         self.assertNotIn("input-bucket", result.values())
         self.assertNotIn("private-lease-token", result.values())
-        repository.set_legacy_task_source_reference.assert_called_once_with(
+        repository.get_legacy_task_source_reference.assert_called_once_with(
             "execution-1",
-            "private-lease-token",
-            "input-bucket",
-            "source/video.mp4",
-            "video.mp4",
-            InputType.VIDEO_INPUT,
+            allow_pending=True,
+            allow_failed=True,
         )
+        repository.set_legacy_task_source_reference.assert_not_called()
+        repository.create_legacy_task_execution.assert_not_called()
 
     def test_analyze_input_accepts_execution_ids_not_raw_source_locators(self):
         parameters = inspect.signature(
