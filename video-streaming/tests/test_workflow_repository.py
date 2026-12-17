@@ -9981,13 +9981,13 @@ class WorkflowRepositoryTests(unittest.TestCase):
         with self.assertRaises(AttemptLeaseLost):
             self.repository.set_legacy_task_source_reference(
                 execution["id"], claim["lease_token"], "input-bucket",
-                "source/other.mp4", "video.mp4", "video",
+                "source/other.mp4", "other.mp4", "video",
             )
 
     def test_legacy_task_consumer_attempt_fence_blocks_parallel_generations(self):
         job_id = self.create_job()
         source_digest = hashlib.sha256(
-            "\\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+            "\0".join(("video", "input-bucket", "source/video.mp4")).encode(
                 "utf-8"
             )
         ).hexdigest()
