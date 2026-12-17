@@ -1159,6 +1159,62 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             self.session.finish_consumer_handoff.call_count, 2
         )
 
+    def test_finalization_retry_replays_prepared_result_without_media_rerun(self):
+        task = ConsumerHandoffMixinTask()
+        task.backend.get_task_meta.return_value = {"status": "PENDING"}
+        self.session.finish_consumer_handoff.side_effect = [
+            SQLAlchemyError("temporary database failure"),
+            SQLAlchemyError("temporary database failure"),
+            SQLAlchemyError("temporary database failure"),
+        ]
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            with self.assertRaises(SQLAlchemyError):
+                task(
+                    request_id="job-1",
+                    output_id="p0",
+                    legacy_video_execution_id="input-execution",
+                    legacy_video_consumer_key="p0",
+                )
+
+            prepared_result = {
+                "video_path": self.handoff.file_path,
+            }
+            self.repository.get_legacy_task_consumer_result.return_value = {
+                "result": prepared_result,
+                "result_sha256": "a" * 64,
+            }
+            self.repository.get_legacy_task_consumer_attempt.return_value = {
+                "id": "child-execution",
+                "stage_key": "legacy-consumer:parent:consumer:0:{}".format(
+                    legacy_task_scratch_module.legacy_task_consumer_task_id_digest(
+                        "task-1"
+                    )
+                ),
+            }
+            task.called_kwargs = None
+            replayed = task(
+                request_id="job-1",
+                output_id="p0",
+                legacy_video_execution_id="input-execution",
+                legacy_video_consumer_key="p0",
+            )
+
+        self.assertEqual(replayed, prepared_result)
+        self.assertIsNone(task.called_kwargs)
+        self.session.acquire_consumer_handoff.assert_called_once()
+        self.repository.finish_legacy_task_consumer_attempt.assert_called_once_with(
+            "input-execution",
+            "p0",
+            "child-execution",
+            None,
+            "COMPLETE",
+            task_id="task-1",
+            result_sha256="a" * 64,
+        )
+
     def test_finalization_failure_does_not_return_task_success(self):
         task = ConsumerHandoffMixinTask()
         self.session.finish_consumer_handoff.side_effect = RuntimeError(
