@@ -3626,6 +3626,8 @@ class WorkflowRepository:
                 ensure_ascii=False,
                 allow_nan=False,
             )
+            if len(canonical.encode("utf-8")) > 1024 * 1024:
+                raise ValueError("legacy consumer result exceeds the 1 MiB limit")
             result_json = json.loads(canonical)
         except (TypeError, ValueError) as exc:
             raise ValueError(
