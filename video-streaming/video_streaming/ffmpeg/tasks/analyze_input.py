@@ -155,15 +155,6 @@ def analyze_input(self,
             session.process_identity,
             lease_ttl_seconds=300,
         )
-        if analysis_is_child:
-            repository.set_legacy_task_source_reference(
-                execution_id,
-                claim["lease_token"],
-                legacy_source_bucket,
-                legacy_source_key,
-                legacy_file_name,
-                input_type,
-            )
         heartbeat = LegacyTaskExecutionHeartbeat(
             repository,
             execution_id,
@@ -172,6 +163,15 @@ def analyze_input(self,
             renew_interval_seconds=100,
         )
         try:
+            if analysis_is_child:
+                repository.set_legacy_task_source_reference(
+                    execution_id,
+                    claim["lease_token"],
+                    legacy_source_bucket,
+                    legacy_source_key,
+                    legacy_file_name,
+                    input_type,
+                )
             if self.is_forced_to_stop(request_id):
                 session.finish(
                     execution_id,
@@ -236,12 +236,6 @@ def analyze_input(self,
             )
             heartbeat.assert_owned()
             if analysis_is_child:
-                repository.complete_legacy_task_handoff(
-                    execution_id,
-                    claim["lease_token"],
-                    handoff_digest,
-                    handoff_size,
-                )
                 repository.finish_legacy_task_execution(
                     execution_id,
                     claim["lease_token"],
@@ -266,12 +260,43 @@ def analyze_input(self,
             }
         except Exception as exc:
             retryable = isinstance(exc, S3Service.RETRY_FOR)
-            try:
-                if retryable and not analysis_is_child:
+            if analysis_is_child:
+                try:
+                    execution = repository.get_legacy_task_execution(
+                        execution_id
+                    )
+                    if execution and execution.get("state") not in (
+                            "COMPLETE", "FAILED", "CANCELLED"):
+                        if retryable:
+                            repository.release_legacy_task_execution(
+                                execution_id, claim["lease_token"]
+                            )
+                        else:
+                            session.finish(
+                                execution_id,
+                                claim["lease_token"],
+                                outcome="FAILED",
+                                error_code="input_analysis_failed",
+                            )
+                    execution = repository.get_legacy_task_execution(
+                        execution_id
+                    )
+                    if execution and execution.get("state") in (
+                            "COMPLETE", "FAILED", "CANCELLED"):
+                        repository.clear_legacy_task_source_reference(
+                            execution_id
+                        )
+                except Exception:
+                    pass
+            elif retryable:
+                try:
                     repository.release_legacy_task_execution(
                         execution_id, claim["lease_token"]
                     )
-                else:
+                except Exception:
+                    pass
+            else:
+                try:
                     session.finish(
                         execution_id,
                         claim["lease_token"],
@@ -281,8 +306,8 @@ def analyze_input(self,
                     repository.clear_legacy_task_source_reference(
                         execution_id
                     )
-            except Exception:
-                pass
+                except Exception:
+                    pass
             if analysis_is_child and not retryable:
                 try:
                     parent_claim = repository.claim_legacy_task_execution(
