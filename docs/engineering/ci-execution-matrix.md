@@ -6,7 +6,7 @@ The workflow at `.github/workflows/ci.yml` is designed around two principles:
 2. Make one stable aggregate check responsible for deciding whether the change
    class has passed.
 
-This document describes the workflow on `develop`; it is not a promise that a
+This document describes the workflow on `main` and the temporary compatibility branch `develop`; it is not a promise that a
 CI run proves production deployment or performance.
 
 ## Change classification
@@ -29,7 +29,7 @@ source, test, fixture or other unknown path trigger the runtime checks.
 
 ## Execution matrix
 
-| Change class | PR jobs | Develop push/manual jobs | Why |
+| Change class | PR jobs | Main/develop push and manual jobs | Why |
 |---|---|---|---|
 | Docs-only | Detect changes → Documentation links → Quality gates | Same | Validate changed repository-local Markdown targets without provisioning Python, FFmpeg, PostgreSQL or Redis |
 | Runtime-only | Detect changes → Python 3.9 regression; Python 3.12 regression; PostgreSQL repository tests (Python 3.12) → Quality gates. The local Compose smoke runs only for the targeted local-stack paths below. | All PR runtime checks plus production-container build/smoke, VOD/media integration and cgroup-v2 acceptance → Quality gates | Keep fast correctness gates before merge; run full media and kernel acceptance on the protected default branch |
@@ -43,7 +43,7 @@ The full production-container build/smoke, VOD/media integration, cgroup-v2 kern
 
 A separate **Local Docker Compose smoke** PR job runs only when `compose.yaml`, `scripts/local-dev/**`, the application Docker build inputs, local identity/authentication configuration, gRPC server configuration, S3 endpoint configuration, or database migrations change. It builds the developer image and starts PostgreSQL, Redis, RabbitMQ, S3Mock, Keycloak, and the application; then it verifies the local Organization-based OIDC token, TLS gRPC health, and basic S3-compatible bucket/object operations. It is not a production-container acceptance test and is not run for unrelated runtime changes. The Documentation job still runs `docker compose config --quiet` after creating local-only prerequisites, so Markdown-only PRs do not build or start the stack.
 
-Production-container validation remains on develop/manual integration runs. After a merge to `develop`, the main CI workflow includes the real PostgreSQL + Redis/Celery fault-recovery matrix in `Quality gates`. The two isolated runtime lanes execute concurrently and upload redacted manifests/checksums. Each manifest records whether it used `compose-smoke` or `full` scope. The automatic develop job uses `compose-smoke`: migration rollback-forward rehearsal, two real Redis/PostgreSQL dispatch/recovery tests, and worker-process recovery. The dedicated `Durable dispatch AWS-free acceptance` workflow remains available in `full` mode for all 228 tests per runtime. Its two isolated runtime lanes execute concurrently and upload redacted manifests/checksums. Manual dispatch remains available for deliberate re-acceptance.
+Production-container validation runs on `main` and compatibility `develop`/manual integration runs. After a merge to `main` or `develop`, the main CI workflow includes the real PostgreSQL + Redis/Celery fault-recovery matrix in `Quality gates`. The two isolated runtime lanes execute concurrently and upload redacted manifests/checksums. Each manifest records whether it used `compose-smoke` or `full` scope. The automatic protected-branch job uses `compose-smoke`: migration rollback-forward rehearsal, two real Redis/PostgreSQL dispatch/recovery tests, and worker-process recovery. The dedicated `Durable dispatch AWS-free acceptance` workflow remains available in `full` mode for all 228 tests per runtime. Its two isolated runtime lanes execute concurrently and upload redacted manifests/checksums. Manual dispatch remains available for deliberate re-acceptance.
 
 **Legacy runtime regression — Python 3.9**
 
