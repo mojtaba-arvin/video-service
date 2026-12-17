@@ -156,7 +156,8 @@ class FakeConsumerRepository(FakeRepository):
         return True
 
     def create_legacy_task_execution(
-            self, job_id, stage_key, task_family, source_ref_sha256):
+            self, job_id, stage_key, task_family, source_ref_sha256,
+            consumer_parent_id=None, consumer_key=None):
         if self.child is None:
             self.child = {
                 "id": self.child_id,
