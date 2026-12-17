@@ -20,7 +20,6 @@ from video_streaming.ffmpeg.constants import VideoEncodingFormats, \
 from video_streaming.grpc import exceptions
 from video_streaming.grpc.protos import streaming_pb2
 from video_streaming.workflows.service import get_workflow_repository
-from video_streaming.execution.legacy_task_scratch import source_reference_sha256
 from video_streaming.workflows.application import (
     SubmitJobCommand,
     SubmitJobService,
@@ -797,11 +796,13 @@ class CreateJobMixin(object):
                         input_spec["input_type"], input_spec["input_number"]
                     ),
                     "task_family": "DOWNLOAD_INPUT",
-                    "source_ref_sha256": source_reference_sha256(
-                        input_spec["bucket_name"],
-                        input_spec["object_key"],
-                        input_spec["input_type"],
-                    ),
+                    "source_ref_sha256": hashlib.sha256(
+                        "\0".join((
+                            input_spec["input_type"].strip().lower(),
+                            input_spec["bucket_name"],
+                            input_spec["object_key"],
+                        )).encode("utf-8")
+                    ).hexdigest(),
                     "source_reference": source_reference,
                 })
             batch = get_workflow_repository().create_legacy_task_executions(
