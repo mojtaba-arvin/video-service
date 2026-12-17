@@ -3310,10 +3310,11 @@ class WorkflowRepository:
                     "legacy task execution lease is no longer current"
                 )
             if (
-                    record.handoff_sha256 is None
+                    record.task_family != "PROCESS_OUTPUT"
+                    or record.handoff_sha256 is None
                     or record.handoff_size_bytes is None):
                 raise InvalidStateTransition(
-                    "only an execution with a verified handoff can release for retry"
+                    "only a PROCESS_OUTPUT execution with a verified handoff can release for retry"
                 )
             record.state = "HANDED_OFF"
             record.lease_token_sha256 = None
