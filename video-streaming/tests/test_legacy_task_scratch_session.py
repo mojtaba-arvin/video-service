@@ -20,6 +20,10 @@ from video_streaming.execution.legacy_task_scratch import (
 )
 from video_streaming.scratch_paths import ScratchPathIdentityError
 
+legacy_task_scratch_module = importlib.import_module(
+    "video_streaming.execution.legacy_task_scratch"
+)
+
 
 class FakeRepository:
     def __init__(self):
