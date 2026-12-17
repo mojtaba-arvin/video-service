@@ -50,32 +50,24 @@ def download_input(self,
                    legacy_video_execution_id: str = None,
                    legacy_watermark_execution_id: str = None
                    ) -> dict:
-    """download video to local input path
-
-        one of video_details or watermark_details is required according
-        to input_type
-
-    Args:
-        self:
-        *args:
-        request_id:
-        s3_input_key:
-        s3_input_bucket:
-        input_number: input_number is using in redis key, to save progress of
-            every input also, it's using to create different path
-            for inputs
-        video_details:
-        watermark_details:
-        input_type:
-
-    Returns:
-
-    """
-
+    """Download an input to worker-local scratch or the legacy path."""
     input_execution_id = None
     source_reference = None
     repository = None
+    original_execution = None
     if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        if s3_input_key is not None:
+            raise ValueError("raw source keys are not accepted in scratch mode")
+        input_execution_id = (
+            legacy_video_execution_id
+            if input_type == InputType.VIDEO_INPUT
+            else legacy_watermark_execution_id
+        )
+        if not input_execution_id:
+            raise RuntimeError(
+                "durable legacy input execution identifier is missing"
+            )
+        repository = get_workflow_repository()
         original_execution = repository.get_legacy_task_execution(
             input_execution_id
         )
@@ -87,7 +79,58 @@ def download_input(self,
                     else "legacy_watermark_execution_id"
                 ): input_execution_id,
             }
+        if original_execution["state"] == "ACTIVE":
+            raise RuntimeError(
+                "legacy input execution is still owned by an active worker"
+            )
+        if original_execution["state"] not in ("PENDING", "FAILED"):
+            raise RuntimeError(
+                "legacy input execution is not eligible for download"
+            )
+        source_reference = repository.get_legacy_task_source_reference(
+            input_execution_id,
+            allow_pending=True,
+            allow_failed=True,
+        )
+        if source_reference is None:
+            raise RuntimeError(
+                "durable legacy input source reference is unavailable"
+            )
+        s3_input_key = source_reference["object_key"]
+        s3_input_bucket = source_reference["bucket_name"]
 
+    self.check_download_requirements(
+        request_id=request_id,
+        input_number=input_number,
+        video_details=video_details,
+        watermark_details=watermark_details,
+        input_type=input_type,
+        s3_input_key=s3_input_key,
+        s3_input_bucket=s3_input_bucket,
+    )
+
+    if (
+            self.is_forced_to_stop(request_id)
+            and not settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED):
+        raise self.raise_revoke(request_id)
+
+    self.save_primary_status(
+        self.primary_status.INPUTS_DOWNLOADING,
+        request_id,
+    )
+    self.save_input_status(
+        self.input_status.PREPARATION_DOWNLOAD,
+        input_number,
+        request_id,
+    )
+
+    object_details = (
+        video_details
+        if input_type == InputType.VIDEO_INPUT
+        else watermark_details
+    )
+
+    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
         retries = int(getattr(self.request, "retries", 0) or 0)
         execution_id = input_execution_id
         if retries > 0 or original_execution["state"] == "FAILED":
@@ -246,12 +289,11 @@ def download_input(self,
             ): execution_id,
         }
 
-    # generate input_path
     input_path = self.generate_input_path(
         s3_input_key,
         request_id,
-        input_number)
-
+        input_number,
+    )
     downloaded = os.path.exists(input_path)
     if not downloaded:
         downloaded_successfully = self.download_video(
@@ -260,37 +302,31 @@ def download_input(self,
             s3_input_key,
             s3_input_bucket,
             input_number,
-            request_id)
-
-        # downloaded_successfully is False when the input is 404 or 403
+            request_id,
+        )
         if not downloaded_successfully:
-            # set primary status
             self.save_primary_status(
                 self.primary_status.FAILED,
-                request_id
+                request_id,
             )
-            # set input status
             self.save_input_status(
                 self.input_status.INPUT_FAILED,
                 input_number,
-                request_id
+                request_id,
             )
-            # set stop reason
             self.save_job_stop_reason(
                 self.stop_reason.INPUT_VIDEO_ON_S3_IS_404_OR_403,
-                request_id
+                request_id,
             )
-            # ignore task
             raise self.raise_ignore(
                 message=self.error_messages.INPUT_VIDEO_404_OR_403,
-                request_kwargs=self.request.kwargs)
+                request_kwargs=self.request.kwargs,
+            )
 
-    # save input status using input_number and request_id
-    self.save_input_status(self.input_status.DOWNLOADING_FINISHED,
-                           input_number,
-                           request_id)
-
+    self.save_input_status(
+        self.input_status.DOWNLOADING_FINISHED,
+        input_number,
+        request_id,
+    )
     self.incr_ready_inputs(request_id)
-
-    # pass result to next task as video path or watermark path
     return {input_type + "_path": input_path}
