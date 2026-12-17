@@ -891,6 +891,11 @@ class ConsumerHandoffMixinBase:
     def after_return(self, status, retval, task_id, args, kwargs, einfo):
         self.after_return_called = True
 
+    def retry(self, exc=None, **kwargs):
+        if exc is not None:
+            raise exc
+        raise Retry()
+
 
 class ConsumerHandoffMixinTask(
         LegacyTaskConsumerHandoffMixin, ConsumerHandoffMixinBase):
@@ -1017,7 +1022,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         )
         self.assertTrue(task.after_return_called)
 
-    def test_pending_consumer_replays_backend_success_without_rerunning_task(self):
+    def test_pending_consumer_replays_prepared_result_without_rerunning_task(self):
         task = ConsumerHandoffMixinTask()
         cached_result = {"directory": "/durable/output/playlist"}
         self.repository.get_legacy_task_consumer_result.return_value = {
@@ -1236,9 +1241,17 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             "state": "COMPLETE",
         }
         cached_result = {"file_path": "/worker-private/result.mp4"}
-        task.backend.get_task_meta.return_value = {
-            "status": "SUCCESS",
+        self.repository.get_legacy_task_consumer_result.return_value = {
             "result": cached_result,
+            "result_sha256": "a" * 64,
+        }
+        self.repository.get_legacy_task_consumer_attempt.return_value = {
+            "execution_id": "child-execution",
+            "stage_key": "legacy-consumer:parent:consumer:0:{}".format(
+                legacy_task_scratch_module.legacy_task_consumer_task_id_digest(
+                    "task-1"
+                )
+            ),
         }
         repo_patch, session_patch = self._patch_session()
         with patch.object(
