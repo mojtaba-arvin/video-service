@@ -10221,6 +10221,11 @@ class WorkflowRepositoryTests(unittest.TestCase):
             error_code="worker_process_lost",
             now=now + timedelta(seconds=6),
         )
+        prepared_result = self.repository.store_legacy_task_consumer_result(
+            task_id,
+            {"directory": "/durable/output/playlist"},
+            now=now + timedelta(seconds=7),
+        )
 
         recovered = self.repository.finish_legacy_task_consumer_attempt(
             parent["id"],
@@ -10228,8 +10233,9 @@ class WorkflowRepositoryTests(unittest.TestCase):
             child["id"],
             None,
             "COMPLETE",
-            now=now + timedelta(seconds=7),
+            now=now + timedelta(seconds=8),
             task_id=task_id,
+            result_sha256=prepared_result["result_sha256"],
         )
         self.assertEqual(recovered["completed_count"], 1)
         self.assertEqual(
