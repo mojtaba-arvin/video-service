@@ -754,6 +754,26 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             self.handoff, "RETRYABLE", error_code="consumer_task_retryable"
         )
 
+    def test_terminal_failure_finishes_consumer_as_failed(self):
+        task = ConsumerHandoffMixinTask(
+            raise_error=RuntimeError("render failed")
+        )
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            with self.assertRaises(RuntimeError):
+                task(
+                    request_id="job-1",
+                    output_id="p0",
+                    legacy_video_execution_id="input-execution",
+                    legacy_video_consumer_key="p0",
+                )
+
+        self.session.finish_consumer_handoff.assert_called_once_with(
+            self.handoff, "FAILED", error_code="consumer_task_failed"
+        )
+
     def test_cancellation_finishes_consumer_as_cancelled(self):
         task = ConsumerHandoffMixinTask(raise_error=Ignore(), forced=True)
         repo_patch, session_patch = self._patch_session()
