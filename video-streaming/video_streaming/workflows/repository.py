@@ -4044,6 +4044,15 @@ class WorkflowRepository:
                     "consumer attempt is not bound to a handed-off parent input"
                 )
 
+            if (
+                    outcome == "COMPLETE"
+                    and task_id is not None
+                    and not child.stage_key.endswith(
+                        ":" + recovery_task_id_digest
+                    )):
+                raise IdempotencyConflict(
+                    "consumer child attempt belongs to another Celery task identity"
+                )
             result_record = None
             if outcome == "COMPLETE" and task_id is not None:
                 result_record = session.execute(
