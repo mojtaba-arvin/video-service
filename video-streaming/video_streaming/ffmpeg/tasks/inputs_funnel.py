@@ -130,7 +130,22 @@ def inputs_funnel(self,
                     execution_id,
                 )
 
-    aggregated_inputs: int = self.incr("AGGREGATED_INPUTS", request_id)
+    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        aggregated_inputs = sum(
+            1
+            for input_type in (
+                InputType.VIDEO_INPUT,
+                InputType.WATERMARK_INPUT,
+            )
+            if self.cache.get(
+                CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID.format(
+                    request_id=request_id,
+                    input_type=input_type,
+                )
+            )
+        )
+    else:
+        aggregated_inputs = self.incr("AGGREGATED_INPUTS", request_id)
     if aggregated_inputs != total_inputs:
         # do not stop the job, just ignore this task
         raise self.raise_ignore(
