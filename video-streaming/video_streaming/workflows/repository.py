@@ -2900,6 +2900,56 @@ class WorkflowRepository:
             )
             return self._legacy_task_execution_snapshot(record)
 
+    def clear_legacy_task_source_reference(self, execution_id, now=None):
+        """Erase a terminal input locator once no consumer still owns it."""
+        now = now or utcnow()
+        with self._session.begin() as session:
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(execution_id)
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if record is None or record.task_family != "DOWNLOAD_INPUT":
+                raise InvalidStateTransition(
+                    "source reference cleanup requires a download execution"
+                )
+            if record.state not in ("FAILED", "CANCELLED", "COMPLETE"):
+                raise InvalidStateTransition(
+                    "source reference can be erased only after terminal execution"
+                )
+            pending = session.execute(
+                select(LegacyTaskConsumerRecord.id).where(
+                    LegacyTaskConsumerRecord.execution_id == record.id,
+                    LegacyTaskConsumerRecord.state == "PENDING",
+                ).limit(1)
+            ).scalar_one_or_none()
+            if pending is not None:
+                raise InvalidStateTransition(
+                    "source reference is still owned by pending consumers"
+                )
+            record.source_bucket = None
+            record.source_object_key = None
+            record.source_file_name = None
+            record.source_input_type = None
+            record.updated_at = now
+            workflow = session.execute(
+                select(WorkflowRecord).where(
+                    WorkflowRecord.job_id == record.job_id
+                )
+            ).scalar_one()
+            _record_event(
+                session,
+                record.job_id,
+                workflow.id,
+                "LEGACY_TASK_SOURCE_REFERENCE_CLEARED",
+                payload={
+                    "execution_id": record.id,
+                    "stage_key": record.stage_key,
+                    "source_ref_sha256": record.source_ref_sha256,
+                },
+            )
+            return self._legacy_task_execution_snapshot(record)
+
     def get_legacy_task_source_reference(
             self, execution_id, allow_pending=False, allow_failed=False):
         """Resolve a private source locator for an authorized worker stage."""
@@ -3949,7 +3999,7 @@ class WorkflowRepository:
             record.last_error_code = (
                 str(error_code)[:128] if error_code else None
             )
-            if record.task_family == "DOWNLOAD_INPUT":
+            if record.task_family == "DOWNLOAD_INPUT" and outcome != "FAILED":
                 record.source_bucket = None
                 record.source_object_key = None
                 record.source_file_name = None
