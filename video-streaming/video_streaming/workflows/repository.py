@@ -2926,11 +2926,19 @@ class WorkflowRepository:
                     )
                     if (
                             record.task_family != task_family
-                            or record.source_ref_sha256 != source_digest
-                            or existing_source != requested_source):
+                            or record.source_ref_sha256 != source_digest):
                         raise IdempotencyConflict(
                             "legacy input execution source identity changed"
                         )
+                    if any(value is not None for value in existing_source):
+                        if existing_source != requested_source:
+                            raise IdempotencyConflict(
+                                "legacy input execution source identity changed"
+                            )
+                    else:
+                        for field, value in source_fields.items():
+                            setattr(record, field, value)
+                        record.updated_at = now
                 snapshots.append(
                     self._legacy_task_execution_snapshot(
                         record, created=created_record
