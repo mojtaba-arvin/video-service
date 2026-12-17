@@ -320,9 +320,21 @@ class LegacyTaskScratchSession:
         consumer_digest = hashlib.sha256(
             consumer_key.encode("utf-8")
         ).hexdigest()[:48]
-        stage_key = "legacy-consumer:{}:{}:{}".format(
-            parent_execution_id, consumer_digest, attempt_generation
-        )
+        while True:
+            stage_key = "legacy-consumer:{}:{}:{}".format(
+                parent_execution_id, consumer_digest, attempt_generation
+            )
+            previous = self.repository.get_legacy_task_execution_by_stage(
+                parent["job_id"], stage_key
+            )
+            if previous is None or previous["state"] not in (
+                    "FAILED", "CANCELLED"):
+                break
+            attempt_generation += 1
+            if attempt_generation > 2147483647:
+                raise LegacyTaskScratchDownloadError(
+                    "consumer retry generation limit was exhausted"
+                )
         child = self.repository.create_legacy_task_execution(
             parent["job_id"],
             stage_key,
