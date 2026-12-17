@@ -149,6 +149,12 @@ class FakeConsumerRepository(FakeRepository):
             return dict(self.source_reference)
         return None
 
+    def get_legacy_task_consumer_attempt(
+            self, parent_execution_id, consumer_key):
+        assert parent_execution_id == self.parent_id
+        assert consumer_key == "playlist:0"
+        return dict(self.child) if self.child is not None else None
+
     def assert_legacy_task_consumer_attempt_available(
             self, parent_execution_id, consumer_key):
         assert parent_execution_id == self.parent_id
@@ -158,13 +164,18 @@ class FakeConsumerRepository(FakeRepository):
     def create_legacy_task_execution(
             self, job_id, stage_key, task_family, source_ref_sha256,
             consumer_parent_id=None, consumer_key=None):
-        if self.child is None:
+        if self.child is None or self.child["state"] in (
+                "FAILED", "CANCELLED"):
+            self.child_id = "consumer-execution-{}".format(
+                int(stage_key.rsplit(":", 1)[1])
+            )
             self.child = {
                 "id": self.child_id,
                 "job_id": job_id,
                 "stage_key": stage_key,
                 "task_family": task_family,
                 "state": "PENDING",
+                "attempt_generation": int(stage_key.rsplit(":", 1)[1]),
                 "source_ref_sha256": source_ref_sha256,
                 "handoff_sha256": None,
                 "handoff_size_bytes": None,
@@ -187,7 +198,7 @@ class FakeConsumerRepository(FakeRepository):
             lease_ttl_seconds=300):
         if self.child is None or execution_id != self.child_id:
             raise AssertionError("unexpected consumer execution")
-        if self.child["state"] not in ("PENDING", "HANDED_OFF"):
+        if self.child["state"] not in ("PENDING", "ACTIVE", "HANDED_OFF"):
             raise AssertionError("consumer execution is not claimable")
         self.child["state"] = "ACTIVE"
         return {"lease_token": "consumer-lease-token"}
