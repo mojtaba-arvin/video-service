@@ -305,6 +305,36 @@ class LegacyTaskConsumerRecord(Base):
     terminal_at = Column(DateTime(timezone=True), nullable=True)
 
 
+class LegacyTaskConsumerResultRecord(Base):
+    """Short-lived durable result used to replay a completed consumer task."""
+
+    __tablename__ = "workflow_legacy_task_consumer_results"
+    __table_args__ = (
+        CheckConstraint(
+            "length(task_id_sha256) = 64",
+            name="ck_workflow_legacy_task_consumer_result_task_digest",
+        ),
+        CheckConstraint(
+            "length(result_sha256) = 64",
+            name="ck_workflow_legacy_task_consumer_result_payload_digest",
+        ),
+        CheckConstraint(
+            "expires_at > created_at",
+            name="ck_workflow_legacy_task_consumer_result_expiry",
+        ),
+        Index(
+            "ix_workflow_legacy_task_consumer_results_expires_at",
+            "expires_at",
+        ),
+    )
+
+    task_id_sha256 = Column(String(64), primary_key=True)
+    result_json = Column(JSON, nullable=False)
+    result_sha256 = Column(String(64), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
 class TenantJobQuotaPolicyRecord(Base):
     """Provisioned per-tenant cap for active durable and legacy Jobs."""
 
