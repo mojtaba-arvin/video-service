@@ -10032,9 +10032,14 @@ class WorkflowRepositoryTests(unittest.TestCase):
             parent["id"], ["playlist:0"], now=now + timedelta(seconds=3)
         )
 
+        consumer_digest = hashlib.sha256(
+            b"playlist:0"
+        ).hexdigest()[:48]
         child = self.repository.create_legacy_task_execution(
-            job_id, "consumer:input-consumer-content:playlist-0",
-            "PROCESS_OUTPUT", source_digest,
+            job_id,
+            "legacy-consumer:{}:{}:0".format(parent["id"], consumer_digest),
+            "PROCESS_OUTPUT",
+            source_digest,
         )
         child_claim = self.repository.claim_legacy_task_execution(
             child["id"], "host-child", "boot-child",
