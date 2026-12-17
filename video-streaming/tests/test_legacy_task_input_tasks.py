@@ -11,13 +11,14 @@ from video_streaming.ffmpeg.constants import InputType
 from video_streaming.ffmpeg.tasks.inputs_funnel import inputs_funnel
 from video_streaming.ffmpeg.tasks.download_input import download_input
 
-download_input_module = importlib.import_module(
-    "video_streaming.ffmpeg.tasks.download_input"
-)
 from video_streaming.ffmpeg.tasks.check_input_key import check_input_key
 from video_streaming.ffmpeg.tasks.analyze_input import (
     analyze_input,
     _sanitize_ffprobe_output,
+)
+
+download_input_module = importlib.import_module(
+    "video_streaming.ffmpeg.tasks.download_input"
 )
 
 
@@ -284,8 +285,8 @@ class LegacyInputFunnelTests(unittest.TestCase):
                 download_input_module,
                 "current_legacy_task_scratch_session",
                 return_value=session), \
-             patch(
-                "video_streaming.ffmpeg.tasks.download_input.LegacyTaskExecutionHeartbeat"), \
+             patch.object(
+                download_input_module, "LegacyTaskExecutionHeartbeat"), \
              patch.object(
                 download_input_module.S3Service,
                 "get_object_size",
