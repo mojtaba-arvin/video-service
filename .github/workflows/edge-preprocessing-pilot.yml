@@ -11,6 +11,7 @@ on:
   push:
     branches:
       - develop
+      - main
     paths:
       - .github/workflows/edge-preprocessing-pilot.yml
       - scripts/benchmark_edge_preprocessing.py
