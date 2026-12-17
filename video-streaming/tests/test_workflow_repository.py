@@ -10020,12 +10020,28 @@ class WorkflowRepositoryTests(unittest.TestCase):
         consumer_digest = hashlib.sha256(
             b"playlist:0"
         ).hexdigest()[:48]
+        child_stage_key = "legacy-consumer:{}:{}:0".format(
+            parent["id"], consumer_digest
+        )
         child = self.repository.create_legacy_task_execution(
             job_id,
-            "legacy-consumer:{}:{}:0".format(parent["id"], consumer_digest),
+            child_stage_key,
             "PROCESS_OUTPUT",
             source_digest,
+            consumer_parent_id=parent["id"],
+            consumer_key="playlist:0",
         )
+        with self.assertRaises(StageAlreadyRunning):
+            self.repository.create_legacy_task_execution(
+                job_id,
+                "legacy-consumer:{}:{}:1".format(
+                    parent["id"], consumer_digest
+                ),
+                "PROCESS_OUTPUT",
+                source_digest,
+                consumer_parent_id=parent["id"],
+                consumer_key="playlist:0",
+            )
         child_claim = self.repository.claim_legacy_task_execution(
             child["id"], "host-child", "boot-child",
             {
