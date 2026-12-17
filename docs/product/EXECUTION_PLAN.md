@@ -1,5 +1,7 @@
 # Product execution plan
 
+> **Current branch policy (2026-12-17):** `main` is the only supported PR/CI integration branch. References to `develop` in the dated checkpoints and merged-PR history below describe the branch state at those historical points; they are not current instructions to target `develop`.
+
 - **Status:** Active product plan
 - **Baseline:** `dc93324abc8f8ee6e70489764c06f1ab1ddbc20a` (merged PR #173)
 - **Last reviewed:** 2026-12-16
