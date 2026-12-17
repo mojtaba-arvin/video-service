@@ -2,10 +2,10 @@
 
 ## Change policy
 
-- Work on a focused branch; do not push feature work directly to `main` or compatibility `develop`.
+- Work on a focused branch; do not push feature work directly to `main`.
 - Keep each pull request to one independently reviewable behavior or vertical increment.
 - A behavior change must include regression tests that fail before the fix and pass after it.
-- New pull requests should target `main` and must have all required CI checks green before merge. Existing compatibility work targeting `develop` remains protected during the migration.
+- All new pull requests must target `main` and have all required CI checks green before merge. `develop` is a frozen legacy ref, not an accepted PR target.
 - Do not merge while checks are pending, failing, or unavailable. A green check is evidence for the commands it actually ran, not for untested runtime or production behavior.
 - Record material architecture or compatibility decisions in a short ADR under `docs/decisions/`.
 - Do not claim performance, cost, or quality improvements without a reproducible benchmark and its workload definition.
@@ -22,7 +22,7 @@ python video-streaming/tests/fixtures/synthetic-vod-v1/generate.py --output-dir 
 PYTHONPATH=video-streaming python -m unittest discover -s video-streaming/tests -v
 ```
 
-GitHub Actions runs this command for pull requests targeting `main` (and compatibility `develop`) and for pushes to both branches during the migration. A separate Python 3.12 job runs the same regression suite.
+GitHub Actions runs this command for pull requests and pushes targeting `main` only. A separate Python 3.12 job runs the same regression suite.
 
 The CI job now validates configuration, environment-file tracking rules, and thumbnail rendering/output validation through real FFmpeg and FFprobe executions. It still does not validate Celery orchestration, Redis, RabbitMQ, S3 publication, container builds, gRPC authentication, webhook security, or a complete VOD job. The legacy service baseline is Python 3.9, which reached end of life on 2025-10-31. CI keeps a Python 3.9 backward-compatibility job and separately runs the regression suite on Python 3.12. The Python 3.12 job covers only the current tests; it does not prove that the full service and all runtime requirements are compatible. Upgrade the production/runtime baseline in a dedicated, tested dependency and container migration.
 
@@ -71,4 +71,4 @@ python3 scripts/validate_branch_name.py "$(git branch --show-current)"
 python3 -m unittest discover -s scripts -p 'test_validate_branch_name.py' -v
 ```
 
-The required `Quality gates` aggregate validates the actual PR head name after branch creation. This CI check is not a ref-creation hook. Existing nonconforming PR heads are inventoried and preserved; see the [legacy branch audit](docs/engineering/branch-naming-legacy-audit.md). `main` is the GitHub default branch. `develop` remains protected for compatibility; see the completed [Issue #292 migration record](https://github.com/mojtaba-arvin/video-service/issues/292).
+The required `Quality gates` aggregate validates the actual PR head name after branch creation. This CI check is not a ref-creation hook. Existing nonconforming PR heads are inventoried and preserved; see the [legacy branch audit](docs/engineering/branch-naming-legacy-audit.md). `main` is the GitHub default and the only supported PR/CI integration branch. The protected `develop` ref is frozen pending retirement; see the completed [Issue #292 migration record](https://github.com/mojtaba-arvin/video-service/issues/292).

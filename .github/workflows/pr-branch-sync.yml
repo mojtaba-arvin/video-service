@@ -73,8 +73,8 @@ jobs:
             echo "Refusing to update a closed PR."
             exit 1
           fi
-          if [[ "$base_ref" != "main" && "$base_ref" != "develop" ]]; then
-            echo "Refusing to update a PR not targeting main or compatibility develop."
+          if [[ "$base_ref" != "main" ]]; then
+            echo "Refusing to update a PR not targeting the default integration branch main."
             exit 1
           fi
           target_ref="$base_ref"

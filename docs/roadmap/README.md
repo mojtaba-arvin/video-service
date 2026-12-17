@@ -1,6 +1,6 @@
 # Outcome backlog and delivery strategy
 
-> **Current repository governance (2026-12-17):** `main` is the GitHub default at `f9f73df596fffc4e7acce1a87af2a5cfc6b39e61`. `develop` remains protected as a compatibility branch. Active ruleset #27483712 (`Protect main and develop`) requires strict `Quality gates` and review-thread resolution, and blocks deletion/non-fast-forward updates. Historical dated snapshots below retain their original branch state; see [the migration completion record](../engineering/branch-naming-legacy-audit.md#default-branch-migration-completion--2026-12-17).
+> **Current repository governance (2026-12-17):** `main` is the GitHub default at `892a0e1a83c1abeac40b93a03502549ca3e9b47c` and the only supported PR/CI integration branch. `develop` remains protected but frozen while outstanding Issue/workflow references are reconciled; it is not an integration target. Active ruleset #27483712 (`Protect main and develop`) requires strict `Quality gates` and review-thread resolution, and blocks deletion/non-fast-forward updates. Historical dated snapshots below retain their original branch state; see [the migration completion record](../engineering/branch-naming-legacy-audit.md#default-branch-migration-completion--2026-12-17).
 
 This document is a **live backlog of product outcomes**, not a mandatory phase sequence. The outcome areas are related but independently valuable; work is selected by current risk, value, dependency, and available evidence.
 
@@ -135,7 +135,7 @@ for this first reliability milestone, but remain independent product outcomes.
 
 - Work on a focused branch; every PR represents one independently reviewable behavior or vertical increment.
 - No behavioral change without regression or integration tests.
-- PRs targeting `develop` require green CI; do not merge while checks are pending, failing, or absent.
+- PRs must target `main` and require green CI; do not target the frozen legacy `develop` ref or merge while checks are pending, failing, or absent.
 - External systems used in tests must be mocked, containerized, or isolated behind replaceable adapters.
 - Record architecture choices that constrain future work in a short ADR under `docs/decisions/`.
 - Keep the implementation and tests in the same PR; don't defer test coverage to a later "testing phase".
