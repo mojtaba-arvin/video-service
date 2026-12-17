@@ -13,7 +13,10 @@ from video_streaming.ffmpeg.tasks.inputs_funnel import inputs_funnel
 
 from video_streaming.ffmpeg.tasks.check_input_key import check_input_key
 from video_streaming.grpc.protos import streaming_pb2
-from video_streaming.grpc.servicers.mixins.create_job import CreateJobMixin
+from video_streaming.grpc.servicers.mixins.create_job import (
+    CreateJobMixin,
+    _rebind_request_id_in_canvas,
+)
 from video_streaming.ffmpeg.tasks.analyze_input import (
     analyze_input,
     _sanitize_ffprobe_output,
@@ -620,6 +623,35 @@ class LegacyTaskConsumerGraphTests(unittest.TestCase):
         self.assertEqual(
             thumbnail_task.kwargs["legacy_video_consumer_key"],
             thumbnail_ids[0],
+        )
+
+    def test_prepared_nested_canvas_rebinds_every_request_id(self):
+        from celery import chain, group
+        from video_streaming.ffmpeg import tasks
+
+        canvas = chain(
+            tasks.add_watermark.s(
+                request_id="provisional-job",
+                legacy_video_consumer_key="watermark-transform",
+            ),
+            group(
+                tasks.create_playlist.s(request_id="provisional-job"),
+                tasks.generate_thumbnail.s(request_id="provisional-job"),
+            ),
+        )
+
+        _rebind_request_id_in_canvas(canvas, "persisted-job")
+
+        self.assertEqual(canvas.tasks[0].kwargs["request_id"], "persisted-job")
+        self.assertEqual(
+            canvas.tasks[1].tasks[0].kwargs["request_id"], "persisted-job"
+        )
+        self.assertEqual(
+            canvas.tasks[1].tasks[1].kwargs["request_id"], "persisted-job"
+        )
+        self.assertEqual(
+            canvas.tasks[0].kwargs["legacy_video_consumer_key"],
+            "watermark-transform",
         )
 
     def test_watermarked_outputs_do_not_claim_original_video_consumer(self):
