@@ -3959,18 +3959,21 @@ class WorkflowRepository:
                         outcome not in ("COMPLETE", "FAILED")
                         or not isinstance(task_id, str)
                         or not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id)
-                        or (
-                            outcome == "COMPLETE"
-                            and (
-                                not isinstance(result_sha256, str)
-                                or not re.fullmatch(r"[a-f0-9]{64}", result_sha256)
-                            )
-                        )
                     )
                 )
                 or (
                     lease_token is not None
                     and (not isinstance(lease_token, str) or not lease_token)
+                )
+                or (
+                    outcome == "COMPLETE"
+                    and task_id is not None
+                    and (
+                        not isinstance(task_id, str)
+                        or not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id)
+                        or not isinstance(result_sha256, str)
+                        or not re.fullmatch(r"[a-f0-9]{64}", result_sha256)
+                    )
                 )):
             raise ValueError(
                 "consumer attempt identity, outcome and lease or task-result proof are required"
@@ -4042,7 +4045,7 @@ class WorkflowRepository:
                 )
 
             result_record = None
-            if lease_token is None and outcome == "COMPLETE":
+            if outcome == "COMPLETE" and task_id is not None:
                 result_record = session.execute(
                     select(LegacyTaskConsumerResultRecord)
                     .where(
@@ -4056,7 +4059,7 @@ class WorkflowRepository:
                         or result_record.expires_at <= now
                         or result_record.result_sha256 != result_sha256):
                     raise IdempotencyConflict(
-                        "consumer result recovery requires its durable prepared result"
+                        "consumer completion requires its durable prepared result"
                     )
             recovered_terminal = (
                 lease_token is None
