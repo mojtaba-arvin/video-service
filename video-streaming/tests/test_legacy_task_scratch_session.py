@@ -208,6 +208,26 @@ class FakeConsumerRepository(FakeRepository):
         self.consumer_state = outcome
         return self.get_legacy_task_consumer(execution_id, consumer_key)
 
+    def finish_legacy_task_consumer_attempt(
+            self, parent_execution_id, consumer_key, consumer_execution_id,
+            lease_token, outcome, error_code=None):
+        assert parent_execution_id == self.parent_id
+        assert consumer_key == "playlist:0"
+        assert consumer_execution_id == self.child_id
+        assert lease_token == "consumer-lease-token"
+        self.child["state"] = (
+            "FAILED" if outcome == "RETRYABLE" else outcome
+        )
+        self.child["last_error_code"] = error_code
+        for record in self.records.values():
+            if record["state"] == "ACTIVE":
+                record["state"] = "CLEANUP_PENDING"
+        if outcome != "RETRYABLE":
+            self.consumer_state = outcome
+        return self.get_legacy_task_consumer(
+            parent_execution_id, consumer_key
+        )
+
 
 class FakeS3Service:
     def __init__(self, payload=b"video-data", result=True):
