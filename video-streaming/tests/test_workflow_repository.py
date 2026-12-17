@@ -9932,6 +9932,73 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 "source/other.mp4", "video.mp4", "video",
             )
 
+    def test_legacy_task_consumer_attempt_fence_blocks_parallel_generations(self):
+        job_id = self.create_job()
+        source_digest = hashlib.sha256(
+            "\\0".join(("video", "input-bucket", "source/video.mp4")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        parent = self.repository.create_legacy_task_execution(
+            job_id, "input:consumer-attempt-fence", "DOWNLOAD_INPUT",
+            source_digest,
+        )
+        now = utcnow()
+        parent_claim = self.repository.claim_legacy_task_execution(
+            parent["id"], "host-parent", "boot-parent",
+            {
+                "pid": 4330,
+                "start_ticks": 123530,
+                "pid_namespace_inode": 45,
+            },
+            lease_ttl_seconds=60, now=now,
+        )
+        self.repository.set_legacy_task_source_reference(
+            parent["id"], parent_claim["lease_token"], "input-bucket",
+            "source/video.mp4", "video.mp4", "video",
+            now=now + timedelta(seconds=1),
+        )
+        self.repository.complete_legacy_task_handoff(
+            parent["id"], parent_claim["lease_token"], "a" * 64, 4096,
+            now=now + timedelta(seconds=2),
+        )
+        self.repository.register_legacy_task_consumers(
+            parent["id"], ["playlist:0"], now=now + timedelta(seconds=3)
+        )
+        consumer_digest = hashlib.sha256(
+            b"playlist:0"
+        ).hexdigest()[:48]
+        child = self.repository.create_legacy_task_execution(
+            job_id,
+            "legacy-consumer:{}:{}:0".format(parent["id"], consumer_digest),
+            "PROCESS_OUTPUT",
+            source_digest,
+        )
+        child_claim = self.repository.claim_legacy_task_execution(
+            child["id"], "host-child", "boot-child",
+            {
+                "pid": 4331,
+                "start_ticks": 123531,
+                "pid_namespace_inode": 46,
+            },
+            lease_ttl_seconds=60, now=now + timedelta(seconds=4),
+        )
+        with self.assertRaises(StageAlreadyRunning):
+            self.repository.assert_legacy_task_consumer_attempt_available(
+                parent["id"], "playlist:0"
+            )
+
+        self.repository.finish_legacy_task_execution(
+            child["id"], child_claim["lease_token"], outcome="FAILED",
+            error_code="consumer_attempt_failed",
+            now=now + timedelta(seconds=5),
+        )
+        self.assertTrue(
+            self.repository.assert_legacy_task_consumer_attempt_available(
+                parent["id"], "playlist:0"
+            )
+        )
+
     def test_legacy_task_consumer_handoff_content_keeps_reader_lease_active(self):
         job_id = self.create_job()
         source_digest = hashlib.sha256(
