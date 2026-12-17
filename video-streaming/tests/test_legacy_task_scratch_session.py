@@ -805,6 +805,12 @@ legacy_task_scratch_module = importlib.import_module(
 )
 
 
+class LegacyTaskConsumerPreparedResultTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tempdir.cleanup)
+        self.root_path = self.tempdir.name
+
     def test_consumer_completion_requires_prepared_result_record(self):
         repository = FakeConsumerRepository(b"video-data")
         session = LegacyTaskScratchSession(
