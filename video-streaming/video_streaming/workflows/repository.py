@@ -2754,12 +2754,13 @@ class WorkflowRepository:
         excluded from execution snapshots, events, task results and cache
         metadata; workers resolve it in-process by opaque execution ID.
         """
-        bucket_name = str(bucket_name or "").strip()
-        object_key = str(object_key or "").strip()
-        file_name = str(file_name or "").strip()
+        bucket_name = str(bucket_name or "")
+        object_key = str(object_key or "")
+        file_name = str(file_name or "")
         input_type = str(input_type or "").strip().lower()
         if (
                 not bucket_name or len(bucket_name) > 255
+                or bucket_name != bucket_name.strip()
                 or not object_key
                 or len(object_key.encode("utf-8")) > 1024
                 or not file_name or len(file_name) > 255
