@@ -10,7 +10,6 @@ on:
         type: string
   push:
     branches:
-      - develop
       - main
     paths:
       - .github/workflows/codec-licensed-pilot.yml
