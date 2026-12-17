@@ -480,7 +480,9 @@ class LegacyTaskScratchSession:
                 handoff.parent_execution_id, handoff.consumer_key
             )
             expected_state = (
-                "PENDING" if outcome == "RETRYABLE" else outcome
+                "PENDING"
+                if outcome in ("RETRYABLE", "PROCESSING_COMPLETE")
+                else outcome
             )
             if consumer is not None and consumer["state"] == expected_state:
                 return consumer
