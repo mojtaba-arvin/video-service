@@ -231,9 +231,15 @@ class FakeConsumerRepository(FakeRepository):
                 record["state"] = "CLEANUP_PENDING"
         if outcome != "RETRYABLE":
             self.consumer_state = outcome
-        return self.get_legacy_task_consumer(
+        consumer = self.get_legacy_task_consumer(
             parent_execution_id, consumer_key
         )
+        return {
+            "execution_state": "HANDED_OFF",
+            "pending_count": 1 if outcome == "RETRYABLE" else 0,
+            "terminal": outcome != "RETRYABLE",
+            "consumer": consumer,
+        }
 
 
 class FakeS3Service:
