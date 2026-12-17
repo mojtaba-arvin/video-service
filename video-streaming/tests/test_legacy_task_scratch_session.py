@@ -1,15 +1,20 @@
 """Unit tests for safe legacy task scratch sessions."""
 import hashlib
+import importlib
 import os
 import pickle
 import tempfile
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from celery.exceptions import Retry
 
 from video_streaming.execution.legacy_task_scratch import (
     LegacyTaskConsumerAlreadyComplete,
     LegacyTaskScratchDownloadError,
     LegacyTaskScratchSession,
+    LegacyTaskConsumerHandoffMixin,
     source_reference_sha256,
 )
 from video_streaming.scratch_paths import ScratchPathIdentityError
@@ -626,6 +631,150 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
             self.session.verify_handoff(
                 self.repository.execution["id"], "video.mp4"
             )
+
+
+legacy_task_scratch_module = importlib.import_module(
+    "video_streaming.execution.legacy_task_scratch"
+)
+
+
+class ConsumerHandoffMixinBase:
+    def __call__(self, *args, **kwargs):
+        self.called_kwargs = dict(kwargs)
+        if self.raise_error is not None:
+            raise self.raise_error
+        return dict(kwargs)
+
+
+class ConsumerHandoffMixinTask(
+        LegacyTaskConsumerHandoffMixin, ConsumerHandoffMixinBase):
+    legacy_input_consumer_bindings = (
+        ("legacy_video_execution_id", "legacy_video_consumer_key", "video_path"),
+    )
+
+    def __init__(self, raise_error=None):
+        self.request = SimpleNamespace(id="task-1", retries=0)
+        self.s3_service = object()
+        self.backend = Mock()
+        self.logger = Mock()
+        self.raise_error = raise_error
+        self.called_kwargs = None
+
+    def is_forced_to_stop(self, _request_id):
+        return False
+
+    def is_output_forced_to_stop(self, _request_id, _output_id):
+        return False
+
+
+class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
+    def setUp(self):
+        self.repository = Mock()
+        self.repository.get_legacy_task_consumer.return_value = {
+            "state": "PENDING",
+        }
+        self.session = Mock()
+        self.handoff = SimpleNamespace(
+            file_path="/worker-private/video.mp4",
+            parent_execution_id="input-execution",
+            consumer_key="p0",
+            execution_id="child-execution",
+        )
+        self.session.acquire_consumer_handoff.return_value = self.handoff
+
+    def _patch_session(self):
+        return (
+            patch.object(
+                legacy_task_scratch_module,
+                "get_workflow_repository",
+                return_value=self.repository,
+            ),
+            patch.object(
+                legacy_task_scratch_module,
+                "current_legacy_task_scratch_session",
+                return_value=self.session,
+            ),
+        )
+
+    def test_injects_worker_local_path_and_finishes_after_success(self):
+        task = ConsumerHandoffMixinTask()
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            result = task(
+                request_id="job-1",
+                output_id="p0",
+                legacy_video_execution_id="input-execution",
+                legacy_video_consumer_key="p0",
+            )
+
+        self.assertEqual(result["video_path"], self.handoff.file_path)
+        self.assertNotIn("legacy_video_execution_id", task.called_kwargs)
+        self.assertNotIn("legacy_video_consumer_key", task.called_kwargs)
+        self.session.finish_consumer_handoff.assert_called_once_with(
+            self.handoff, "COMPLETE", error_code=None
+        )
+
+    def test_retry_exception_keeps_consumer_pending(self):
+        task = ConsumerHandoffMixinTask(raise_error=Retry())
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            with self.assertRaises(Retry):
+                task(
+                    request_id="job-1",
+                    output_id="p0",
+                    legacy_video_execution_id="input-execution",
+                    legacy_video_consumer_key="p0",
+                )
+
+        self.session.finish_consumer_handoff.assert_called_once_with(
+            self.handoff, "RETRYABLE", error_code="consumer_task_retryable"
+        )
+
+    def test_worker_death_does_not_complete_consumer(self):
+        task = ConsumerHandoffMixinTask(raise_error=SystemExit())
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            with self.assertRaises(SystemExit):
+                task(
+                    request_id="job-1",
+                    output_id="p0",
+                    legacy_video_execution_id="input-execution",
+                    legacy_video_consumer_key="p0",
+                )
+
+        self.session.finish_consumer_handoff.assert_not_called()
+
+    def test_duplicate_delivery_returns_cached_success_without_reacquiring(self):
+        task = ConsumerHandoffMixinTask()
+        self.repository.get_legacy_task_consumer.return_value = {
+            "state": "COMPLETE",
+        }
+        cached_result = {"file_path": "/worker-private/result.mp4"}
+        task.backend.get_task_meta.return_value = {
+            "status": "SUCCESS",
+            "result": cached_result,
+        }
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            result = task(
+                request_id="job-1",
+                output_id="p0",
+                legacy_video_execution_id="input-execution",
+                legacy_video_consumer_key="p0",
+            )
+
+        self.assertEqual(result, cached_result)
+        self.session.acquire_consumer_handoff.assert_not_called()
+        self.session.finish_consumer_handoff.assert_not_called()
+
 
 
 if __name__ == "__main__":
