@@ -781,7 +781,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         self.assertNotIn("legacy_video_execution_id", task.called_kwargs)
         self.assertNotIn("legacy_video_consumer_key", task.called_kwargs)
         self.session.finish_consumer_handoff.assert_called_once_with(
-            self.handoff, "COMPLETE", error_code=None
+            self.handoff, "COMPLETE"
         )
 
     def test_retry_exception_keeps_consumer_pending(self):
@@ -880,7 +880,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
 
         self.assertEqual(result["video_path"], self.handoff.file_path)
         self.session.finish_consumer_handoff.assert_called_with(
-            self.handoff, "COMPLETE", error_code=None
+            self.handoff, "COMPLETE"
         )
         self.assertEqual(
             self.session.finish_consumer_handoff.call_count, 2
