@@ -320,6 +320,9 @@ class LegacyTaskScratchSession:
         consumer_digest = hashlib.sha256(
             consumer_key.encode("utf-8")
         ).hexdigest()[:48]
+        self.repository.assert_legacy_task_consumer_attempt_available(
+            parent_execution_id, consumer_key
+        )
         stage_key = "legacy-consumer:{}:{}:{}".format(
             parent_execution_id, consumer_digest, attempt_generation
         )
