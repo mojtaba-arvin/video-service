@@ -38,6 +38,7 @@ def upgrade():
         "(source_bucket IS NOT NULL AND length(source_bucket) > 0 "
         "AND source_object_key IS NOT NULL AND length(source_object_key) > 0 "
         "AND source_file_name IS NOT NULL AND length(source_file_name) > 0 "
+        "AND source_input_type IS NOT NULL "
         "AND source_input_type IN ('video', 'watermark'))",
     )
 
