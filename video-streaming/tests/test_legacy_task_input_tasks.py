@@ -9,6 +9,7 @@ from video_streaming.core.constants import CacheKeysTemplates
 from video_streaming.ffmpeg.constants import InputType
 from video_streaming.ffmpeg.tasks.inputs_funnel import inputs_funnel
 from video_streaming.ffmpeg.tasks.download_input import download_input
+from video_streaming.ffmpeg.tasks.check_input_key import check_input_key
 from video_streaming.ffmpeg.tasks.analyze_input import analyze_input
 
 
@@ -74,6 +75,53 @@ class LegacyInputFunnelTests(unittest.TestCase):
                           "_handoff_sha256", "_handoff_size_bytes"))
             for key in result
         ))
+
+    def test_check_input_key_resolves_source_from_opaque_execution_id(self):
+        object_details = {"ContentLength": 4096, "ETag": '"abc"'}
+        task = SimpleNamespace(
+            request=SimpleNamespace(id="check-task-1", kwargs={}),
+            primary_status=SimpleNamespace(CHECKING="checking", FAILED="failed"),
+            stop_reason=SimpleNamespace(INPUT_VIDEO_ON_S3_IS_404_OR_403="missing"),
+            error_messages=SimpleNamespace(INPUT_VIDEO_404_OR_403="missing"),
+            check_input_key_requirements=Mock(),
+            is_forced_to_stop=Mock(return_value=False),
+            save_primary_status=Mock(),
+            save_job_stop_reason=Mock(),
+            get_object_details=Mock(return_value=object_details),
+            incr_passed_checks=Mock(),
+            raise_ignore=Mock(side_effect=AssertionError("unexpected ignore")),
+        )
+        repository = Mock()
+        repository.get_legacy_task_source_reference.return_value = {
+            "bucket_name": "input-bucket",
+            "object_key": "source/video.mp4",
+            "file_name": "video.mp4",
+            "input_type": "video",
+            "source_ref_sha256": "b" * 64,
+        }
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             patch(
+                "video_streaming.ffmpeg.tasks.check_input_key.get_workflow_repository",
+                return_value=repository):
+            result = check_input_key._orig_run.__func__(
+                task,
+                request_id="job-1",
+                input_type=InputType.VIDEO_INPUT,
+                legacy_video_execution_id="execution-1",
+            )
+
+        self.assertEqual(result, {"video_details": object_details})
+        self.assertNotIn("source/video.mp4", result.values())
+        self.assertNotIn("input-bucket", result.values())
+        task.get_object_details.assert_called_once_with(
+            "source/video.mp4", "input-bucket"
+        )
+        repository.get_legacy_task_source_reference.assert_called_once_with(
+            "execution-1",
+            allow_pending=True,
+            allow_failed=True,
+        )
 
     def test_download_result_contains_only_the_opaque_execution_identifier(self):
         task = SimpleNamespace(
