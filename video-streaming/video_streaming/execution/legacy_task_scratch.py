@@ -48,8 +48,9 @@ class LegacyTaskScratchSession:
 
     def allocate_file(self, execution_id, lease_token, purpose, file_name):
         """Register ownership before creating the private child and file."""
-        if purpose not in ("input-download", "input-analysis"):
-            raise ValueError("unsupported legacy input scratch purpose")
+        if purpose not in (
+                "input-download", "input-analysis", "output-processing"):
+            raise ValueError("unsupported legacy task scratch purpose")
         child_name = "{}-{}-{}".format(
             execution_id, purpose, secrets.token_hex(8)
         )
