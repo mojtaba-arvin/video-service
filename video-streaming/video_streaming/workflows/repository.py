@@ -2830,7 +2830,7 @@ class WorkflowRepository:
                             raise IdempotencyConflict(
                                 "legacy task stage source reference is immutable"
                             )
-                    else:
+                    elif record.state in ("PENDING", "ACTIVE", "HANDED_OFF"):
                         for field, value in source_fields.items():
                             setattr(record, field, value)
                         record.updated_at = now
@@ -3004,7 +3004,7 @@ class WorkflowRepository:
                             raise IdempotencyConflict(
                                 "legacy input execution source identity changed"
                             )
-                    else:
+                    elif record.state in ("PENDING", "ACTIVE", "HANDED_OFF"):
                         for field, value in source_fields.items():
                             setattr(record, field, value)
                         record.updated_at = now
