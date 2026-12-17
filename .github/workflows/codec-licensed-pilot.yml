@@ -11,6 +11,7 @@ on:
   push:
     branches:
       - develop
+      - main
     paths:
       - .github/workflows/codec-licensed-pilot.yml
       - benchmarks/corpus/sintel-trailer-1080p.manifest.json
