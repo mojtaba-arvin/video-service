@@ -4,7 +4,11 @@ import os
 import re
 import secrets
 
+from celery.exceptions import Retry
+
 from video_streaming import settings
+from video_streaming.workflows.domain import AttemptLeaseLost
+from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.lease import LegacyTaskExecutionHeartbeat
 from video_streaming.scratch_paths import (
     ScratchPathIdentityError,
@@ -495,6 +499,121 @@ class LegacyTaskScratchSession:
         )
         self.repository.mark_legacy_task_scratch_cleanup_pending(execution_id)
         return result
+
+class LegacyTaskConsumerHandoffMixin:
+    """Acquire input ownership inside a worker and finish only after task execution.
+
+    Only execution IDs and stable consumer keys travel through Celery. Local
+    paths, leases, and heartbeats are injected after chain results are merged.
+    """
+
+    legacy_input_consumer_bindings = ()
+
+    def __call__(self, *args, **kwargs):
+        if not settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+            return super().__call__(*args, **kwargs)
+
+        bindings = tuple(self.legacy_input_consumer_bindings or ())
+        if not bindings:
+            return super().__call__(*args, **kwargs)
+
+        kwargs = dict(kwargs)
+        repository = get_workflow_repository()
+        session = current_legacy_task_scratch_session(repository)
+        handoffs = []
+        request_id = kwargs.get("request_id")
+        output_id = kwargs.get("output_id")
+
+        try:
+            for execution_arg, consumer_arg, path_arg in bindings:
+                execution_id = kwargs.pop(execution_arg, None)
+                consumer_key = kwargs.pop(consumer_arg, None)
+                if execution_id is None and consumer_key is None:
+                    continue
+                if not execution_id or not consumer_key:
+                    raise LegacyTaskScratchDownloadError(
+                        "both legacy execution ID and consumer key are required"
+                    )
+
+                consumer = repository.get_legacy_task_consumer(
+                    execution_id, consumer_key
+                )
+                if consumer is None:
+                    raise LegacyTaskScratchDownloadError(
+                        "legacy input consumer is not registered"
+                    )
+                if consumer["state"] == "COMPLETE":
+                    try:
+                        previous = self.backend.get_task_meta(
+                            getattr(self.request, "id", None)
+                        )
+                    except Exception:
+                        previous = {}
+                    if previous.get("status") == "SUCCESS":
+                        return previous.get("result")
+                    raise LegacyTaskConsumerAlreadyComplete(
+                        "completed consumer has no successful task result to replay"
+                    )
+
+                handoff = session.acquire_consumer_handoff(
+                    execution_id,
+                    consumer_key,
+                    self.s3_service,
+                    attempt_generation=int(
+                        getattr(self.request, "retries", 0) or 0
+                    ),
+                )
+                handoffs.append(handoff)
+                kwargs[path_arg] = handoff.file_path
+
+            result = super().__call__(*args, **kwargs)
+        except Exception as exc:
+            outcome = self._legacy_consumer_outcome(
+                exc, request_id, output_id
+            )
+            self._finish_legacy_consumer_handoffs(
+                session, handoffs, outcome
+            )
+            raise
+
+        self._finish_legacy_consumer_handoffs(
+            session, handoffs, "COMPLETE"
+        )
+        return result
+
+    def _legacy_consumer_outcome(self, exc, request_id, output_id):
+        if (
+                self.is_forced_to_stop(request_id)
+                or self.is_output_forced_to_stop(request_id, output_id)):
+            return "CANCELLED"
+        if isinstance(exc, (Retry, AttemptLeaseLost)):
+            return "RETRYABLE"
+        return "FAILED"
+
+    def _finish_legacy_consumer_handoffs(self, session, handoffs, outcome):
+        error_codes = {
+            "RETRYABLE": "consumer_task_retryable",
+            "FAILED": "consumer_task_failed",
+            "CANCELLED": "consumer_task_cancelled",
+        }
+        for handoff in reversed(handoffs):
+            try:
+                session.finish_consumer_handoff(
+                    handoff,
+                    outcome,
+                    error_code=error_codes.get(outcome),
+                )
+            except Exception:
+                self.logger.exception(
+                    "Unable to finalize legacy input consumer handoff",
+                    extra={
+                        "parent_execution_id": handoff.parent_execution_id,
+                        "consumer_key": handoff.consumer_key,
+                        "consumer_execution_id": handoff.execution_id,
+                        "outcome": outcome,
+                    },
+                )
+
 
 def current_legacy_task_scratch_session(repository):
     """Build a session from the stable per-host identity shared with the reaper."""
