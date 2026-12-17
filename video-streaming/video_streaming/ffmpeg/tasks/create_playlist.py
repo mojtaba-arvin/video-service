@@ -35,13 +35,14 @@ class CreatePlaylistTask(
         ChainCallbackMixin,
         LegacyTaskConsumerHandoffMixin,
         CreatePlaylistMixin,
-    legacy_input_consumer_bindings = (
-        ("legacy_video_execution_id", "legacy_video_consumer_key", "video_path"),
-    )
 
         BaseStreamingTask,
         ABC
         ):
+
+    legacy_input_consumer_bindings = (
+        ("legacy_video_execution_id", "legacy_video_consumer_key", "video_path"),
+    )
 
     # rewrite BaseOutputMixin.save_failed
     def save_failed(self, request_id, output_id):
