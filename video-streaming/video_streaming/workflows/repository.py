@@ -2752,6 +2752,7 @@ class WorkflowRepository:
                 )
 
             consumer_prefix = None
+            consumer_attempt_generation = 0
             if consumer_parent_id is not None or consumer_key is not None:
                 if (
                         consumer_parent_id is None
@@ -2798,6 +2799,14 @@ class WorkflowRepository:
                     raise ValueError(
                         "consumer child stage key is not bound to its parent"
                     )
+                generation_text = stage_key[len(consumer_prefix):]
+                if not re.fullmatch(r"(?:0|[1-9][0-9]{0,9})", generation_text):
+                    raise ValueError(
+                        "consumer child stage key must include a numeric generation"
+                    )
+                consumer_attempt_generation = int(generation_text)
+                if consumer_attempt_generation > 2147483647:
+                    raise ValueError("consumer attempt generation is out of range")
 
             record = session.execute(
                 select(LegacyTaskExecutionRecord).where(
@@ -2860,7 +2869,7 @@ class WorkflowRepository:
                 stage_key=stage_key,
                 task_family=task_family,
                 state="PENDING",
-                attempt_generation=0,
+                attempt_generation=consumer_attempt_generation,
                 source_ref_sha256=source_ref_sha256,
                 created_at=now,
                 updated_at=now,
