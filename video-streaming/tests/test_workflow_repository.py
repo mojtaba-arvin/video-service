@@ -10152,6 +10152,47 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(latest_attempt["id"], retry_child["id"])
         self.assertEqual(latest_attempt["attempt_generation"], 1)
 
+    def test_legacy_task_consumer_result_store_is_idempotent_and_bounded(self):
+        task_id = "task-result-store-123"
+        result = {
+            "directory": "/durable/output/playlist",
+            "files": ["playlist.m3u8", "segment-000.ts"],
+        }
+        now = utcnow()
+        first = self.repository.store_legacy_task_consumer_result(
+            task_id, result, now=now
+        )
+        second = self.repository.store_legacy_task_consumer_result(
+            task_id, result, now=now + timedelta(seconds=1)
+        )
+        self.assertEqual(first["result_sha256"], second["result_sha256"])
+        self.assertEqual(
+            self.repository.get_legacy_task_consumer_result(
+                task_id, now=now + timedelta(seconds=2)
+            )["result"],
+            result,
+        )
+        with self.assertRaises(IdempotencyConflict):
+            self.repository.store_legacy_task_consumer_result(
+                task_id, {"directory": "/different/output"},
+                now=now + timedelta(seconds=3),
+            )
+        self.assertFalse(
+            self.repository.delete_legacy_task_consumer_result(
+                task_id, result_sha256="f" * 64
+            )
+        )
+        self.assertTrue(
+            self.repository.delete_legacy_task_consumer_result(
+                task_id, result_sha256=first["result_sha256"]
+            )
+        )
+        self.assertIsNone(
+            self.repository.get_legacy_task_consumer_result(
+                task_id, now=now + timedelta(seconds=4)
+            )
+        )
+
     def test_legacy_task_consumer_backend_success_recovers_failed_child(self):
         job_id = self.create_job()
         source_digest = hashlib.sha256(
