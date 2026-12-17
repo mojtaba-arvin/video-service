@@ -406,7 +406,7 @@ class LegacyTaskScratchSession:
 
     def finish_consumer_handoff(
             self, handoff, outcome, error_code=None):
-        """Terminalize one consumer only after its worker stopped reading input."""
+        """Atomically finish one consumer after its worker stopped reading input."""
         if not isinstance(handoff, LegacyTaskConsumerHandoff):
             raise TypeError("a process-local consumer handoff is required")
         if handoff._finished:
@@ -421,43 +421,17 @@ class LegacyTaskScratchSession:
             error_code = str(error_code).strip().lower()
             if not re.fullmatch(r"[a-z0-9._-]{1,64}", error_code):
                 error_code = "consumer_task_failed"
-        if outcome == "RETRYABLE":
-            self.repository.finish_legacy_task_execution(
-                handoff.execution_id,
-                handoff.lease_token,
-                outcome="FAILED",
-                error_code=error_code or "consumer_task_retryable",
-            )
-            self.repository.mark_legacy_task_scratch_cleanup_pending(
-                handoff.execution_id
-            )
-            handoff._finished = True
-            return self.repository.get_legacy_task_consumer(
-                handoff.parent_execution_id, handoff.consumer_key
-            )
-
-        terminal_error_code = (
-            error_code if outcome == "FAILED" else None
-        )
-        if outcome == "FAILED" and terminal_error_code is None:
-            terminal_error_code = "consumer_task_failed"
-        self.repository.finish_legacy_task_execution(
-            handoff.execution_id,
-            handoff.lease_token,
-            outcome=outcome,
-            error_code=terminal_error_code,
-        )
-        self.repository.mark_legacy_task_scratch_cleanup_pending(
-            handoff.execution_id
-        )
-        consumer = self.repository.complete_legacy_task_consumer(
+        consumer = self.repository.finish_legacy_task_consumer_attempt(
             handoff.parent_execution_id,
             handoff.consumer_key,
-            outcome=outcome,
-            error_code=terminal_error_code,
+            handoff.execution_id,
+            handoff.lease_token,
+            outcome,
+            error_code=error_code,
         )
         handoff._finished = True
         return consumer
+
 
     def verify_handoff(self, execution_id, file_name):
         """Return a verified path only when this worker owns a matching host record."""
