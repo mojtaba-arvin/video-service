@@ -7,6 +7,32 @@ from video_streaming import settings
 
 
 logger = logging.getLogger(__name__)
+
+def _rebind_request_id_in_canvas(canvas, request_id, seen=None):
+    """Replace provisional IDs in a prepared Celery canvas after idempotent submit."""
+    if canvas is None:
+        return
+    if seen is None:
+        seen = set()
+    identity = id(canvas)
+    if identity in seen:
+        return
+    seen.add(identity)
+
+    kwargs = getattr(canvas, "kwargs", None)
+    if isinstance(kwargs, dict) and "request_id" in kwargs:
+        kwargs["request_id"] = request_id
+
+    for attribute in ("tasks", "header", "body"):
+        child = getattr(canvas, attribute, None)
+        if isinstance(child, (list, tuple)):
+            for item in child:
+                _rebind_request_id_in_canvas(item, request_id, seen)
+        elif child is not None and not isinstance(
+                child, (str, bytes, dict)):
+            _rebind_request_id_in_canvas(child, request_id, seen)
+
+
 from celery import result as celery_result, chain, group, signature, \
     chord
 from google.protobuf import reflection
@@ -826,6 +852,15 @@ class CreateJobMixin(object):
         )
         persisted_request_id = submission.job_id
         is_new_job = submission.created
+        if persisted_request_id != request_id:
+            for level in (
+                    first_level, second_level, third_level,
+                    fourth_level, fifth_level):
+                for canvas in level:
+                    _rebind_request_id_in_canvas(
+                        canvas, persisted_request_id
+                    )
+            request_id = persisted_request_id
         if (
                 settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
                 and not settings.WORKFLOW_DURABLE_DISPATCH_ENABLED):
