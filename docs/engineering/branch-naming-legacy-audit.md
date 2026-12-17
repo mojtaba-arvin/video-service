@@ -190,4 +190,4 @@ The historical inventories above remain immutable snapshots of their audit dates
 - At the switch there were zero open PRs. The live branch inventory contains `main`, `develop`, and `feat/issue-506-worker-owned-input-consumer`. The Issue #506 branch was preserved; it was not retargeted or deleted as part of this migration.
 - PR #507 upgraded the target Gateway pin; PR #508 merged CI/workflow, contributor-guidance, and branch-sync updates. Push CI and Dependency Review include both `main` and compatibility `develop`.
 
-`develop` remains a protected compatibility branch. Its eventual retirement is a separate decision and is not part of Issue #292.
+`develop` remained a protected compatibility branch immediately after the Issue #292 migration. **Current follow-up policy (2026-12-17):** `main` is the only supported PR/CI integration branch; `develop` is frozen and retained only while outstanding Issue/workflow references are reconciled. The current workflow and contributor guidance no longer target it. Its deletion remains a separate guarded lifecycle operation and must pass Gateway GH-005 preflight.
