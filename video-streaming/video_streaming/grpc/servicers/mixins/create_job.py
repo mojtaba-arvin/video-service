@@ -828,8 +828,16 @@ class CreateJobMixin(object):
 
         job_details = dict(
             reference_id=request.reference_id,
-            total_checks=len(first_level)+len(second_level),
-            total_inputs=len(third_level),
+            total_checks=(
+                len(input_specs)
+                if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                else len(first_level)
+            ) + len(second_level),
+            total_inputs=(
+                len(input_specs)
+                if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                else len(third_level)
+            ),
             total_outputs=len(no_watermarked_tasks) + len(watermarked_tasks),
             total_playlists=len(request.playlists),
             total_thumbnails=len(request.thumbnails),
