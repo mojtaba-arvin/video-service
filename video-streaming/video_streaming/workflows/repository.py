@@ -3119,7 +3119,8 @@ class WorkflowRepository:
                 raise InvalidStateTransition(
                     "source reference cleanup requires a download execution"
                 )
-            if record.state not in ("FAILED", "CANCELLED", "COMPLETE"):
+            if record.state not in (
+                    "FAILED", "CANCELLED", "COMPLETE", "QUARANTINED"):
                 raise InvalidStateTransition(
                     "source reference can be erased only after terminal execution"
                 )
@@ -4436,6 +4437,18 @@ class WorkflowRepository:
                 execution.lease_token_sha256 = None
                 execution.lease_expires_at = None
                 execution.updated_at = now
+                if execution.task_family == "DOWNLOAD_INPUT":
+                    pending_consumer = session.execute(
+                        select(LegacyTaskConsumerRecord.id).where(
+                            LegacyTaskConsumerRecord.execution_id == execution.id,
+                            LegacyTaskConsumerRecord.state == "PENDING",
+                        ).limit(1)
+                    ).scalar_one_or_none()
+                    if pending_consumer is None:
+                        execution.source_bucket = None
+                        execution.source_object_key = None
+                        execution.source_file_name = None
+                        execution.source_input_type = None
                 workflow = session.execute(
                     select(WorkflowRecord).where(
                         WorkflowRecord.job_id == execution.job_id
