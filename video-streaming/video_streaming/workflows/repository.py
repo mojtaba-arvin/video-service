@@ -3248,6 +3248,10 @@ class WorkflowRepository:
                     if execution_outcome == "FAILED" else None
                 )
                 execution.updated_at = now
+                execution.source_bucket = None
+                execution.source_object_key = None
+                execution.source_file_name = None
+                execution.source_input_type = None
                 scratch_records = session.execute(
                     select(WorkflowScratchOwnershipRecord).where(
                         WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
@@ -3487,6 +3491,10 @@ class WorkflowRepository:
                     if parent_outcome_final == "FAILED" else None
                 )
                 parent.updated_at = now
+                parent.source_bucket = None
+                parent.source_object_key = None
+                parent.source_file_name = None
+                parent.source_input_type = None
                 parent_scratch = session.execute(
                     select(WorkflowScratchOwnershipRecord).where(
                         WorkflowScratchOwnershipRecord.owner_kind == "LEGACY_TASK",
@@ -3867,6 +3875,11 @@ class WorkflowRepository:
             record.last_error_code = (
                 str(error_code)[:128] if error_code else None
             )
+            if record.task_family == "DOWNLOAD_INPUT":
+                record.source_bucket = None
+                record.source_object_key = None
+                record.source_file_name = None
+                record.source_input_type = None
             record.lease_token_sha256 = None
             record.lease_expires_at = None
             record.updated_at = now
