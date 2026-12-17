@@ -3,12 +3,15 @@
 ## Verified current state
 
 As of 17 December 2026, GitHub reports `main` as the repository default at
-`f9f73df596fffc4e7acce1a87af2a5cfc6b39e61`. The active ruleset is
+`892a0e1a83c1abeac40b93a03502549ca3e9b47c`. The active ruleset is
 `Protect main and develop` (ID 27483712); it targets `~DEFAULT_BRANCH` and
 explicitly includes `refs/heads/main` and `refs/heads/develop`. Gateway GH-026
 changed the default from `develop` to `main` with an exact expected target SHA
-and verified read-back. The `main` and `develop` refs are identical at the
-migration point.
+and verified read-back. The refs were identical at the migration point.
+Current policy: `main` is the only supported pull-request and automatic CI
+integration branch. `develop` is a frozen, protected legacy ref retained only
+while its outstanding workflow and Issue references are reconciled; do not
+open new PRs against it or use it as an integration target.
 
 The `Commit identity` validator is enforced as a dependency of the required
 `Quality gates` job for pull requests. This avoids requiring an additional
@@ -38,7 +41,7 @@ repository-admin ruleset edit is needed.
 For runtime changes, the PR path requires Python 3.9 and Python 3.12 regression
 suites and PostgreSQL correctness. Full FFmpeg/FFprobe media, Redis/Celery,
 process recovery, production container and cgroup-v2 acceptance remains
-required on `main` and compatibility `develop` pushes and explicit integration dispatches. The stable
+required on `main` pushes and explicit integration dispatches. The stable
 `Quality gates` identity must not be renamed or replaced with a conditional
 leaf job.
 
@@ -47,7 +50,7 @@ a required ruleset status check. Do not silently change this contract.
 
 ## Additional recommended repository settings (not verified in this ruleset audit)
 
-1. Completed 17 December 2026: `main` is the default branch and `develop` remains explicitly protected as a compatibility branch. See [Issue #292](https://github.com/mojtaba-arvin/video-service/issues/292).
+1. Completed 17 December 2026: `main` is the default branch. The protected `develop` ref is now frozen legacy state, not a supported integration branch. See [Issue #292](https://github.com/mojtaba-arvin/video-service/issues/292).
 2. Enable automatic deletion of head branches after PR merge.
 3. Preserve merge commits and rebase merges. Do not require squash merging; maintainers use non-squash history-preserving merges.
 4. Set the default GITHUB_TOKEN permission to read-only; each workflow declares
@@ -87,11 +90,14 @@ human feedback can be handled asynchronously as follow-up work.
 
 ## Branch cleanup
 
-Delete only after checking open PRs and comparing the branch with the current default branch and compatibility develop.
-Merged PR branches, abandoned experiments superseded by merged changes, and
-historical branches with zero unique commits are candidates. Never delete
-develop, an open PR head, or a branch with unique work not yet integrated. Prefer the
-GitHub automatic head-branch deletion setting for future merges.
+Delete only after checking open PRs, linked Issue work, active workflow runs,
+and comparing the branch with the current default branch. Merged PR branches,
+abandoned experiments superseded by merged changes, and historical branches
+with zero unique commits are candidates. Do not delete the frozen `develop` ref
+until its outstanding Issue/workflow dependencies are reconciled and Gateway
+GH-005 confirms the guarded deletion preflight. Never delete an open PR head or
+a branch with unique work not yet integrated. Prefer the GitHub automatic
+head-branch deletion setting for future merges.
 
 ## CI execution policy and cost controls
 
@@ -135,12 +141,12 @@ redundant services and irrelevant test categories first.
 
 ## Administrative settings outside repository code
 
-The active `Protect main and develop` ruleset has been read back through the configured Gateway. The qualified Gateway GH-014 ruleset update and GH-026 default-branch operation are available through the target's pinned Gateway instance and were used for this migration. Other repository-level settings (security switches, default token permissions,
+The active `Protect main and develop` ruleset has been read back through the configured Gateway. It continues to protect the default branch and the frozen legacy ref; automatic PR/CI integration is main-only. The qualified Gateway GH-014 ruleset update and GH-026 default-branch operation are available through the target's pinned Gateway instance and were used for this migration. Other repository-level settings (security switches, default token permissions,
 automatic head-branch deletion, and allowed Actions) remain administrative
 settings. Do not create owner-only follow-up tasks for a check that can be
 enforced through the existing required `Quality gates` aggregate.
 
 
-## Default-branch migration completed
+## Default-branch migration completed (historical record)
 
-Issue #292 completed on 2026-12-17. `main` is the GitHub default at `f9f73df596fffc4e7acce1a87af2a5cfc6b39e61`; `develop` remains protected as a compatibility branch. Gateway request [#7610](https://github.com/mojtaba-arvin/github-agent-gateway/issues/7610) changed the repository default from `develop` to `main` only after verifying the exact target SHA, and the result read back `default_branch=main` with `verified=true`. Gateway request [#7609](https://github.com/mojtaba-arvin/github-agent-gateway/issues/7609) updated ruleset #27483712 to `Protect main and develop`, explicitly covering both refs and `~DEFAULT_BRANCH`. The final ruleset retains strict `Quality gates`, deletion protection, non-fast-forward protection, merge/rebase methods and no bypass actors; it requires review-thread resolution. Push CI and Dependency Review now include both branches, and PR synchronization supports both bases. Keep `develop` until dependent work is migrated; do not delete or force-update it as part of this completed default-branch change.
+Issue #292 completed on 2026-12-17. The following records the immediate post-migration state; the current main-only integration policy is stated at the top of this document. `main` is the GitHub default at `f9f73df596fffc4e7acce1a87af2a5cfc6b39e61`; `develop` remains protected as a compatibility branch. Gateway request [#7610](https://github.com/mojtaba-arvin/github-agent-gateway/issues/7610) changed the repository default from `develop` to `main` only after verifying the exact target SHA, and the result read back `default_branch=main` with `verified=true`. Gateway request [#7609](https://github.com/mojtaba-arvin/github-agent-gateway/issues/7609) updated ruleset #27483712 to `Protect main and develop`, explicitly covering both refs and `~DEFAULT_BRANCH`. The final ruleset retains strict `Quality gates`, deletion protection, non-fast-forward protection, merge/rebase methods and no bypass actors; it requires review-thread resolution. At that point, push CI and Dependency Review included both branches and PR synchronization supported both bases. Those workflow references have since been retired: current triggers and PR synchronization target `main` only. Keep the frozen `develop` ref protected until dependent work is migrated; do not force-update it.
