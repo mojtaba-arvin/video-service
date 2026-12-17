@@ -19,6 +19,10 @@ class _FakeRepository:
         self.claim_result = {"claims": [claim], "quarantined": 0}
         self.completed = []
         self.released = []
+        self.expired_results = 0
+
+    def delete_expired_legacy_task_consumer_results(self, **_kwargs):
+        return self.expired_results
 
     def claim_legacy_task_scratch_cleanup(self, **_kwargs):
         return self.claim_result
@@ -94,6 +98,12 @@ class LegacyTaskScratchReaperTests(unittest.TestCase):
             return_value=identity,
         ):
             return self.reaper.run_once()
+
+    def test_expired_prepared_results_are_cleaned_in_bounded_pass(self):
+        self.repository.expired_results = 3
+        result = self._run_with_identity(None)
+        self.assertEqual(result["result_records_expired"], 3)
+        self.assertEqual(result["cleaned"], 1)
 
     def test_live_owner_releases_claim_without_deleting_or_spending_retry(self):
         result = self._run_with_identity(self._identity())
