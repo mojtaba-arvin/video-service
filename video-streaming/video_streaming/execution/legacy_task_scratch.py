@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from video_streaming import settings
 from video_streaming.workflows.domain import (
     AttemptLeaseLost,
+    IdempotencyConflict,
     StageAlreadyRunning,
 )
 from video_streaming.workflows.service import get_workflow_repository
@@ -677,7 +678,7 @@ class LegacyTaskConsumerHandoffMixin:
                             result_sha256=result_record["result_sha256"],
                         )
                 return result_record["result"]
-            except (LegacyTaskConsumerAlreadyComplete, ValueError):
+            except (LegacyTaskConsumerAlreadyComplete, IdempotencyConflict, ValueError):
                 raise
             except Exception as exc:
                 raise self.retry(
