@@ -246,6 +246,7 @@ class FakeConsumerRepository(FakeRepository):
         assert consumer_key == "playlist:0"
         assert consumer_execution_id == self.child_id
         assert lease_token == "consumer-lease-token"
+        assert self.child["state"] == "ACTIVE"
         self.child["state"] = (
             "FAILED" if outcome == "RETRYABLE" else outcome
         )
@@ -524,6 +525,37 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
                     FakeS3Service(b"VIDEO-DATA"),
                     attempt_generation=0,
                 )
+        self.assertEqual(repository.child["state"], "FAILED")
+        self.assertEqual(repository.consumer_state, "FAILED")
+        self.assertTrue(all(
+            record["state"] == "CLEANUP_PENDING"
+            for record in repository.records.values()
+        ))
+
+    def test_terminal_refetch_failure_finishes_parent_consumer_atomically(self):
+        repository = FakeConsumerRepository(b"video-data")
+        session = LegacyTaskScratchSession(
+            repository,
+            self.root_path,
+            "worker-b",
+            "boot-b",
+            {
+                "pid": 5358,
+                "start_ticks": 223462,
+                "pid_namespace_inode": 32,
+            },
+        )
+        with patch(
+                "video_streaming.execution.legacy_task_scratch.LegacyTaskExecutionHeartbeat",
+                return_value=FakeHeartbeat()):
+            with self.assertRaises(LegacyTaskScratchDownloadError):
+                session.acquire_consumer_handoff(
+                    repository.parent_id,
+                    "playlist:0",
+                    FakeS3Service(result=False),
+                    attempt_generation=0,
+                )
+
         self.assertEqual(repository.child["state"], "FAILED")
         self.assertEqual(repository.consumer_state, "FAILED")
         self.assertTrue(all(
