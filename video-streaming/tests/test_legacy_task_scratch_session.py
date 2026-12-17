@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from celery.exceptions import Retry
+from celery.exceptions import Ignore, Retry
 
 from video_streaming import settings
 from video_streaming.execution.legacy_task_scratch import (
@@ -657,16 +657,17 @@ class ConsumerHandoffMixinTask(
         ("legacy_video_execution_id", "legacy_video_consumer_key", "video_path"),
     )
 
-    def __init__(self, raise_error=None):
+    def __init__(self, raise_error=None, forced=False):
         self.request = SimpleNamespace(id="task-1", retries=0)
         self.s3_service = object()
         self.backend = Mock()
         self.logger = Mock()
         self.raise_error = raise_error
+        self.forced = forced
         self.called_kwargs = None
 
     def is_forced_to_stop(self, _request_id):
-        return False
+        return self.forced
 
     def is_output_forced_to_stop(self, _request_id, _output_id):
         return False
@@ -737,6 +738,60 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
 
         self.session.finish_consumer_handoff.assert_called_once_with(
             self.handoff, "RETRYABLE", error_code="consumer_task_retryable"
+        )
+
+    def test_cancellation_finishes_consumer_as_cancelled(self):
+        task = ConsumerHandoffMixinTask(raise_error=Ignore(), forced=True)
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            with self.assertRaises(Ignore):
+                task(
+                    request_id="job-1",
+                    output_id="p0",
+                    legacy_video_execution_id="input-execution",
+                    legacy_video_consumer_key="p0",
+                )
+
+        self.session.finish_consumer_handoff.assert_called_once_with(
+            self.handoff, "CANCELLED", error_code="consumer_task_cancelled"
+        )
+
+    def test_watermark_transform_owns_video_and_watermark_separately(self):
+        class WatermarkTask(ConsumerHandoffMixinTask):
+            legacy_input_consumer_bindings = (
+                ("legacy_video_execution_id", "legacy_video_consumer_key", "video_path"),
+                ("legacy_watermark_execution_id", "legacy_watermark_consumer_key", "watermark_path"),
+            )
+
+        task = WatermarkTask()
+        watermark_handoff = SimpleNamespace(
+            file_path="/worker-private/watermark.png",
+            parent_execution_id="watermark-execution",
+            consumer_key="watermark-transform",
+            execution_id="watermark-child",
+        )
+        self.session.acquire_consumer_handoff.side_effect = [
+            self.handoff, watermark_handoff
+        ]
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            result = task(
+                request_id="job-1",
+                output_id="watermarked-video-0",
+                legacy_video_execution_id="video-execution",
+                legacy_video_consumer_key="watermark-transform",
+                legacy_watermark_execution_id="watermark-execution",
+                legacy_watermark_consumer_key="watermark-transform",
+            )
+
+        self.assertEqual(result["video_path"], self.handoff.file_path)
+        self.assertEqual(result["watermark_path"], watermark_handoff.file_path)
+        self.assertEqual(
+            self.session.finish_consumer_handoff.call_count, 2
         )
 
     def test_worker_death_does_not_complete_consumer(self):
