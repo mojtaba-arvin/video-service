@@ -177,3 +177,17 @@ The policy validator intentionally checks new human-authored branches. Three act
 ### Legacy PR enforcement cutoff
 
 The branch-name CI gate enforces the canonical contract for PRs created on or after `2026-11-30T00:00:00Z`. The pre-existing legacy PR heads #81, #216 and #221 are grandfathered for this one check only; their refs and review history remain unchanged. New replacement PRs must use canonical issue-linked names. This avoids silently rewriting existing heads while ensuring new work cannot add more legacy names.
+
+
+## Default-branch migration completion — 2026-12-17
+
+The historical inventories above remain immutable snapshots of their audit dates. The live migration is now complete:
+
+- GitHub reports `main` as the default branch at `f9f73df596fffc4e7acce1a87af2a5cfc6b39e61`.
+- `develop` and `main` were identical at the switch (`ahead_by=0`, `behind_by=0`); no history was rewritten or moved.
+- Gateway GH-026 request [#7610](https://github.com/mojtaba-arvin/github-agent-gateway/issues/7610) changed the default from `develop` to `main` with exact current-default and target-SHA preconditions; the operation read back `main` and the same target SHA with `verified=true`.
+- Active ruleset [#27483712](https://github.com/mojtaba-arvin/video-service/rules/27483712) is now `Protect main and develop`. It explicitly covers `~DEFAULT_BRANCH`, `refs/heads/main`, and `refs/heads/develop`; requires strict `Quality gates` and review-thread resolution; blocks deletion and non-fast-forward updates; has no bypass actors; and permits merge/rebase.
+- At the switch there were zero open PRs. The live branch inventory contains `main`, `develop`, and `feat/issue-506-worker-owned-input-consumer`. The Issue #506 branch was preserved; it was not retargeted or deleted as part of this migration.
+- PR #507 upgraded the target Gateway pin; PR #508 merged CI/workflow, contributor-guidance, and branch-sync updates. Push CI and Dependency Review include both `main` and compatibility `develop`.
+
+`develop` remains a protected compatibility branch. Its eventual retirement is a separate decision and is not part of Issue #292.
