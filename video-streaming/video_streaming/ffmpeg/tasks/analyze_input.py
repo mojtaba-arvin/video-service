@@ -258,7 +258,6 @@ def analyze_input(self,
                     handoff_size,
                 )
             return {
-                input_type + "_path": input_path,
                 (
                     "legacy_video_execution_id"
                     if input_type == InputType.VIDEO_INPUT
