@@ -3874,10 +3874,16 @@ class WorkflowRepository:
                     )
                     or child.lease_expires_at is None
                     or child.lease_expires_at <= now
-                    or child.handoff_sha256 is None
-                    or child.handoff_size_bytes is None
-                    or child.handoff_sha256 != parent.handoff_sha256
-                    or child.handoff_size_bytes != parent.handoff_size_bytes):
+                    or (
+                        outcome == "COMPLETE"
+                        and (
+                            child.handoff_sha256 is None
+                            or child.handoff_size_bytes is None
+                            or child.handoff_sha256 != parent.handoff_sha256
+                            or child.handoff_size_bytes != parent.handoff_size_bytes
+                        )
+                    )):
+
                 raise AttemptLeaseLost(
                     "consumer attempt no longer owns the verified input handoff"
                 )
