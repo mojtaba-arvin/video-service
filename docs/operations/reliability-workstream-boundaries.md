@@ -1,7 +1,7 @@
 # Reliability workstreams: repository evidence and external acceptance
 
 **Status date:** 2026-12-09  
-**Baseline:** `develop` at `acf0a524b1423f9f4d14f1c19700f67678d6e176`
+**Baseline:** `main` at `892a0e1a83c1abeac40b93a03502549ca3e9b47c`
 
 This document separates behavior that can be implemented and proven in the repository from acceptance that requires a separately deployed environment, provider authorization, licensed media, or physical hardware. A green CI job is not deployed-staging evidence.
 
@@ -37,11 +37,11 @@ The current #338 CI run is `47277746888`, on PR #373 head `711abc7e8eafcb88168da
 - Durable executor and artifact-handoff PostgreSQL suite: still running.
 - Linux cgroup-v2 kernel acceptance: skipped; this is not a pass.
 
-PR #346/#373 must not be merged as a stale stack. The termination-receipt branch compares as 11 commits ahead / 294 behind and its migration `0021_attempt_termination_receipts` collides with the tenant fairness migration already merged as `0021_tenant_expired_lease_index`. Port the implementation onto current `develop`, assign non-conflicting migration revisions and correct `down_revision` links, then run the full exact-head matrix. Do not copy stale full repository files or force-push the stacked branch.
+PR #346/#373 must not be merged as a stale stack. The termination-receipt branch compares as 11 commits ahead / 294 behind and its migration `0021_attempt_termination_receipts` collides with the tenant fairness migration already merged as `0021_tenant_expired_lease_index`. Port the implementation onto current `main`, assign non-conflicting migration revisions and correct `down_revision` links, then run the full exact-head matrix. Do not copy stale full repository files or force-push the stacked branch.
 
 ## 3. Secrets, monitoring, and rollback
 
-Repository-owned foundations already present on `develop` include encrypted job-scoped secret envelopes, opaque references, fail-closed behavior, bounded-cardinality Prometheus metrics, database-backed health checks, redacted relay errors, operator inspection/replay, alert templates, a Grafana dashboard template, and opt-in tracing.
+Repository-owned foundations already present on `main` include encrypted job-scoped secret envelopes, opaque references, fail-closed behavior, bounded-cardinality Prometheus metrics, database-backed health checks, redacted relay errors, operator inspection/replay, alert templates, a Grafana dashboard template, and opt-in tracing.
 
 Repository completion still requires a single exact-current-base audit of all secret-bearing sinks and failure paths. The audit must include plan payloads, Outbox rows, Celery messages, Redis projections/result backend, application/worker/broker logs, metric labels, and OpenTelemetry spans/events/exceptions. Use synthetic canary secrets and assert absence at every observable boundary. KMS same-key rotation and old-key retention are documented; do not imply cross-key rewrap unless separately implemented and tested.
 
