@@ -679,7 +679,12 @@ class LegacyTaskConsumerHandoffMixin:
                             result_sha256=result_record["result_sha256"],
                         )
                 return result_record["result"]
-            except (LegacyTaskConsumerAlreadyComplete, IdempotencyConflict, ValueError):
+            except (
+                    LegacyTaskConsumerAlreadyComplete,
+                    IdempotencyConflict,
+                    AttemptLeaseLost,
+                    StageAlreadyRunning,
+                    ValueError):
                 raise
             except Exception as exc:
                 raise self.retry(
