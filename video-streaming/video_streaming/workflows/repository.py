@@ -2685,6 +2685,7 @@ class WorkflowRepository:
                 or not object_key
                 or len(object_key.encode("utf-8")) > 1024
                 or not file_name or len(file_name) > 255
+                or len(file_name.encode("utf-8")) > 255
                 or file_name in (".", "..")
                 or file_name != object_key.rpartition("/")[2]
                 or "/" in file_name or "\\" in file_name
