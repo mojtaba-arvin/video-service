@@ -790,6 +790,12 @@ class LegacyTaskConsumerHandoffMixin:
                     self._finish_legacy_consumer_handoffs(
                         session, handoffs, "COMPLETE"
                     )
+                except (
+                        IdempotencyConflict,
+                        LegacyTaskConsumerAlreadyComplete,
+                        ValueError,
+                        LegacyTaskScratchDownloadError):
+                    raise
                 except Exception as exc:
                     raise self.retry(
                         exc=exc,
