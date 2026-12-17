@@ -7,7 +7,7 @@ import secrets
 from celery.exceptions import Retry
 
 from video_streaming import settings
-from video_streaming.workflows.domain import AttemptLeaseLost
+from video_streaming.workflows.domain import AttemptLeaseLost, StageAlreadyRunning
 from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.lease import LegacyTaskExecutionHeartbeat
 from video_streaming.scratch_paths import (
@@ -553,8 +553,20 @@ class LegacyTaskConsumerHandoffMixin:
                         )
                     except Exception:
                         previous = {}
+                    previous = previous or {}
                     if previous.get("status") == "SUCCESS":
                         return previous.get("result")
+                    if (
+                            previous.get("status") in ("PENDING", "RETRY")
+                            and self.request.retries
+                            < settings.TASK_RETRY_FFMPEG_COMMAND_MAX):
+                        raise self.retry(
+                            exc=LegacyTaskConsumerAlreadyComplete(
+                                "waiting for completed consumer task result"
+                            ),
+                            countdown=2,
+                            max_retries=settings.TASK_RETRY_FFMPEG_COMMAND_MAX,
+                        )
                     raise LegacyTaskConsumerAlreadyComplete(
                         "completed consumer has no successful task result to replay"
                     )
@@ -578,6 +590,15 @@ class LegacyTaskConsumerHandoffMixin:
             self._finish_legacy_consumer_handoffs(
                 session, handoffs, outcome
             )
+            if (
+                    isinstance(exc, (AttemptLeaseLost, StageAlreadyRunning))
+                    and self.request.retries
+                    < settings.TASK_RETRY_FFMPEG_COMMAND_MAX):
+                raise self.retry(
+                    exc=exc,
+                    countdown=2,
+                    max_retries=settings.TASK_RETRY_FFMPEG_COMMAND_MAX,
+                )
             raise
 
         self._finish_legacy_consumer_handoffs(
