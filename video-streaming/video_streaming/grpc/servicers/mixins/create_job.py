@@ -768,7 +768,64 @@ from video_streaming.workflows.service import get_workflow_repository
         )
         persisted_request_id = submission.job_id
         is_new_job = submission.created
-        if not is_new_job:
+        if (
+                settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                and not settings.WORKFLOW_DURABLE_DISPATCH_ENABLED):
+            source_specs = []
+            for input_spec in input_specs:
+                source_reference = {
+                    "bucket_name": input_spec["bucket_name"],
+                    "object_key": input_spec["object_key"],
+                    "file_name": input_spec["object_key"].rpartition("/")[2],
+                    "input_type": input_spec["input_type"],
+                }
+                source_specs.append({
+                    "stage_key": "legacy-input:{}:{}:download:0".format(
+                        input_spec["input_type"], input_spec["input_number"]
+                    ),
+                    "task_family": "DOWNLOAD_INPUT",
+                    "source_ref_sha256": source_reference_sha256(
+                        input_spec["bucket_name"],
+                        input_spec["object_key"],
+                        input_spec["input_type"],
+                    ),
+                    "source_reference": source_reference,
+                })
+            batch = get_workflow_repository().create_legacy_task_executions(
+                request_id, source_specs
+            )
+            for input_spec, execution in zip(
+                    input_specs, batch["executions"]):
+                execution_kwargs = (
+                    {"legacy_video_execution_id": execution["id"]}
+                    if input_spec["input_type"] == InputType.VIDEO_INPUT
+                    else {"legacy_watermark_execution_id": execution["id"]}
+                )
+                first_level.append(
+                    tasks.check_input_key.s(
+                        request_id=request_id,
+                        input_type=input_spec["input_type"],
+                        **execution_kwargs,
+                    )
+                )
+                third_level.append(
+                    chain(
+                        tasks.download_input.s(
+                            request_id=request_id,
+                            input_number=input_spec["input_number"],
+                            input_type=input_spec["input_type"],
+                            **execution_kwargs,
+                        ),
+                        tasks.analyze_input.s(
+                            request_id=request_id,
+                            input_number=input_spec["input_number"],
+                            input_type=input_spec["input_type"],
+                        ),
+                    )
+                )
+            if not is_new_job and not batch["created_any"]:
+                return self._job_response(persisted_request_id)
+        elif not is_new_job:
             return self._job_response(persisted_request_id)
 
         job_details = dict(
