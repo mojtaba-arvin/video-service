@@ -2,6 +2,7 @@ from abc import ABC
 from video_streaming import settings
 from video_streaming.celery import celery_app
 from video_streaming.workflows.service import get_workflow_repository
+from video_streaming.execution.legacy_task_scratch import current_legacy_task_scratch_session
 from video_streaming.ffmpeg.constants import TASK_DECORATOR_KWARGS, \
     InputType
 from .base import BaseStreamingTask
@@ -101,6 +102,43 @@ def check_input_key(self,
 
     # object_details is None for 404 or 403 reason
     if not object_details:
+        if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+            repository = get_workflow_repository()
+            execution_snapshot = repository.get_legacy_task_execution(
+                execution_id
+            )
+            if execution_snapshot["state"] == "HANDED_OFF":
+                handoff = repository.get_legacy_task_handoff(execution_id)
+                if handoff is None:
+                    raise RuntimeError(
+                        "handed-off input has no durable content identity"
+                    )
+                object_details = {
+                    "ContentLength": handoff["execution"]["handoff_size_bytes"]
+                }
+                self.incr_passed_checks(request_id)
+                return {input_type + "_details": object_details}
+            if execution_snapshot["state"] == "PENDING":
+                session = current_legacy_task_scratch_session(repository)
+                claim = repository.claim_legacy_task_execution(
+                    execution_id,
+                    session.worker_id,
+                    session.boot_id,
+                    session.process_identity,
+                    lease_ttl_seconds=300,
+                )
+                repository.finish_legacy_task_execution(
+                    execution_id,
+                    claim["lease_token"],
+                    outcome="FAILED",
+                    error_code="source_object_missing",
+                )
+            if execution_snapshot["state"] in ("PENDING", "FAILED"):
+                repository.clear_legacy_task_source_reference(execution_id)
+            else:
+                raise RuntimeError(
+                    "input execution is owned by an active worker"
+                )
         self.save_primary_status(
             self.primary_status.FAILED,
             request_id)
