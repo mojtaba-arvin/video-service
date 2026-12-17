@@ -3068,6 +3068,55 @@ class WorkflowRepository:
             ).scalars().all()
             return self._legacy_task_consumer_summary(execution, records)
 
+    def assert_legacy_task_consumer_attempt_available(
+            self, parent_execution_id, consumer_key):
+        """Fence new retry generations while any prior consumer worker is active."""
+        consumer_key = str(consumer_key or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", consumer_key):
+            raise ValueError("legacy task consumer key is invalid")
+        consumer_digest = hashlib.sha256(
+            consumer_key.encode("utf-8")
+        ).hexdigest()[:48]
+        with self._session() as session:
+            parent = session.get(
+                LegacyTaskExecutionRecord, str(parent_execution_id)
+            )
+            if (
+                    parent is None
+                    or parent.task_family != "DOWNLOAD_INPUT"
+                    or parent.state != "HANDED_OFF"):
+                raise InvalidStateTransition(
+                    "consumer attempts require a handed-off input execution"
+                )
+            consumer = session.execute(
+                select(LegacyTaskConsumerRecord).where(
+                    LegacyTaskConsumerRecord.execution_id == parent.id,
+                    LegacyTaskConsumerRecord.consumer_key == consumer_key,
+                )
+            ).scalar_one_or_none()
+            if consumer is None or consumer.state != "PENDING":
+                raise InvalidStateTransition(
+                    "consumer is not pending for a new worker attempt"
+                )
+            stage_prefix = "legacy-consumer:{}:{}:".format(
+                parent.id, consumer_digest
+            )
+            active = session.execute(
+                select(LegacyTaskExecutionRecord.id).where(
+                    LegacyTaskExecutionRecord.job_id == parent.job_id,
+                    LegacyTaskExecutionRecord.task_family == "PROCESS_OUTPUT",
+                    LegacyTaskExecutionRecord.stage_key.like(
+                        stage_prefix + "%"
+                    ),
+                    LegacyTaskExecutionRecord.state == "ACTIVE",
+                ).limit(1)
+            ).scalar_one_or_none()
+            if active is not None:
+                raise StageAlreadyRunning(
+                    "legacy input consumer already has an active worker attempt"
+                )
+            return True
+
     def get_legacy_task_consumer(self, execution_id, consumer_key):
         """Read one registered consumer without exposing source or lease material."""
         consumer_key = str(consumer_key or "").strip()
