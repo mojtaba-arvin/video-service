@@ -3941,7 +3941,8 @@ class WorkflowRepository:
 
     def finish_legacy_task_consumer_attempt(
             self, parent_execution_id, consumer_key, consumer_execution_id,
-            lease_token, outcome, error_code=None, now=None, task_id=None):
+            lease_token, outcome, error_code=None, now=None, task_id=None,
+            result_sha256=None):
         """Atomically finish one PROCESS_OUTPUT attempt and its parent consumer."""
         consumer_key = str(consumer_key or "").strip()
         outcome = str(outcome or "").strip().upper()
@@ -3958,6 +3959,8 @@ class WorkflowRepository:
                         outcome != "COMPLETE"
                         or not isinstance(task_id, str)
                         or not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id)
+                        or not isinstance(result_sha256, str)
+                        or not re.fullmatch(r"[a-f0-9]{64}", result_sha256)
                     )
                 )
                 or (
@@ -3980,6 +3983,10 @@ class WorkflowRepository:
         now = now or utcnow()
         recovery_task_id_digest = (
             hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:24]
+            if lease_token is None else None
+        )
+        recovery_task_id_sha256 = (
+            hashlib.sha256(task_id.encode("utf-8")).hexdigest()
             if lease_token is None else None
         )
         lease_hash = (
@@ -4029,6 +4036,22 @@ class WorkflowRepository:
                     "consumer attempt is not bound to a handed-off parent input"
                 )
 
+            if lease_token is None:
+                result_record = session.execute(
+                    select(LegacyTaskConsumerResultRecord)
+                    .where(
+                        LegacyTaskConsumerResultRecord.task_id_sha256
+                        == recovery_task_id_sha256
+                    )
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if (
+                        result_record is None
+                        or result_record.expires_at <= now
+                        or result_record.result_sha256 != result_sha256):
+                    raise IdempotencyConflict(
+                        "consumer result recovery requires its durable prepared result"
+                    )
             recovered_terminal = (
                 lease_token is None
                 and outcome == "COMPLETE"
@@ -4227,7 +4250,8 @@ class WorkflowRepository:
                     "cancelled_count": summary["cancelled_count"],
                     "parent_execution_outcome": parent.state,
                     "error_code": error_code,
-                    "result_recovered_from_backend": lease_token is None,
+                    "result_recovered_from_prepared_record": lease_token is None,
+                    "result_sha256": result_sha256 if lease_token is None else None,
                 },
             )
             return self._legacy_task_consumer_summary(parent, records)
