@@ -151,3 +151,7 @@ The Gateway Issue Inbox is not a native ChatGPT tool or MCP endpoint. ChatGPT us
 
 
 **Existing-adoption PR binding:** optional `existing_pr` must contain exactly `pull_request_number`, `tracking_issue_number`, `head_branch`, and `head_sha`. Apply requires the same object as Preview. The canonical plan digest binds the PR delta, merge base, current default-branch SHA, and per-path merge evidence. Conflicts fail closed; an exact Apply replay is recognized by its commit marker and parent order and performs no additional writes.
+
+## GH-026 guarded default-branch update
+
+The configured Gateway pin includes `rest.repository.default_branch.update` (GH-026). Use it only after the target branch exists and the migration's workflow, open-PR, and protection prerequisites are verified. The operation requires `administration:write` and binds `expected_current_default_branch`, `default_branch`, and the exact lowercase 40-character `expected_target_sha`. Gateway rechecks both branch/default preconditions immediately before a single-field `default_branch` update, then reads back repository metadata and the target ref. It does not create refs, change rulesets, or weaken branch protection. Submit through the configured Gateway Issue Inbox and independently verify the terminal result and target metadata.
