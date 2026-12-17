@@ -440,6 +440,20 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
             for record in repository.records.values()
         ))
 
+        with patch(
+                "video_streaming.execution.legacy_task_scratch.LegacyTaskExecutionHeartbeat",
+                return_value=FakeHeartbeat()):
+            retried = session.acquire_consumer_handoff(
+                repository.parent_id,
+                "playlist:0",
+                FakeS3Service(payload),
+                attempt_generation=0,
+            )
+        self.assertNotEqual(retried.execution_id, handoff.execution_id)
+        self.assertTrue(repository.child["stage_key"].endswith(":1"))
+        self.assertEqual(repository.child["attempt_generation"], 1)
+        self.assertEqual(repository.consumer_state, "PENDING")
+
     def test_worker_loss_leaves_consumer_pending_and_scratch_owned(self):
         payload = b"video-data"
         repository = FakeConsumerRepository(payload)
