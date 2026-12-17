@@ -303,6 +303,44 @@ class LegacyInputFunnelTests(unittest.TestCase):
         )
         session.download.assert_called_once()
 
+    def test_download_retry_replay_returns_handoff_without_original_locator(self):
+        repository = Mock()
+        repository.get_legacy_task_execution.return_value = {
+            "state": "FAILED",
+            "source_ref_sha256": "b" * 64,
+        }
+        repository.get_legacy_task_source_reference.return_value = None
+        repository.get_legacy_task_execution_by_stage.return_value = {
+            "id": "retry-execution-2",
+            "state": "HANDED_OFF",
+        }
+        task = SimpleNamespace(
+            request=SimpleNamespace(id="celery-task-2", retries=2),
+        )
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             patch(
+                "video_streaming.ffmpeg.tasks.download_input.get_workflow_repository",
+                return_value=repository):
+            result = download_input._orig_run.__func__(
+                task,
+                request_id="job-1",
+                input_number=0,
+                video_details={"ContentLength": 4096},
+                input_type=InputType.VIDEO_INPUT,
+                legacy_video_execution_id="original-execution",
+            )
+
+        self.assertEqual(
+            result,
+            {"legacy_video_execution_id": "retry-execution-2"},
+        )
+        repository.get_legacy_task_execution_by_stage.assert_called_once_with(
+            "job-1",
+            "legacy-input:video:0:download-retry:celery-task-2:2",
+        )
+        repository.create_legacy_task_execution.assert_not_called()
+
     def test_analyze_input_accepts_execution_ids_not_raw_source_locators(self):
         parameters = inspect.signature(
             analyze_input._orig_run.__func__
