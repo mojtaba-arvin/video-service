@@ -101,10 +101,9 @@ class LegacyInputFunnelTests(unittest.TestCase):
         }
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
-             patch.object(
+             patch.dict(
                 check_input_key._orig_run.__globals__,
-                "get_workflow_repository",
-                return_value=repository):
+                {"get_workflow_repository": Mock(return_value=repository)}):
             result = check_input_key._orig_run.__func__(
                 task,
                 request_id="job-1",
@@ -171,25 +170,22 @@ class LegacyInputFunnelTests(unittest.TestCase):
         }
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
-             patch.object(
+             patch.dict(
                 download_input._orig_run.__globals__,
-                "get_workflow_repository",
-                return_value=repository), \
-             patch.object(
+                {"get_workflow_repository": Mock(return_value=repository)}), \
+             patch.dict(
                 download_input._orig_run.__globals__,
-                "current_legacy_task_scratch_session",
-                return_value=session), \
-             patch.object(
+                {"current_legacy_task_scratch_session": Mock(return_value=session)}), \
+             patch.dict(
                 download_input._orig_run.__globals__,
-                "LegacyTaskExecutionHeartbeat"), \
+                {"LegacyTaskExecutionHeartbeat": Mock()}), \
              patch.object(
                 download_input._orig_run.__globals__["S3Service"],
                 "get_object_size",
                 return_value=4096), \
-             patch.object(
+             patch.dict(
                 download_input._orig_run.__globals__,
-                "S3DownloadCallback",
-                return_value=SimpleNamespace(progress=None)):
+                {"S3DownloadCallback": Mock(return_value=SimpleNamespace(progress=None))}):
             result = download_input._orig_run.__func__(
                 task,
                 request_id="job-1",
