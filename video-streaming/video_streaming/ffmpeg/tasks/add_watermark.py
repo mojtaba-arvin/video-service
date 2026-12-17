@@ -5,6 +5,9 @@ from abc import ABC
 from pathlib import Path
 from video_streaming import settings
 from video_streaming.execution.attempt_scope import attempt_cgroup_scope
+from video_streaming.execution.legacy_task_scratch import (
+    LegacyTaskConsumerHandoffMixin,
+)
 from video_streaming.celery import celery_app
 from video_streaming.core.constants import CacheKeysTemplates
 from video_streaming.core.tasks import ChainCallbackMixin
@@ -30,7 +33,13 @@ from .mixins import AddWatermarkMixin
 
 class AddWatermarkTask(
         ChainCallbackMixin,
+        LegacyTaskConsumerHandoffMixin,
         AddWatermarkMixin,
+    legacy_input_consumer_bindings = (
+        ("legacy_video_execution_id", "legacy_video_consumer_key", "video_path"),
+        ("legacy_watermark_execution_id", "legacy_watermark_consumer_key", "watermark_path"),
+    )
+
         BaseStreamingTask,
         ABC
         ):
