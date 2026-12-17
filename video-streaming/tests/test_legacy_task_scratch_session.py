@@ -249,7 +249,8 @@ class FakeConsumerRepository(FakeRepository):
 
     def finish_legacy_task_consumer_attempt(
             self, parent_execution_id, consumer_key, consumer_execution_id,
-            lease_token, outcome, error_code=None, task_id=None):
+            lease_token, outcome, error_code=None, task_id=None,
+            result_sha256=None):
         assert parent_execution_id == self.parent_id
         assert consumer_key == "playlist:0"
         assert consumer_execution_id == self.child_id
@@ -259,6 +260,7 @@ class FakeConsumerRepository(FakeRepository):
             assert self.child["stage_key"].endswith(
                 ":" + legacy_task_scratch_module.legacy_task_consumer_task_id_digest(task_id)
             )
+            assert result_sha256 and len(result_sha256) == 64
             assert self.child["state"] in ("ACTIVE", "FAILED", "COMPLETE")
         else:
             assert lease_token == "consumer-lease-token"
@@ -800,6 +802,10 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         self.repository = Mock()
         self.repository.get_legacy_task_consumer.return_value = {
             "state": "PENDING",
+        }
+        self.repository.get_legacy_task_consumer_result.return_value = None
+        self.repository.store_legacy_task_consumer_result.return_value = {
+            "result_sha256": "a" * 64
         }
         self.session = Mock()
         self.handoff = SimpleNamespace(
