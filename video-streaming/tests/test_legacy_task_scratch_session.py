@@ -381,6 +381,68 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
             for record in repository.records.values()
         ))
 
+    def test_worker_loss_leaves_consumer_pending_and_scratch_owned(self):
+        payload = b"video-data"
+        repository = FakeConsumerRepository(payload)
+        session = LegacyTaskScratchSession(
+            repository,
+            self.root_path,
+            "worker-b",
+            "boot-b",
+            {
+                "pid": 5356,
+                "start_ticks": 223460,
+                "pid_namespace_inode": 32,
+            },
+        )
+        with patch(
+                "video_streaming.execution.legacy_task_scratch.LegacyTaskExecutionHeartbeat",
+                return_value=FakeHeartbeat()):
+            handoff = session.acquire_consumer_handoff(
+                repository.parent_id,
+                "playlist:0",
+                FakeS3Service(payload),
+                attempt_generation=0,
+            )
+        # Simulate the worker disappearing before its terminal callback.
+        self.assertEqual(repository.child["state"], "ACTIVE")
+        self.assertEqual(repository.consumer_state, "PENDING")
+        self.assertTrue(all(
+            record["state"] == "ACTIVE"
+            for record in repository.records.values()
+        ))
+        self.assertTrue(handoff.lease_token)
+
+    def test_consumer_refetch_rejects_same_size_content_mismatch(self):
+        repository = FakeConsumerRepository(b"video-data")
+        session = LegacyTaskScratchSession(
+            repository,
+            self.root_path,
+            "worker-b",
+            "boot-b",
+            {
+                "pid": 5357,
+                "start_ticks": 223461,
+                "pid_namespace_inode": 32,
+            },
+        )
+        with patch(
+                "video_streaming.execution.legacy_task_scratch.LegacyTaskExecutionHeartbeat",
+                return_value=FakeHeartbeat()):
+            with self.assertRaises(LegacyTaskScratchDownloadError):
+                session.acquire_consumer_handoff(
+                    repository.parent_id,
+                    "playlist:0",
+                    FakeS3Service(b"VIDEO-DATA"),
+                    attempt_generation=0,
+                )
+        self.assertEqual(repository.child["state"], "FAILED")
+        self.assertEqual(repository.consumer_state, "PENDING")
+        self.assertTrue(all(
+            record["state"] == "CLEANUP_PENDING"
+            for record in repository.records.values()
+        ))
+
     def test_completed_consumer_duplicate_is_not_reacquired(self):
         repository = FakeConsumerRepository(b"video-data")
         repository.consumer_state = "COMPLETE"
