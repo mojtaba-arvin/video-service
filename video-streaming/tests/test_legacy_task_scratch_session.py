@@ -863,7 +863,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             "status": "SUCCESS",
             "result": cached_result,
         }
-        task.repository.get_legacy_task_consumer_attempt.return_value = {
+        self.repository.get_legacy_task_consumer_attempt.return_value = {
             "execution_id": "child-execution",
             "stage_key": "legacy-consumer:parent:consumer:0:{}".format(
                 legacy_task_scratch_module.legacy_task_consumer_task_id_digest(
