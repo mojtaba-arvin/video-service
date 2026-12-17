@@ -4,6 +4,7 @@ import os
 import secrets
 
 from video_streaming import settings
+from video_streaming.workflows.lease import LegacyTaskExecutionHeartbeat
 from video_streaming.scratch_paths import (
     ScratchPathIdentityError,
     create_private_scratch_directory,
@@ -17,6 +18,55 @@ from video_streaming.scratch_paths import (
 
 class LegacyTaskScratchDownloadError(RuntimeError):
     """Raised when an input object cannot be safely materialized in scratch."""
+
+
+class LegacyTaskConsumerAlreadyComplete(RuntimeError):
+    """Raised when a duplicate delivery targets an already completed consumer."""
+
+
+class LegacyTaskConsumerHandoff:
+    """Process-local consumer lease; deliberately cannot cross a Celery boundary."""
+
+    __slots__ = (
+        "parent_execution_id",
+        "consumer_key",
+        "execution_id",
+        "lease_token",
+        "file_path",
+        "heartbeat",
+        "source_sha256",
+        "source_size_bytes",
+        "_finished",
+    )
+
+    def __init__(
+            self, parent_execution_id, consumer_key, execution_id,
+            lease_token, file_path, heartbeat, source_sha256,
+            source_size_bytes):
+        self.parent_execution_id = parent_execution_id
+        self.consumer_key = consumer_key
+        self.execution_id = execution_id
+        self.lease_token = lease_token
+        self.file_path = file_path
+        self.heartbeat = heartbeat
+        self.source_sha256 = source_sha256
+        self.source_size_bytes = source_size_bytes
+        self._finished = False
+
+    def __reduce__(self):
+        raise TypeError(
+            "LegacyTaskConsumerHandoff is process-local and cannot be serialized"
+        )
+
+    def __repr__(self):
+        return (
+            "LegacyTaskConsumerHandoff(parent_execution_id={!r}, "
+            "consumer_key={!r}, execution_id={!r}, lease_token=<redacted>)"
+        ).format(
+            self.parent_execution_id,
+            self.consumer_key,
+            self.execution_id,
+        )
 
 
 class LegacyTaskScratchSession:
@@ -200,6 +250,206 @@ class LegacyTaskScratchSession:
                 # The reaper remains the recovery path if the lease was lost.
                 pass
             raise
+
+    def acquire_consumer_handoff(
+            self, parent_execution_id, consumer_key, s3_service,
+            attempt_generation=0, lease_ttl_seconds=300):
+        """Acquire a worker-owned, verified input copy for one pending consumer.
+
+        Only the opaque parent execution and consumer key cross Celery. The
+        source locator, lease capability, local path and heartbeat remain in
+        this process. A worker on another host/boot re-fetches the immutable
+        source object and verifies it against the parent's durable handoff.
+        """
+        if isinstance(attempt_generation, bool):
+            raise ValueError("attempt_generation must be a non-negative integer")
+        try:
+            attempt_generation = int(attempt_generation)
+        except (TypeError, ValueError):
+            raise ValueError("attempt_generation must be a non-negative integer")
+        if attempt_generation < 0:
+            raise ValueError("attempt_generation must be a non-negative integer")
+        consumer_key = str(consumer_key or "").strip()
+        consumer = self.repository.get_legacy_task_consumer(
+            parent_execution_id, consumer_key
+        )
+        if consumer is None:
+            raise LegacyTaskScratchDownloadError(
+                "legacy input consumer is not registered"
+            )
+        if consumer["state"] == "COMPLETE":
+            raise LegacyTaskConsumerAlreadyComplete(
+                "legacy input consumer is already complete"
+            )
+        if (
+                consumer["state"] != "PENDING"
+                or consumer["execution_state"] != "HANDED_OFF"):
+            raise LegacyTaskScratchDownloadError(
+                "legacy input consumer is not eligible for acquisition"
+            )
+
+        parent_handoff = self.repository.get_legacy_task_handoff(
+            parent_execution_id
+        )
+        if parent_handoff is None:
+            raise LegacyTaskScratchDownloadError(
+                "parent legacy input handoff is unavailable"
+            )
+        parent = parent_handoff["execution"]
+        source_reference = self.repository.get_legacy_task_source_reference(
+            parent_execution_id
+        )
+        if source_reference is None:
+            raise LegacyTaskScratchDownloadError(
+                "parent legacy input source reference is unavailable"
+            )
+        source_digest = parent["handoff_sha256"]
+        source_size = parent["handoff_size_bytes"]
+        if (
+                not source_digest
+                or source_size is None
+                or source_reference["source_ref_sha256"]
+                != parent["source_ref_sha256"]):
+            raise LegacyTaskScratchDownloadError(
+                "parent legacy input source identity is inconsistent"
+            )
+
+        consumer_digest = hashlib.sha256(
+            consumer_key.encode("utf-8")
+        ).hexdigest()[:32]
+        stage_key = "legacy-consumer:{}:{}:{}".format(
+            parent_execution_id, consumer_digest, attempt_generation
+        )
+        child = self.repository.create_legacy_task_execution(
+            parent["job_id"],
+            stage_key,
+            "PROCESS_OUTPUT",
+            parent["source_ref_sha256"],
+        )
+        local_path = None
+        if child["state"] == "HANDED_OFF":
+            try:
+                local_path = self.verify_handoff(
+                    child["id"], source_reference["file_name"]
+                )
+            except ScratchPathIdentityError:
+                local_path = None
+
+        claim = self.repository.claim_legacy_task_execution(
+            child["id"],
+            self.worker_id,
+            self.boot_id,
+            self.process_identity,
+            lease_ttl_seconds=lease_ttl_seconds,
+        )
+        heartbeat = LegacyTaskExecutionHeartbeat(
+            self.repository,
+            child["id"],
+            claim["lease_token"],
+            lease_ttl_seconds=lease_ttl_seconds,
+        )
+        if local_path is None:
+            try:
+                downloaded = self.download(
+                    child["id"],
+                    claim["lease_token"],
+                    s3_service,
+                    source_reference["bucket_name"],
+                    source_reference["object_key"],
+                    source_reference["file_name"],
+                    source_size,
+                    purpose="output-processing",
+                    complete_handoff=False,
+                    heartbeat=heartbeat,
+                )
+                if (
+                        downloaded["sha256"] != source_digest
+                        or downloaded["size_bytes"] != source_size):
+                    raise LegacyTaskScratchDownloadError(
+                        "re-fetched consumer input differs from immutable handoff"
+                    )
+                self.repository.record_legacy_task_handoff_content(
+                    child["id"],
+                    claim["lease_token"],
+                    downloaded["sha256"],
+                    downloaded["size_bytes"],
+                )
+                local_path = downloaded["file_path"]
+            except Exception:
+                # The child execution owns only this consumer's scratch. A
+                # failed materialization is terminal for this generation; the
+                # parent consumer remains PENDING for a later retry generation.
+                try:
+                    self.finish(
+                        child["id"],
+                        claim["lease_token"],
+                        outcome="FAILED",
+                        error_code="consumer_input_materialization_failed",
+                    )
+                except Exception:
+                    pass
+                raise
+        heartbeat.assert_owned()
+        return LegacyTaskConsumerHandoff(
+            parent_execution_id,
+            consumer_key,
+            child["id"],
+            claim["lease_token"],
+            local_path,
+            heartbeat,
+            source_digest,
+            source_size,
+        )
+
+    def finish_consumer_handoff(
+            self, handoff, outcome, error_code=None):
+        """Terminalize one consumer only after its worker stopped reading input."""
+        if not isinstance(handoff, LegacyTaskConsumerHandoff):
+            raise TypeError("a process-local consumer handoff is required")
+        if handoff._finished:
+            raise LegacyTaskScratchDownloadError(
+                "legacy input consumer handoff was already finalized"
+            )
+        outcome = str(outcome or "").strip().upper()
+        if outcome not in ("COMPLETE", "FAILED", "CANCELLED", "RETRYABLE"):
+            raise ValueError("unsupported legacy input consumer outcome")
+        handoff.heartbeat.assert_owned()
+        if error_code is not None:
+            error_code = str(error_code).strip().lower()
+            if not error_code or len(error_code) > 64:
+                error_code = "consumer_task_failed"
+        if outcome == "RETRYABLE":
+            self.repository.finish_legacy_task_execution(
+                handoff.execution_id,
+                handoff.lease_token,
+                outcome="FAILED",
+                error_code=error_code or "consumer_task_retryable",
+            )
+            self.repository.mark_legacy_task_scratch_cleanup_pending(
+                handoff.execution_id
+            )
+            handoff._finished = True
+            return self.repository.get_legacy_task_consumer(
+                handoff.parent_execution_id, handoff.consumer_key
+            )
+
+        self.repository.finish_legacy_task_execution(
+            handoff.execution_id,
+            handoff.lease_token,
+            outcome=outcome,
+            error_code=error_code,
+        )
+        self.repository.mark_legacy_task_scratch_cleanup_pending(
+            handoff.execution_id
+        )
+        consumer = self.repository.complete_legacy_task_consumer(
+            handoff.parent_execution_id,
+            handoff.consumer_key,
+            outcome=outcome,
+            error_code=error_code,
+        )
+        handoff._finished = True
+        return consumer
 
     def verify_handoff(self, execution_id, file_name):
         """Return a verified path only when this worker owns a matching host record."""
