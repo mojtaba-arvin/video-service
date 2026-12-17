@@ -47,7 +47,9 @@ def download_input(self,
                    input_number: int = None,
                    video_details: dict = None,
                    watermark_details: dict = None,
-                   input_type: str = InputType.VIDEO_INPUT
+                   input_type: str = InputType.VIDEO_INPUT,
+                   legacy_video_execution_id: str = None,
+                   legacy_watermark_execution_id: str = None
                    ) -> dict:
     """download video to local input path
 
@@ -71,37 +73,88 @@ def download_input(self,
 
     """
 
-    self.check_download_requirements(
-        request_id=request_id,
-        input_number=input_number,
-        video_details=video_details,
-        watermark_details=watermark_details,
-        input_type=input_type,
-        s3_input_key=s3_input_key,
-        s3_input_bucket=s3_input_bucket)
-
-    if self.is_forced_to_stop(request_id):
-        raise self.raise_revoke(request_id)
-
-    # save primary status using request_id
-    self.save_primary_status(
-        self.primary_status.INPUTS_DOWNLOADING,
-        request_id)
-
-    # save input status using input_number and request_id
-    self.save_input_status(
-        self.input_status.PREPARATION_DOWNLOAD,
-        input_number,
-        request_id
-    )
-
-    object_details = video_details if \
-        input_type == InputType.VIDEO_INPUT \
-        else watermark_details
-
+    input_execution_id = None
+    source_reference = None
+    repository = None
     if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        original_execution = repository.get_legacy_task_execution(
+            input_execution_id
+        )
+        if original_execution["state"] == "HANDED_OFF":
+            return {
+                (
+                    "legacy_video_execution_id"
+                    if input_type == InputType.VIDEO_INPUT
+                    else "legacy_watermark_execution_id"
+                ): input_execution_id,
+            }
+
+        retries = int(getattr(self.request, "retries", 0) or 0)
+        execution_id = input_execution_id
+        if retries > 0 or original_execution["state"] == "FAILED":
+            task_id = str(getattr(self.request, "id", None) or request_id)
+            stage_key = "legacy-input:{}:{}:download-retry:{}:{}".format(
+                input_type, input_number, task_id, retries
+            )
+            execution = repository.create_legacy_task_execution(
+                request_id,
+                stage_key,
+                "DOWNLOAD_INPUT",
+                source_reference["source_ref_sha256"],
+                source_reference=source_reference,
+            )
+            execution_id = execution["id"]
+
+        session = current_legacy_task_scratch_session(repository)
+        claim = repository.claim_legacy_task_execution(
+            execution_id,
+            session.worker_id,
+            session.boot_id,
+            session.process_identity,
+            lease_ttl_seconds=300,
+        )
+        heartbeat = LegacyTaskExecutionHeartbeat(
+            repository,
+            execution_id,
+            claim["lease_token"],
+            lease_ttl_seconds=300,
+            renew_interval_seconds=100,
+        )
+
+        if self.is_forced_to_stop(request_id):
+            session.finish(
+                execution_id,
+                claim["lease_token"],
+                outcome="CANCELLED",
+            )
+            if execution_id != input_execution_id:
+                try:
+                    repository.clear_legacy_task_source_reference(
+                        input_execution_id
+                    )
+                except Exception:
+                    pass
+            raise self.raise_revoke(request_id)
+
         object_size = S3Service.get_object_size(object_details)
         if object_size is None or int(object_size) <= 0:
+            session.finish(
+                execution_id,
+                claim["lease_token"],
+                outcome="FAILED",
+                error_code="source_object_missing",
+            )
+            try:
+                repository.clear_legacy_task_source_reference(execution_id)
+            except Exception:
+                pass
+            if execution_id != input_execution_id:
+                try:
+                    repository.clear_legacy_task_source_reference(
+                        input_execution_id
+                    )
+                except Exception:
+                    pass
             self.save_primary_status(self.primary_status.FAILED, request_id)
             self.save_input_status(
                 self.input_status.INPUT_FAILED, input_number, request_id
@@ -115,43 +168,7 @@ def download_input(self,
                 request_kwargs=self.request.kwargs,
             )
 
-        repository = get_workflow_repository()
-        session = current_legacy_task_scratch_session(repository)
-        stage_key = "legacy-input:{}:{}:download:{}".format(
-            input_type, input_number, getattr(self.request, "retries", 0)
-        )
-        execution = repository.create_legacy_task_execution(
-            request_id,
-            stage_key,
-            "DOWNLOAD_INPUT",
-            source_reference_sha256(
-                s3_input_bucket, s3_input_key, input_type
-            ),
-        )
-        execution_id = execution["id"]
-        claim = repository.claim_legacy_task_execution(
-            execution_id,
-            session.worker_id,
-            session.boot_id,
-            session.process_identity,
-            lease_ttl_seconds=300,
-        )
-        file_name = s3_input_key.rpartition("/")[2]
-        repository.set_legacy_task_source_reference(
-            execution_id,
-            claim["lease_token"],
-            s3_input_bucket,
-            s3_input_key,
-            file_name,
-            input_type,
-        )
-        heartbeat = LegacyTaskExecutionHeartbeat(
-            repository,
-            execution_id,
-            claim["lease_token"],
-            lease_ttl_seconds=300,
-            renew_interval_seconds=100,
-        )
+        file_name = source_reference["file_name"]
         progress = S3DownloadCallback(
             object_size,
             task=self,
@@ -160,7 +177,7 @@ def download_input(self,
             request_id=request_id,
         ).progress
         try:
-            result = session.download(
+            session.download(
                 execution_id,
                 claim["lease_token"],
                 self.s3_service,
@@ -172,6 +189,17 @@ def download_input(self,
                 heartbeat=heartbeat,
             )
         except LegacyTaskScratchDownloadError:
+            try:
+                repository.clear_legacy_task_source_reference(execution_id)
+            except Exception:
+                pass
+            if execution_id != input_execution_id:
+                try:
+                    repository.clear_legacy_task_source_reference(
+                        input_execution_id
+                    )
+                except Exception:
+                    pass
             self.save_primary_status(self.primary_status.FAILED, request_id)
             self.save_input_status(
                 self.input_status.INPUT_FAILED, input_number, request_id
@@ -184,6 +212,26 @@ def download_input(self,
                 message=self.error_messages.INPUT_VIDEO_404_OR_403,
                 request_kwargs=self.request.kwargs,
             )
+        except Exception as exc:
+            retryable = isinstance(exc, S3Service.RETRY_FOR)
+            if execution_id != input_execution_id:
+                try:
+                    repository.clear_legacy_task_source_reference(
+                        execution_id
+                    )
+                except Exception:
+                    pass
+            if not retryable:
+                try:
+                    repository.clear_legacy_task_source_reference(
+                        input_execution_id
+                    )
+                except Exception:
+                    pass
+            raise
+
+        if execution_id != input_execution_id:
+            repository.clear_legacy_task_source_reference(input_execution_id)
 
         self.save_input_status(
             self.input_status.DOWNLOADING_FINISHED,
