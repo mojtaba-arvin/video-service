@@ -832,14 +832,15 @@ class LegacyTaskConsumerGraphTests(unittest.TestCase):
         playlist_ids = []
         thumbnail_ids = []
 
-        self.mixin._append_playlists_tasks(
-            "job-1", [playlist], no_watermarked_tasks, watermarked_tasks,
-            False, playlist_ids, [],
-        )
-        self.mixin._append_thumbnails_tasks(
-            "job-1", [thumbnail], no_watermarked_tasks, watermarked_tasks,
-            False, thumbnail_ids, [],
-        )
+        with patch.object(settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True):
+            self.mixin._append_playlists_tasks(
+                "job-1", [playlist], no_watermarked_tasks, watermarked_tasks,
+                False, playlist_ids, [],
+            )
+            self.mixin._append_thumbnails_tasks(
+                "job-1", [thumbnail], no_watermarked_tasks, watermarked_tasks,
+                False, thumbnail_ids, [],
+            )
 
         playlist_task = no_watermarked_tasks[0].tasks[0]
         thumbnail_task = no_watermarked_tasks[1].tasks[0]
@@ -851,6 +852,43 @@ class LegacyTaskConsumerGraphTests(unittest.TestCase):
             thumbnail_task.kwargs["legacy_video_consumer_key"],
             thumbnail_ids[0],
         )
+
+    def test_default_off_scratch_mode_omits_legacy_consumer_keys(self):
+        playlist = SimpleNamespace(
+            use_watermark=False,
+            protocol=streaming_pb2.Protocol.HLS,
+            upload_to=SimpleNamespace(key="playlist.m3u8", bucket="output"),
+            options=SimpleNamespace(
+                fmp4=False,
+                quality_names=[],
+                custom_qualities=[],
+            ),
+        )
+        thumbnail = SimpleNamespace(
+            use_watermark=False,
+            upload_to=SimpleNamespace(key="thumbnail.jpg", bucket="output"),
+            thumbnail_time=2.0,
+            options=SimpleNamespace(scale_width=320, scale_height=180),
+        )
+        no_watermarked_tasks = []
+        watermarked_tasks = []
+        playlist_ids = []
+        thumbnail_ids = []
+
+        with patch.object(settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False):
+            self.mixin._append_playlists_tasks(
+                "job-1", [playlist], no_watermarked_tasks, watermarked_tasks,
+                False, playlist_ids, [],
+            )
+            self.mixin._append_thumbnails_tasks(
+                "job-1", [thumbnail], no_watermarked_tasks, watermarked_tasks,
+                False, thumbnail_ids, [],
+            )
+
+        playlist_task = no_watermarked_tasks[0].tasks[0]
+        thumbnail_task = no_watermarked_tasks[1].tasks[0]
+        self.assertIsNone(playlist_task.kwargs["legacy_video_consumer_key"])
+        self.assertIsNone(thumbnail_task.kwargs["legacy_video_consumer_key"])
 
     def test_prepared_nested_canvas_rebinds_every_request_id(self):
         from celery import chain, group

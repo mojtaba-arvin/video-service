@@ -194,6 +194,7 @@ class GrpcCeleryVodEndToEndTests(unittest.TestCase):
             "\n".join([
                 "CELERY_BROKER_URL=memory://",
                 "CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/1",
+                "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED=False",
                 "WORKFLOW_DATABASE_URL={}".format(
                     os.environ["WORKFLOW_DATABASE_URL"]
                 ),
