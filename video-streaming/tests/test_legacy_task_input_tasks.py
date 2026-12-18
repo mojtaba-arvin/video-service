@@ -579,7 +579,7 @@ class LegacyInputFunnelTests(unittest.TestCase):
             "pid_namespace_inode": 40,
         }
         session.verify_handoff.return_value = input_path
-        heartbeat = Mock()
+        heartbeat = SimpleNamespace(assert_owned=Mock())
 
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
