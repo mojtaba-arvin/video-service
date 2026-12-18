@@ -1,0 +1,245 @@
+name: Product OCI release
+run-name: Product OCI release / ${{ inputs.gateway_request_id || github.ref_name }}
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/product-release.yml
+      - docs/release/product-release-contract.md
+      - scripts/check_product_version.py
+      - scripts/check_release_manifest.py
+      - scripts/test_release_contract.py
+      - schemas/release-manifest-v1.schema.json
+      - VERSION
+  workflow_dispatch:
+    inputs:
+      gateway_request_id:
+        description: Correlation ID injected by the central GitHub Actions Gateway
+        required: false
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: product-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release contract and manifest tooling
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate canonical product version
+        run: python3 scripts/check_product_version.py
+      - name: Run release contract regression tests
+        run: python3 -m unittest discover -s scripts -p 'test_release_contract.py' -v
+
+  publish:
+    needs: [validate]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    name: Build, verify and publish exact product release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      REGISTRY: ghcr.io
+      IMAGE: ghcr.io/mojtaba-arvin/video-service
+      RELEASE_TAG: ${{ github.ref_name }}
+      SOURCE_SHA: ${{ github.sha }}
+    steps:
+      - name: Check out exact tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify release version, source ancestry and successful main CI
+        id: identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(cat VERSION)"
+          test "$VERSION" != "0.0.0-dev"
+          test "$RELEASE_TAG" = "v$VERSION"
+          python3 scripts/check_product_version.py
+          git fetch origin main
+          git merge-base --is-ancestor "$SOURCE_SHA" origin/main
+          RUN="$(gh run list --workflow ci.yml --branch main --commit "$SOURCE_SHA" --limit 10 --json databaseId,status,conclusion --jq '[.[] | select(.status == "completed" and .conclusion == "success")][0]')"
+          test "$RUN" != "null"
+          echo "product_version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_tag=v${VERSION//+/_}" >> "$GITHUB_OUTPUT"
+          echo "source_tag=sha-$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Refuse to overwrite an existing release tag
+        env:
+          VERSION_TAG: ${{ steps.identity.outputs.version_tag }}
+          SOURCE_TAG: ${{ steps.identity.outputs.source_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tag in "$VERSION_TAG" "$SOURCE_TAG"; do
+            if docker buildx imagetools inspect "$IMAGE:$tag" >/dev/null 2>&1; then
+              echo "Refusing to overwrite existing immutable release alias: $tag" >&2
+              exit 1
+            fi
+          done
+
+      - name: Build the release image once for the target runtime
+        env:
+          PRODUCT_VERSION: ${{ steps.identity.outputs.product_version }}
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --pull \
+            --load \
+            --platform linux/amd64 \
+            --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
+            --build-arg "VCS_REF=$SOURCE_SHA" \
+            --tag "$IMAGE:${{ steps.identity.outputs.version_tag }}" \
+            --tag "$IMAGE:${{ steps.identity.outputs.source_tag }}" \
+            --file .docker-compose/video-streaming/Dockerfile \
+            .docker-compose/video-streaming
+
+      - name: Verify image identity labels
+        env:
+          PRODUCT_VERSION: ${{ steps.identity.outputs.product_version }}
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE:${{ steps.identity.outputs.version_tag }}")" = "$PRODUCT_VERSION"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE:${{ steps.identity.outputs.version_tag }}")" = "$SOURCE_SHA"
+
+      - name: Smoke-test the exact image before publication
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/sh "$IMAGE:${{ steps.identity.outputs.version_tag }}" -ec '
+            python --version
+            python -c "import asgiref, boto3, celery, circus, cryptography, gevent, grpc, psutil, psycopg2, sqlalchemy, zmq"
+            ffmpeg -version
+            ffprobe -version
+            circusd --version
+          '
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/video-streaming:/opt/workdir/video-streaming" \
+            --workdir /opt/workdir/video-streaming \
+            --entrypoint /bin/sh "$IMAGE:${{ steps.identity.outputs.version_tag }}" -ec '
+              cp video_streaming/.env.example video_streaming/.env
+              trap "rm -f video_streaming/.env" EXIT
+              cd scripts && sh generate_grpc_codes.sh
+              cd ..
+              PYTHONPATH=/opt/workdir/video-streaming python -c "from video_streaming.grpc.server import GrpcServer; from video_streaming.celery import celery_app; from video_streaming.workflows.repository import WorkflowRepository"
+            '
+
+      - name: Publish the already-tested image
+        id: publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE:${{ steps.identity.outputs.version_tag }}" | tee "$RUNNER_TEMP/push.log"
+          DIGEST="$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$RUNNER_TEMP/push.log" | tail -n 1)"
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker push "$IMAGE:${{ steps.identity.outputs.source_tag }}"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Pull and smoke-test the immutable registry digest
+        run: |
+          set -euo pipefail
+          docker pull "$IMAGE@${{ steps.publish.outputs.digest }}"
+          docker run --rm --entrypoint /bin/sh "$IMAGE@${{ steps.publish.outputs.digest }}" -ec '
+            python -c "import celery, grpc, sqlalchemy"
+            ffmpeg -version
+            ffprobe -version
+          '
+
+      - name: Generate signed provenance for the registry digest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
+
+      - name: Verify provenance independently
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh attestation verify "oci://$IMAGE@${{ steps.publish.outputs.digest }}" --repo "$GITHUB_REPOSITORY"
+
+      - name: Generate and validate release manifest
+        env:
+          PRODUCT_VERSION: ${{ steps.identity.outputs.product_version }}
+          VERSION_TAG: ${{ steps.identity.outputs.version_tag }}
+          SOURCE_TAG: ${{ steps.identity.outputs.source_tag }}
+          IMAGE_DIGEST: ${{ steps.publish.outputs.digest }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          manifest = {
+              "schema_version": 1,
+              "product_version": os.environ["PRODUCT_VERSION"],
+              "source_commit": os.environ["SOURCE_SHA"],
+              "image": {
+                  "registry": os.environ["REGISTRY"],
+                  "repository": os.environ["IMAGE"].removeprefix(os.environ["REGISTRY"] + "/"),
+                  "version_tag": os.environ["VERSION_TAG"],
+                  "source_tag": os.environ["SOURCE_TAG"],
+                  "digest": os.environ["IMAGE_DIGEST"],
+              },
+              "provenance": {
+                  "reference": "https://github.com/{}/actions/runs/{}".format(
+                      os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"]
+                  ),
+                  "subject_digest": os.environ["IMAGE_DIGEST"],
+                  "source_commit": os.environ["SOURCE_SHA"],
+              },
+              "release": {
+                  "tag": os.environ["RELEASE_TAG"],
+                  "target_commit": os.environ["SOURCE_SHA"],
+              },
+          }
+          with open("release-manifest.json", "w", encoding="utf-8") as stream:
+              json.dump(manifest, stream, indent=2, sort_keys=True)
+              stream.write("\n")
+          PY
+          python3 scripts/check_release_manifest.py release-manifest.json
+
+      - name: Create a draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE_TAG" \
+            --draft \
+            --title "$RELEASE_TAG" \
+            --generate-notes \
+            --target "$SOURCE_SHA"
+
+      - name: Attach the machine-readable release manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$RELEASE_TAG" release-manifest.json
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$RELEASE_TAG" --draft=false
