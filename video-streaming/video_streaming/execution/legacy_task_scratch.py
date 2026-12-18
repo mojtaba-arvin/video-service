@@ -991,7 +991,10 @@ class LegacyTaskConsumerHandoffMixin:
         if (
                 status == "SUCCESS"
                 and self.legacy_input_consumer_bindings
-                and self._has_legacy_consumer_metadata(kwargs)
+                and (
+                    settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                    or self._has_legacy_consumer_metadata(kwargs)
+                )
         ):
             try:
                 task_result = self.backend.get_task_meta(task_id) or {}
