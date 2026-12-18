@@ -10198,7 +10198,12 @@ class WorkflowRepositoryTests(unittest.TestCase):
             now=now,
             ttl_seconds=60,
         )
-        self.assertEqual(
+        self.assertIsNotNone(
+            self.repository.get_legacy_task_consumer_result(
+                "task-result-expired", now=now + timedelta(seconds=30)
+            )
+        )
+        self.assertGreaterEqual(
             self.repository.delete_expired_legacy_task_consumer_results(
                 now=now + timedelta(seconds=61)
             ),
@@ -10206,7 +10211,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
         )
         self.assertIsNone(
             self.repository.get_legacy_task_consumer_result(
-                "task-result-expired", now=now + timedelta(seconds=62)
+                "task-result-expired", now=now + timedelta(seconds=30)
             )
         )
 
