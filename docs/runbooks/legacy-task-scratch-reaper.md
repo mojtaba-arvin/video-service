@@ -57,9 +57,12 @@ reject-on-worker-loss redeliver the task. The new worker reclaims the same
 child only through the lease/process-identity claim path. If it dies after
 child completion but before consumer finalization, the prepared result lets
 redelivery finalize the terminal child without rerunning media processing.
-The host-local reaper also deletes expired records after the seven-day replay
-TTL. Its structured output includes `result_records_expired`, the number of
-prepared-result rows removed in that bounded pass. Do not manually delete
+The host-local reaper deletes expired records after the seven-day replay TTL
+only when every bound consumer is terminal. If any consumer remains pending,
+it preserves the proof and extends retention by 24 hours; this prevents expiry
+cleanup from destroying the only safe replay result. Its structured output
+includes `result_records_expired`, the number of prepared-result rows removed
+in that bounded pass. Do not manually delete
 unexpired records: they may be the only durable result available to a
 redelivered task.
 
