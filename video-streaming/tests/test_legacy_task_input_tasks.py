@@ -17,6 +17,7 @@ from video_streaming.grpc.servicers.mixins.create_job import (
     CreateJobMixin,
     _rebind_request_id_in_canvas,
 )
+from video_streaming.ffmpeg.tasks.mixins.analyze_input import AnalyzeInputMixin
 from video_streaming.ffmpeg.tasks.analyze_input import (
     analyze_input,
     _sanitize_ffprobe_output,
@@ -76,7 +77,7 @@ class LegacyInputFunnelTests(unittest.TestCase):
             },
         )
         with patch.object(
-                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
              patch.object(
                 inputs_funnel_module,
                 "get_workflow_repository",
@@ -136,7 +137,7 @@ class LegacyInputFunnelTests(unittest.TestCase):
             "source_ref_sha256": "b" * 64,
         }
         with patch.object(
-                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
              patch.dict(
                 check_input_key._orig_run.__globals__,
                 {"get_workflow_repository": Mock(return_value=repository)}):
@@ -205,7 +206,7 @@ class LegacyInputFunnelTests(unittest.TestCase):
             "size_bytes": 4096,
         }
         with patch.object(
-                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
              patch.dict(
                 download_input._orig_run.__globals__,
                 {"get_workflow_repository": Mock(return_value=repository)}), \
@@ -520,6 +521,95 @@ class LegacyInputFunnelTests(unittest.TestCase):
                 "legacy_handoff_sha256",
                 "legacy_handoff_size_bytes"):
             self.assertNotIn(forbidden, parameters)
+
+    def test_analyze_input_drains_queued_execution_when_scratch_is_disabled(self):
+        input_path = "/private/scratch/video.mp4"
+        ffprobe = SimpleNamespace(
+            streams=lambda: SimpleNamespace(
+                video=lambda: {"codec_type": "video"}
+            ),
+            out={"format": {"filename": input_path, "duration": "1.0"}},
+        )
+        task = SimpleNamespace(
+            request=SimpleNamespace(retries=0, kwargs={}),
+            input_status=SimpleNamespace(
+                ANALYZING="analyzing",
+                ANALYZING_FINISHED="analyzed",
+            ),
+            stop_reason=SimpleNamespace(
+                INPUT_VIDEO_CODEC_TYPE_IN_NOT_VIDEO="not-video"
+            ),
+            error_messages=SimpleNamespace(
+                INPUT_CODEC_TYPE_IN_NOT_VIDEO="not-video"
+            ),
+            save_job_stop_reason=Mock(),
+            raise_ignore=Mock(side_effect=AssertionError("unexpected ignore")),
+            raise_revoke=Mock(side_effect=AssertionError("unexpected revoke")),
+            is_forced_to_stop=Mock(return_value=False),
+            save_input_status=Mock(),
+            cache=SimpleNamespace(set=Mock()),
+            s3_service=object(),
+            analyze_video=Mock(return_value=ffprobe),
+        )
+        task.check_analyze_requirements = lambda **kwargs: (
+            AnalyzeInputMixin.check_analyze_requirements(task, **kwargs)
+        )
+        repository = Mock()
+        repository.get_legacy_task_handoff.return_value = {
+            "execution": {
+                "handoff_sha256": "a" * 64,
+                "handoff_size_bytes": 4096,
+            }
+        }
+        repository.get_legacy_task_source_reference.return_value = {
+            "bucket_name": "input-bucket",
+            "object_key": "source/video.mp4",
+            "file_name": "video.mp4",
+            "input_type": "video",
+        }
+        repository.claim_legacy_task_execution.return_value = {
+            "lease_token": "private-lease-token"
+        }
+        session = Mock()
+        session.worker_id = "worker-a"
+        session.boot_id = "boot-a"
+        session.process_identity = {
+            "pid": 4312,
+            "start_ticks": 123512,
+            "pid_namespace_inode": 40,
+        }
+        session.verify_handoff.return_value = input_path
+        heartbeat = Mock()
+
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \\
+             patch.object(
+                analyze_input._orig_run.__globals__,
+                "get_workflow_repository",
+                return_value=repository), \\
+             patch.dict(
+                analyze_input._orig_run.__globals__,
+                {"current_legacy_task_scratch_session": Mock(return_value=session),
+                 "LegacyTaskExecutionHeartbeat": Mock(return_value=heartbeat)}):
+            result = analyze_input._orig_run.__func__(
+                task,
+                request_id="job-1",
+                input_number=0,
+                input_type=InputType.VIDEO_INPUT,
+                legacy_video_execution_id="execution-1",
+            )
+
+        self.assertEqual(
+            result, {"legacy_video_execution_id": "execution-1"}
+        )
+        task.analyze_video.assert_called_once_with(input_path)
+        task.save_input_status.assert_any_call("analyzing", 0, "job-1")
+        task.save_input_status.assert_any_call("analyzed", 0, "job-1")
+        repository.complete_legacy_task_handoff.assert_called_once_with(
+            "execution-1", "private-lease-token", "a" * 64, 4096
+        )
+        repository.mark_legacy_task_scratch_cleanup_pending.assert_not_called()
+        heartbeat.assert_owned.assert_called()
 
     def test_check_input_key_uses_legacy_locator_when_scratch_is_disabled(self):
         object_details = {"ContentLength": 4096, "ETag": '"abc"'}
