@@ -42,18 +42,26 @@ retries are quarantined.
 
 ## Prepared task-result retention
 
-The output-consumer path stores a bounded JSON result in the separate
-`workflow_legacy_task_consumer_results` table before marking a consumer
-complete. This record bridges the crash window between consumer completion
-and Celery result-backend persistence; it is not part of the consumer row and
-does not replace the Celery result backend.
+The output-consumer path stores a bounded JSON result and exact
+parent/consumer/child bindings in the separate
+`workflow_legacy_task_consumer_results` table before returning from the task
+body. The child first transitions to terminal `PROCESSING_COMPLETE` while
+the parent consumer remains pending; Celery then persists backend `SUCCESS`.
+The success-return hook verifies that backend state, finalizes the exact
+consumer binding, and deletes the prepared record. The record bridges both the
+worker-loss window before the child transition and the gap between child
+completion and backend success; it does not replace the Celery result backend.
 
-After Celery reports `SUCCESS`, the task success/return hooks delete the
-prepared record. The host-local reaper also deletes expired records after the
-seven-day replay TTL. Its structured output includes
-`result_records_expired`, the number of prepared-result rows removed in that
-bounded pass. Do not manually delete unexpired records: they may be the only
-durable result available to a redelivered task.
+If a worker dies before the child transition, late acknowledgement and
+reject-on-worker-loss redeliver the task. The new worker reclaims the same
+child only through the lease/process-identity claim path. If it dies after
+child completion but before consumer finalization, the prepared result lets
+redelivery finalize the terminal child without rerunning media processing.
+The host-local reaper also deletes expired records after the seven-day replay
+TTL. Its structured output includes `result_records_expired`, the number of
+prepared-result rows removed in that bounded pass. Do not manually delete
+unexpired records: they may be the only durable result available to a
+redelivered task.
 
 
 ## Configuration
