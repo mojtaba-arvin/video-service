@@ -40,7 +40,8 @@ class ReleaseManifestTests(unittest.TestCase):
     def test_accepts_canonical_unreleased_version(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "VERSION"
-            path.write_text("0.0.0-dev\n", encoding="utf-8", newline="")
+            with path.open("w", encoding="utf-8", newline="") as stream:
+                stream.write("0.0.0-dev\n")
             self.assertEqual(read_product_version(path), "0.0.0-dev")
 
     def test_semver_parser_rejects_noncanonical_values(self):
