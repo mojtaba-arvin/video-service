@@ -3617,6 +3617,27 @@ class WorkflowRepository:
                 )
             return True
 
+    def _legacy_task_consumer_result_has_pending_bindings(
+            self, session, record):
+        """Keep replay proof while any exact parent consumer is still pending."""
+        for binding in record.consumer_bindings or ():
+            if not isinstance(binding, dict):
+                return True
+            parent_id = str(binding.get("parent_execution_id") or "")
+            consumer_key = str(binding.get("consumer_key") or "")
+            if not parent_id or not consumer_key:
+                return True
+            consumer = session.execute(
+                select(LegacyTaskConsumerRecord).where(
+                    LegacyTaskConsumerRecord.execution_id == parent_id,
+                    LegacyTaskConsumerRecord.consumer_key == consumer_key,
+                )
+            ).scalar_one_or_none()
+            if consumer is None or consumer.state not in (
+                    "COMPLETE", "FAILED", "CANCELLED"):
+                return True
+        return False
+
     def store_legacy_task_consumer_result(
             self, task_id, result, now=None, ttl_seconds=604800,
             consumer_bindings=None):
@@ -3695,7 +3716,11 @@ class WorkflowRepository:
                     )
                     .with_for_update()
                 ).scalar_one_or_none()
-                if record is not None and _normalize_utc_datetime(record.expires_at) > now:
+                if record is not None and (
+                        _normalize_utc_datetime(record.expires_at) > now
+                        or self._legacy_task_consumer_result_has_pending_bindings(
+                            session, record
+                        )):
                     if (
                             record.result_sha256 != result_digest
                             or record.consumer_bindings != normalized_bindings):
@@ -3749,7 +3774,13 @@ class WorkflowRepository:
             record = session.get(
                 LegacyTaskConsumerResultRecord, task_digest
             )
-            if record is None or _normalize_utc_datetime(record.expires_at) <= now:
+            if record is None:
+                return None
+            if (
+                    _normalize_utc_datetime(record.expires_at) <= now
+                    and not self._legacy_task_consumer_result_has_pending_bindings(
+                        session, record
+                    )):
                 return None
             return {
                 "task_id_sha256": record.task_id_sha256,
@@ -3806,9 +3837,17 @@ class WorkflowRepository:
                     .limit(limit)
                     .with_for_update(skip_locked=True)
                 ).scalars().all()
+                deleted = 0
                 for record in records:
+                    if self._legacy_task_consumer_result_has_pending_bindings(
+                            session, record):
+                        # A pending consumer still needs this proof for safe
+                        # replay. Extend retention by one day; do not discard it.
+                        record.expires_at = now + timedelta(days=1)
+                        continue
                     session.delete(record)
-                return len(records)
+                    deleted += 1
+                return deleted
 
     def get_legacy_task_consumer(self, execution_id, consumer_key):
         """Read one registered consumer without exposing source or lease material."""
@@ -4146,7 +4185,6 @@ class WorkflowRepository:
                 ).scalar_one_or_none()
                 if (
                         result_record is None
-                        or _normalize_utc_datetime(result_record.expires_at) <= now
                         or result_record.result_sha256 != result_sha256):
                     raise IdempotencyConflict(
                         "consumer completion requires its durable prepared result"
