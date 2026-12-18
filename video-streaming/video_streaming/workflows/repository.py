@@ -4146,7 +4146,7 @@ class WorkflowRepository:
                 ).scalar_one_or_none()
                 if (
                         result_record is None
-                        or result__normalize_utc_datetime(record.expires_at) <= now
+                        or _normalize_utc_datetime(result_record.expires_at) <= now
                         or result_record.result_sha256 != result_sha256):
                     raise IdempotencyConflict(
                         "consumer completion requires its durable prepared result"
