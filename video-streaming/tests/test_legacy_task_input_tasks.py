@@ -521,6 +521,133 @@ class LegacyInputFunnelTests(unittest.TestCase):
                 "legacy_handoff_size_bytes"):
             self.assertNotIn(forbidden, parameters)
 
+    def test_check_input_key_uses_legacy_locator_when_scratch_is_disabled(self):
+        object_details = {"ContentLength": 4096, "ETag": '"abc"'}
+        task = SimpleNamespace(
+            request=SimpleNamespace(id="legacy-check-task", kwargs={}),
+            primary_status=SimpleNamespace(CHECKING="checking", FAILED="failed"),
+            stop_reason=SimpleNamespace(INPUT_VIDEO_ON_S3_IS_404_OR_403="missing"),
+            error_messages=SimpleNamespace(INPUT_VIDEO_404_OR_403="missing"),
+            check_input_key_requirements=Mock(),
+            is_forced_to_stop=Mock(return_value=False),
+            save_primary_status=Mock(),
+            save_job_stop_reason=Mock(),
+            get_object_details=Mock(return_value=object_details),
+            incr_passed_checks=Mock(),
+            raise_ignore=Mock(side_effect=AssertionError("unexpected ignore")),
+        )
+        repository_lookup = Mock(
+            side_effect=AssertionError("disabled scratch must not resolve a durable source")
+        )
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \\
+             patch.dict(
+                check_input_key._orig_run.__globals__,
+                {"get_workflow_repository": repository_lookup}):
+            result = check_input_key._orig_run.__func__(
+                task,
+                request_id="job-1",
+                s3_input_key="source/video.mp4",
+                s3_input_bucket="input-bucket",
+                input_type=InputType.VIDEO_INPUT,
+            )
+
+        self.assertEqual(result, {"video_details": object_details})
+        task.get_object_details.assert_called_once_with(
+            "source/video.mp4", "input-bucket"
+        )
+        repository_lookup.assert_not_called()
+
+    def test_download_uses_legacy_shared_path_when_scratch_is_disabled(self):
+        input_path = "/legacy/inputs/job-1/0/video.mp4"
+        task = SimpleNamespace(
+            request=SimpleNamespace(id="legacy-download-task", retries=0, kwargs={}),
+            primary_status=SimpleNamespace(INPUTS_DOWNLOADING="downloading"),
+            input_status=SimpleNamespace(
+                PREPARATION_DOWNLOAD="preparing",
+                DOWNLOADING_FINISHED="downloaded",
+                INPUT_FAILED="failed",
+            ),
+            stop_reason=SimpleNamespace(INPUT_VIDEO_ON_S3_IS_404_OR_403="missing"),
+            error_messages=SimpleNamespace(INPUT_VIDEO_404_OR_403="missing"),
+            check_download_requirements=Mock(),
+            is_forced_to_stop=Mock(return_value=False),
+            save_primary_status=Mock(),
+            save_input_status=Mock(),
+            save_job_stop_reason=Mock(),
+            incr_ready_inputs=Mock(),
+            generate_input_path=Mock(return_value=input_path),
+            download_video=Mock(return_value=True),
+            raise_ignore=Mock(side_effect=AssertionError("unexpected ignore")),
+        )
+        repository_lookup = Mock(
+            side_effect=AssertionError("disabled scratch must not resolve a durable source")
+        )
+        session_lookup = Mock(
+            side_effect=AssertionError("disabled scratch must not create a session")
+        )
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \\
+             patch.object(download_input_module.os.path, "exists", return_value=False), \\
+             patch.dict(
+                download_input._orig_run.__globals__,
+                {"get_workflow_repository": repository_lookup,
+                 "current_legacy_task_scratch_session": session_lookup}):
+            result = download_input._orig_run.__func__(
+                task,
+                request_id="job-1",
+                s3_input_key="source/video.mp4",
+                s3_input_bucket="input-bucket",
+                input_number=0,
+                video_details={"ContentLength": 4096},
+                input_type=InputType.VIDEO_INPUT,
+            )
+
+        self.assertEqual(result, {"video_path": input_path})
+        task.check_download_requirements.assert_called_once_with(
+            request_id="job-1",
+            input_number=0,
+            video_details={"ContentLength": 4096},
+            watermark_details=None,
+            input_type=InputType.VIDEO_INPUT,
+            s3_input_key="source/video.mp4",
+            s3_input_bucket="input-bucket",
+        )
+        task.generate_input_path.assert_called_once_with(
+            "source/video.mp4", "job-1", 0
+        )
+        task.download_video.assert_called_once()
+        repository_lookup.assert_not_called()
+        session_lookup.assert_not_called()
+
+    def test_inputs_funnel_preserves_legacy_paths_when_scratch_is_disabled(self):
+        task = FakeFunnelTask()
+        video_path = "/legacy/inputs/job-1/0/video.mp4"
+        watermark_path = "/legacy/inputs/job-1/0/watermark.png"
+        repository_lookup = Mock(
+            side_effect=AssertionError("disabled scratch must not register consumers")
+        )
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \\
+             patch.object(
+                inputs_funnel_module,
+                "get_workflow_repository",
+                repository_lookup):
+            result = inputs_funnel._orig_run.__func__(
+                task,
+                request_id="job-1",
+                video_path=video_path,
+                watermark_path=watermark_path,
+            )
+
+        self.assertEqual(
+            result,
+            {"video_path": video_path, "watermark_path": watermark_path},
+        )
+        self.assertIn(video_path, task.cache.values.values())
+        self.assertIn(watermark_path, task.cache.values.values())
+        repository_lookup.assert_not_called()
+
     def test_task_path_flag_is_independent_of_reaper_flag(self):
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
