@@ -583,7 +583,9 @@ class LegacyInputFunnelTests(unittest.TestCase):
             raise_ignore=Mock(side_effect=AssertionError("unexpected ignore")),
         )
         repository_lookup = Mock(
-            side_effect=AssertionError("disabled scratch must not resolve a durable source")
+            side_effect=AssertionError(
+                "disabled scratch must not resolve a durable source"
+            )
         )
         session_lookup = Mock(
             side_effect=AssertionError("disabled scratch must not create a session")
