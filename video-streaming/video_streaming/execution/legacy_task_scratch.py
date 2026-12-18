@@ -687,13 +687,29 @@ class LegacyTaskConsumerHandoffMixin:
                         )
                     if (
                             consumer["state"] == "PENDING"
+                            and attempt.get("state") == "ACTIVE"):
+                        try:
+                            replay_handoff = session.acquire_consumer_handoff(
+                                execution_id,
+                                consumer_key,
+                                self.s3_service,
+                                attempt_generation=retries,
+                                task_id=task_id,
+                            )
+                            session.finish_consumer_handoff(
+                                replay_handoff, "PROCESSING_COMPLETE"
+                            )
+                        except (AttemptLeaseLost, StageAlreadyRunning) as exc:
+                            raise self.retry(
+                                exc=exc,
+                                countdown=min(300, 5 * (2 ** min(retries, 6))),
+                                max_retries=1000,
+                            )
+                    elif (
+                            consumer["state"] == "PENDING"
                             and attempt.get("state") not in ("FAILED", "COMPLETE")):
-                        raise self.retry(
-                            exc=StageAlreadyRunning(
-                                "prepared result is waiting for its child attempt to become terminal"
-                            ),
-                            countdown=min(300, 5 * (2 ** min(retries, 6))),
-                            max_retries=1000,
+                        raise LegacyTaskScratchDownloadError(
+                            "prepared result is not bound to a terminal child attempt"
                         )
                 if task_result.get("status") == "SUCCESS":
                     self._finalize_prepared_legacy_consumer_result(
