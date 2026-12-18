@@ -49,6 +49,15 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
+def _normalize_utc_datetime(value):
+    """Normalize database-returned timestamps before aware UTC comparisons."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def _operation_requires_termination_evidence(operation, cgroup_enabled=None):
     from video_streaming import settings
     from video_streaming.workflows.operation_contracts import OPERATION_CONTRACTS
@@ -3686,7 +3695,7 @@ class WorkflowRepository:
                     )
                     .with_for_update()
                 ).scalar_one_or_none()
-                if record is not None and record.expires_at > now:
+                if record is not None and _normalize_utc_datetime(record.expires_at) > now:
                     if (
                             record.result_sha256 != result_digest
                             or record.consumer_bindings != normalized_bindings):
@@ -3740,7 +3749,7 @@ class WorkflowRepository:
             record = session.get(
                 LegacyTaskConsumerResultRecord, task_digest
             )
-            if record is None or record.expires_at <= now:
+            if record is None or _normalize_utc_datetime(record.expires_at) <= now:
                 return None
             return {
                 "task_id_sha256": record.task_id_sha256,
@@ -4137,7 +4146,7 @@ class WorkflowRepository:
                 ).scalar_one_or_none()
                 if (
                         result_record is None
-                        or result_record.expires_at <= now
+                        or result__normalize_utc_datetime(record.expires_at) <= now
                         or result_record.result_sha256 != result_sha256):
                     raise IdempotencyConflict(
                         "consumer completion requires its durable prepared result"
@@ -4218,7 +4227,7 @@ class WorkflowRepository:
                 and (
                     (
                         outcome in ("COMPLETE", "PROCESSING_COMPLETE")
-                        and child.state in ("ACTIVE", "FAILED", "COMPLETE")
+                        and child.state in ("FAILED", "COMPLETE")
                     )
                     or (
                         outcome in ("FAILED", "CANCELLED")
