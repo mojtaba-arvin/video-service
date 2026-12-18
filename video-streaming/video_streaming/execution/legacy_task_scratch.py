@@ -685,18 +685,23 @@ class LegacyTaskConsumerHandoffMixin:
                         raise LegacyTaskConsumerAlreadyComplete(
                             "prepared task result is not bound to this consumer attempt"
                         )
-                    if consumer["state"] == "PENDING":
-                        repository.finish_legacy_task_consumer_attempt(
-                            execution_id,
-                            consumer_key,
-                            attempt["id"],
-                            None,
-                            "COMPLETE",
-                            task_id=task_id,
-                            result_sha256=result_record["result_sha256"],
+                    if (
+                            consumer["state"] == "PENDING"
+                            and attempt.get("state") not in ("FAILED", "COMPLETE")):
+                        raise self.retry(
+                            exc=StageAlreadyRunning(
+                                "prepared result is waiting for its child attempt to become terminal"
+                            ),
+                            countdown=min(300, 5 * (2 ** min(retries, 6))),
+                            max_retries=1000,
                         )
+                if task_result.get("status") == "SUCCESS":
+                    self._finalize_prepared_legacy_consumer_result(
+                        repository, task_id, result_record
+                    )
                 return result_record["result"]
             except (
+                    Retry,
                     LegacyTaskConsumerAlreadyComplete,
                     IdempotencyConflict,
                     AttemptLeaseLost,
@@ -760,9 +765,21 @@ class LegacyTaskConsumerHandoffMixin:
                     )
                     and retries >= settings.TASK_RETRY_FFMPEG_COMMAND_MAX):
                 outcome = "FAILED"
-            self._finish_legacy_consumer_handoffs(
-                session, handoffs, outcome
-            )
+            finalization_error = None
+            try:
+                self._finish_legacy_consumer_handoffs(
+                    session, handoffs, outcome
+                )
+            except Exception as finish_error:
+                finalization_error = finish_error
+                self.logger.exception(
+                    "Legacy consumer finalization did not commit; ownership remains recoverable",
+                    extra={
+                        "request_id": request_id,
+                        "output_id": output_id,
+                        "outcome": outcome,
+                    },
+                )
             if (
                     isinstance(exc, (AttemptLeaseLost, StageAlreadyRunning))
                     and retries < settings.TASK_RETRY_FFMPEG_COMMAND_MAX):
@@ -795,13 +812,19 @@ class LegacyTaskConsumerHandoffMixin:
                     countdown=retry_delay,
                     max_retries=settings.TASK_RETRY_FFMPEG_COMMAND_MAX,
                 )
+            if finalization_error is not None and not isinstance(exc, Retry):
+                raise self.retry(
+                    exc=finalization_error,
+                    countdown=min(300, 5 * (2 ** min(retries, 6))),
+                    max_retries=1000,
+                )
             raise
 
         if handoffs:
             if task_id:
                 try:
                     result_record = self._store_legacy_consumer_result(
-                        repository, task_id, result
+                        repository, task_id, result, handoffs
                     )
                 except Exception:
                     self._finish_legacy_consumer_handoffs(
@@ -810,7 +833,7 @@ class LegacyTaskConsumerHandoffMixin:
                     raise
                 try:
                     self._finish_legacy_consumer_handoffs(
-                        session, handoffs, "COMPLETE"
+                        session, handoffs, "PROCESSING_COMPLETE"
                     )
                 except (
                         IdempotencyConflict,
@@ -830,12 +853,21 @@ class LegacyTaskConsumerHandoffMixin:
                 )
         return result
 
-    def _store_legacy_consumer_result(self, repository, task_id, result):
+    def _store_legacy_consumer_result(
+            self, repository, task_id, result, handoffs):
+        bindings = [
+            {
+                "parent_execution_id": handoff.parent_execution_id,
+                "consumer_key": handoff.consumer_key,
+                "child_execution_id": handoff.execution_id,
+            }
+            for handoff in handoffs
+        ]
         last_error = None
         for attempt in range(3):
             try:
                 return repository.store_legacy_task_consumer_result(
-                    task_id, result
+                    task_id, result, consumer_bindings=bindings
                 )
             except SQLAlchemyError as exc:
                 last_error = exc
@@ -843,33 +875,47 @@ class LegacyTaskConsumerHandoffMixin:
                     time.sleep(0.2 * (attempt + 1))
         raise last_error
 
-    def on_success(self, retval, task_id, args, kwargs):
-        try:
-            task_result = self.backend.get_task_meta(task_id) or {}
-            if task_result.get("status") == "SUCCESS":
-                get_workflow_repository().delete_legacy_task_consumer_result(
-                    task_id
-                )
-        except Exception:
-            self.logger.exception(
-                "Unable to delete completed legacy consumer replay result",
-                extra={"task_id": task_id},
+    def _finalize_prepared_legacy_consumer_result(
+            self, repository, task_id, result_record):
+        for binding in result_record.get("consumer_bindings") or ():
+            repository.finish_legacy_task_consumer_attempt(
+                binding["parent_execution_id"],
+                binding["consumer_key"],
+                binding["child_execution_id"],
+                None,
+                "COMPLETE",
+                task_id=task_id,
+                result_sha256=result_record["result_sha256"],
             )
+        repository.delete_legacy_task_consumer_result(
+            task_id, result_sha256=result_record["result_sha256"]
+        )
+
+    def on_success(self, retval, task_id, args, kwargs):
         return super().on_success(retval, task_id, args, kwargs)
 
     def after_return(self, status, retval, task_id, args, kwargs, einfo):
-        if status == "SUCCESS":
+        if (
+                status == "SUCCESS"
+                and settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                and self.legacy_input_consumer_bindings):
             try:
                 task_result = self.backend.get_task_meta(task_id) or {}
                 if task_result.get("status") == "SUCCESS":
-                    get_workflow_repository().delete_legacy_task_consumer_result(
+                    repository = get_workflow_repository()
+                    result_record = repository.get_legacy_task_consumer_result(
                         task_id
                     )
+                    if result_record is not None:
+                        self._finalize_prepared_legacy_consumer_result(
+                            repository, task_id, result_record
+                        )
             except Exception:
                 self.logger.exception(
-                    "Unable to expire completed legacy consumer replay result",
+                    "Unable to finalize successful legacy consumer replay result",
                     extra={"task_id": task_id},
                 )
+                raise
         return super().after_return(
             status, retval, task_id, args, kwargs, einfo
         )
