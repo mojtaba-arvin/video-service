@@ -582,11 +582,11 @@ class LegacyInputFunnelTests(unittest.TestCase):
         heartbeat = Mock()
 
         with patch.object(
-                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \\
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
              patch.object(
                 analyze_input._orig_run.__globals__,
                 "get_workflow_repository",
-                return_value=repository), \\
+                return_value=repository), \
              patch.dict(
                 analyze_input._orig_run.__globals__,
                 {"current_legacy_task_scratch_session": Mock(return_value=session),
