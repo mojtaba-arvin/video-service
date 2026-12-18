@@ -9,7 +9,7 @@ from video_streaming.execution.legacy_task_scratch import (
 )
 from video_streaming.celery import celery_app
 from video_streaming.core.tasks import ChainCallbackMixin
-from video_streaming.ffmpeg.constants import TASK_DECORATOR_KWARGS
+from video_streaming.ffmpeg.constants.task_options import LEGACY_TASK_DECORATOR_KWARGS
 from video_streaming.ffmpeg.thumbnail import (
     ThumbnailValidationError,
     render_thumbnail,
@@ -54,7 +54,7 @@ class GenerateThumbnailTask(
 
 @celery_app.task(name="generate_thumbnail",
                  base=GenerateThumbnailTask,
-                 **TASK_DECORATOR_KWARGS)
+                 **LEGACY_TASK_DECORATOR_KWARGS)
 def generate_thumbnail(
         self,
         *args,
