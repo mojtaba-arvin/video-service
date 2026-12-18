@@ -24,7 +24,9 @@ class AnalyzeInputMixin(BaseInputMixin):
             input_number=None,
             video_path=None,
             watermark_path=None,
-            input_type=None
+            input_type=None,
+            legacy_execution_id=None,
+            scratch_mode=False,
             ):
 
         if request_id is None:
@@ -51,11 +53,16 @@ class AnalyzeInputMixin(BaseInputMixin):
                 message=self.error_messages.INPUT_TYPE_IS_REQUIRED,
                 request_kwargs=self.request.kwargs)
 
-        if (input_type == InputType.WATERMARK_INPUT
-            and watermark_path is None
-            ) or (
-                input_type == InputType.VIDEO_INPUT
-                and video_path is None):
+        if (
+                not scratch_mode
+                and not legacy_execution_id
+                and (
+                    (input_type == InputType.WATERMARK_INPUT
+                     and watermark_path is None)
+                    or (input_type == InputType.VIDEO_INPUT
+                        and video_path is None)
+                )
+        ):
             self.save_job_stop_reason(
                 self.stop_reason.INTERNAL_ERROR,
                 request_id)
