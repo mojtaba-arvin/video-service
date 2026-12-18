@@ -977,7 +977,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         task = ConsumerHandoffMixinTask()
         repo_patch, session_patch = self._patch_session()
         with patch.object(
-                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \\
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
              repo_patch, session_patch:
             result = task(
                 request_id="job-1",
@@ -1138,7 +1138,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             }],
         }
         with patch.object(
-                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \\
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
              patch.object(
                 legacy_task_scratch_module,
                 "get_workflow_repository",
