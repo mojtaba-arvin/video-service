@@ -95,8 +95,18 @@ def inputs_funnel(self,
             message=self.error_messages.JOB_DETAILS_NOT_FOUND,
             request_kwargs=self.request.kwargs)
     total_inputs: int = job_details['total_inputs']
+    legacy_execution_ids = {
+        InputType.VIDEO_INPUT:
+            kwargs.get("legacy_video_execution_id"),
+        InputType.WATERMARK_INPUT:
+            kwargs.get("legacy_watermark_execution_id"),
+    }
+    scratch_mode = (
+        settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+        or any(legacy_execution_ids.values())
+    )
 
-    if not settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+    if not scratch_mode:
         if video_path:
             self.cache.set(
                 CacheKeysTemplates.INPUT_VIDEO_PATH.format(
@@ -110,13 +120,7 @@ def inputs_funnel(self,
                 watermark_path
             )
 
-    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
-        legacy_execution_ids = {
-            InputType.VIDEO_INPUT:
-                kwargs.get("legacy_video_execution_id"),
-            InputType.WATERMARK_INPUT:
-                kwargs.get("legacy_watermark_execution_id"),
-        }
+    if scratch_mode:
         if not any(legacy_execution_ids.values()):
             raise RuntimeError(
                 "durable legacy input execution identifier is missing at the funnel"
@@ -131,7 +135,7 @@ def inputs_funnel(self,
                     execution_id,
                 )
 
-    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+    if scratch_mode:
         aggregated_inputs = sum(
             1
             for input_type in (
@@ -154,7 +158,7 @@ def inputs_funnel(self,
             state=states.REVOKED,
             request_kwargs=self.request.kwargs)
 
-    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+    if scratch_mode:
         result = {}
     else:
         result = dict(
@@ -169,7 +173,7 @@ def inputs_funnel(self,
                 decode=False
             )
         )
-    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+    if scratch_mode:
         for input_type, prefix in (
                 (InputType.VIDEO_INPUT, "legacy_video"),
                 (InputType.WATERMARK_INPUT, "legacy_watermark")):
