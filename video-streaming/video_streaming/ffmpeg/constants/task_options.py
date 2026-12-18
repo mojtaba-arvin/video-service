@@ -14,6 +14,14 @@ TASK_DECORATOR_KWARGS = dict(
 )
 
 
+# Output consumers must be redelivered when a worker child is lost.
+LEGACY_TASK_DECORATOR_KWARGS = dict(
+    TASK_DECORATOR_KWARGS,
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+
+
 class InputType:
     VIDEO_INPUT = "video"
     WATERMARK_INPUT = "watermark"

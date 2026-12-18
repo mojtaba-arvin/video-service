@@ -8,8 +8,9 @@ The `LegacyTaskScratchReaper` removes only scratch directories registered as
 supervision and uses the same host-local process, root and child inode checks
 as the Ingestion reaper.
 
-The reaper is **disabled by default**. The ledger and reaper are not yet wired
-to the legacy Celery task chain. Do not enable this process, remove
+The reaper is **disabled by default**. PR #521 is wiring the remaining
+output-consumer path and prepared-result recovery, but it is not merged and
+the host acceptance gates remain open. Do not enable this process, remove
 `TMP_DOWNLOADED_DIR`/`TMP_PROCESSED_DIR`, or remove existing Compose mounts
 until Issue #469's task integration, cross-host handoff, retry/revoke/duplicate
 delivery, worker-loss tests, and owning-host acceptance are complete.
@@ -37,6 +38,34 @@ An `ALLOCATING` row without a child is marked missing if no child exists.
 If a child exists but its inode was never committed, it is quarantined rather
 than deleted. Transient filesystem errors use bounded retries; exhausted
 retries are quarantined.
+
+
+## Prepared task-result retention
+
+The output-consumer path stores a bounded JSON result and exact
+parent/consumer/child bindings in the separate
+`workflow_legacy_task_consumer_results` table before returning from the task
+body. The child execution first transitions to terminal `COMPLETE` through the
+`PROCESSING_COMPLETE` outcome while the parent consumer remains pending; Celery then persists backend `SUCCESS`.
+The success-return hook verifies that backend state, finalizes the exact
+consumer binding, and deletes the prepared record. The record bridges both the
+worker-loss window before the child transition and the gap between child
+completion and backend success; it does not replace the Celery result backend.
+
+If a worker dies before the child transition, late acknowledgement and
+reject-on-worker-loss redeliver the task. The new worker reclaims the same
+child only through the lease/process-identity claim path. If it dies after
+child completion but before consumer finalization, the prepared result lets
+redelivery finalize the terminal child without rerunning media processing.
+The host-local reaper deletes expired records after the seven-day replay TTL
+only when every bound consumer is terminal. If any consumer remains pending,
+it preserves the proof and extends retention by 24 hours; this prevents expiry
+cleanup from destroying the only safe replay result. Its structured output
+includes `result_records_expired`, the number of prepared-result rows removed
+in that bounded pass. Do not manually delete
+unexpired records: they may be the only durable result available to a
+redelivered task.
+
 
 ## Configuration
 

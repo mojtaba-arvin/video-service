@@ -4,9 +4,12 @@ from abc import ABC
 from pathlib import Path
 from video_streaming import settings
 from video_streaming.execution.attempt_scope import attempt_cgroup_scope
+from video_streaming.execution.legacy_task_scratch import (
+    LegacyTaskConsumerHandoffMixin,
+)
 from video_streaming.celery import celery_app
 from video_streaming.core.tasks import ChainCallbackMixin
-from video_streaming.ffmpeg.constants import TASK_DECORATOR_KWARGS
+from video_streaming.ffmpeg.constants.task_options import LEGACY_TASK_DECORATOR_KWARGS
 from video_streaming.ffmpeg.thumbnail import (
     ThumbnailValidationError,
     render_thumbnail,
@@ -27,10 +30,16 @@ from .mixins import GenerateThumbnailMixin
 
 class GenerateThumbnailTask(
         ChainCallbackMixin,
+        LegacyTaskConsumerHandoffMixin,
         GenerateThumbnailMixin,
+
         BaseStreamingTask,
         ABC
         ):
+
+    legacy_input_consumer_bindings = (
+        ("legacy_video_execution_id", "legacy_video_consumer_key", "video_path"),
+    )
 
     # rewrite BaseOutputMixin.save_failed
     def save_failed(self, request_id, output_id):
@@ -45,7 +54,7 @@ class GenerateThumbnailTask(
 
 @celery_app.task(name="generate_thumbnail",
                  base=GenerateThumbnailTask,
-                 **TASK_DECORATOR_KWARGS)
+                 **LEGACY_TASK_DECORATOR_KWARGS)
 def generate_thumbnail(
         self,
         *args,

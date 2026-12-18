@@ -135,6 +135,9 @@ class LegacyTaskExecutionHeartbeat:
         "_last_renewed",
         "_lost",
         "_lock",
+        "_lifecycle_lock",
+        "_renewal_stop",
+        "_renewal_thread",
     )
 
     def __init__(
@@ -173,6 +176,9 @@ class LegacyTaskExecutionHeartbeat:
         self._last_renewed = monotonic()
         self._lost = False
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
+        self._renewal_stop = None
+        self._renewal_thread = None
 
     def __reduce__(self):
         raise TypeError(
@@ -224,4 +230,44 @@ class LegacyTaskExecutionHeartbeat:
         """Renew immediately before a durable handoff or terminal mutation."""
         with self._lock:
             return self._renew()
+
+    def start_background_renewal(self):
+        """Keep the lease alive while a task reads or processes its input."""
+        with self._lifecycle_lock:
+            if self._renewal_thread is not None and self._renewal_thread.is_alive():
+                return False
+            stop_event = threading.Event()
+            thread = threading.Thread(
+                target=self._renew_in_background,
+                args=(stop_event,),
+                name="legacy-task-lease-{}".format(self._execution_id[:8]),
+                daemon=True,
+            )
+            self._renewal_stop = stop_event
+            self._renewal_thread = thread
+            thread.start()
+        return True
+
+    def _renew_in_background(self, stop_event):
+        while not stop_event.wait(self._renew_interval):
+            try:
+                self.assert_owned()
+            except AttemptLeaseLost:
+                return
+
+    def stop_background_renewal(self):
+        """Stop the worker-local renewer after durable finalization."""
+        with self._lifecycle_lock:
+            stop_event = self._renewal_stop
+            thread = self._renewal_thread
+            if stop_event is not None:
+                stop_event.set()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=max(1.0, min(5.0, self._renew_interval)))
+        with self._lifecycle_lock:
+            if (
+                    self._renewal_thread is thread
+                    and (thread is None or not thread.is_alive())):
+                self._renewal_stop = None
+                self._renewal_thread = None
 

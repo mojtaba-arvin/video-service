@@ -4,6 +4,9 @@ import re
 import shlex
 from video_streaming import settings
 from video_streaming.execution.attempt_scope import attempt_cgroup_scope
+from video_streaming.execution.legacy_task_scratch import (
+    LegacyTaskConsumerHandoffMixin,
+)
 from video_streaming.celery import celery_app
 from video_streaming.core.constants import CacheKeysTemplates
 from video_streaming.core.tasks import ChainCallbackMixin
@@ -14,7 +17,7 @@ from video_streaming.execution.process_control import (
     run_streaming_process,
 )
 from video_streaming.ffmpeg.package_validation import validate_package
-from video_streaming.ffmpeg.constants import TASK_DECORATOR_KWARGS
+from video_streaming.ffmpeg.constants.task_options import LEGACY_TASK_DECORATOR_KWARGS
 from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.domain import AttemptLeaseLost
 from video_streaming.workflows.lease import AttemptLeaseHeartbeat
@@ -30,10 +33,16 @@ from .mixins import CreatePlaylistMixin
 
 class CreatePlaylistTask(
         ChainCallbackMixin,
+        LegacyTaskConsumerHandoffMixin,
         CreatePlaylistMixin,
+
         BaseStreamingTask,
         ABC
         ):
+
+    legacy_input_consumer_bindings = (
+        ("legacy_video_execution_id", "legacy_video_consumer_key", "video_path"),
+    )
 
     # rewrite BaseOutputMixin.save_failed
     def save_failed(self, request_id, output_id):
@@ -48,7 +57,7 @@ class CreatePlaylistTask(
 
 @celery_app.task(name="create_playlist",
                  base=CreatePlaylistTask,
-                 **TASK_DECORATOR_KWARGS)
+                 **LEGACY_TASK_DECORATOR_KWARGS)
 def create_playlist(
         self,
         *args,
