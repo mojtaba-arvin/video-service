@@ -10294,14 +10294,50 @@ class WorkflowRepositoryTests(unittest.TestCase):
             task_id,
             {"file_path": "/durable/output/playlist.m3u8"},
             now=now + timedelta(seconds=7),
+            ttl_seconds=60,
+            consumer_bindings=[{
+                "parent_execution_id": parent["id"],
+                "consumer_key": "playlist:0",
+                "child_execution_id": child["id"],
+            }],
+        )
+        processing_complete = self.repository.finish_legacy_task_consumer_attempt(
+            parent["id"],
+            "playlist:0",
+            child["id"],
+            child_claim["lease_token"],
+            "PROCESSING_COMPLETE",
+            now=now + timedelta(seconds=8),
+            task_id=task_id,
+            result_sha256=prepared["result_sha256"],
+        )
+        self.assertEqual(processing_complete["completed_count"], 0)
+        self.assertEqual(
+            self.repository.get_legacy_task_consumer(
+                parent["id"], "playlist:0"
+            )["state"],
+            "PENDING",
+        )
+
+        # Expired replay proof is retained while its exact consumer is pending.
+        self.assertIsNotNone(
+            self.repository.get_legacy_task_consumer_result(
+                task_id, now=now + timedelta(seconds=70)
+            )
+        )
+        self.assertEqual(
+            self.repository.delete_expired_legacy_task_consumer_results(
+                now=now + timedelta(seconds=70)
+            ),
+            0,
         )
         completed = self.repository.finish_legacy_task_consumer_attempt(
             parent["id"],
             "playlist:0",
             child["id"],
-            child_claim["lease_token"],
+            None,
             "COMPLETE",
-            now=now + timedelta(seconds=8),
+            now=now + timedelta(seconds=72),
             task_id=task_id,
             result_sha256=prepared["result_sha256"],
         )
@@ -10311,6 +10347,17 @@ class WorkflowRepositoryTests(unittest.TestCase):
                 parent["id"], "playlist:0"
             )["state"],
             "COMPLETE",
+        )
+        self.assertEqual(
+            self.repository.delete_expired_legacy_task_consumer_results(
+                now=now + timedelta(days=2)
+            ),
+            1,
+        )
+        self.assertIsNone(
+            self.repository.get_legacy_task_consumer_result(
+                task_id, now=now + timedelta(days=2, seconds=1)
+            )
         )
 
     def test_legacy_task_consumer_backend_success_recovers_failed_child(self):
