@@ -46,6 +46,11 @@ def upgrade():
 
 def downgrade():
     connection = op.get_bind()
+    connection.execute(
+        sa.text(
+            "LOCK TABLE workflow_legacy_task_consumer_results IN ACCESS EXCLUSIVE MODE"
+        )
+    )
     remaining = connection.execute(
         sa.text("SELECT COUNT(*) FROM workflow_legacy_task_consumer_results")
     ).scalar_one()
