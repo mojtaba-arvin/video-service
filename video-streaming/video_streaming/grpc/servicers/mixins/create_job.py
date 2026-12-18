@@ -321,7 +321,12 @@ class CreateJobMixin(object):
                     output_id=output_id,
                     is_hls=output.protocol == self.pb2.Protocol.HLS,
                     legacy_video_consumer_key=(
-                        output_id if not output.use_watermark else None
+                        output_id
+                        if (
+                            settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                            and not output.use_watermark
+                        )
+                        else None
                     ),
                 ),
                 # directory will come from create playlist task and callback
@@ -379,7 +384,12 @@ class CreateJobMixin(object):
                     scale_width=output.options.scale_width,
                     scale_height=output.options.scale_height,
                     legacy_video_consumer_key=(
-                        output_id if not output.use_watermark else None
+                        output_id
+                        if (
+                            settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                            and not output.use_watermark
+                        )
+                        else None
                     ),
                 ),
                 # file_path will come from generate_thumbnail task
@@ -712,8 +722,16 @@ class CreateJobMixin(object):
                         s3_output_key=request.watermark.upload_to.key,
                         request_id=request_id,
                         output_id=watermarked_video_output_id,
-                        legacy_video_consumer_key="watermark-transform",
-                        legacy_watermark_consumer_key="watermark-transform",
+                        legacy_video_consumer_key=(
+                            "watermark-transform"
+                            if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                            else None
+                        ),
+                        legacy_watermark_consumer_key=(
+                            "watermark-transform"
+                            if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                            else None
+                        ),
                     ),
                     # add all watermarked outputs
                     group(*watermarked_tasks)
