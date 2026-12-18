@@ -537,7 +537,9 @@ class LegacyInputFunnelTests(unittest.TestCase):
             raise_ignore=Mock(side_effect=AssertionError("unexpected ignore")),
         )
         repository_lookup = Mock(
-            side_effect=AssertionError("disabled scratch must not resolve a durable source")
+            side_effect=AssertionError(
+                "disabled scratch must not resolve a durable source"
+            )
         )
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
@@ -588,7 +590,9 @@ class LegacyInputFunnelTests(unittest.TestCase):
         )
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
-             patch.object(download_input_module.os.path, "exists", return_value=False), \
+             patch.object(
+                 download_input_module.os.path, "exists", return_value=False
+             ), \
              patch.dict(
                 download_input._orig_run.__globals__,
                 {"get_workflow_repository": repository_lookup,
