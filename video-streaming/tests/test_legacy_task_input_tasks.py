@@ -540,7 +540,7 @@ class LegacyInputFunnelTests(unittest.TestCase):
             side_effect=AssertionError("disabled scratch must not resolve a durable source")
         )
         with patch.object(
-                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \\
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
              patch.dict(
                 check_input_key._orig_run.__globals__,
                 {"get_workflow_repository": repository_lookup}):
@@ -587,8 +587,8 @@ class LegacyInputFunnelTests(unittest.TestCase):
             side_effect=AssertionError("disabled scratch must not create a session")
         )
         with patch.object(
-                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \\
-             patch.object(download_input_module.os.path, "exists", return_value=False), \\
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
+             patch.object(download_input_module.os.path, "exists", return_value=False), \
              patch.dict(
                 download_input._orig_run.__globals__,
                 {"get_workflow_repository": repository_lookup,
@@ -628,7 +628,7 @@ class LegacyInputFunnelTests(unittest.TestCase):
             side_effect=AssertionError("disabled scratch must not register consumers")
         )
         with patch.object(
-                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \\
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
              patch.object(
                 inputs_funnel_module,
                 "get_workflow_repository",
