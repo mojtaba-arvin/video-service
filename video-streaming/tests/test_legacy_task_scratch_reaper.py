@@ -152,6 +152,58 @@ class LegacyTaskScratchReaperTests(unittest.TestCase):
         self.assertEqual(result["quarantined"], 1)
         self.assertTrue(self.child.is_dir())
 
+    def test_path_traversal_child_name_is_quarantined_without_deletion(self):
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir(mode=0o700)
+        marker = outside / "keep.txt"
+        marker.write_text("preserve", encoding="utf-8")
+        self.claim["child_name"] = "../outside"
+
+        result = self._run_with_identity(None)
+
+        self.assertEqual(result["quarantined"], 1)
+        self.assertTrue(self.child.is_dir())
+        self.assertEqual(marker.read_text(encoding="utf-8"), "preserve")
+        self.assertEqual(
+            self.repository.completed[0]["reason"],
+            "child_name_invalid",
+        )
+
+    def test_foreign_worker_owner_is_quarantined_without_deletion(self):
+        self.claim["worker_id"] = "host-b"
+
+        result = self._run_with_identity(None)
+
+        self.assertEqual(result["quarantined"], 1)
+        self.assertTrue(self.child.is_dir())
+        self.assertEqual(
+            self.repository.completed[0]["reason"],
+            "worker_or_boot_identity_mismatch",
+        )
+
+    def test_foreign_boot_owner_is_quarantined_without_deletion(self):
+        self.claim["boot_id"] = "boot-b"
+
+        result = self._run_with_identity(None)
+
+        self.assertEqual(result["quarantined"], 1)
+        self.assertTrue(self.child.is_dir())
+        self.assertEqual(
+            self.repository.completed[0]["reason"],
+            "worker_or_boot_identity_mismatch",
+        )
+
+    def test_symlink_root_is_quarantined_without_following_target(self):
+        real_root = self.root.with_name("scratch-real")
+        self.root.rename(real_root)
+        self.root.symlink_to(real_root, target_is_directory=True)
+
+        result = self._run_with_identity(None)
+
+        self.assertEqual(result["quarantined"], 1)
+        self.assertTrue(self.root.is_symlink())
+        self.assertTrue((real_root / self.child_name).is_dir())
+
     def test_root_replacement_is_quarantined(self):
         old_root = self.root.with_name("scratch-old")
         self.root.rename(old_root)
