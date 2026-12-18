@@ -966,7 +966,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         self.assertNotIn("legacy_video_execution_id", task.called_kwargs)
         self.assertNotIn("legacy_video_consumer_key", task.called_kwargs)
         self.session.finish_consumer_handoff.assert_called_once_with(
-            self.handoff, "COMPLETE"
+            self.handoff, "PROCESSING_COMPLETE"
         )
 
     def test_consumer_result_is_durable_before_completion(self):
@@ -985,10 +985,16 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             )
 
         self.repository.store_legacy_task_consumer_result.assert_called_once_with(
-            "task-1", result
+            "task-1",
+            result,
+            consumer_bindings=[{
+                "parent_execution_id": "input-execution",
+                "consumer_key": "p0",
+                "child_execution_id": "child-execution",
+            }],
         )
         self.session.finish_consumer_handoff.assert_called_once_with(
-            self.handoff, "COMPLETE"
+            self.handoff, "PROCESSING_COMPLETE"
         )
 
     def test_after_return_deletes_result_only_after_backend_success(self):
@@ -997,6 +1003,17 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         task.backend.get_task_meta.side_effect = [
             {"status": "PENDING"},
             {"status": "SUCCESS"},
+        ]
+        self.repository.get_legacy_task_consumer_result.side_effect = [
+            None,
+            {
+                "result_sha256": "a" * 64,
+                "consumer_bindings": [{
+                    "parent_execution_id": "input-execution",
+                    "consumer_key": "p0",
+                    "child_execution_id": "child-execution",
+                }],
+            },
         ]
         repo_patch, session_patch = self._patch_session()
         with patch.object(
@@ -1009,12 +1026,13 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
                 legacy_video_consumer_key="p0",
             )
             self.session.finish_consumer_handoff.assert_called_once_with(
-                self.handoff, "COMPLETE"
+                self.handoff, "PROCESSING_COMPLETE"
             )
             task.after_return("SUCCESS", result, "task-1", (), {}, None)
 
+        self.repository.finish_legacy_task_consumer_attempt.assert_not_called()
         self.repository.delete_legacy_task_consumer_result.assert_called_once_with(
-            "task-1"
+            "task-1", result_sha256="a" * 64
         )
         self.assertTrue(task.after_return_called)
 
@@ -1032,6 +1050,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
                     "task-1"
                 )
             ),
+            "state": "COMPLETE",
         }
         repo_patch, session_patch = self._patch_session()
         with patch.object(
@@ -1153,7 +1172,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
 
         self.assertEqual(result["video_path"], self.handoff.file_path)
         self.session.finish_consumer_handoff.assert_called_with(
-            self.handoff, "COMPLETE"
+            self.handoff, "PROCESSING_COMPLETE"
         )
         self.assertEqual(
             self.session.finish_consumer_handoff.call_count, 2
