@@ -15,9 +15,10 @@ post-merge full validation passed; Issue #506 is closed after its repository
 acceptance matrix. This completes the output-consumer integration slice, not
 Issue #469 as a whole. Owning-host reaper acceptance, path-safety/quarantine,
 secure source-reference resolution, compatibility/migration rollback, and
-controlled retirement of the legacy roots remain open. Do not enable this
-process, remove `TMP_DOWNLOADED_DIR`/`TMP_PROCESSED_DIR`, or remove existing
-Compose mounts until those parent gates pass.
+controlled retirement of the legacy roots remain open. Keep both `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` and
+`WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` disabled. Do not enable either
+path or cleanup, remove `TMP_DOWNLOADED_DIR`/`TMP_PROCESSED_DIR`, or remove
+existing Compose mounts until every parent gate passes.
 
 ## Safety model
 
@@ -77,8 +78,8 @@ redelivered task.
 | --- | --- | --- |
 | `WORKFLOW_LEGACY_TASK_SCRATCH_ROOT` | unset | Absolute, pre-provisioned host-local scratch root |
 | `WORKFLOW_HOST_WORKER_ID` | empty | Stable host identity shared with the Celery worker |
-| `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` | `false` | Task-path opt-in; keep disabled until download, analysis, output-consumer and cross-host acceptance passes |
-| `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` | `false` | Cleanup opt-in; keep disabled until owning-host recovery acceptance passes |
+| `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` | `false` | Task-path opt-in; keep disabled until every #469 parent gate passes, including owning-host, path-safety/quarantine, secure source-reference, compatibility/rollback and controlled root-retirement acceptance |
+| `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` | `false` | Cleanup opt-in; keep disabled until every #469 parent gate passes, including owning-host recovery acceptance |
 | `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_INTERVAL_SECONDS` | `60` | Continuous-run interval |
 | `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_BATCH_SIZE` | `25` | Maximum claims per pass |
 | `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_CLAIM_TTL_SECONDS` | `600` | Fenced cleanup claim lifetime |
@@ -94,14 +95,14 @@ not an acceptable substitute.
 
 ## Manual verification
 
-After Issue #469's runtime integration and owning-host acceptance are complete:
+Only after every Issue #469 parent gate is closed with evidence, including runtime integration, owning-host acceptance, path-safety/quarantine, secure source-reference resolution, compatibility/migration rollback and controlled legacy-root retirement:
 
 1. Verify the root mount, owner, mode, worker ID, boot ID and PID namespace on
    the actual Celery worker host.
 2. Keep the reaper flag false while running repository, migration, filesystem
    boundary, PID reuse, live-process, symlink, root replacement, child
    replacement and retry-exhaustion tests.
-3. Enable the flag only on the accepted host and run one bounded pass:
+3. Enable the reaper flag only after all parent gates pass on the accepted host, and run one bounded pass:
 
    ```sh
    WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED=true \
