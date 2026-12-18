@@ -24,17 +24,22 @@ The reaper is **disabled by default**.
   legacy roots, rejecting traversal, absolute, drive-qualified, and nested
   paths.
 - PR #540 verifies the feature-flag-off fallback for legacy input validation,
-  download, and funnel stages. This is input-stage rollback coverage, not
-  end-to-end migration acceptance.
+  download, and funnel stages.
+- PR #552 adds a shared output-consumer handoff-mixin regression proving that
+  with the flag disabled, legacy video/watermark paths and execution metadata
+  pass through unchanged without acquiring or finalizing scratch handoffs.
+  Exact-head CI [#50322546809](https://github.com/mojtaba-arvin/video-service/actions/runs/50322546809)
+  passed Python 3.9/3.12 and PostgreSQL durable-workflow tests. This remains
+  code-level fallback coverage, not owning-host or in-flight-task acceptance.
 - Repository-level source-reference resolution is lease-fenced, bound to an
   immutable SHA-256 digest, private to execution rows, and excluded from
   snapshots/events/task results. PostgreSQL tests cover atomic registration,
   lease fencing, privacy, immutability, and unsafe locator rejection.
 
-The code-level path-safety/quarantine and source-reference contracts are
-implemented and tested. The remaining Issue #469 gates are actual owning-host
-reaper acceptance; end-to-end migration/rollback across output consumers and
-in-flight task reconciliation; and final retirement of
+The code-level path-safety/quarantine, source-reference contracts, and default-off
+output-consumer fallback are implemented and tested. The remaining Issue #469
+gates are actual owning-host reaper acceptance; end-to-end in-flight task
+reconciliation during migration/rollback; and final retirement of
 `TMP_DOWNLOADED_DIR`/`TMP_PROCESSED_DIR` plus their Compose mounts after every
 live call site has migrated. Keep both
 `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` and
@@ -134,9 +139,9 @@ migration and rollback verification.
 4. Exercise rollback before broad rollout: disable
    `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED`, confirm the legacy input path still
    works, and verify that output consumers and in-flight tasks reconcile without
-   deleting ownership evidence or shared roots. PR #540 covers the input-stage
-   flag-off path; owning-host end-to-end output/in-flight rollback evidence is
-   still required.
+   deleting ownership evidence or shared roots. PR #540 covers input-stage
+   fallback and PR #552 covers the output-consumer shared-mixin fallback.
+   Owning-host end-to-end output/in-flight rollback evidence is still required.
 5. After all live call sites have migrated and old in-flight tasks are drained,
    enable `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` on the accepted host
    and run one bounded pass:
