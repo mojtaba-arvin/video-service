@@ -8,10 +8,15 @@ from unittest.mock import Mock, patch
 from video_streaming import settings
 from video_streaming.core.constants import CacheKeysTemplates
 from video_streaming.ffmpeg.constants import InputType
-from video_streaming.ffmpeg.tasks.inputs_funnel import inputs_funnel
 from video_streaming.ffmpeg.tasks.download_input import download_input
+from video_streaming.ffmpeg.tasks.inputs_funnel import inputs_funnel
 
 from video_streaming.ffmpeg.tasks.check_input_key import check_input_key
+from video_streaming.grpc.protos import streaming_pb2
+from video_streaming.grpc.servicers.mixins.create_job import (
+    CreateJobMixin,
+    _rebind_request_id_in_canvas,
+)
 from video_streaming.ffmpeg.tasks.analyze_input import (
     analyze_input,
     _sanitize_ffprobe_output,
@@ -19,6 +24,9 @@ from video_streaming.ffmpeg.tasks.analyze_input import (
 
 download_input_module = importlib.import_module(
     "video_streaming.ffmpeg.tasks.download_input"
+)
+inputs_funnel_module = importlib.import_module(
+    "video_streaming.ffmpeg.tasks.inputs_funnel"
 )
 
 
@@ -57,19 +65,38 @@ class FakeFunnelTask:
 class LegacyInputFunnelTests(unittest.TestCase):
     def test_durable_input_references_survive_funnel_aggregation(self):
         task = FakeFunnelTask()
+        repository = Mock()
+        task.cache.set(
+            CacheKeysTemplates.JOB_DETAILS.format(request_id="job-1"),
+            {
+                "total_inputs": 1,
+                "watermarked_outputs_ids": [],
+                "no_watermarked_playlists_ids": ["playlist-0"],
+                "no_watermarked_thumbnails_ids": [],
+            },
+        )
         with patch.object(
-                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True):
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             patch.object(
+                inputs_funnel_module,
+                "get_workflow_repository",
+                return_value=repository):
             result = inputs_funnel._orig_run.__func__(
                 task,
                 request_id="job-1",
                 video_path="/private/video.mp4",
                 legacy_video_execution_id="execution-video",
+                legacy_video_consumer_keys=["playlist-0"],
+                legacy_watermark_consumer_keys=[],
             )
 
         self.assertNotIn("video_path", result)
         self.assertNotIn("/private/video.mp4", task.cache.values.values())
         self.assertEqual(
             result["legacy_video_execution_id"], "execution-video"
+        )
+        repository.register_legacy_task_consumers.assert_called_once_with(
+            "execution-video", ["playlist-0"]
         )
         self.assertFalse(any(
             "source/video.mp4" == value or "input-bucket" == value
@@ -379,6 +406,107 @@ class LegacyInputFunnelTests(unittest.TestCase):
             "/private/scratch/video.mp4",
         )
 
+    def test_inputs_funnel_registers_complete_video_and_watermark_consumers(self):
+        repository = Mock()
+        task = FakeFunnelTask()
+        task.cache.set(
+            CacheKeysTemplates.JOB_DETAILS.format(request_id="job-1"),
+            {
+                "total_inputs": 2,
+                "watermarked_outputs_ids": ["watermarked-video-0"],
+                "no_watermarked_playlists_ids": ["playlist-0"],
+                "no_watermarked_thumbnails_ids": ["thumbnail-0"],
+            },
+        )
+        task.cache.set(
+            CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID.format(
+                request_id="job-1",
+                input_type=InputType.VIDEO_INPUT,
+            ),
+            "video-execution",
+        )
+        task.cache.set(
+            CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID.format(
+                request_id="job-1",
+                input_type=InputType.WATERMARK_INPUT,
+            ),
+            "watermark-execution",
+        )
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             patch.object(
+                inputs_funnel_module,
+                "get_workflow_repository",
+                return_value=repository):
+            result = inputs_funnel._orig_run.__func__(
+                task,
+                request_id="job-1",
+                legacy_video_execution_id="video-execution",
+                legacy_watermark_execution_id="watermark-execution",
+                legacy_video_consumer_keys=[
+                    "playlist-0",
+                    "thumbnail-0",
+                    "watermark-transform",
+                ],
+                legacy_watermark_consumer_keys=["watermark-transform"],
+            )
+
+        self.assertEqual(
+            result["legacy_video_execution_id"], "video-execution"
+        )
+        self.assertEqual(
+            result["legacy_watermark_execution_id"], "watermark-execution"
+        )
+        repository.register_legacy_task_consumers.assert_any_call(
+            "video-execution",
+            [
+                "playlist-0",
+                "thumbnail-0",
+                "watermark-transform",
+            ],
+        )
+        repository.register_legacy_task_consumers.assert_any_call(
+            "watermark-execution", ["watermark-transform"]
+        )
+        self.assertEqual(
+            repository.register_legacy_task_consumers.call_count, 2
+        )
+
+    def test_inputs_funnel_rejects_incomplete_consumer_set_before_registration(self):
+        repository = Mock()
+        task = FakeFunnelTask()
+        task.cache.set(
+            CacheKeysTemplates.JOB_DETAILS.format(request_id="job-1"),
+            {
+                "total_inputs": 1,
+                "watermarked_outputs_ids": [],
+                "no_watermarked_playlists_ids": ["playlist-0"],
+                "no_watermarked_thumbnails_ids": ["thumbnail-0"],
+            },
+        )
+        task.cache.set(
+            CacheKeysTemplates.INPUT_LEGACY_EXECUTION_ID.format(
+                request_id="job-1",
+                input_type=InputType.VIDEO_INPUT,
+            ),
+            "video-execution",
+        )
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             patch.object(
+                inputs_funnel_module,
+                "get_workflow_repository",
+                return_value=repository):
+            with self.assertRaises(RuntimeError):
+                inputs_funnel._orig_run.__func__(
+                    task,
+                    request_id="job-1",
+                    legacy_video_consumer_keys=["playlist-0"],
+                    legacy_watermark_consumer_keys=[],
+                )
+
+        repository.register_legacy_task_consumers.assert_not_called()
+
     def test_analyze_input_accepts_execution_ids_not_raw_source_locators(self):
         parameters = inspect.signature(
             analyze_input._orig_run.__func__
@@ -406,17 +534,31 @@ class LegacyInputFunnelTests(unittest.TestCase):
 
     def test_scratch_funnel_aggregates_video_and_watermark_from_one_callback(self):
         task = FakeFunnelTask()
+        repository = Mock()
         task.cache.set(
             CacheKeysTemplates.JOB_DETAILS.format(request_id="job-1"),
-            {"total_inputs": 2},
+            {
+                "total_inputs": 2,
+                "watermarked_outputs_ids": ["watermarked-video-0"],
+                "no_watermarked_playlists_ids": ["playlist-0"],
+                "no_watermarked_thumbnails_ids": [],
+            },
         )
         with patch.object(
-                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True):
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             patch.object(
+                inputs_funnel_module,
+                "get_workflow_repository",
+                return_value=repository):
             result = inputs_funnel._orig_run.__func__(
                 task,
                 request_id="job-1",
                 legacy_video_execution_id="video-execution",
                 legacy_watermark_execution_id="watermark-execution",
+                legacy_video_consumer_keys=[
+                    "playlist-0", "watermark-transform"
+                ],
+                legacy_watermark_consumer_keys=["watermark-transform"],
             )
 
         self.assertEqual(
@@ -426,6 +568,139 @@ class LegacyInputFunnelTests(unittest.TestCase):
                 "legacy_watermark_execution_id": "watermark-execution",
             },
         )
+        self.assertEqual(repository.register_legacy_task_consumers.call_count, 2)
+
+
+class FakeCreateJobMixin(CreateJobMixin):
+    pb2 = streaming_pb2
+
+    def _get_format(self, _output):
+        return "h264", None, None
+
+    def _parse_quality_names(self, _quality_names):
+        return []
+
+    def _parse_custom_qualities(self, _custom_qualities):
+        return []
+
+
+class LegacyTaskConsumerGraphTests(unittest.TestCase):
+    def setUp(self):
+        self.mixin = FakeCreateJobMixin()
+
+    def test_non_watermarked_playlist_and_thumbnail_get_stable_consumer_keys(self):
+        playlist = SimpleNamespace(
+            use_watermark=False,
+            protocol=streaming_pb2.Protocol.HLS,
+            upload_to=SimpleNamespace(key="playlist.m3u8", bucket="output"),
+            options=SimpleNamespace(
+                fmp4=False,
+                quality_names=[],
+                custom_qualities=[],
+            ),
+        )
+        thumbnail = SimpleNamespace(
+            use_watermark=False,
+            upload_to=SimpleNamespace(key="thumbnail.jpg", bucket="output"),
+            thumbnail_time=2.0,
+            options=SimpleNamespace(scale_width=320, scale_height=180),
+        )
+        no_watermarked_tasks = []
+        watermarked_tasks = []
+        playlist_ids = []
+        thumbnail_ids = []
+
+        self.mixin._append_playlists_tasks(
+            "job-1", [playlist], no_watermarked_tasks, watermarked_tasks,
+            False, playlist_ids, [],
+        )
+        self.mixin._append_thumbnails_tasks(
+            "job-1", [thumbnail], no_watermarked_tasks, watermarked_tasks,
+            False, thumbnail_ids, [],
+        )
+
+        playlist_task = no_watermarked_tasks[0].tasks[0]
+        thumbnail_task = no_watermarked_tasks[1].tasks[0]
+        self.assertEqual(
+            playlist_task.kwargs["legacy_video_consumer_key"],
+            playlist_ids[0],
+        )
+        self.assertEqual(
+            thumbnail_task.kwargs["legacy_video_consumer_key"],
+            thumbnail_ids[0],
+        )
+
+    def test_prepared_nested_canvas_rebinds_every_request_id(self):
+        from celery import chain, group
+        from video_streaming.ffmpeg import tasks
+
+        canvas = chain(
+            tasks.add_watermark.s(
+                request_id="provisional-job",
+                legacy_video_consumer_key="watermark-transform",
+            ),
+            group(
+                tasks.create_playlist.s(request_id="provisional-job"),
+                tasks.generate_thumbnail.s(request_id="provisional-job"),
+            ),
+        )
+
+        _rebind_request_id_in_canvas(canvas, "persisted-job")
+
+        self.assertEqual(canvas.tasks[0].kwargs["request_id"], "persisted-job")
+        self.assertEqual(
+            canvas.tasks[1].tasks[0].kwargs["request_id"], "persisted-job"
+        )
+        self.assertEqual(
+            canvas.tasks[1].tasks[1].kwargs["request_id"], "persisted-job"
+        )
+        self.assertEqual(
+            canvas.tasks[0].kwargs["legacy_video_consumer_key"],
+            "watermark-transform",
+        )
+
+    def test_watermarked_outputs_do_not_claim_original_video_consumer(self):
+        playlist = SimpleNamespace(
+            use_watermark=True,
+            protocol=streaming_pb2.Protocol.HLS,
+            upload_to=SimpleNamespace(key="watermarked.m3u8", bucket="output"),
+            options=SimpleNamespace(
+                fmp4=False,
+                quality_names=[],
+                custom_qualities=[],
+            ),
+        )
+        thumbnail = SimpleNamespace(
+            use_watermark=True,
+            upload_to=SimpleNamespace(key="watermarked.jpg", bucket="output"),
+            thumbnail_time=2.0,
+            options=SimpleNamespace(scale_width=320, scale_height=180),
+        )
+        no_watermarked_tasks = []
+        watermarked_tasks = []
+        playlist_ids = []
+        thumbnail_ids = []
+
+        self.mixin._append_playlists_tasks(
+            "job-1", [playlist], no_watermarked_tasks, watermarked_tasks,
+            True, [], playlist_ids,
+        )
+        self.mixin._append_thumbnails_tasks(
+            "job-1", [thumbnail], no_watermarked_tasks, watermarked_tasks,
+            True, [], thumbnail_ids,
+        )
+
+        self.assertIsNone(
+            watermarked_tasks[0].tasks[0].kwargs[
+                "legacy_video_consumer_key"
+            ]
+        )
+        self.assertIsNone(
+            watermarked_tasks[1].tasks[0].kwargs[
+                "legacy_video_consumer_key"
+            ]
+        )
+
 
 
 if __name__ == "__main__":

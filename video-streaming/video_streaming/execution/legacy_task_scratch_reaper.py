@@ -29,6 +29,15 @@ class LegacyTaskScratchReaper(IngestionScratchReaper):
     """Claim and safely remove only terminal LegacyTask scratch on this host."""
 
     def run_once(self):
+        expired_result_records = 0
+        cleanup_results = getattr(
+            self.repository, "delete_expired_legacy_task_consumer_results", None
+        )
+        if cleanup_results is not None:
+            try:
+                expired_result_records = cleanup_results(limit=self.batch_size)
+            except Exception:
+                _LOG.exception("prepared legacy consumer result cleanup failed")
         claim_result = self.repository.claim_legacy_task_scratch_cleanup(
             root_path=self.root_path,
             root_device=self.root_device,
@@ -48,6 +57,7 @@ class LegacyTaskScratchReaper(IngestionScratchReaper):
             "retry": 0,
             "deferred": 0,
             "claim_lost": 0,
+            "result_records_expired": expired_result_records,
         }
         for claim in claims:
             process_status, process_reason = self._owner_process_status(claim)

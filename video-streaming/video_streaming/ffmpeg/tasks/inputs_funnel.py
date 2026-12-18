@@ -5,6 +5,7 @@ from video_streaming.celery import celery_app
 from video_streaming.core.constants import CacheKeysTemplates, \
     PrimaryStatus
 from video_streaming.core.tasks import ChainCallbackMixin
+from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.ffmpeg.constants import TASK_DECORATOR_KWARGS, \
     InputType
 from .base import BaseStreamingTask
@@ -197,6 +198,39 @@ def inputs_funnel(self,
                 and not result.get("legacy_watermark_execution_id")):
             raise RuntimeError(
                 "watermark input durable execution was not aggregated"
+            )
+
+        video_consumer_keys = list(
+            kwargs.get("legacy_video_consumer_keys") or ()
+        )
+        watermark_consumer_keys = list(
+            kwargs.get("legacy_watermark_consumer_keys") or ()
+        )
+        expected_video_consumer_keys = list(
+            job_details.get("no_watermarked_playlists_ids") or ()
+        ) + list(job_details.get("no_watermarked_thumbnails_ids") or ())
+        expected_watermark_consumer_keys = []
+        if watermark_required:
+            expected_video_consumer_keys.append("watermark-transform")
+            expected_watermark_consumer_keys.append("watermark-transform")
+        if (
+                sorted(video_consumer_keys)
+                != sorted(expected_video_consumer_keys)
+                or sorted(watermark_consumer_keys)
+                != sorted(expected_watermark_consumer_keys)):
+            raise RuntimeError(
+                "registered input consumer set does not match the output graph"
+            )
+
+        repository = get_workflow_repository()
+        repository.register_legacy_task_consumers(
+            result["legacy_video_execution_id"],
+            video_consumer_keys,
+        )
+        if watermark_required:
+            repository.register_legacy_task_consumers(
+                result["legacy_watermark_execution_id"],
+                watermark_consumer_keys,
             )
     return result
 

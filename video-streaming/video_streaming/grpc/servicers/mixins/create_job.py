@@ -7,6 +7,32 @@ from video_streaming import settings
 
 
 logger = logging.getLogger(__name__)
+
+def _rebind_request_id_in_canvas(canvas, request_id, seen=None):
+    """Replace provisional IDs in a prepared Celery canvas after idempotent submit."""
+    if canvas is None:
+        return
+    if seen is None:
+        seen = set()
+    identity = id(canvas)
+    if identity in seen:
+        return
+    seen.add(identity)
+
+    kwargs = getattr(canvas, "kwargs", None)
+    if isinstance(kwargs, dict) and "request_id" in kwargs:
+        kwargs["request_id"] = request_id
+
+    for attribute in ("tasks", "header", "body"):
+        child = getattr(canvas, attribute, None)
+        if isinstance(child, (list, tuple)):
+            for item in child:
+                _rebind_request_id_in_canvas(item, request_id, seen)
+        elif child is not None and not isinstance(
+                child, (str, bytes, dict)):
+            _rebind_request_id_in_canvas(child, request_id, seen)
+
+
 from celery import result as celery_result, chain, group, signature, \
     chord
 from google.protobuf import reflection
@@ -293,7 +319,10 @@ class CreateJobMixin(object):
                     custom_qualities=custom_qualities,
                     request_id=request_id,
                     output_id=output_id,
-                    is_hls=output.protocol == self.pb2.Protocol.HLS
+                    is_hls=output.protocol == self.pb2.Protocol.HLS,
+                    legacy_video_consumer_key=(
+                        output_id if not output.use_watermark else None
+                    ),
                 ),
                 # directory will come from create playlist task and callback
                 tasks.upload_directory.s(
@@ -348,7 +377,10 @@ class CreateJobMixin(object):
                     output_id=output_id,
                     thumbnail_time=output.thumbnail_time,
                     scale_width=output.options.scale_width,
-                    scale_height=output.options.scale_height
+                    scale_height=output.options.scale_height,
+                    legacy_video_consumer_key=(
+                        output_id if not output.use_watermark else None
+                    ),
                 ),
                 # file_path will come from generate_thumbnail task
                 tasks.upload_file.s(
@@ -473,6 +505,13 @@ class CreateJobMixin(object):
             request.watermark.upload_to.key
             and not request.watermark.upload_to.key.isspace()
         )
+        if upload_watermarked_video and not request_has_watermark:
+            raise exceptions.NoWatermarkToUseException
+        watermark_is_consumed = request_has_watermark and (
+            upload_watermarked_video
+            or any(output.use_watermark for output in request.playlists)
+            or any(output.use_watermark for output in request.thumbnails)
+        )
         watermarked_video_output_id: str = CacheKeysTemplates. \
             WATERMARKED_VIDEO_OUTPUT_ID.format(number=0)
         request_outputs: list = [
@@ -491,6 +530,11 @@ class CreateJobMixin(object):
 
         input_specs = []
         for input_number, input_object, input_type in request_inputs:
+            if (
+                    settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                    and input_type == InputType.WATERMARK_INPUT
+                    and not watermark_is_consumed):
+                continue
             if not input_object.s3_input.key or input_object.s3_input.key.isspace():
                 # watermark is optional input, skip it if empty
                 continue
@@ -640,6 +684,24 @@ class CreateJobMixin(object):
                 )
             )
 
+        # Register every original-input reader before the output fan-out starts.
+        video_consumer_keys = list(
+            no_watermarked_playlists_ids + no_watermarked_thumbnails_ids
+        )
+        watermark_consumer_keys = []
+        if request_has_watermark and watermarked_tasks:
+            video_consumer_keys.append("watermark-transform")
+            watermark_consumer_keys.append("watermark-transform")
+        if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+            if not video_consumer_keys:
+                raise RuntimeError(
+                    "scratch mode requires at least one video input consumer"
+                )
+            fourth_level[0].kwargs.update({
+                "legacy_video_consumer_keys": video_consumer_keys,
+                "legacy_watermark_consumer_keys": watermark_consumer_keys,
+            })
+
         # append add_watermark task to fifth_level
         if request_has_watermark and watermarked_tasks:
             fifth_level.append(
@@ -649,7 +711,9 @@ class CreateJobMixin(object):
                     tasks.add_watermark.s(
                         s3_output_key=request.watermark.upload_to.key,
                         request_id=request_id,
-                        output_id=watermarked_video_output_id
+                        output_id=watermarked_video_output_id,
+                        legacy_video_consumer_key="watermark-transform",
+                        legacy_watermark_consumer_key="watermark-transform",
                     ),
                     # add all watermarked outputs
                     group(*watermarked_tasks)
@@ -788,6 +852,15 @@ class CreateJobMixin(object):
         )
         persisted_request_id = submission.job_id
         is_new_job = submission.created
+        if persisted_request_id != request_id:
+            for level in (
+                    first_level, second_level, third_level,
+                    fourth_level, fifth_level):
+                for canvas in level:
+                    _rebind_request_id_in_canvas(
+                        canvas, persisted_request_id
+                    )
+            request_id = persisted_request_id
         if (
                 settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
                 and not settings.WORKFLOW_DURABLE_DISPATCH_ENABLED):

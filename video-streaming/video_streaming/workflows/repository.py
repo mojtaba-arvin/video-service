@@ -49,6 +49,15 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
+def _normalize_utc_datetime(value):
+    """Normalize database-returned timestamps before aware UTC comparisons."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def _operation_requires_termination_evidence(operation, cgroup_enabled=None):
     from video_streaming import settings
     from video_streaming.workflows.operation_contracts import OPERATION_CONTRACTS
@@ -303,6 +312,37 @@ class LegacyTaskConsumerRecord(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     terminal_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class LegacyTaskConsumerResultRecord(Base):
+    """Short-lived durable result used to replay a completed consumer task."""
+
+    __tablename__ = "workflow_legacy_task_consumer_results"
+    __table_args__ = (
+        CheckConstraint(
+            "length(task_id_sha256) = 64",
+            name="ck_workflow_legacy_task_consumer_result_task_digest",
+        ),
+        CheckConstraint(
+            "length(result_sha256) = 64",
+            name="ck_workflow_legacy_task_consumer_result_payload_digest",
+        ),
+        CheckConstraint(
+            "expires_at > created_at",
+            name="ck_workflow_legacy_task_consumer_result_expiry",
+        ),
+        Index(
+            "ix_workflow_legacy_task_consumer_results_expires_at",
+            "expires_at",
+        ),
+    )
+
+    task_id_sha256 = Column(String(64), primary_key=True)
+    result_json = Column(JSON, nullable=False)
+    consumer_bindings = Column(JSON, nullable=False, default=list)
+    result_sha256 = Column(String(64), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
 
 
 class TenantJobQuotaPolicyRecord(Base):
@@ -2752,6 +2792,7 @@ class WorkflowRepository:
                 )
 
             consumer_prefix = None
+            consumer_attempt_generation = 0
             if consumer_parent_id is not None or consumer_key is not None:
                 if (
                         consumer_parent_id is None
@@ -2790,7 +2831,7 @@ class WorkflowRepository:
                     )
                 consumer_digest = hashlib.sha256(
                     consumer_key.encode("utf-8")
-                ).hexdigest()[:48]
+                ).hexdigest()[:36]
                 consumer_prefix = "legacy-consumer:{}:{}:".format(
                     parent.id, consumer_digest
                 )
@@ -2798,6 +2839,25 @@ class WorkflowRepository:
                     raise ValueError(
                         "consumer child stage key is not bound to its parent"
                     )
+                generation_parts = stage_key[len(consumer_prefix):].split(":")
+                if (
+                        len(generation_parts) not in (1, 2)
+                        or not re.fullmatch(
+                            r"(?:0|[1-9][0-9]{0,9})", generation_parts[0]
+                        )
+                        or (
+                            len(generation_parts) == 2
+                            and not re.fullmatch(
+                                r"[a-f0-9]{24}", generation_parts[1]
+                            )
+                        )):
+                    raise ValueError(
+                        "consumer child stage key must include a generation "
+                        "and optional Celery task identity digest"
+                    )
+                consumer_attempt_generation = int(generation_parts[0])
+                if consumer_attempt_generation > 2147483647:
+                    raise ValueError("consumer attempt generation is out of range")
 
             record = session.execute(
                 select(LegacyTaskExecutionRecord).where(
@@ -2860,7 +2920,7 @@ class WorkflowRepository:
                 stage_key=stage_key,
                 task_family=task_family,
                 state="PENDING",
-                attempt_generation=0,
+                attempt_generation=consumer_attempt_generation,
                 source_ref_sha256=source_ref_sha256,
                 created_at=now,
                 updated_at=now,
@@ -3256,6 +3316,36 @@ class WorkflowRepository:
                 )
             return self._legacy_task_execution_snapshot(record)
 
+    def get_legacy_task_consumer_attempt(
+            self, parent_execution_id, consumer_key):
+        """Return the latest durable child attempt for one registered consumer."""
+        consumer_key = str(consumer_key or "").strip()
+        digest = hashlib.sha256(consumer_key.encode("utf-8")).hexdigest()[:36]
+        prefix = "legacy-consumer:{}:{}:".format(
+            str(parent_execution_id), digest
+        )
+        with self._session() as session:
+            parent = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.id == str(parent_execution_id)
+                )
+            ).scalar_one_or_none()
+            if parent is None:
+                return None
+            record = session.execute(
+                select(LegacyTaskExecutionRecord).where(
+                    LegacyTaskExecutionRecord.job_id == parent.job_id,
+                    LegacyTaskExecutionRecord.task_family == "PROCESS_OUTPUT",
+                    LegacyTaskExecutionRecord.stage_key.like(prefix + "%"),
+                ).order_by(
+                    LegacyTaskExecutionRecord.attempt_generation.desc(),
+                    LegacyTaskExecutionRecord.created_at.desc(),
+                ).limit(1)
+            ).scalar_one_or_none()
+            if record is None:
+                return None
+            return self._legacy_task_execution_snapshot(record)
+
     def get_legacy_task_execution_by_stage(self, job_id, stage_key):
         """Look up a deterministic legacy task stage without creating it."""
         with self._session() as session:
@@ -3486,7 +3576,7 @@ class WorkflowRepository:
             raise ValueError("legacy task consumer key is invalid")
         consumer_digest = hashlib.sha256(
             consumer_key.encode("utf-8")
-        ).hexdigest()[:48]
+        ).hexdigest()[:36]
         with self._session() as session:
             parent = session.get(
                 LegacyTaskExecutionRecord, str(parent_execution_id)
@@ -3526,6 +3616,199 @@ class WorkflowRepository:
                     "legacy input consumer already has an active worker attempt"
                 )
             return True
+
+    def store_legacy_task_consumer_result(
+            self, task_id, result, now=None, ttl_seconds=604800,
+            consumer_bindings=None):
+        """Persist a bounded JSON result before committing its consumers."""
+        task_id = str(task_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id):
+            raise ValueError("legacy consumer task ID is invalid")
+        if (
+                not isinstance(ttl_seconds, int)
+                or isinstance(ttl_seconds, bool)
+                or not 60 <= ttl_seconds <= 604800):
+            raise ValueError("legacy consumer result TTL is invalid")
+        try:
+            canonical = json.dumps(
+                result,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+            if len(canonical.encode("utf-8")) > 1024 * 1024:
+                raise ValueError("legacy consumer result exceeds the 1 MiB limit")
+            result_json = json.loads(canonical)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "legacy consumer result must be JSON serializable"
+            ) from exc
+        normalized_bindings = []
+        seen_bindings = set()
+        if consumer_bindings is None:
+            consumer_bindings = []
+        if not isinstance(consumer_bindings, (list, tuple)) or len(consumer_bindings) > 16:
+            raise ValueError("legacy consumer result bindings are invalid")
+        for binding in consumer_bindings:
+            if not isinstance(binding, dict):
+                raise ValueError("legacy consumer result binding must be an object")
+            parent_id = str(binding.get("parent_execution_id") or "").strip()
+            consumer_key = str(binding.get("consumer_key") or "").strip()
+            child_id = str(binding.get("child_execution_id") or "").strip()
+            if (
+                    not re.fullmatch(
+                        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                        parent_id,
+                    )
+                    or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", consumer_key)
+                    or not re.fullmatch(
+                        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                        child_id,
+                    )):
+                raise ValueError("legacy consumer result binding identity is invalid")
+            identity = (parent_id, consumer_key)
+            if identity in seen_bindings:
+                raise ValueError("legacy consumer result contains duplicate bindings")
+            seen_bindings.add(identity)
+            normalized_bindings.append({
+                "parent_execution_id": parent_id,
+                "consumer_key": consumer_key,
+                "child_execution_id": child_id,
+            })
+        task_digest = hashlib.sha256(
+            task_id.encode("utf-8")
+        ).hexdigest()
+        result_digest = hashlib.sha256(
+            canonical.encode("utf-8")
+        ).hexdigest()
+        now = now or utcnow()
+        expires_at = now + timedelta(seconds=ttl_seconds)
+
+        with self._session() as session:
+            with session.begin():
+                record = session.execute(
+                    select(LegacyTaskConsumerResultRecord)
+                    .where(
+                        LegacyTaskConsumerResultRecord.task_id_sha256
+                        == task_digest
+                    )
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if record is not None and _normalize_utc_datetime(record.expires_at) > now:
+                    if (
+                            record.result_sha256 != result_digest
+                            or record.consumer_bindings != normalized_bindings):
+                        raise IdempotencyConflict(
+                            "Celery task identity already has another durable result or binding"
+                        )
+                    return {
+                        "task_id_sha256": record.task_id_sha256,
+                        "result": record.result_json,
+                        "consumer_bindings": record.consumer_bindings,
+                        "result_sha256": record.result_sha256,
+                        "created_at": record.created_at,
+                        "expires_at": record.expires_at,
+                    }
+                if record is None:
+                    record = LegacyTaskConsumerResultRecord(
+                        task_id_sha256=task_digest,
+                        result_json=result_json,
+                        consumer_bindings=normalized_bindings,
+                        result_sha256=result_digest,
+                        created_at=now,
+                        expires_at=expires_at,
+                    )
+                    session.add(record)
+                else:
+                    record.result_json = result_json
+                    record.consumer_bindings = normalized_bindings
+                    record.result_sha256 = result_digest
+                    record.created_at = now
+                    record.expires_at = expires_at
+                session.flush()
+                return {
+                    "task_id_sha256": record.task_id_sha256,
+                    "result": record.result_json,
+                    "consumer_bindings": record.consumer_bindings,
+                    "result_sha256": record.result_sha256,
+                    "created_at": record.created_at,
+                    "expires_at": record.expires_at,
+                }
+
+    def get_legacy_task_consumer_result(self, task_id, now=None):
+        """Return a non-expired prepared result for one Celery task identity."""
+        task_id = str(task_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id):
+            raise ValueError("legacy consumer task ID is invalid")
+        task_digest = hashlib.sha256(
+            task_id.encode("utf-8")
+        ).hexdigest()
+        now = now or utcnow()
+        with self._session() as session:
+            record = session.get(
+                LegacyTaskConsumerResultRecord, task_digest
+            )
+            if record is None or _normalize_utc_datetime(record.expires_at) <= now:
+                return None
+            return {
+                "task_id_sha256": record.task_id_sha256,
+                "result": record.result_json,
+                "consumer_bindings": record.consumer_bindings,
+                "result_sha256": record.result_sha256,
+                "created_at": record.created_at,
+                "expires_at": record.expires_at,
+            }
+
+    def delete_legacy_task_consumer_result(
+            self, task_id, result_sha256=None, now=None):
+        """Delete a prepared result only after its Celery SUCCESS is durable."""
+        task_id = str(task_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id):
+            raise ValueError("legacy consumer task ID is invalid")
+        if result_sha256 is not None and not re.fullmatch(
+                r"[a-f0-9]{64}", str(result_sha256)):
+            raise ValueError("legacy consumer result digest is invalid")
+        task_digest = hashlib.sha256(
+            task_id.encode("utf-8")
+        ).hexdigest()
+        with self._session() as session:
+            with session.begin():
+                record = session.execute(
+                    select(LegacyTaskConsumerResultRecord)
+                    .where(
+                        LegacyTaskConsumerResultRecord.task_id_sha256
+                        == task_digest
+                    )
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if record is None:
+                    return False
+                if (
+                        result_sha256 is not None
+                        and record.result_sha256 != result_sha256):
+                    return False
+                session.delete(record)
+                return True
+
+    def delete_expired_legacy_task_consumer_results(
+            self, now=None, limit=500):
+        """Bounded cleanup for prepared results whose replay window elapsed."""
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 5000:
+            raise ValueError("legacy consumer result cleanup limit is invalid")
+        now = now or utcnow()
+        with self._session() as session:
+            with session.begin():
+                records = session.execute(
+                    select(LegacyTaskConsumerResultRecord)
+                    .where(LegacyTaskConsumerResultRecord.expires_at <= now)
+                    .order_by(LegacyTaskConsumerResultRecord.expires_at)
+                    .limit(limit)
+                    .with_for_update(skip_locked=True)
+                ).scalars().all()
+                for record in records:
+                    session.delete(record)
+                return len(records)
 
     def get_legacy_task_consumer(self, execution_id, consumer_key):
         """Read one registered consumer without exposing source or lease material."""
@@ -3710,8 +3993,9 @@ class WorkflowRepository:
 
     def finish_legacy_task_consumer_attempt(
             self, parent_execution_id, consumer_key, consumer_execution_id,
-            lease_token, outcome, error_code=None, now=None):
-        """Atomically finish one PROCESS_OUTPUT attempt and its parent consumer."""
+            lease_token, outcome, error_code=None, now=None, task_id=None,
+            result_sha256=None):
+        """Finish processing or publication while preserving the parent consumer fence."""
         consumer_key = str(consumer_key or "").strip()
         outcome = str(outcome or "").strip().upper()
         if (
@@ -3719,10 +4003,46 @@ class WorkflowRepository:
                     r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", consumer_key
                 )
                 or outcome not in (
-                    "COMPLETE", "FAILED", "CANCELLED", "RETRYABLE"
+                    "COMPLETE", "PROCESSING_COMPLETE", "FAILED",
+                    "CANCELLED", "RETRYABLE"
                 )
-                or not isinstance(lease_token, str) or not lease_token):
-            raise ValueError("consumer attempt identity, outcome and lease are required")
+                or (
+                    lease_token is None
+                    and (
+                        outcome not in (
+                            "COMPLETE", "PROCESSING_COMPLETE", "FAILED", "CANCELLED"
+                        )
+                        or not isinstance(task_id, str)
+                        or not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id)
+                        or not isinstance(result_sha256, str)
+                        or not re.fullmatch(r"[a-f0-9]{64}", result_sha256)
+                    )
+                )
+                or (
+                    lease_token is not None
+                    and (not isinstance(lease_token, str) or not lease_token)
+                )
+                or (
+                    task_id is not None
+                    and (
+                        not isinstance(task_id, str)
+                        or not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id)
+                    )
+                )
+                or (
+                    outcome in ("COMPLETE", "PROCESSING_COMPLETE")
+                    and task_id is not None
+                    and (
+                        not isinstance(task_id, str)
+                        or not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", task_id)
+                        or not isinstance(result_sha256, str)
+                        or not re.fullmatch(r"[a-f0-9]{64}", result_sha256)
+                    )
+                )
+                or (outcome == "PROCESSING_COMPLETE" and task_id is None)):
+            raise ValueError(
+                "consumer attempt identity, outcome and lease or task-result proof are required"
+            )
         if error_code is not None:
             error_code = str(error_code).strip().lower()
             if (
@@ -3734,9 +4054,27 @@ class WorkflowRepository:
         if outcome == "RETRYABLE" and error_code is None:
             error_code = "consumer_task_retryable"
         now = now or utcnow()
-        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
-        child_outcome = "FAILED" if outcome == "RETRYABLE" else outcome
-        parent_outcome = None if outcome == "RETRYABLE" else outcome
+        task_id_digest = (
+            hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:24]
+            if task_id is not None else None
+        )
+        task_id_sha256 = (
+            hashlib.sha256(task_id.encode("utf-8")).hexdigest()
+            if task_id is not None else None
+        )
+        lease_hash = (
+            hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+            if lease_token is not None else None
+        )
+        child_outcome = (
+            "FAILED" if outcome == "RETRYABLE"
+            else "COMPLETE" if outcome == "PROCESSING_COMPLETE"
+            else outcome
+        )
+        parent_outcome = (
+            None if outcome in ("RETRYABLE", "PROCESSING_COMPLETE")
+            else outcome
+        )
         with self._session.begin() as session:
             parent = session.execute(
                 select(LegacyTaskExecutionRecord).where(
@@ -3764,7 +4102,7 @@ class WorkflowRepository:
                 )
             consumer_digest = hashlib.sha256(
                 consumer_key.encode("utf-8")
-            ).hexdigest()[:48]
+            ).hexdigest()[:36]
             expected_stage_prefix = "legacy-consumer:{}:{}:".format(
                 parent.id, consumer_digest
             )
@@ -3778,7 +4116,54 @@ class WorkflowRepository:
                     "consumer attempt is not bound to a handed-off parent input"
                 )
 
-            if child.state in ("COMPLETE", "FAILED", "CANCELLED"):
+            if (
+                    outcome in ("COMPLETE", "PROCESSING_COMPLETE")
+                    and task_id is not None
+                    and not child.stage_key.endswith(
+                        ":" + task_id_digest
+                    )):
+                raise IdempotencyConflict(
+                    "consumer child attempt belongs to another Celery task identity"
+                )
+            result_record = None
+            if (
+                    task_id is not None
+                    and (
+                        outcome in ("COMPLETE", "PROCESSING_COMPLETE")
+                        or (
+                            lease_token is None
+                            and outcome in ("FAILED", "CANCELLED")
+                        )
+                    )):
+
+                result_record = session.execute(
+                    select(LegacyTaskConsumerResultRecord)
+                    .where(
+                        LegacyTaskConsumerResultRecord.task_id_sha256
+                        == task_id_sha256
+                    )
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if (
+                        result_record is None
+                        or _normalize_utc_datetime(result_record.expires_at) <= now
+                        or result_record.result_sha256 != result_sha256):
+                    raise IdempotencyConflict(
+                        "consumer completion requires its durable prepared result"
+                    )
+            recovered_terminal = (
+                lease_token is None
+                and consumer.state == "PENDING"
+                and result_record is not None
+                and child.state in ("FAILED", "COMPLETE")
+                and child.stage_key.endswith(":" + task_id_digest)
+                and outcome in (
+                    "COMPLETE", "PROCESSING_COMPLETE", "FAILED", "CANCELLED"
+                )
+            )
+            if (
+                    child.state in ("COMPLETE", "FAILED", "CANCELLED")
+                    and not recovered_terminal):
                 if child.state != child_outcome:
                     raise IdempotencyConflict(
                         "consumer execution already has a different terminal outcome"
@@ -3827,22 +4212,53 @@ class WorkflowRepository:
                 raise IdempotencyConflict(
                     "legacy task consumer already has a different terminal outcome"
                 )
-            if (
-                    child.state != "ACTIVE"
-                    or not child.lease_token_sha256
-                    or not hmac.compare_digest(
-                        child.lease_token_sha256, lease_hash
+            lease_ownership_valid = (
+                lease_token is not None
+                and child.state == "ACTIVE"
+                and bool(child.lease_token_sha256)
+                and hmac.compare_digest(child.lease_token_sha256, lease_hash)
+                and child.lease_expires_at is not None
+                and child.lease_expires_at > now
+            )
+            task_result_recovery_valid = (
+                lease_token is None
+                and result_record is not None
+                and child.stage_key.endswith(":" + task_id_digest)
+                and (
+                    (
+                        outcome in ("COMPLETE", "PROCESSING_COMPLETE")
+                        and child.state in ("FAILED", "COMPLETE")
                     )
-                    or child.lease_expires_at is None
-                    or child.lease_expires_at <= now
-                    or child.handoff_sha256 is None
-                    or child.handoff_size_bytes is None
-                    or child.handoff_sha256 != parent.handoff_sha256
-                    or child.handoff_size_bytes != parent.handoff_size_bytes):
+                    or (
+                        outcome in ("FAILED", "CANCELLED")
+                        and child.state in ("FAILED", "COMPLETE")
+                    )
+                )
+            )
+            verified_handoff = (
+                child.handoff_sha256 is not None
+                and child.handoff_size_bytes is not None
+                and child.handoff_sha256 == parent.handoff_sha256
+                and child.handoff_size_bytes == parent.handoff_size_bytes
+            )
+            if (
+                    not (lease_ownership_valid or task_result_recovery_valid)
+                    or (
+                        (
+                            outcome in ("COMPLETE", "PROCESSING_COMPLETE")
+                            or lease_token is None
+                        )
+                        and not verified_handoff
+                    )):
                 raise AttemptLeaseLost(
                     "consumer attempt no longer owns the verified input handoff"
                 )
 
+            if (
+                    lease_token is None
+                    and outcome in ("FAILED", "CANCELLED")
+                    and child.state == "COMPLETE"):
+                child_outcome = "COMPLETE"
             child.state = child_outcome
             child.terminal_at = now
             child.last_error_code = (
@@ -3956,6 +4372,11 @@ class WorkflowRepository:
                     "cancelled_count": summary["cancelled_count"],
                     "parent_execution_outcome": parent.state,
                     "error_code": error_code,
+                    "result_recovered_from_prepared_record": lease_token is None,
+                    "result_sha256": (
+                        result_record.result_sha256
+                        if result_record is not None else None
+                    ),
                 },
             )
             return self._legacy_task_consumer_summary(parent, records)

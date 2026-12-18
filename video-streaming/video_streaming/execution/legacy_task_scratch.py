@@ -3,8 +3,20 @@ import hashlib
 import os
 import re
 import secrets
+import time
+from datetime import datetime, timezone
+
+from celery.exceptions import Retry
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from video_streaming import settings
+from video_streaming.workflows.domain import (
+    AttemptLeaseLost,
+    IdempotencyConflict,
+    StageAlreadyRunning,
+)
+from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.lease import LegacyTaskExecutionHeartbeat
 from video_streaming.scratch_paths import (
     ScratchPathIdentityError,
@@ -15,6 +27,14 @@ from video_streaming.scratch_paths import (
     read_boot_id,
     read_process_identity,
 )
+
+
+def legacy_task_consumer_task_id_digest(task_id):
+    """Return a bounded opaque identity for a Celery task result."""
+    if not isinstance(task_id, str) or not re.fullmatch(
+            r"[A-Za-z0-9._:-]{1,255}", task_id):
+        raise ValueError("Celery task ID is invalid")
+    return hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:24]
 
 
 class LegacyTaskScratchDownloadError(RuntimeError):
@@ -37,13 +57,14 @@ class LegacyTaskConsumerHandoff:
         "heartbeat",
         "source_sha256",
         "source_size_bytes",
+        "task_id",
         "_finished",
     )
 
     def __init__(
             self, parent_execution_id, consumer_key, execution_id,
             lease_token, file_path, heartbeat, source_sha256,
-            source_size_bytes):
+            source_size_bytes, task_id=None):
         self.parent_execution_id = parent_execution_id
         self.consumer_key = consumer_key
         self.execution_id = execution_id
@@ -52,6 +73,7 @@ class LegacyTaskConsumerHandoff:
         self.heartbeat = heartbeat
         self.source_sha256 = source_sha256
         self.source_size_bytes = source_size_bytes
+        self.task_id = task_id
         self._finished = False
 
     def __reduce__(self):
@@ -240,21 +262,24 @@ class LegacyTaskScratchSession:
                 "file_inode": verified["inode"],
             }
         except Exception:
-            try:
-                self.finish(
-                    execution_id,
-                    lease_token,
-                    outcome="FAILED",
-                    error_code="input_download_failed",
-                )
-            except Exception:
-                # The reaper remains the recovery path if the lease was lost.
-                pass
+            if purpose != "output-processing" or complete_handoff:
+                try:
+                    self.finish(
+                        execution_id,
+                        lease_token,
+                        outcome="FAILED",
+                        error_code="input_download_failed",
+                    )
+                except Exception:
+                    # The reaper remains the recovery path if the lease was lost.
+                    pass
+            # Output-consumer acquisition owns the parent consumer transition;
+            # it finalizes child and parent atomically after this reader stops.
             raise
 
     def acquire_consumer_handoff(
             self, parent_execution_id, consumer_key, s3_service,
-            attempt_generation=0, lease_ttl_seconds=300):
+            attempt_generation=0, lease_ttl_seconds=300, task_id=None):
         """Acquire a worker-owned, verified input copy for one pending consumer.
 
         Only the opaque parent execution and consumer key cross Celery. The
@@ -319,18 +344,41 @@ class LegacyTaskScratchSession:
 
         consumer_digest = hashlib.sha256(
             consumer_key.encode("utf-8")
-        ).hexdigest()[:48]
-        stage_key = "legacy-consumer:{}:{}:{}".format(
-            parent_execution_id, consumer_digest, attempt_generation
+        ).hexdigest()[:36]
+        task_id_digest = (
+            legacy_task_consumer_task_id_digest(task_id)
+            if task_id is not None else None
         )
-        child = self.repository.create_legacy_task_execution(
-            parent["job_id"],
-            stage_key,
-            "PROCESS_OUTPUT",
-            parent["source_ref_sha256"],
-            consumer_parent_id=parent_execution_id,
-            consumer_key=consumer_key,
+        previous = self.repository.get_legacy_task_consumer_attempt(
+            parent_execution_id, consumer_key
         )
+        if previous is not None and previous["state"] in (
+                "PENDING", "ACTIVE", "HANDED_OFF"):
+            child = previous
+        else:
+            if previous is not None:
+                attempt_generation = max(
+                    attempt_generation,
+                    int(previous.get("attempt_generation", 0)) + 1,
+                )
+            if attempt_generation > 2147483647:
+                raise LegacyTaskScratchDownloadError(
+                    "consumer retry generation limit was exhausted"
+                )
+            stage_key = "legacy-consumer:{}:{}:{}{}".format(
+                parent_execution_id,
+                consumer_digest,
+                attempt_generation,
+                ":" + task_id_digest if task_id_digest else "",
+            )
+            child = self.repository.create_legacy_task_execution(
+                parent["job_id"],
+                stage_key,
+                "PROCESS_OUTPUT",
+                parent["source_ref_sha256"],
+                consumer_parent_id=parent_execution_id,
+                consumer_key=consumer_key,
+            )
         local_path = None
         if child["state"] == "HANDED_OFF":
             try:
@@ -353,6 +401,7 @@ class LegacyTaskScratchSession:
             claim["lease_token"],
             lease_ttl_seconds=lease_ttl_seconds,
         )
+        heartbeat.start_background_renewal()
         if local_path is None:
             try:
                 downloaded = self.download(
@@ -380,19 +429,28 @@ class LegacyTaskScratchSession:
                     downloaded["size_bytes"],
                 )
                 local_path = downloaded["file_path"]
-            except Exception:
-                # The child execution owns only this consumer's scratch. A
-                # failed materialization is terminal for this generation; the
-                # parent consumer remains PENDING for a later retry generation.
+            except Exception as exc:
+                # Finish the child and parent consumer in one transaction. A
+                # retryable failure leaves the parent consumer PENDING; a
+                # terminal materialization failure closes it as FAILED.
+                retryable = isinstance(
+                    exc, (Retry, AttemptLeaseLost, StageAlreadyRunning)
+                )
                 try:
-                    self.finish(
+                    self.repository.finish_legacy_task_consumer_attempt(
+                        parent_execution_id,
+                        consumer_key,
                         child["id"],
                         claim["lease_token"],
-                        outcome="FAILED",
-                        error_code="consumer_input_materialization_failed",
+                        "RETRYABLE" if retryable else "FAILED",
+                        error_code=(
+                            "consumer_input_materialization_retryable"
+                            if retryable
+                            else "consumer_input_materialization_failed"
+                        ),
                     )
-                except Exception:
-                    pass
+                finally:
+                    heartbeat.stop_background_renewal()
                 raise
         heartbeat.assert_owned()
         return LegacyTaskConsumerHandoff(
@@ -404,6 +462,7 @@ class LegacyTaskScratchSession:
             heartbeat,
             source_digest,
             source_size,
+            task_id,
         )
 
     def finish_consumer_handoff(
@@ -411,13 +470,65 @@ class LegacyTaskScratchSession:
         """Atomically finish one consumer after its worker stopped reading input."""
         if not isinstance(handoff, LegacyTaskConsumerHandoff):
             raise TypeError("a process-local consumer handoff is required")
-        if handoff._finished:
-            raise LegacyTaskScratchDownloadError(
-                "legacy input consumer handoff was already finalized"
-            )
         outcome = str(outcome or "").strip().upper()
-        if outcome not in ("COMPLETE", "FAILED", "CANCELLED", "RETRYABLE"):
+        if outcome not in (
+                "COMPLETE", "PROCESSING_COMPLETE", "FAILED", "CANCELLED", "RETRYABLE"
+        ):
             raise ValueError("unsupported legacy input consumer outcome")
+        if handoff._finished:
+            consumer = self.repository.get_legacy_task_consumer(
+                handoff.parent_execution_id, handoff.consumer_key
+            )
+            expected_state = (
+                "PENDING"
+                if outcome in ("RETRYABLE", "PROCESSING_COMPLETE")
+                else outcome
+            )
+            if consumer is not None and consumer["state"] == expected_state:
+                return consumer
+            raise LegacyTaskScratchDownloadError(
+                "legacy input consumer handoff was finalized with another outcome"
+            )
+        if outcome in ("COMPLETE", "PROCESSING_COMPLETE") and handoff.task_id:
+            consumer = self.repository.get_legacy_task_consumer(
+                handoff.parent_execution_id, handoff.consumer_key
+            )
+            attempt = self.repository.get_legacy_task_consumer_attempt(
+                handoff.parent_execution_id, handoff.consumer_key
+            )
+            task_identity_matches = (
+                attempt is not None
+                and attempt.get("stage_key", "").endswith(
+                    ":" + legacy_task_consumer_task_id_digest(handoff.task_id)
+                )
+            )
+            if (
+                    consumer is not None
+                    and consumer["state"] == "COMPLETE"
+                    and task_identity_matches):
+                handoff._finished = True
+                handoff.heartbeat.stop_background_renewal()
+                return consumer
+            if (
+                    outcome == "PROCESSING_COMPLETE"
+                    and consumer is not None
+                    and consumer["state"] == "PENDING"
+                    and attempt is not None
+                    and attempt.get("state") == "COMPLETE"
+                    and task_identity_matches):
+                handoff._finished = True
+                handoff.heartbeat.stop_background_renewal()
+                return consumer
+        result_record = None
+        if outcome in ("COMPLETE", "PROCESSING_COMPLETE") and handoff.task_id:
+            result_record = self.repository.get_legacy_task_consumer_result(
+                handoff.task_id
+            )
+            if result_record is None:
+                handoff.heartbeat.stop_background_renewal()
+                raise LegacyTaskScratchDownloadError(
+                    "consumer completion requires a durable prepared task result"
+                )
         handoff.heartbeat.assert_owned()
         if error_code is not None:
             error_code = str(error_code).strip().lower()
@@ -430,8 +541,13 @@ class LegacyTaskScratchSession:
             handoff.lease_token,
             outcome,
             error_code=error_code,
+            task_id=handoff.task_id,
+            result_sha256=(
+                result_record["result_sha256"] if result_record else None
+            ),
         )
         handoff._finished = True
+        handoff.heartbeat.stop_background_renewal()
         return consumer
 
 
@@ -483,6 +599,399 @@ class LegacyTaskScratchSession:
         )
         self.repository.mark_legacy_task_scratch_cleanup_pending(execution_id)
         return result
+
+class LegacyTaskConsumerHandoffMixin:
+    """Acquire input ownership inside a worker and finish only after task execution.
+
+    Only execution IDs and stable consumer keys travel through Celery. Local
+    paths, leases, and heartbeats are injected after chain results are merged.
+    """
+
+    legacy_input_consumer_bindings = ()
+
+    def __call__(self, *args, **kwargs):
+        if not settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+            return super().__call__(*args, **kwargs)
+
+        bindings = tuple(self.legacy_input_consumer_bindings or ())
+        if not bindings:
+            return super().__call__(*args, **kwargs)
+
+        kwargs = dict(kwargs)
+        repository = get_workflow_repository()
+        session = current_legacy_task_scratch_session(repository)
+        task_id = getattr(self.request, "id", None)
+        retries = int(getattr(self.request, "retries", 0) or 0)
+        request_id = kwargs.get("request_id")
+        output_id = kwargs.get("output_id")
+
+        result_record = None
+        task_result = {}
+        if task_id:
+            try:
+                result_record = repository.get_legacy_task_consumer_result(
+                    task_id
+                )
+            except Exception as exc:
+                raise self.retry(
+                    exc=exc,
+                    countdown=min(300, 5 * (2 ** min(retries, 6))),
+                    max_retries=1000,
+                )
+            if result_record is None:
+                try:
+                    task_result = self.backend.get_task_meta(task_id) or {}
+                except Exception:
+                    task_result = {}
+                if task_result.get("status") == "SUCCESS":
+                    try:
+                        result_record = (
+                            repository.store_legacy_task_consumer_result(
+                                task_id, task_result.get("result")
+                            )
+                        )
+                    except Exception as exc:
+                        raise self.retry(
+                            exc=exc,
+                            countdown=min(300, 5 * (2 ** min(retries, 6))),
+                            max_retries=1000,
+                        )
+
+        if result_record is not None:
+            try:
+                task_digest = legacy_task_consumer_task_id_digest(task_id)
+                for execution_arg, consumer_arg, _path_arg in bindings:
+                    execution_id = kwargs.pop(execution_arg, None)
+                    consumer_key = kwargs.pop(consumer_arg, None)
+                    if execution_id is None and consumer_key is None:
+                        continue
+                    if not execution_id or not consumer_key:
+                        raise LegacyTaskScratchDownloadError(
+                            "both legacy execution ID and consumer key are required"
+                        )
+                    consumer = repository.get_legacy_task_consumer(
+                        execution_id, consumer_key
+                    )
+                    attempt = repository.get_legacy_task_consumer_attempt(
+                        execution_id, consumer_key
+                    )
+                    if (
+                            consumer is None
+                            or attempt is None
+                            or not attempt.get("stage_key", "").endswith(
+                                ":" + task_digest
+                            )
+                            or consumer["state"] not in ("PENDING", "COMPLETE")):
+                        raise LegacyTaskConsumerAlreadyComplete(
+                            "prepared task result is not bound to this consumer attempt"
+                        )
+                    if (
+                            consumer["state"] == "PENDING"
+                            and attempt.get("state") == "ACTIVE"):
+                        try:
+                            replay_handoff = session.acquire_consumer_handoff(
+                                execution_id,
+                                consumer_key,
+                                self.s3_service,
+                                attempt_generation=retries,
+                                task_id=task_id,
+                            )
+                            session.finish_consumer_handoff(
+                                replay_handoff, "PROCESSING_COMPLETE"
+                            )
+                        except (AttemptLeaseLost, StageAlreadyRunning) as exc:
+                            raise self.retry(
+                                exc=exc,
+                                countdown=min(300, 5 * (2 ** min(retries, 6))),
+                                max_retries=1000,
+                            )
+                    elif (
+                            consumer["state"] == "PENDING"
+                            and attempt.get("state") not in ("FAILED", "COMPLETE")):
+                        raise LegacyTaskScratchDownloadError(
+                            "prepared result is not bound to a terminal child attempt"
+                        )
+                if task_result.get("status") == "SUCCESS":
+                    self._finalize_prepared_legacy_consumer_result(
+                        repository, task_id, result_record
+                    )
+                return result_record["result"]
+            except (
+                    Retry,
+                    LegacyTaskConsumerAlreadyComplete,
+                    IdempotencyConflict,
+                    AttemptLeaseLost,
+                    StageAlreadyRunning,
+                    ValueError):
+                raise
+            except Exception as exc:
+                raise self.retry(
+                    exc=exc,
+                    countdown=min(300, 5 * (2 ** min(retries, 6))),
+                    max_retries=1000,
+                )
+
+        handoffs = []
+        current_execution_id = None
+        current_consumer_key = None
+        try:
+            for execution_arg, consumer_arg, path_arg in bindings:
+                execution_id = kwargs.pop(execution_arg, None)
+                consumer_key = kwargs.pop(consumer_arg, None)
+                if execution_id is None and consumer_key is None:
+                    continue
+                if not execution_id or not consumer_key:
+                    raise LegacyTaskScratchDownloadError(
+                        "both legacy execution ID and consumer key are required"
+                    )
+
+                consumer = repository.get_legacy_task_consumer(
+                    execution_id, consumer_key
+                )
+                if consumer is None:
+                    raise LegacyTaskScratchDownloadError(
+                        "legacy input consumer is not registered"
+                    )
+                if consumer["state"] == "COMPLETE":
+                    raise LegacyTaskConsumerAlreadyComplete(
+                        "completed consumer has no prepared result to replay"
+                    )
+
+                current_execution_id = execution_id
+                current_consumer_key = consumer_key
+                handoff = session.acquire_consumer_handoff(
+                    execution_id,
+                    consumer_key,
+                    self.s3_service,
+                    attempt_generation=retries,
+                    task_id=task_id,
+                )
+                handoffs.append(handoff)
+                kwargs[path_arg] = handoff.file_path
+
+            result = super().__call__(*args, **kwargs)
+        except Exception as exc:
+            outcome = self._legacy_consumer_outcome(
+                exc, request_id, output_id
+            )
+            if (
+                    outcome == "RETRYABLE"
+                    and isinstance(
+                        exc, (Retry, AttemptLeaseLost, StageAlreadyRunning)
+                    )
+                    and retries >= settings.TASK_RETRY_FFMPEG_COMMAND_MAX):
+                outcome = "FAILED"
+            finalization_error = None
+            try:
+                self._finish_legacy_consumer_handoffs(
+                    session, handoffs, outcome
+                )
+            except Exception as finish_error:
+                finalization_error = finish_error
+                self.logger.exception(
+                    "Legacy consumer finalization did not commit; ownership remains recoverable",
+                    extra={
+                        "request_id": request_id,
+                        "output_id": output_id,
+                        "outcome": outcome,
+                    },
+                )
+            if (
+                    isinstance(exc, (AttemptLeaseLost, StageAlreadyRunning))
+                    and retries < settings.TASK_RETRY_FFMPEG_COMMAND_MAX):
+                retry_delay = 2
+                if current_execution_id and current_consumer_key:
+                    try:
+                        active_attempt = (
+                            repository.get_legacy_task_consumer_attempt(
+                                current_execution_id, current_consumer_key
+                            )
+                        )
+                        lease_expires_at = (
+                            active_attempt.get("lease_expires_at")
+                            if active_attempt else None
+                        )
+                        if lease_expires_at is not None:
+                            retry_delay = max(
+                                2,
+                                min(
+                                    300,
+                                    int(
+                                        (lease_expires_at - datetime.now(timezone.utc)).total_seconds()
+                                    ) + 1,
+                                ),
+                            )
+                    except Exception:
+                        retry_delay = 5
+                raise self.retry(
+                    exc=exc,
+                    countdown=retry_delay,
+                    max_retries=settings.TASK_RETRY_FFMPEG_COMMAND_MAX,
+                )
+            if finalization_error is not None and not isinstance(exc, Retry):
+                raise self.retry(
+                    exc=finalization_error,
+                    countdown=min(300, 5 * (2 ** min(retries, 6))),
+                    max_retries=1000,
+                )
+            raise
+
+        if handoffs:
+            if task_id:
+                try:
+                    result_record = self._store_legacy_consumer_result(
+                        repository, task_id, result, handoffs
+                    )
+                except Exception:
+                    self._finish_legacy_consumer_handoffs(
+                        session, handoffs, "FAILED"
+                    )
+                    raise
+                try:
+                    self._finish_legacy_consumer_handoffs(
+                        session, handoffs, "PROCESSING_COMPLETE"
+                    )
+                except (
+                        IdempotencyConflict,
+                        LegacyTaskConsumerAlreadyComplete,
+                        ValueError,
+                        LegacyTaskScratchDownloadError):
+                    raise
+                except Exception as exc:
+                    raise self.retry(
+                        exc=exc,
+                        countdown=min(300, 5 * (2 ** min(retries, 6))),
+                        max_retries=1000,
+                    )
+            else:
+                self._finish_legacy_consumer_handoffs(
+                    session, handoffs, "COMPLETE"
+                )
+        return result
+
+    def _store_legacy_consumer_result(
+            self, repository, task_id, result, handoffs):
+        bindings = [
+            {
+                "parent_execution_id": handoff.parent_execution_id,
+                "consumer_key": handoff.consumer_key,
+                "child_execution_id": handoff.execution_id,
+            }
+            for handoff in handoffs
+        ]
+        last_error = None
+        for attempt in range(3):
+            try:
+                return repository.store_legacy_task_consumer_result(
+                    task_id, result, consumer_bindings=bindings
+                )
+            except SQLAlchemyError as exc:
+                last_error = exc
+                if attempt < 2:
+                    time.sleep(0.2 * (attempt + 1))
+        raise last_error
+
+    def _finalize_prepared_legacy_consumer_result(
+            self, repository, task_id, result_record):
+        for binding in result_record.get("consumer_bindings") or ():
+            repository.finish_legacy_task_consumer_attempt(
+                binding["parent_execution_id"],
+                binding["consumer_key"],
+                binding["child_execution_id"],
+                None,
+                "COMPLETE",
+                task_id=task_id,
+                result_sha256=result_record["result_sha256"],
+            )
+        repository.delete_legacy_task_consumer_result(
+            task_id, result_sha256=result_record["result_sha256"]
+        )
+
+    def on_success(self, retval, task_id, args, kwargs):
+        return super().on_success(retval, task_id, args, kwargs)
+
+    def after_return(self, status, retval, task_id, args, kwargs, einfo):
+        if (
+                status == "SUCCESS"
+                and settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                and self.legacy_input_consumer_bindings):
+            try:
+                task_result = self.backend.get_task_meta(task_id) or {}
+                if task_result.get("status") == "SUCCESS":
+                    repository = get_workflow_repository()
+                    result_record = repository.get_legacy_task_consumer_result(
+                        task_id
+                    )
+                    if result_record is not None:
+                        self._finalize_prepared_legacy_consumer_result(
+                            repository, task_id, result_record
+                        )
+            except Exception as exc:
+                self.logger.exception(
+                    "Unable to finalize successful legacy consumer replay result",
+                    extra={"task_id": task_id},
+                )
+                retries = int(getattr(self.request, "retries", 0) or 0)
+                raise self.retry(
+                    exc=exc,
+                    countdown=min(300, 5 * (2 ** min(retries, 6))),
+                    max_retries=1000,
+                )
+        return super().after_return(
+            status, retval, task_id, args, kwargs, einfo
+        )
+
+    def _legacy_consumer_outcome(self, exc, request_id, output_id):
+        if (
+                self.is_forced_to_stop(request_id)
+                or self.is_output_forced_to_stop(request_id, output_id)):
+            return "CANCELLED"
+        if isinstance(exc, (Retry, AttemptLeaseLost, StageAlreadyRunning)):
+            return "RETRYABLE"
+        return "FAILED"
+
+    def _finish_legacy_consumer_handoffs(self, session, handoffs, outcome):
+        error_codes = {
+            "RETRYABLE": "consumer_task_retryable",
+            "FAILED": "consumer_task_failed",
+        }
+        finalization_error = None
+        for handoff in reversed(handoffs):
+            try:
+                for attempt in range(3):
+                    try:
+                        error_code = error_codes.get(outcome)
+                        if error_code is None:
+                            session.finish_consumer_handoff(
+                                handoff, outcome
+                            )
+                        else:
+                            session.finish_consumer_handoff(
+                                handoff,
+                                outcome,
+                                error_code=error_code,
+                            )
+                        break
+                    except SQLAlchemyError:
+                        if attempt == 2:
+                            raise
+                        time.sleep(0.2 * (2 ** attempt))
+            except Exception as exc:
+                handoff.heartbeat.stop_background_renewal()
+                self.logger.exception(
+                    "Unable to finalize legacy input consumer handoff",
+                    extra={
+                        "parent_execution_id": handoff.parent_execution_id,
+                        "consumer_key": handoff.consumer_key,
+                        "consumer_execution_id": handoff.execution_id,
+                        "outcome": outcome,
+                    },
+                )
+                if finalization_error is None:
+                    finalization_error = exc
+        if finalization_error is not None:
+            raise finalization_error
+
 
 def current_legacy_task_scratch_session(repository):
     """Build a session from the stable per-host identity shared with the reaper."""
