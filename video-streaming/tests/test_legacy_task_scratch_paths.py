@@ -132,6 +132,43 @@ class LegacyTaskScratchPathTests(unittest.TestCase):
         )
         self.assertTrue(os.path.isdir(inputs))
 
+    def test_legacy_removers_reject_symlinked_children(self):
+        root = self.temp_root.name
+        downloads = os.path.join(root, "downloads")
+        processed = os.path.join(root, "processed")
+        outside = os.path.join(root, "outside")
+        os.makedirs(downloads)
+        os.makedirs(processed)
+        os.makedirs(outside)
+        marker = os.path.join(outside, "keep.txt")
+        with open(marker, "w", encoding="utf-8") as handle:
+            handle.write("preserve")
+
+        input_link = os.path.join(downloads, "inputs_job-123")
+        output_link = os.path.join(processed, "outputs_job-123")
+        os.symlink(outside, input_link)
+        os.symlink(outside, output_link)
+
+        class Task:
+            TMP_DOWNLOADED_DIR = downloads
+            TMP_PROCESSED_DIR = processed
+            INPUTS_DIRECTORY_PREFIX = "inputs_"
+            OUTPUTS_DIRECTORY_PREFIX = "outputs_"
+            _safe_legacy_removal_target = staticmethod(
+                BaseStreamingTask._safe_legacy_removal_target
+            )
+            inputs_remover = BaseStreamingTask.inputs_remover
+            outputs_remover = BaseStreamingTask.outputs_remover
+            on_error_delete_inputs = BaseStreamingTask.on_error_delete_inputs
+            on_error_delete_outputs = BaseStreamingTask.on_error_delete_outputs
+
+        task = Task()
+        task.inputs_remover(directory=input_link)
+        task.outputs_remover(directory=output_link)
+        self.assertTrue(os.path.islink(input_link))
+        self.assertTrue(os.path.islink(output_link))
+        self.assertTrue(os.path.isfile(marker))
+
     def test_input_number_cannot_escape_legacy_input_root(self):
         root = self.temp_root.name
 
