@@ -645,9 +645,50 @@ class LegacyTaskConsumerHandoffMixin:
                     task_result = {}
                 if task_result.get("status") == "SUCCESS":
                     try:
+                        recovered_bindings = []
+                        task_digest = legacy_task_consumer_task_id_digest(
+                            task_id
+                        )
+                        for execution_arg, consumer_arg, _path_arg in bindings:
+                            execution_id = kwargs.get(execution_arg)
+                            consumer_key = kwargs.get(consumer_arg)
+                            if execution_id is None and consumer_key is None:
+                                continue
+                            if not execution_id or not consumer_key:
+                                raise LegacyTaskScratchDownloadError(
+                                    "both legacy execution ID and consumer key are required"
+                                )
+                            consumer = repository.get_legacy_task_consumer(
+                                execution_id, consumer_key
+                            )
+                            attempt = repository.get_legacy_task_consumer_attempt(
+                                execution_id, consumer_key
+                            )
+                            if (
+                                    consumer is None
+                                    or attempt is None
+                                    or not attempt.get("stage_key", "").endswith(
+                                        ":" + task_digest
+                                    )
+                                    or consumer["state"] not in (
+                                        "PENDING", "COMPLETE"
+                                    )
+                                    or attempt.get("state") not in (
+                                        "FAILED", "COMPLETE", "ACTIVE"
+                                    )):
+                                raise IdempotencyConflict(
+                                    "Celery SUCCESS cannot be rebound to another consumer attempt"
+                                )
+                            recovered_bindings.append({
+                                "parent_execution_id": execution_id,
+                                "consumer_key": consumer_key,
+                                "child_execution_id": attempt["id"],
+                            })
                         result_record = (
                             repository.store_legacy_task_consumer_result(
-                                task_id, task_result.get("result")
+                                task_id,
+                                task_result.get("result"),
+                                consumer_bindings=recovered_bindings,
                             )
                         )
                     except Exception as exc:
