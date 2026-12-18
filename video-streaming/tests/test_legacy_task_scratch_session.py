@@ -973,6 +973,17 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         task = ConsumerHandoffMixinTask()
         task.request.called_directly = False
         task.backend.get_task_meta.return_value = {"status": "PENDING"}
+        call_order = []
+
+        def store_result(*args, **kwargs):
+            call_order.append("store")
+            return {"result_sha256": "a" * 64}
+
+        def finish_consumer(*args, **kwargs):
+            call_order.append("finish")
+
+        self.repository.store_legacy_task_consumer_result.side_effect = store_result
+        self.session.finish_consumer_handoff.side_effect = finish_consumer
         repo_patch, session_patch = self._patch_session()
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
@@ -996,6 +1007,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         self.session.finish_consumer_handoff.assert_called_once_with(
             self.handoff, "PROCESSING_COMPLETE"
         )
+        self.assertEqual(call_order, ["store", "finish"])
 
     def test_after_return_deletes_result_only_after_backend_success(self):
         task = ConsumerHandoffMixinTask()
