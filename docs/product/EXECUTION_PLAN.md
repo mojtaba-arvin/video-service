@@ -323,9 +323,12 @@ Issue #74 is closed after the supported Python 3.12 runtime and compatibility wo
 
 - `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`
 - `ATTEMPT_CGROUP_V2_ENABLED=false` until production worker delegation is verified
+- `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED=false` until every legacy call site is execution-scoped and owning-host reaper/rollback acceptance passes
+- `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED=false` until owning-host boot/PID/inode fencing is verified
 - `TENANT_JOB_QUOTA_ENFORCEMENT_ENABLED=false` until all active tenants and legacy ownership are reconciled
 - No production OIDC activation until the selected IdP supplies exact trust metadata and real tokens verify the configured `organization` claim, immutable organization ID, issuer, audience and JWKS behavior
 - No retention/deletion automation until customer/legal policy is approved
+- No OCI image publication or product GitHub Release until registry/package owner, namespace, visibility, and write permissions are explicitly selected and verified (#430)
 
 
 ## 15. Job submission application service increment (Issue #76)
