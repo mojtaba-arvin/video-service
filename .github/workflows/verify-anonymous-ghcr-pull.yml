@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           repo_digests="$(docker image inspect --format '{{json .RepoDigests}}' "$IMAGE_REF")"
-          printf '%s\\n' "$repo_digests" | grep -F "$IMAGE_REF" >/dev/null
+          printf '%s\n' "$repo_digests" | grep -F "$IMAGE_REF" >/dev/null
           actual_version="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE_REF")"
           actual_source="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE_REF")"
           test "$actual_version" = "$EXPECTED_VERSION"
