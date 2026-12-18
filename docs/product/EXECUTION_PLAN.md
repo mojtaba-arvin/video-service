@@ -1,6 +1,6 @@
 # Product execution plan
 
-> **Current branch policy (2026-12-18):** `main` is the only supported PR/CI integration branch. References to `develop` in dated checkpoints and merged-PR history below are historical only. Live branch inventory at baseline `6fbbfd46542b41f4db8fec7f9469517d9b9ee3c1` contains only protected `main`, with no open PRs after PR #552 auto-deleted its task branch.
+> **Current branch policy (2026-12-18):** `main` is the only supported PR/CI integration branch. References to `develop` in dated checkpoints and merged-PR history below are historical only. The pre-documentation live branch inventory at baseline `6fbbfd46542b41f4db8fec7f9469517d9b9ee3c1` contained only protected `main`, with no open PRs after PR #552 auto-deleted its task branch; PR #553 is the current documentation-only reconciliation.
 
 - **Status:** Active product plan
 - **Baseline:** `6fbbfd46542b41f4db8fec7f9469517d9b9ee3c1` (live `main` after PR #552; product release `v0.1.0` remains pinned to its original source commit)
