@@ -645,5 +645,49 @@
   },
   "migration_state": {
     "history": []
+  },
+  "repository_administration": {
+    "contract_version": 1,
+    "desired": null,
+    "observed": {
+      "status": "NOT_CONFIGURED",
+      "observed_at": "2026-12-18T08:03:25.116557Z",
+      "settings": {
+        "allow_auto_merge": true,
+        "delete_branch_on_merge": true,
+        "allow_merge_commit": true,
+        "allow_rebase_merge": true,
+        "allow_squash_merge": true
+      },
+      "rulesets": "PRESERVED",
+      "evidence": {
+        "source_merged_pr_number": 533,
+        "source_merge_sha": "ad66eb98ab54c2018ce2de100d040ae32f3baec1",
+        "audit_request_id": "gateway-20261218-audit-retry2-video-service",
+        "audit_idempotency_key": "4c58b45f8633ff7e64c6cb0024e1e386cda807860c91678b2961ce217799a79c",
+        "manifest_blob_sha": "3a8a0ab0339ff0de435e4eabad1a7deb69b671c4",
+        "target_repository_id": 340950715,
+        "gateway_sha": "e9b2b6a3c0cca83d2a3c1aac96b8f1399598c251",
+        "rulesets_sha256": "eb374153ad299ab21520b7c05c6f7f274b5ccb5b3e88c4b15b4f18fdad5cf604",
+        "branch_protection_state": "NOT_CONFIGURED"
+      }
+    },
+    "reconciliation": {
+      "status": "NOT_REQUESTED",
+      "gateway_operation": "NOT_APPLICABLE",
+      "request_id": null,
+      "readback": "UNAVAILABLE",
+      "terminal_evidence": {
+        "request_id": null,
+        "issue_number": null,
+        "terminal_status": "NOT_REQUESTED",
+        "run_url": null,
+        "result_url": null,
+        "result_sha256": null,
+        "readback_value": null,
+        "readback_at": null,
+        "authorization_issue_number": null
+      }
+    }
   }
 }
