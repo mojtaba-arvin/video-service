@@ -8,12 +8,16 @@ The `LegacyTaskScratchReaper` removes only scratch directories registered as
 supervision and uses the same host-local process, root and child inode checks
 as the Ingestion reaper.
 
-The reaper is **disabled by default**. PR #521 is wiring the remaining
-output-consumer path and prepared-result recovery, but it is not merged and
-the host acceptance gates remain open. Do not enable this process, remove
-`TMP_DOWNLOADED_DIR`/`TMP_PROCESSED_DIR`, or remove existing Compose mounts
-until Issue #469's task integration, cross-host handoff, retry/revoke/duplicate
-delivery, worker-loss tests, and owning-host acceptance are complete.
+The reaper is **disabled by default**. PR #526 has merged the complete
+output-consumer fan-out, worker-owned input handoff, prepared-result recovery,
+and backend-`SUCCESS`-ordered consumer finalization. Its exact-head CI and the
+post-merge full validation passed; Issue #506 is closed after its repository
+acceptance matrix. This completes the output-consumer integration slice, not
+Issue #469 as a whole. Owning-host reaper acceptance, path-safety/quarantine,
+secure source-reference resolution, compatibility/migration rollback, and
+controlled retirement of the legacy roots remain open. Do not enable this
+process, remove `TMP_DOWNLOADED_DIR`/`TMP_PROCESSED_DIR`, or remove existing
+Compose mounts until those parent gates pass.
 
 ## Safety model
 
