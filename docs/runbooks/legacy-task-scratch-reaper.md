@@ -8,12 +8,21 @@ The `LegacyTaskScratchReaper` removes only scratch directories registered as
 supervision and uses the same host-local process, root and child inode checks
 as the Ingestion reaper.
 
-The reaper is **disabled by default**. PR #521 is wiring the remaining
-output-consumer path and prepared-result recovery, but it is not merged and
-the host acceptance gates remain open. Do not enable this process, remove
-`TMP_DOWNLOADED_DIR`/`TMP_PROCESSED_DIR`, or remove existing Compose mounts
-until Issue #469's task integration, cross-host handoff, retry/revoke/duplicate
-delivery, worker-loss tests, and owning-host acceptance are complete.
+The reaper is **disabled by default**. PR #526 has merged the complete
+output-consumer fan-out, worker-owned input handoff, prepared-result recovery,
+and backend-`SUCCESS`-ordered consumer finalization. Its exact-head CI and the
+post-merge full validation passed; Issue #506 is closed after its repository
+acceptance matrix. This completes the output-consumer integration slice, not
+Issue #469 as a whole. Owning-host reaper acceptance, path-safety/quarantine,
+secure source-reference resolution, and compatibility/migration rollback
+remain open. After those non-retirement prerequisites pass and no live call
+site depends on the legacy roots, retire `TMP_DOWNLOADED_DIR`/`TMP_PROCESSED_DIR`
+and their Compose mounts as the final retirement gate. This ordering avoids
+making root retirement depend on its own completion. Keep both
+`WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` and
+`WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` disabled until every #469 parent
+gate, including root retirement, is complete. Do not enable either path or
+cleanup before then.
 
 ## Safety model
 
@@ -73,8 +82,8 @@ redelivered task.
 | --- | --- | --- |
 | `WORKFLOW_LEGACY_TASK_SCRATCH_ROOT` | unset | Absolute, pre-provisioned host-local scratch root |
 | `WORKFLOW_HOST_WORKER_ID` | empty | Stable host identity shared with the Celery worker |
-| `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` | `false` | Task-path opt-in; keep disabled until download, analysis, output-consumer and cross-host acceptance passes |
-| `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` | `false` | Cleanup opt-in; keep disabled until owning-host recovery acceptance passes |
+| `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` | `false` | Task-path opt-in; keep disabled until every #469 parent gate passes, including owning-host, path-safety/quarantine, secure source-reference, compatibility/rollback and final root-retirement acceptance |
+| `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` | `false` | Cleanup opt-in; keep disabled until every #469 parent gate passes, including owning-host, path-safety/quarantine, secure source-reference, compatibility/rollback and final root-retirement acceptance |
 | `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_INTERVAL_SECONDS` | `60` | Continuous-run interval |
 | `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_BATCH_SIZE` | `25` | Maximum claims per pass |
 | `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_CLAIM_TTL_SECONDS` | `600` | Fenced cleanup claim lifetime |
@@ -90,14 +99,14 @@ not an acceptable substitute.
 
 ## Manual verification
 
-After Issue #469's runtime integration and owning-host acceptance are complete:
+Only after every Issue #469 parent gate is closed with evidence. Legacy-root and Compose-mount retirement is the final gate and must follow completion of runtime integration, owning-host acceptance, path-safety/quarantine, secure source-reference resolution, and compatibility/migration rollback:
 
 1. Verify the root mount, owner, mode, worker ID, boot ID and PID namespace on
    the actual Celery worker host.
 2. Keep the reaper flag false while running repository, migration, filesystem
    boundary, PID reuse, live-process, symlink, root replacement, child
    replacement and retry-exhaustion tests.
-3. Enable the flag only on the accepted host and run one bounded pass:
+3. Enable the reaper flag only after all parent gates pass on the accepted host, and run one bounded pass:
 
    ```sh
    WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED=true \
