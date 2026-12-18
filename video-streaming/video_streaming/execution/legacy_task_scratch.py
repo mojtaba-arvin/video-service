@@ -842,10 +842,35 @@ class LegacyTaskConsumerHandoffMixin:
                     result_record = self._store_legacy_consumer_result(
                         repository, task_id, result, handoffs
                     )
-                except Exception:
-                    self._finish_legacy_consumer_handoffs(
-                        session, handoffs, "FAILED"
+                except Exception as exc:
+                    outcome = (
+                        "RETRYABLE" if isinstance(exc, SQLAlchemyError)
+                        else "FAILED"
                     )
+                    try:
+                        self._finish_legacy_consumer_handoffs(
+                            session, handoffs, outcome
+                        )
+                    except Exception as finish_error:
+                        self.logger.exception(
+                            "Unable to finalize consumer after prepared-result persistence failed",
+                            extra={
+                                "request_id": request_id,
+                                "output_id": output_id,
+                                "outcome": outcome,
+                            },
+                        )
+                        raise self.retry(
+                            exc=finish_error,
+                            countdown=min(300, 5 * (2 ** min(retries, 6))),
+                            max_retries=1000,
+                        )
+                    if outcome == "RETRYABLE":
+                        raise self.retry(
+                            exc=exc,
+                            countdown=min(300, 5 * (2 ** min(retries, 6))),
+                            max_retries=1000,
+                        )
                     raise
                 try:
                     self._finish_legacy_consumer_handoffs(
