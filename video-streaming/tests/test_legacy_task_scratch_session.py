@@ -959,10 +959,6 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             "video_path": "/legacy/inputs/video.mp4",
             "watermark_path": "/legacy/inputs/watermark.png",
             "output_path": "/legacy/outputs/p0",
-            "legacy_video_execution_id": "input-execution",
-            "legacy_video_consumer_key": "p0",
-            "legacy_watermark_execution_id": "watermark-execution",
-            "legacy_watermark_consumer_key": "p0",
         }
 
         with patch.object(
@@ -976,6 +972,25 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         self.repository.get_legacy_task_consumer_result.assert_not_called()
         self.session.acquire_consumer_handoff.assert_not_called()
         self.session.finish_consumer_handoff.assert_not_called()
+
+    def test_in_flight_output_consumer_uses_scratch_when_flag_is_disabled(self):
+        task = ConsumerHandoffMixinTask()
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \\
+             repo_patch, session_patch:
+            result = task(
+                request_id="job-1",
+                output_id="p0",
+                legacy_video_execution_id="input-execution",
+                legacy_video_consumer_key="p0",
+            )
+
+        self.assertEqual(result["video_path"], self.handoff.file_path)
+        self.assertNotIn("legacy_video_execution_id", task.called_kwargs)
+        self.session.finish_consumer_handoff.assert_called_once_with(
+            self.handoff, "PROCESSING_COMPLETE"
+        )
 
     def test_injects_worker_local_path_and_finishes_after_success(self):
         task = ConsumerHandoffMixinTask()
@@ -1109,6 +1124,49 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         self.repository.delete_legacy_task_consumer_result.assert_not_called()
         self.assertEqual(task.request.retries, 0)
         self.assertTrue(task.logger.exception.called)
+
+    def test_in_flight_output_after_return_finalizes_when_flag_is_disabled(self):
+        task = ConsumerHandoffMixinTask()
+        task.request.called_directly = False
+        task.backend.get_task_meta.return_value = {"status": "SUCCESS"}
+        self.repository.get_legacy_task_consumer_result.return_value = {
+            "result_sha256": "a" * 64,
+            "consumer_bindings": [{
+                "parent_execution_id": "input-execution",
+                "consumer_key": "p0",
+                "child_execution_id": "child-execution",
+            }],
+        }
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \\
+             patch.object(
+                legacy_task_scratch_module,
+                "get_workflow_repository",
+                return_value=self.repository):
+            task.after_return(
+                "SUCCESS",
+                {"ok": True},
+                "task-1",
+                (),
+                {
+                    "legacy_video_execution_id": "input-execution",
+                    "legacy_video_consumer_key": "p0",
+                },
+                None,
+            )
+
+        self.repository.finish_legacy_task_consumer_attempt.assert_called_once_with(
+            "input-execution",
+            "p0",
+            "child-execution",
+            None,
+            "COMPLETE",
+            task_id="task-1",
+            result_sha256="a" * 64,
+        )
+        self.repository.delete_legacy_task_consumer_result.assert_called_once_with(
+            "task-1", result_sha256="a" * 64
+        )
 
     def test_scratch_disabled_after_return_does_not_access_backend_or_repository(self):
         task = ConsumerHandoffMixinTask()
