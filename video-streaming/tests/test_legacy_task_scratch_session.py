@@ -517,7 +517,7 @@ class LegacyTaskScratchSessionTests(unittest.TestCase):
         )
         consumer = session.finish_consumer_handoff(handoff, "COMPLETE")
 
-        self.assertEqual(consumer["state"], "COMPLETE")
+        self.assertEqual(repository.consumer_state, "COMPLETE")
         self.assertEqual(repository.child["state"], "COMPLETE")
         self.assertEqual(handoff.heartbeat.stopped, 1)
         self.assertTrue(handoff._finished)
