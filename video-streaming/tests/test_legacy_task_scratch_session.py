@@ -949,6 +949,33 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             ),
         )
 
+    def test_disabled_flag_preserves_legacy_output_consumer_arguments(self):
+        task = ConsumerHandoffMixinTask()
+        repo_patch, session_patch = self._patch_session()
+        legacy_kwargs = {
+            "request_id": "job-1",
+            "output_id": "p0",
+            "video_path": "/legacy/inputs/video.mp4",
+            "watermark_path": "/legacy/inputs/watermark.png",
+            "output_path": "/legacy/outputs/p0",
+            "legacy_video_execution_id": "input-execution",
+            "legacy_video_consumer_key": "p0",
+            "legacy_watermark_execution_id": "watermark-execution",
+            "legacy_watermark_consumer_key": "p0",
+        }
+
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \\
+             repo_patch, session_patch:
+            result = task(**legacy_kwargs)
+
+        self.assertEqual(result, legacy_kwargs)
+        self.assertEqual(task.called_kwargs, legacy_kwargs)
+        self.repository.get_legacy_task_consumer.assert_not_called()
+        self.repository.get_legacy_task_consumer_result.assert_not_called()
+        self.session.acquire_consumer_handoff.assert_not_called()
+        self.session.finish_consumer_handoff.assert_not_called()
+
     def test_injects_worker_local_path_and_finishes_after_success(self):
         task = ConsumerHandoffMixinTask()
         repo_patch, session_patch = self._patch_session()
