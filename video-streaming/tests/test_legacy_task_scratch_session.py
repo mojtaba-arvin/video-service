@@ -965,7 +965,8 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         }
 
         with patch.object(
-                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), repo_patch, session_patch:
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
+             repo_patch, session_patch:
             result = task(**legacy_kwargs)
 
         self.assertEqual(result, legacy_kwargs)
