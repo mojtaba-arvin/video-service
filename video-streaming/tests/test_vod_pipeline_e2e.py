@@ -179,10 +179,8 @@ class GrpcCeleryVodEndToEndTests(unittest.TestCase):
         cls.root = Path(cls.temp_dir.name)
         cls.download_dir = cls.root / "downloads"
         cls.processed_dir = cls.root / "processed"
-        cls.legacy_scratch_dir = cls.root / "legacy-task-scratch"
         cls.download_dir.mkdir()
         cls.processed_dir.mkdir()
-        cls.legacy_scratch_dir.mkdir(mode=0o700)
 
         cls.env_path = (
             Path(__file__).resolve().parents[1]
@@ -196,6 +194,7 @@ class GrpcCeleryVodEndToEndTests(unittest.TestCase):
             "\n".join([
                 "CELERY_BROKER_URL=memory://",
                 "CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/1",
+                "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED=False",
                 "WORKFLOW_DATABASE_URL={}".format(
                     os.environ["WORKFLOW_DATABASE_URL"]
                 ),
@@ -228,10 +227,6 @@ class GrpcCeleryVodEndToEndTests(unittest.TestCase):
                         }],
                     },
                 })),
-                "WORKFLOW_HOST_WORKER_ID=e2e-vod-worker",
-                "WORKFLOW_LEGACY_TASK_SCRATCH_ROOT={}".format(
-                    cls.legacy_scratch_dir
-                ),
                 "TMP_DOWNLOADED_DIR={}/".format(cls.download_dir),
                 "TMP_PROCESSED_DIR={}/".format(cls.processed_dir),
                 "FFPROBE_BIN_PATH={}".format(shutil.which("ffprobe")),
