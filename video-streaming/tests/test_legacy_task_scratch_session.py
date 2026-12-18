@@ -1088,6 +1088,65 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             result_sha256="a" * 64,
         )
 
+    def test_prepared_result_reclaims_active_child_before_replay(self):
+        task = ConsumerHandoffMixinTask()
+        cached_result = {"directory": "/durable/output/playlist"}
+        self.repository.get_legacy_task_consumer_result.return_value = {
+            "result": cached_result,
+            "result_sha256": "a" * 64,
+        }
+        self.repository.get_legacy_task_consumer_attempt.return_value = {
+            "id": "child-execution",
+            "state": "ACTIVE",
+            "stage_key": "legacy-consumer:parent:consumer:0:{}".format(
+                legacy_task_scratch_module.legacy_task_consumer_task_id_digest(
+                    "task-1"
+                )
+            ),
+        }
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            result = task(
+                request_id="job-1",
+                output_id="p0",
+                legacy_video_execution_id="input-execution",
+                legacy_video_consumer_key="p0",
+            )
+
+        self.assertEqual(result, cached_result)
+        self.session.acquire_consumer_handoff.assert_called_once_with(
+            "input-execution",
+            "p0",
+            task.s3_service,
+            attempt_generation=0,
+            task_id="task-1",
+        )
+        self.session.finish_consumer_handoff.assert_called_once_with(
+            self.handoff, "PROCESSING_COMPLETE"
+        )
+        self.repository.finish_legacy_task_consumer_attempt.assert_not_called()
+
+    def test_exhausted_lease_retry_is_terminal_failure(self):
+        task = ConsumerHandoffMixinTask(raise_error=AttemptLeaseLost("lease lost"))
+        task.request.retries = settings.TASK_RETRY_FFMPEG_COMMAND_MAX
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            with self.assertRaises(AttemptLeaseLost):
+                task(
+                    request_id="job-1",
+                    output_id="p0",
+                    legacy_video_execution_id="input-execution",
+                    legacy_video_consumer_key="p0",
+                )
+
+        self.session.finish_consumer_handoff.assert_called_once_with(
+            self.handoff, "FAILED", error_code="consumer_task_failed"
+        )
+
     def test_retry_exception_keeps_consumer_pending(self):
         task = ConsumerHandoffMixinTask(raise_error=Retry())
         repo_patch, session_patch = self._patch_session()
