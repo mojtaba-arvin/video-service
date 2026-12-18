@@ -1,7 +1,7 @@
 # Product and OCI release contract
 
-**Status:** GHCR selected; release workflow implemented; first SemVer release remains unselected  
-**Current product version:** `0.0.0-dev` (unreleased sentinel; not a published release)
+**Status:** GHCR selected; release workflow implemented; first SemVer `0.1.0` selected in PR #547; first publication remains pending  
+**Current product version:** `0.1.0` (selected in PR #547; not yet published)
 
 ## Identity model
 
@@ -77,7 +77,7 @@ The first package publication may be created with GitHub's default package visib
 6. Generate and validate the release manifest, create a draft GitHub Release for the matching `v<product-version>` tag/commit, mark SemVer prereleases (for example `-rc.1`) as GitHub prereleases, attach the manifest, and publish the Release.
 7. Verify package visibility and the release/tag target. Deployment and rollback use only the immutable digest.
 
-The workflow is tag-triggered and refuses the unreleased `0.0.0-dev` sentinel. It does not publish on pull requests, mutable branches, or an arbitrary workflow-dispatch input. Existing version/source aliases are checked before build and are never overwritten; a partial publication requires explicit reconciliation rather than blind replay. The first release still requires a reviewed `VERSION` change and matching `vX.Y.Z` tag. After first publication, verify and, if necessary, set the GHCR package visibility to public before claiming public image availability.
+The workflow is tag-triggered and refuses the unreleased `0.0.0-dev` sentinel. PR #547 selects `VERSION=0.1.0`; that selection must merge to protected `main` before creating the matching `v0.1.0` tag. The workflow does not publish on pull requests, mutable branches, or an arbitrary workflow-dispatch input. Existing version/source aliases are checked before build and are never overwritten; a partial publication requires explicit reconciliation rather than blind replay. After the merge, require exact-main CI success before the tag-triggered publish. After first publication, verify and, if necessary, set the GHCR package visibility to public before claiming public image availability.
 
 ## Rollback
 
