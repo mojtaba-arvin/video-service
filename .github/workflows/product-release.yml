@@ -232,7 +232,8 @@ jobs:
         run: |
           set -euo pipefail
           release_args=(--draft --title "$RELEASE_TAG" --generate-notes --target "$SOURCE_SHA")
-          if [[ "$PRODUCT_VERSION" == *-* ]]; then
+          precedence_version="${PRODUCT_VERSION%%+*}"
+          if [[ "$precedence_version" == *-* ]]; then
             release_args+=(--prerelease)
           fi
           gh release create "$RELEASE_TAG" "${release_args[@]}"
