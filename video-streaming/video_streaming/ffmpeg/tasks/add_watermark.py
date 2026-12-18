@@ -13,7 +13,7 @@ from video_streaming.core.constants import CacheKeysTemplates
 from video_streaming.core.tasks import ChainCallbackMixin
 from video_streaming.ffmpeg.utils import FfmpegCallback, get_time, \
     time_left
-from video_streaming.ffmpeg.constants import TASK_DECORATOR_KWARGS
+from video_streaming.ffmpeg.constants.task_options import LEGACY_TASK_DECORATOR_KWARGS
 from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.domain import AttemptLeaseLost
 from video_streaming.workflows.lease import AttemptLeaseHeartbeat
@@ -68,7 +68,7 @@ class AddWatermarkTask(
 
 @celery_app.task(name="add_watermark",
                  base=AddWatermarkTask,
-                 **TASK_DECORATOR_KWARGS)
+                 **LEGACY_TASK_DECORATOR_KWARGS)
 def add_watermark(
         self,
         *args,
