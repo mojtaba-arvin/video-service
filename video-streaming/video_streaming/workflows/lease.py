@@ -29,6 +29,7 @@ class AttemptLeaseHeartbeat:
         "_last_renewed",
         "_lost",
         "_lock",
+        "_lifecycle_lock",
     )
 
     def __init__(
@@ -66,6 +67,7 @@ class AttemptLeaseHeartbeat:
         self._last_renewed = monotonic()
         self._lost = False
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
 
     def __reduce__(self):
         raise TypeError(
@@ -231,7 +233,7 @@ class LegacyTaskExecutionHeartbeat:
 
     def start_background_renewal(self):
         """Keep the lease alive while a task reads or processes its input."""
-        with self._lock:
+        with self._lifecycle_lock:
             if self._renewal_thread is not None and self._renewal_thread.is_alive():
                 return False
             stop_event = threading.Event()
@@ -255,14 +257,14 @@ class LegacyTaskExecutionHeartbeat:
 
     def stop_background_renewal(self):
         """Stop the worker-local renewer after durable finalization."""
-        with self._lock:
+        with self._lifecycle_lock:
             stop_event = self._renewal_stop
             thread = self._renewal_thread
             if stop_event is not None:
                 stop_event.set()
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=max(1.0, min(5.0, self._renew_interval)))
-        with self._lock:
+        with self._lifecycle_lock:
             if (
                     self._renewal_thread is thread
                     and (thread is None or not thread.is_alive())):
