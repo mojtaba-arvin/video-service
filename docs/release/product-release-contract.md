@@ -52,9 +52,32 @@ The machine-readable contract is `schemas/release-manifest-v1.schema.json`. A re
 
 The semantic validator rejects missing source identity or digest, provenance that names a different digest or source commit, and a release tag/target that does not match the product version/source commit. Schema validity alone does not verify a cryptographic signature.
 
-## Publication sequence (not enabled yet)
+## Selected registry and package contract
 
-1. Select and verify the OCI registry, package owner, visibility and retention policy. These are maintainer/operator decisions and are intentionally not guessed in this change.
+**Registry selected:** GitHub Container Registry (GHCR).
+
+- Registry host: `ghcr.io`
+- Canonical image repository: `ghcr.io/mojtaba-arvin/video-service`
+- Package owner: `mojtaba-arvin` (same owner as the source repository)
+- Desired package visibility: **public**, matching this public self-hosted product repository.
+- Release tags: the OCI-safe mapped `v<product-version>` and `sha-<full-source-sha>`; deployment identity remains the registry-returned digest.
+- Retention: retain all versioned release tags and their digests; do not apply automated deletion to released image versions. Unreferenced build cache is outside this package contract.
+
+GHCR is selected because the source, Actions identity, release notes, and provenance all live in the same GitHub owner boundary. This avoids introducing a second registry account or long-lived registry credential. The release workflow uses the repository-scoped `GITHUB_TOKEN` with `packages:write`.
+
+The first package publication may be created with GitHub's default package visibility. The package must be verified as public in GitHub Packages before calling the product image publicly consumable; the workflow does not claim that a public source repository automatically makes the container package public. The maintainer must complete the one-time package visibility setting in GitHub Packages if GitHub creates it as private.
+
+## Publication sequence
+
+1. The selected registry/package is `ghcr.io/mojtaba-arvin/video-service`; verify the package owner, linked source repository and public visibility after its first publication.
+2. Build once from a version tag that points to a commit reachable from protected `main`, after that exact commit's main CI run succeeds.
+3. Smoke-test the exact locally built image before pushing. Push the same tested image under the mapped product-version and full-source-SHA tags.
+4. Read the registry-returned immutable manifest digest, pull and smoke-test the exact image by digest.
+5. Generate a signed GitHub/Sigstore provenance attestation whose subject is that digest and verify it independently with GitHub CLI.
+6. Generate and validate the release manifest, create a draft GitHub Release for the matching `vX.Y.Z` tag/commit, attach the manifest, and publish the Release.
+7. Verify package visibility and the release/tag target. Deployment and rollback use only the immutable digest.
+
+The workflow is tag-triggered and refuses the unreleased `0.0.0-dev` sentinel. It does not publish on pull requests, mutable branches, or an arbitrary workflow-dispatch input.
 2. Build once from an exact protected source revision after its required checks pass.
 3. Test the exact final image (runtime imports, FFmpeg/FFprobe, migrations/compatibility as applicable) before publication.
 4. Publish the tested image, read back the registry-returned manifest digest, and write the release manifest.
