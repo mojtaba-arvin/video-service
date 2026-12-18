@@ -163,7 +163,7 @@ Baseline on `main` as verified on 2026-12-18:
 - [PR #528](https://github.com/mojtaba-arvin/video-service/pull/528) merged at `05b769344f9f227aafe885bafb2752c08fc93a6a`, reconciling the roadmap/current-state documents.
 - Exact-head PR CI [#50222770303](https://github.com/mojtaba-arvin/video-service/actions/runs/50222770303) and post-merge full main validation [#50223331155](https://github.com/mojtaba-arvin/video-service/actions/runs/50223331155) both succeeded. The post-merge run covered Python 3.9/3.12, PostgreSQL, Redis/Celery recovery, real OS-process worker kill/restart, S3/KMS, full VOD runtime, Docker Compose, container build, Linux cgroup v2, and required Quality gates.
 - Issues #505 and #506 are closed. The implementation slices #71, #74, #76, #79, #80, #81, #82, and #306 are also closed; their follow-up operational or legal gates are tracked separately below.
-- The only open PR was the roadmap reconciliation PR #528; it is merged. Three superseded issue-505 source branches remain only because the Gateway App installation lacks the permissions required by GH-005. Issue #527 records the exact refs, verified permissions, and owner action; no PAT, force-push, or protection bypass is used.
+- PR #528 merged the previous current-state reconciliation. This roadmap refresh is documentation-only and does not leave product implementation in an open PR. Three superseded issue-505 source branches remain only because the Gateway App installation lacks the permissions required by GH-005. Issue #527 records the exact refs, verified permissions, and owner action; no PAT, force-push, or protection bypass is used.
 
 ### Next execution order
 
