@@ -631,7 +631,9 @@ class LegacyInputFunnelTests(unittest.TestCase):
         video_path = "/legacy/inputs/job-1/0/video.mp4"
         watermark_path = "/legacy/inputs/job-1/0/watermark.png"
         repository_lookup = Mock(
-            side_effect=AssertionError("disabled scratch must not register consumers")
+            side_effect=AssertionError(
+                "disabled scratch must not register consumers"
+            )
         )
         with patch.object(
                 settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
