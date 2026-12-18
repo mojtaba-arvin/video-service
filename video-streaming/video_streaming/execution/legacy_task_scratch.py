@@ -926,12 +926,17 @@ class LegacyTaskConsumerHandoffMixin:
                         self._finalize_prepared_legacy_consumer_result(
                             repository, task_id, result_record
                         )
-            except Exception:
+            except Exception as exc:
                 self.logger.exception(
                     "Unable to finalize successful legacy consumer replay result",
                     extra={"task_id": task_id},
                 )
-                raise
+                retries = int(getattr(self.request, "retries", 0) or 0)
+                raise self.retry(
+                    exc=exc,
+                    countdown=min(300, 5 * (2 ** min(retries, 6))),
+                    max_retries=1000,
+                )
         return super().after_return(
             status, retval, task_id, args, kwargs, einfo
         )
