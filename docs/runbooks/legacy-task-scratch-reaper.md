@@ -45,8 +45,8 @@ retries are quarantined.
 The output-consumer path stores a bounded JSON result and exact
 parent/consumer/child bindings in the separate
 `workflow_legacy_task_consumer_results` table before returning from the task
-body. The child first transitions to terminal `PROCESSING_COMPLETE` while
-the parent consumer remains pending; Celery then persists backend `SUCCESS`.
+body. The child execution first transitions to terminal `COMPLETE` through the
+`PROCESSING_COMPLETE` outcome while the parent consumer remains pending; Celery then persists backend `SUCCESS`.
 The success-return hook verifies that backend state, finalizes the exact
 consumer binding, and deletes the prepared record. The record bridges both the
 worker-loss window before the child transition and the gap between child
