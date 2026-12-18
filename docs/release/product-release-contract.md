@@ -74,7 +74,7 @@ The first package publication may be created with GitHub's default package visib
 3. Smoke-test the exact locally built image before pushing. Push the same tested image under the mapped product-version and full-source-SHA tags.
 4. Read the registry-returned immutable manifest digest, pull and smoke-test the exact image by digest.
 5. Generate a signed GitHub/Sigstore provenance attestation whose subject is that digest and verify it independently with GitHub CLI.
-6. Generate and validate the release manifest, create a draft GitHub Release for the matching `vX.Y.Z` tag/commit, attach the manifest, and publish the Release.
+6. Generate and validate the release manifest, create a draft GitHub Release for the matching `v<product-version>` tag/commit, mark SemVer prereleases (for example `-rc.1`) as GitHub prereleases, attach the manifest, and publish the Release.
 7. Verify package visibility and the release/tag target. Deployment and rollback use only the immutable digest.
 
 The workflow is tag-triggered and refuses the unreleased `0.0.0-dev` sentinel. It does not publish on pull requests, mutable branches, or an arbitrary workflow-dispatch input. Existing version/source aliases are checked before build and are never overwritten; a partial publication requires explicit reconciliation rather than blind replay. The first release still requires a reviewed `VERSION` change and matching `vX.Y.Z` tag. After first publication, verify and, if necessary, set the GHCR package visibility to public before claiming public image availability.

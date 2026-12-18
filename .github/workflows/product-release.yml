@@ -227,12 +227,16 @@ jobs:
       - name: Create a draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          PRODUCT_VERSION: ${{ steps.identity.outputs.product_version }}
+        shell: bash
         run: |
-          gh release create "$RELEASE_TAG" \
-            --draft \
-            --title "$RELEASE_TAG" \
-            --generate-notes \
-            --target "$SOURCE_SHA"
+          set -euo pipefail
+          release_args=(--draft --title "$RELEASE_TAG" --generate-notes --target "$SOURCE_SHA")
+          precedence_version="${PRODUCT_VERSION%%+*}"
+          if [[ "$precedence_version" == *-* ]]; then
+            release_args+=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" "${release_args[@]}"
 
       - name: Attach the machine-readable release manifest
         env:
