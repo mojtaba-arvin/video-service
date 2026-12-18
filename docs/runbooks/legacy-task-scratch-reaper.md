@@ -123,7 +123,7 @@ migration and rollback verification.
    the actual Celery worker host. Confirm that the reaper and worker see the
    same canonical root and host PID namespace.
 2. With both flags false, verify the code-level suites and migrations represented
-   by PRs #538, #540, and #543. Confirm that path traversal, symlink, root/child
+   by PRs #536, #538, #540, and #543. Confirm that path traversal, symlink, root/child
    replacement, foreign worker/boot, PID reuse, live-process, and retry-exhaustion
    cases fail closed or quarantine without deleting outside data.
 3. Enable `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` only in a staging/canary
