@@ -869,7 +869,7 @@ class LegacyTaskConsumerPreparedResultTests(unittest.TestCase):
 
         consumer = session.finish_consumer_handoff(handoff, "COMPLETE")
 
-        self.assertEqual(consumer["state"], "COMPLETE")
+        self.assertEqual(repository.consumer_state, "COMPLETE")
         self.assertEqual(repository.child["state"], "COMPLETE")
         self.assertEqual(heartbeat.stopped, 1)
 
@@ -1042,7 +1042,15 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             )
             task.after_return("SUCCESS", result, "task-1", (), {}, None)
 
-        self.repository.finish_legacy_task_consumer_attempt.assert_not_called()
+        self.repository.finish_legacy_task_consumer_attempt.assert_called_once_with(
+            "input-execution",
+            "p0",
+            "child-execution",
+            None,
+            "COMPLETE",
+            task_id="task-1",
+            result_sha256="a" * 64,
+        )
         self.repository.delete_legacy_task_consumer_result.assert_called_once_with(
             "task-1", result_sha256="a" * 64
         )
@@ -1118,15 +1126,8 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         self.assertEqual(result, cached_result)
         self.assertIsNone(task.called_kwargs)
         self.session.acquire_consumer_handoff.assert_not_called()
-        self.repository.finish_legacy_task_consumer_attempt.assert_called_once_with(
-            "input-execution",
-            "p0",
-            "child-execution",
-            None,
-            "COMPLETE",
-            task_id="task-1",
-            result_sha256="a" * 64,
-        )
+        self.repository.finish_legacy_task_consumer_attempt.assert_not_called()
+        self.repository.delete_legacy_task_consumer_result.assert_not_called()
 
     def test_backend_success_reconstructs_missing_prepared_result_bindings(self):
         task = ConsumerHandoffMixinTask()
@@ -1395,6 +1396,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             }
             self.repository.get_legacy_task_consumer_attempt.return_value = {
                 "id": "child-execution",
+                "state": "COMPLETE",
                 "stage_key": "legacy-consumer:parent:consumer:0:{}".format(
                     legacy_task_scratch_module.legacy_task_consumer_task_id_digest(
                         "task-1"
@@ -1412,15 +1414,7 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         self.assertEqual(replayed, prepared_result)
         self.assertIsNone(task.called_kwargs)
         self.session.acquire_consumer_handoff.assert_called_once()
-        self.repository.finish_legacy_task_consumer_attempt.assert_called_once_with(
-            "input-execution",
-            "p0",
-            "child-execution",
-            None,
-            "COMPLETE",
-            task_id="task-1",
-            result_sha256="a" * 64,
-        )
+        self.repository.finish_legacy_task_consumer_attempt.assert_not_called()
 
     def test_finalization_failure_does_not_return_task_success(self):
         task = ConsumerHandoffMixinTask()
