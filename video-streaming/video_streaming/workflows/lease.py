@@ -29,7 +29,6 @@ class AttemptLeaseHeartbeat:
         "_last_renewed",
         "_lost",
         "_lock",
-        "_lifecycle_lock",
     )
 
     def __init__(
@@ -67,7 +66,6 @@ class AttemptLeaseHeartbeat:
         self._last_renewed = monotonic()
         self._lost = False
         self._lock = threading.Lock()
-        self._lifecycle_lock = threading.Lock()
 
     def __reduce__(self):
         raise TypeError(
@@ -137,6 +135,7 @@ class LegacyTaskExecutionHeartbeat:
         "_last_renewed",
         "_lost",
         "_lock",
+        "_lifecycle_lock",
         "_renewal_stop",
         "_renewal_thread",
     )
@@ -177,6 +176,7 @@ class LegacyTaskExecutionHeartbeat:
         self._last_renewed = monotonic()
         self._lost = False
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
         self._renewal_stop = None
         self._renewal_thread = None
 
