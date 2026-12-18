@@ -87,6 +87,27 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Refuse to overwrite an existing release tag
+        env:
+          VERSION_TAG: ${{ steps.identity.outputs.version_tag }}
+          SOURCE_TAG: ${{ steps.identity.outputs.source_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tag in "$VERSION_TAG" "$SOURCE_TAG"; do
+            if docker buildx imagetools inspect "$IMAGE:$tag" >/dev/null 2>&1; then
+              echo "Refusing to overwrite existing immutable release alias: $tag" >&2
+              exit 1
+            fi
+          done
+
       - name: Build the release image once for the target runtime
         env:
           PRODUCT_VERSION: ${{ steps.identity.outputs.product_version }}
@@ -131,13 +152,6 @@ jobs:
               cd ..
               PYTHONPATH=/opt/workdir/video-streaming python -c "from video_streaming.grpc.server import GrpcServer; from video_streaming.celery import celery_app; from video_streaming.workflows.repository import WorkflowRepository"
             '
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish the already-tested image
         id: publish
@@ -187,7 +201,7 @@ jobs:
               "source_commit": os.environ["SOURCE_SHA"],
               "image": {
                   "registry": os.environ["REGISTRY"],
-                  "repository": os.environ["IMAGE"],
+                  "repository": os.environ["IMAGE"].removeprefix(os.environ["REGISTRY"] + "/"),
                   "version_tag": os.environ["VERSION_TAG"],
                   "source_tag": os.environ["SOURCE_TAG"],
                   "digest": os.environ["IMAGE_DIGEST"],
