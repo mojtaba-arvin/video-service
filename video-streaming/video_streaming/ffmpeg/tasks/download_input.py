@@ -51,18 +51,21 @@ def download_input(self,
                    legacy_watermark_execution_id: str = None
                    ) -> dict:
     """Download an input to worker-local scratch or the legacy path."""
-    input_execution_id = None
+    input_execution_id = (
+        legacy_video_execution_id
+        if input_type == InputType.VIDEO_INPUT
+        else legacy_watermark_execution_id
+    )
+    scratch_mode = (
+        settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+        or bool(input_execution_id)
+    )
     source_reference = None
     repository = None
     original_execution = None
-    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+    if scratch_mode:
         if s3_input_key is not None:
             raise ValueError("raw source keys are not accepted in scratch mode")
-        input_execution_id = (
-            legacy_video_execution_id
-            if input_type == InputType.VIDEO_INPUT
-            else legacy_watermark_execution_id
-        )
         if not input_execution_id:
             raise RuntimeError(
                 "durable legacy input execution identifier is missing"
@@ -158,7 +161,7 @@ def download_input(self,
 
     if (
             self.is_forced_to_stop(request_id)
-            and not settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED):
+            and not scratch_mode):
         raise self.raise_revoke(request_id)
 
     self.save_primary_status(
@@ -177,7 +180,7 @@ def download_input(self,
         else watermark_details
     )
 
-    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+    if scratch_mode:
         session = current_legacy_task_scratch_session(repository)
         claim = repository.claim_legacy_task_execution(
             execution_id,

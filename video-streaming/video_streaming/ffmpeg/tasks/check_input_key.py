@@ -59,14 +59,18 @@ def check_input_key(self,
 
     """
 
-    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+    execution_id = (
+        legacy_video_execution_id
+        if input_type == InputType.VIDEO_INPUT
+        else legacy_watermark_execution_id
+    )
+    scratch_mode = (
+        settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+        or bool(execution_id)
+    )
+    if scratch_mode:
         if s3_input_key is not None:
             raise ValueError("raw source keys are not accepted in scratch mode")
-        execution_id = (
-            legacy_video_execution_id
-            if input_type == InputType.VIDEO_INPUT
-            else legacy_watermark_execution_id
-        )
         if not execution_id:
             raise RuntimeError(
                 "durable legacy input execution identifier is missing"
@@ -101,7 +105,7 @@ def check_input_key(self,
 
     # object_details is None for 404 or 403 reason
     if not object_details:
-        if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
+        if scratch_mode:
             repository = get_workflow_repository()
             execution_snapshot = (
                 repository.fail_legacy_task_execution_if_pending(

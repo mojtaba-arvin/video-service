@@ -78,12 +78,24 @@ def analyze_input(self,
 
     """
 
+    parent_execution_id = (
+        legacy_video_execution_id
+        if input_type == InputType.VIDEO_INPUT
+        else legacy_watermark_execution_id
+    )
+    scratch_mode = (
+        settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+        or bool(parent_execution_id)
+    )
     self.check_analyze_requirements(
         request_id=request_id,
         input_number=input_number,
         video_path=video_path,
         watermark_path=watermark_path,
-        input_type=input_type)
+        input_type=input_type,
+        legacy_execution_id=parent_execution_id,
+        scratch_mode=scratch_mode,
+    )
 
     if self.is_forced_to_stop(request_id):
         raise self.raise_revoke(request_id)
@@ -95,12 +107,7 @@ def analyze_input(self,
         request_id
     )
 
-    if settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
-        parent_execution_id = (
-            legacy_video_execution_id
-            if input_type == InputType.VIDEO_INPUT
-            else legacy_watermark_execution_id
-        )
+    if scratch_mode:
         if not parent_execution_id:
             raise RuntimeError(
                 "durable legacy input execution identifier is missing"

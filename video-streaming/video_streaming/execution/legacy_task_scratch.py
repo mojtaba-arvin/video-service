@@ -609,12 +609,23 @@ class LegacyTaskConsumerHandoffMixin:
 
     legacy_input_consumer_bindings = ()
 
-    def __call__(self, *args, **kwargs):
-        if not settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED:
-            return super().__call__(*args, **kwargs)
+    def _has_legacy_consumer_metadata(self, kwargs):
+        kwargs = kwargs or {}
+        for execution_arg, consumer_arg, _path_arg in (
+                self.legacy_input_consumer_bindings or ()):
+            if (
+                    kwargs.get(execution_arg) is not None
+                    or kwargs.get(consumer_arg) is not None):
+                return True
+        return False
 
+    def __call__(self, *args, **kwargs):
         bindings = tuple(self.legacy_input_consumer_bindings or ())
         if not bindings:
+            return super().__call__(*args, **kwargs)
+        if (
+                not settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                and not self._has_legacy_consumer_metadata(kwargs)):
             return super().__call__(*args, **kwargs)
 
         kwargs = dict(kwargs)
@@ -979,8 +990,12 @@ class LegacyTaskConsumerHandoffMixin:
     def after_return(self, status, retval, task_id, args, kwargs, einfo):
         if (
                 status == "SUCCESS"
-                and settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
-                and self.legacy_input_consumer_bindings):
+                and self.legacy_input_consumer_bindings
+                and (
+                    settings.WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED
+                    or self._has_legacy_consumer_metadata(kwargs)
+                )
+        ):
             try:
                 task_result = self.backend.get_task_meta(task_id) or {}
                 if task_result.get("status") == "SUCCESS":
