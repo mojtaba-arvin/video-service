@@ -897,6 +897,7 @@ class ConsumerHandoffMixinTask(
         LegacyTaskConsumerHandoffMixin, ConsumerHandoffMixinBase):
     legacy_input_consumer_bindings = (
         ("legacy_video_execution_id", "legacy_video_consumer_key", "video_path"),
+        ("legacy_watermark_execution_id", "legacy_watermark_consumer_key", "watermark_path"),
     )
 
     def __init__(self, raise_error=None, forced=False):
