@@ -1,10 +1,10 @@
 # Product execution plan
 
-> **Current branch policy (2026-12-17):** `main` is the only supported PR/CI integration branch. References to `develop` in the dated checkpoints and merged-PR history below describe the branch state at those historical points; they are not current instructions to target `develop`.
+> **Current branch policy (2026-12-18):** `main` is the only supported PR/CI integration branch. References to `develop` in dated checkpoints and merged-PR history below are historical only. Live branch inventory at baseline `d72cbc1b63df057fc55497ff0e35daa8bf451ad7` contained only protected `main`, with no open PRs.
 
 - **Status:** Active product plan
-- **Baseline:** `dc93324abc8f8ee6e70489764c06f1ab1ddbc20a` (merged PR #173)
-- **Last reviewed:** 2026-12-16
+- **Baseline:** `d72cbc1b63df057fc55497ff0e35daa8bf451ad7` (live `main` after PR #550 and product release `v0.1.0`)
+- **Last reviewed:** 2026-12-18
 - **Parent backlog:** [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54)
 - **Planning rule:** Sequence by dependency and risk; execute independent workstreams in parallel.
 - **Status precedence:** Sections 1–5 are strategic constraints. The latest dated execution-status section is authoritative; earlier dated checkpoints are retained as history and must not override later verified state. The [verified current-state document](../architecture/current-state.md) is the implementation inventory, and the [roadmap](../roadmap/README.md) is the outcome-status index.
@@ -73,7 +73,7 @@ Deliver:
 
 **Exit gate:** unauthorized or cross-tenant requests cannot access resources; SSRF and replay tests pass; webhook delivery is bounded and auditable; the production-shaped Python 3.12 image completes the full VOD path and migrations.
 
-**Governance state (2026-11-24):** the active `Protect develop` ruleset now requires pull requests and the stable aggregate `Quality gates` check, preserves deletion/non-fast-forward protection, and has no bypass actors. Verify the required check on a PR targeting `develop`; keep this gate green.
+**Historical governance note (2026-11-24):** the former `Protect develop` ruleset was superseded by the active `Protect main` ruleset after the default-branch migration. Current PRs must target `main`; the `develop` references in this dated checkpoint are not actionable.
 
 ### Gate C — Measurable quality and economics (P1)
 
@@ -473,7 +473,7 @@ Keep `ATTEMPT_CGROUP_V2_ENABLED=false` and disk enforcement disabled until deplo
 
 - #73: production OIDC/JWKS and tenant-policy provisioning/reconciliation, legacy unowned-Job reconciliation, approved secret migration, staging evidence, and receiver-owned replay suppression (#315).
 - #369: deployed cgroup-v2 delegation and signed termination-receipt acceptance.
-- #430: GHCR selected and release workflow merged. This PR selects `0.1.0` and is awaiting merge; first package publication, public-visibility read-back, immutable digest/provenance verification and matching `v0.1.0` GitHub Release/tag remain open; no release is published.
+- #430: product `0.1.0` is published as GitHub Release/tag [`v0.1.0`](https://github.com/mojtaba-arvin/video-service/releases/tag/v0.1.0) at source `d72cbc1b63df057fc55497ff0e35daa8bf451ad7`. Main CI [#50275218721](https://github.com/mojtaba-arvin/video-service/actions/runs/50275218721) and release workflow [#50279024707](https://github.com/mojtaba-arvin/video-service/actions/runs/50279024707) passed. GHCR image `ghcr.io/mojtaba-arvin/video-service` was published and smoke-tested by immutable digest `sha256:513b52dbe534985fc69408f4cd25b34767ef3b507dc8737c1a7edd731d5c129b`; signed provenance was independently verified and `release-manifest.json` attached to the Release. Package visibility/anonymous pull and retention still need independent verification.
 - #261, #262, #301, #309, #315: data-retention approval, licensed multi-source codec/GPU corpus, ingestion/backpressure measurement, real edge/network economics, and receiver-side webhook deduplication remain evidence/owner-dependent gates.
 
 
@@ -518,3 +518,12 @@ PR [#520](https://github.com/mojtaba-arvin/video-service/pull/520) merged at `70
 The fixed decoder issue is resolved and the full licensed Sintel H.264/HEVC/AV1 pilot passed on merged commit `068e2563e03cd284c4f3475b954c5208d0b999db` ([run #49057303248](https://github.com/mojtaba-arvin/video-service/actions/runs/49057303248), artifact ID `16654177276`). The artifact is SHA-256 pinned and includes the CC BY 3.0 source manifest, toolchain fingerprints, raw JSONL and report. Three selected-CRF repetitions per codec reached the VMAF 93 target. Median H.264, HEVC and AV1 encode times were 23.711 s, 52.524 s and 150.372 s respectively; median output sizes were 9,764,666, 5,782,525 and 3,285,226 bytes. A derived normalized resource index using `relative-resource-index-v1` is 90.3926, 205.6467 and 588.4351 RUNIT respectively. Memory GiB-seconds are computed per repetition as peak RSS × that repetition's encode wall time, then the median of those products is used. RUNIT is explicitly not USD/EUR or provider billing.
 
 This closes the earlier AV1 decoder failure and supplies the first licensed-source comparison, but not the P1 evidence gate: #262 still requires a representative multi-source corpus and GPU/device/driver telemetry; #75 still requires broader content and player/device compatibility plus GPU, scratch, egress, retention, idle and provider-invoice measurements. #301 still requires a separate fixed-corpus progressive-ingestion comparison with first-useful-prefix/final-artifact p50/p95 and multi-worker backpressure. No codec default is changed, no cost-saving claim is made, and no provider-billing total is inferred.
+
+
+## 28. Product release and live branch inventory reconciliation (2026-12-18)
+
+**Product release:** `VERSION=0.1.0` is published as Git tag and GitHub Release [`v0.1.0`](https://github.com/mojtaba-arvin/video-service/releases/tag/v0.1.0), targeting exact source commit `d72cbc1b63df057fc55497ff0e35daa8bf451ad7`. Protected-main CI [run #50275218721](https://github.com/mojtaba-arvin/video-service/actions/runs/50275218721) and the tag-triggered Product OCI release [run #50279024707](https://github.com/mojtaba-arvin/video-service/actions/runs/50279024707) both succeeded. The release built and smoke-tested the image before publication, pushed version and source-SHA tags, pulled and smoke-tested the registry digest `sha256:513b52dbe534985fc69408f4cd25b34767ef3b507dc8737c1a7edd731d5c129b`, generated signed Build Provenance, independently verified the attestation, and attached the machine-readable `release-manifest.json` to the GitHub Release. Deployment must pin the digest. Package visibility/anonymous pull access and retention remain unverified; no public-visibility claim is made.
+
+**Branch lifecycle:** live GitHub branch inventory at baseline `d72cbc1b63df057fc55497ff0e35daa8bf451ad7` returned only protected `main`; the open-PR inventory was empty. All five cleanup refs listed in the historical closed Issue #527 were individually checked and returned 404: `work/issue-505-execution`, `fix/issue-505-clean-pr-history`, `fix/issue-505-merge-history`, `fix/issue-469-fence-legacy-removal-paths`, and `test/issue-469-legacy-request-path-traversal`. They are no longer live cleanup work. Any new branch must have a current Issue/PR dependency and follow the stable `work/issue-N-execution` naming convention; merge through protected `main` and verify auto-deletion.
+
+**Remaining external/repository acceptance:** #430 is limited to package visibility/anonymous pull and retention policy read-back. #469 still requires owning-host reaper acceptance, end-to-end migration/rollback across output consumers and in-flight task reconciliation, and final shared-root/Compose-mount retirement. #72/#470 still require actual worker-host filesystem/cgroup evidence, quota backend selection, hard byte enforcement, and privileged Linux acceptance. Keep scratch, reaper, durable-dispatch, cgroup and disk-enforcement flags disabled until their individual acceptance gates pass.
