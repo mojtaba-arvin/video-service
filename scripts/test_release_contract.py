@@ -1,5 +1,6 @@
 import json
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -37,7 +38,11 @@ def valid_manifest():
 
 class ReleaseManifestTests(unittest.TestCase):
     def test_accepts_canonical_unreleased_version(self):
-        self.assertEqual(read_product_version(Path("VERSION")), "0.0.0-dev")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "VERSION"
+            with path.open("w", encoding="utf-8", newline="") as stream:
+                stream.write("0.0.0-dev\n")
+            self.assertEqual(read_product_version(path), "0.0.0-dev")
 
     def test_semver_parser_rejects_noncanonical_values(self):
         for value in ("v1.2.3", "1.2", "01.2.3", "1.2.3-01", "release-latest", " 1.2.3"):
@@ -50,8 +55,6 @@ class ReleaseManifestTests(unittest.TestCase):
         self.assertTrue(is_valid_semver("1.2.3-01a"))
 
     def test_product_version_file_preserves_line_endings(self):
-        import tempfile
-
         for payload, expected in (
             (b"1.2.3\n", "1.2.3"),
             (b"1.2.3\r\n", "invalid"),
