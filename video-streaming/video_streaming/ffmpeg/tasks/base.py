@@ -144,16 +144,38 @@ class BaseStreamingTask(BaseTask, ABC):
         self.cache.incr(key)
         return self.cache.get(key)
 
+    @staticmethod
+    def _safe_legacy_removal_target(directory, configured_root, prefix):
+        """Return a direct, configured legacy scratch child or fail closed."""
+        if not directory or not configured_root:
+            return None
+
+        root = os.path.abspath(os.fspath(configured_root))
+        target = os.path.abspath(os.fspath(directory))
+        if (
+                os.path.realpath(root) != root
+                or os.path.realpath(target) != target
+                or os.path.islink(root)
+                or os.path.islink(target)
+                or not os.path.isdir(root)
+                or os.path.dirname(target) != root
+                or not os.path.basename(target).startswith(prefix)
+                or os.path.basename(target) == prefix):
+            return None
+        return target
+
     def inputs_remover(self,
                        directory: str = None,
                        request_id: str = None):
         if not directory:
             directory = self.get_inputs_root_directory(request_id)
 
-        # check remove directory is safe and not remove other inputs
-        if directory and directory != self.INPUTS_DIRECTORY_PREFIX:
+        target = self._safe_legacy_removal_target(
+            directory, self.TMP_DOWNLOADED_DIR, self.INPUTS_DIRECTORY_PREFIX
+        )
+        if target:
             shutil.rmtree(
-                directory,
+                target,
                 ignore_errors=False,
                 onerror=self.on_error_delete_inputs)
 
@@ -167,10 +189,12 @@ class BaseStreamingTask(BaseTask, ABC):
         if not directory:
             directory = self.get_outputs_root_directory(request_id)
 
-        # check remove directory is safe and not remove other outputs
-        if directory and directory != self.OUTPUTS_DIRECTORY_PREFIX:
+        target = self._safe_legacy_removal_target(
+            directory, self.TMP_PROCESSED_DIR, self.OUTPUTS_DIRECTORY_PREFIX
+        )
+        if target:
             shutil.rmtree(
-                directory,
+                target,
                 ignore_errors=False,
                 onerror=self.on_error_delete_outputs)
 
