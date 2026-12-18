@@ -1128,6 +1128,62 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             result_sha256="a" * 64,
         )
 
+    def test_backend_success_reconstructs_missing_prepared_result_bindings(self):
+        task = ConsumerHandoffMixinTask()
+        task.request.called_directly = False
+        result = {"directory": "/durable/output/playlist"}
+        task.backend.get_task_meta.return_value = {
+            "status": "SUCCESS",
+            "result": result,
+        }
+        task_digest = legacy_task_scratch_module.legacy_task_consumer_task_id_digest(
+            "task-1"
+        )
+        self.repository.get_legacy_task_consumer_attempt.return_value = {
+            "id": "child-execution",
+            "state": "COMPLETE",
+            "stage_key": "legacy-consumer:parent:consumer:0:{}".format(
+                task_digest
+            ),
+        }
+        binding = {
+            "parent_execution_id": "input-execution",
+            "consumer_key": "p0",
+            "child_execution_id": "child-execution",
+        }
+        self.repository.store_legacy_task_consumer_result.return_value = {
+            "result": result,
+            "result_sha256": "a" * 64,
+            "consumer_bindings": [binding],
+        }
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            returned = task(
+                request_id="job-1",
+                output_id="p0",
+                legacy_video_execution_id="input-execution",
+                legacy_video_consumer_key="p0",
+            )
+
+        self.assertEqual(returned, result)
+        self.repository.store_legacy_task_consumer_result.assert_called_once_with(
+            "task-1", result, consumer_bindings=[binding]
+        )
+        self.repository.finish_legacy_task_consumer_attempt.assert_called_once_with(
+            "input-execution",
+            "p0",
+            "child-execution",
+            None,
+            "COMPLETE",
+            task_id="task-1",
+            result_sha256="a" * 64,
+        )
+        self.repository.delete_legacy_task_consumer_result.assert_called_once_with(
+            "task-1", result_sha256="a" * 64
+        )
+
     def test_prepared_result_database_failure_retries_without_terminal_failure(self):
         task = ConsumerHandoffMixinTask()
         task.request.called_directly = False
