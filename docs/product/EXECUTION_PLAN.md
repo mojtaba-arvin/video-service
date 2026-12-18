@@ -176,7 +176,7 @@ Baseline on `main` as verified on 2026-12-18:
 7. **#301/#75 — complete incremental-ingestion and codec evidence on an approved corpus.** Fixed-corpus time-to-first-useful-output, full completion, multi-worker backpressure, representative licensed codec runs, and provider-cost reconciliation depend on legal corpus approval #262. Whole-file VOD remains the correctness baseline; no production codec default or savings claim follows from the single-source pilot.
 8. **#261 — obtain customer/legal retention and deletion policy.** Keep retention/deletion automation disabled until retention period, scope, legal hold, and audit requirements are approved.
 9. **#83 — keep Edge–Cloud research-only** until a real workload demonstrates measurable benefit and secure lease/fallback requirements are evidence-backed.
-10. **#527 — complete branch-lifecycle cleanup.** The owner-standing branch policy already authorizes deletion, but the Gateway App installation must first receive `contents:write`, `administration:read`, `pull_requests:read`, and `issues:read`. Then re-qualify GH-022 and execute exact-SHA GH-005 cleanup for the three superseded refs.
+10. **#527 — complete branch-lifecycle cleanup.** The owner-standing branch policy already authorizes deletion, but the Gateway App installation must first receive `contents:write`, `administration:read`, `pull_requests:read`, and `issues:read`. Then re-qualify GH-022 and execute exact-SHA GH-005 cleanup for four terminal refs: three superseded issue-505 refs with `DISCARD` and the closed PR #535 ref with `DELETE`.
 
 ## 7. Explicit no-go decisions for now
 
@@ -317,7 +317,7 @@ Issue #74 is closed after the supported Python 3.12 runtime and compatibility wo
 - **Fifth — #430:** select and review the first SemVer release version, create its protected-main tag, run the GHCR publish/provenance/manifest workflow, then verify the package's public visibility and image digest.
 - **Sixth — #301/#75/#262:** use an approved fixed/representative corpus for incremental-ingestion, codec, and provider-cost evidence.
 - **Seventh — #261/#83:** obtain retention/legal policy; defer Edge–Cloud until a measured workload justifies it.
-- **Branch cleanup — #527:** once the Gateway App installation permissions are updated, close the tracking issue before GH-005 preflight and delete only the three exact superseded refs. The owner-standing branch policy removes the need for a separate batch-authorization issue.
+- **Branch cleanup — #527:** once the Gateway App installation permissions are updated, close the tracking issue before GH-005 preflight and delete only the four exact terminal refs (three `DISCARD`, one `DELETE`). The owner-standing branch policy removes the need for a separate batch-authorization issue.
 
 ### Non-negotiable release switches
 
