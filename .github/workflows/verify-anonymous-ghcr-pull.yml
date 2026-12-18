@@ -1,0 +1,62 @@
+name: Verify anonymous GHCR pull
+run-name: Verify anonymous GHCR pull / v0.1.0
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/verify-anonymous-ghcr-pull.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: verify-anonymous-ghcr-pull-v0.1.0
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Pull published v0.1.0 digest without credentials
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      IMAGE_REF: ghcr.io/mojtaba-arvin/video-service@sha256:513b52dbe534985fc69408f4cd25b34767ef3b507dc8737c1a7edd731d5c129b
+      EXPECTED_VERSION: "0.1.0"
+      EXPECTED_SOURCE_SHA: d72cbc1b63df057fc55497ff0e35daa8bf451ad7
+    steps:
+      - name: Remove any pre-existing GHCR credentials
+        shell: bash
+        run: docker logout ghcr.io >/dev/null 2>&1 || true
+
+      - name: Pull the exact release digest anonymously
+        id: anonymous-pull
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "$IMAGE_REF"
+          echo "result=PASS" >> "$GITHUB_OUTPUT"
+
+      - name: Verify immutable digest and OCI identity labels
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo_digests="$(docker image inspect --format '{{json .RepoDigests}}' "$IMAGE_REF")"
+          printf '%s\\n' "$repo_digests" | grep -F "$IMAGE_REF" >/dev/null
+          actual_version="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE_REF")"
+          actual_source="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE_REF")"
+          test "$actual_version" = "$EXPECTED_VERSION"
+          test "$actual_source" = "$EXPECTED_SOURCE_SHA"
+
+      - name: Record public-pull evidence
+        shell: bash
+        run: |
+          {
+            echo "## Anonymous GHCR pull"
+            echo
+            echo "- Result: PASS"
+            echo "- Image: $IMAGE_REF"
+            echo "- Product version: $EXPECTED_VERSION"
+            echo "- Source commit: $EXPECTED_SOURCE_SHA"
+            echo "- Authentication: none; GHCR credentials were removed before pull."
+            echo "- Scope: verifies anonymous pull and immutable image identity; does not establish retention policy."
+          } >> "$GITHUB_STEP_SUMMARY"
