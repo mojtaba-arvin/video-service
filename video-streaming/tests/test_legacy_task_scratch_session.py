@@ -1128,6 +1128,27 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
             result_sha256="a" * 64,
         )
 
+    def test_prepared_result_database_failure_retries_without_terminal_failure(self):
+        task = ConsumerHandoffMixinTask()
+        task.request.called_directly = False
+        database_error = SQLAlchemyError("database temporarily unavailable")
+        self.repository.store_legacy_task_consumer_result.side_effect = database_error
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            with self.assertRaises(SQLAlchemyError):
+                task(
+                    request_id="job-1",
+                    output_id="p0",
+                    legacy_video_execution_id="input-execution",
+                    legacy_video_consumer_key="p0",
+                )
+
+        self.session.finish_consumer_handoff.assert_called_once_with(
+            self.handoff, "RETRYABLE", error_code="consumer_task_retryable"
+        )
+
     def test_prepared_result_reclaims_active_child_before_replay(self):
         task = ConsumerHandoffMixinTask()
         cached_result = {"directory": "/durable/output/playlist"}
