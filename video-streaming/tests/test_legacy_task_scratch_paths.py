@@ -47,6 +47,29 @@ class LegacyTaskScratchPathTests(unittest.TestCase):
             os.path.join(root, "processed", "outputs_job-123"),
         )
 
+    def test_request_id_cannot_escape_legacy_roots(self):
+        root = self.temp_root.name
+
+        class Task:
+            TMP_DOWNLOADED_DIR = os.path.join(root, "downloads")
+            TMP_PROCESSED_DIR = os.path.join(root, "processed")
+            INPUTS_DIRECTORY_PREFIX = "inputs_"
+            OUTPUTS_DIRECTORY_PREFIX = "outputs_"
+            _legacy_path_component = staticmethod(
+                BaseStreamingTask._legacy_path_component
+            )
+            get_inputs_root_directory = BaseStreamingTask.get_inputs_root_directory
+            get_outputs_root_directory = BaseStreamingTask.get_outputs_root_directory
+
+        task = Task()
+        for request_id in ("../outside", "/tmp/outside", "C:/temp/outside",
+                           "job/../../outside"):
+            with self.subTest(request_id=request_id):
+                with self.assertRaisesRegex(ValueError, "request_id"):
+                    task.get_inputs_root_directory(request_id)
+                with self.assertRaisesRegex(ValueError, "request_id"):
+                    task.get_outputs_root_directory(request_id)
+
     def test_legacy_removers_refuse_paths_outside_configured_roots(self):
         root = self.temp_root.name
         downloads = os.path.join(root, "downloads")
