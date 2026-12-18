@@ -294,3 +294,15 @@ ADR 0022 is merged in PR #491. The first #469 runtime/schema foundation merged i
 The host-local `LegacyTaskScratchReaper` merged in PR #495 at `679852f3cbb7cff978da8cbe4aa07e086cfb862f`. It adds terminal-execution-gated cleanup claims for `LEGACY_TASK` owners, host-scoped claims, bounded retry/quarantine, disabled-by-default settings, descriptor-relative no-follow deletion, exact PID/start-ticks checks, PostgreSQL/filesystem tests, and an operator runbook. Exact-head Quality gates, Dependency Review, PostgreSQL repository tests, Python 3.9/3.12 regression, documentation links and Local Docker Compose smoke passed.
 
 Remaining #469 work is controlled shared-root/Compose-mount retirement after all live call sites migrate, owning-host reaper validation, path-safety/quarantine, secure source-reference resolution, and compatibility/migration rollback. The reaper remains disabled by default; no legacy roots or mounts are removed.
+
+
+## 26. Licensed codec pilot evidence refresh (2026-12-18)
+
+The post-AV1-decoder-fix licensed Sintel pilot completed successfully on merged source commit `068e2563e03cd284c4f3475b954c5208d0b999db`: [workflow #49057303248](https://github.com/mojtaba-arvin/video-service/actions/runs/49057303248). Immutable artifact `sintel-codec-pilot-49057303248-1` (ID `16654177276`, SHA-256 `264dcd16634a317ab42bf5e2ce02a7de0edffbc931a2611614295c33ffb3ede8`) contains raw JSONL, matched-VMAF report, toolchain fingerprints and checksums. The source is the Blender Foundation Sintel 1080p trailer under CC BY 3.0; source SHA-256 `771882048f062ab5668d34a2f1383a9d59b3bd87ee9247e5da6dd2d68f1f3236`; manifest SHA-256 `ab45908edf7c6f5b7db5096e4baea65a34131724e13a2b495a7d7f8610fd8a61`.
+
+At target VMAF 93.0 with three selected-CRF repetitions, medians were:
+- H.264/libx264: VMAF 93.013418, 23.711 s encode wall time, 86.65 CPU seconds, 9,764,666 output bytes.
+- HEVC/libx265: VMAF 93.740070, 52.524 s, 198.27 CPU seconds, 5,782,525 bytes.
+- AV1/libsvtav1: VMAF 93.207840, 150.372 s, 533.10 CPU seconds, 3,285,226 bytes.
+
+For transparent normalized comparison only, the repository's `relative-resource-index-v1` rates (1.0/CPU-second, 0.25/GiB-second peak RSS, 0.01/output GiB) yield approximately 90.3903 RUNIT (H.264), 205.6688 RUNIT (HEVC), and 588.5695 RUNIT (AV1). RUNIT is not currency or provider billing. The run did not measure GPU, scratch peak, queue wait, network egress, storage retention billing, idle/control-plane resources, or invoice reconciliation. It is a single licensed animation source, not a representative multi-source catalogue or player/device compatibility matrix. Keep #75 and #262 open for those remaining dimensions; do not change production codec defaults or claim savings from this pilot.
