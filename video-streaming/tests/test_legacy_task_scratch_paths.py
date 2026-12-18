@@ -69,6 +69,8 @@ class LegacyTaskScratchPathTests(unittest.TestCase):
             )
             inputs_remover = BaseStreamingTask.inputs_remover
             outputs_remover = BaseStreamingTask.outputs_remover
+            on_error_delete_inputs = BaseStreamingTask.on_error_delete_inputs
+            on_error_delete_outputs = BaseStreamingTask.on_error_delete_outputs
 
         task = Task()
         task.inputs_remover(directory=outside)
