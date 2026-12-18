@@ -1048,6 +1048,46 @@ class LegacyTaskConsumerHandoffMixinTests(unittest.TestCase):
         )
         self.assertTrue(task.after_return_called)
 
+    def test_after_return_retries_when_consumer_finalization_fails(self):
+        task = ConsumerHandoffMixinTask()
+        task.request.called_directly = False
+        task.backend.get_task_meta.return_value = {"status": "SUCCESS"}
+        self.repository.get_legacy_task_consumer_result.return_value = {
+            "result_sha256": "a" * 64,
+            "consumer_bindings": [{
+                "parent_execution_id": "input-execution",
+                "consumer_key": "p0",
+                "child_execution_id": "child-execution",
+            }],
+        }
+        self.repository.finish_legacy_task_consumer_attempt.side_effect = RuntimeError(
+            "temporary finalization failure"
+        )
+        repo_patch, session_patch = self._patch_session()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", True), \
+             repo_patch, session_patch:
+            with self.assertRaises(RuntimeError):
+                task.after_return("SUCCESS", {"ok": True}, "task-1", (), {}, None)
+
+        self.repository.delete_legacy_task_consumer_result.assert_not_called()
+        self.assertEqual(task.request.retries, 0)
+        self.assertTrue(task.logger.exception.called)
+
+    def test_scratch_disabled_after_return_does_not_access_backend_or_repository(self):
+        task = ConsumerHandoffMixinTask()
+        with patch.object(
+                settings, "WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED", False), \
+             patch.object(
+                legacy_task_scratch_module,
+                "get_workflow_repository",
+            ) as get_repository:
+            task.after_return("SUCCESS", {"ok": True}, "task-1", (), {}, None)
+
+        task.backend.get_task_meta.assert_not_called()
+        get_repository.assert_not_called()
+        self.assertTrue(task.after_return_called)
+
     def test_pending_consumer_replays_prepared_result_without_rerunning_task(self):
         task = ConsumerHandoffMixinTask()
         cached_result = {"directory": "/durable/output/playlist"}
