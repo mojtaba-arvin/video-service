@@ -1,9 +1,9 @@
 # Product execution plan
 
-> **Current branch policy (2026-12-19):** `main` is the only supported PR/CI integration branch. References to `develop` in dated checkpoints and merged-PR history below are historical only. The post-PR #562 base `978ee3c0192e584c20b0aebd30b8e031505253c7` contains only protected `main`; PR #562's `work/issue-301-execution` branch was automatically deleted and no open PRs remain. Post-merge main CI [#50469228827](https://github.com/mojtaba-arvin/video-service/actions/runs/50469228827) was queued at this snapshot and is not yet a pass.
+> **Current branch policy (2026-12-19):** `main` is the only supported PR/CI integration branch. References to `develop` in dated checkpoints and merged-PR history below are historical only. The post-PR #563 base `bf256b39373578a5ebf94c5d2f7e365a3bb78962` contains only protected `main`; PR #563's `work/issue-301-execution` branch was automatically deleted and no open PRs remain. Main CI [#50472576557](https://github.com/mojtaba-arvin/video-service/actions/runs/50472576557) for this merge is queued and is not yet a pass.
 
 - **Status:** Active product plan
-- **Baseline:** `978ee3c0192e584c20b0aebd30b8e031505253c7` (live `main` after PR #562; product release `v0.1.0` remains pinned to its original source commit)
+- **Baseline:** `bf256b39373578a5ebf94c5d2f7e365a3bb78962` (live `main` after PR #563; product release `v0.1.0` remains pinned to its original source commit)
 - **Last reviewed:** 2026-12-19
 - **Parent backlog:** [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54)
 - **Planning rule:** Sequence by dependency and risk; execute independent workstreams in parallel.
@@ -11,7 +11,7 @@
 
 ## Current execution status — 2026-12-19
 
-- **Live baseline after PR #562:** `main` is `978ee3c0192e584c20b0aebd30b8e031505253c7`; the complete branch listing contains only protected `main`, and the open-PR inventory is empty. PR [#562](https://github.com/mojtaba-arvin/video-service/pull/562) merged the rights-gated incremental-ingestion benchmark harness and its source branch was automatically deleted. Exact-head PR CI [#50468734559](https://github.com/mojtaba-arvin/video-service/actions/runs/50468734559) and Dependency Review [#50468734555](https://github.com/mojtaba-arvin/video-service/actions/runs/50468734555) passed; post-merge main CI [#50469228827](https://github.com/mojtaba-arvin/video-service/actions/runs/50469228827) is still pending.
+- **Live baseline after PR #563:** `main` is `bf256b39373578a5ebf94c5d2f7e365a3bb78962`; the complete branch listing contains only protected `main`, and the open-PR inventory is empty. PR [#563](https://github.com/mojtaba-arvin/video-service/pull/563) refreshed the roadmap, execution plan and verified architecture baseline after the benchmark harness merged in PR #562. PR #563 Quality gates [#50469396700](https://github.com/mojtaba-arvin/video-service/actions/runs/50469396700) and Dependency Review [#50469396713](https://github.com/mojtaba-arvin/video-service/actions/runs/50469396713) passed; main CI [#50472576557](https://github.com/mojtaba-arvin/video-service/actions/runs/50472576557) for the merge is queued.
 - **Legacy Celery scratch (#469):** repository implementation and regression work through PR #558 is merged. Both `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` and `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` remain disabled. Remaining work is owning-host reaper acceptance, a live mixed-version in-flight drain/rollback rehearsal, and only then retirement of shared TMP roots and Compose mounts. Do not treat CI as host acceptance.
 - **Attempt/Ingestion scratch and resource limits (#470/#72):** implementation is present; owning-host reaper validation and filesystem-boundary quota selection, hard byte enforcement, current/high-water accounting, and privileged Linux acceptance remain open. No enforcement or reaper flag is enabled.
 - **Release (#430):** `v0.1.0`, digest-pinned GHCR publication, signed provenance, release manifest, and anonymous pull verification are complete. Package retention remains an explicit owner decision, not an engineering default.
