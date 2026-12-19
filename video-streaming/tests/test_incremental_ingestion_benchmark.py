@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -23,6 +24,13 @@ from video_streaming.workflows.incremental_ingestion import IngestionBackpressur
 
 
 class IncrementalIngestionBenchmarkTests(unittest.TestCase):
+
+    def _load_manifest(self, manifest_path):
+        with patch(
+            "tools.benchmark_incremental_ingestion.probe_media_metadata",
+            return_value={"container_names": ["synthetic"], "duration_seconds": 1.0},
+        ):
+            return load_manifest(manifest_path)
 
     def _manifest(self, root, source_path, overrides=None, corpus_overrides=None):
         source = {
@@ -68,7 +76,7 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
             media.write_bytes(b"synthetic-only-ingestion-fixture")
             manifest_path = self._manifest(root, media)
 
-            manifest, sources, manifest_sha = load_manifest(manifest_path)
+            manifest, sources, manifest_sha = self._load_manifest(manifest_path)
 
             self.assertEqual(manifest["corpus_id"], "ingestion-benchmark-test-corpus")
             self.assertEqual(len(sources), 1)
@@ -90,7 +98,7 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
             )
 
             with self.assertRaisesRegex(BenchmarkError, "not approved"):
-                load_manifest(manifest_path)
+                self._load_manifest(manifest_path)
 
     def test_manifest_requires_processing_storage_and_derivative_rights(self):
         for field in ("ci_use_allowed", "processing_allowed", "storage_use_allowed", "derivatives_allowed"):
@@ -102,7 +110,7 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
                     manifest_path = self._manifest(root, media, {field: False})
 
                     with self.assertRaisesRegex(BenchmarkError, "permission is not approved"):
-                        load_manifest(manifest_path)
+                        self._load_manifest(manifest_path)
 
     def test_manifest_rejects_declared_source_length_mismatch(self):
         with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-length-") as directory:
@@ -112,7 +120,7 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
             manifest_path = self._manifest(root, media, {"source_length_bytes": 1})
 
             with self.assertRaisesRegex(BenchmarkError, "source_length_bytes must match"):
-                load_manifest(manifest_path)
+                self._load_manifest(manifest_path)
 
     def test_manifest_requires_expected_segment_count_and_metadata(self):
         with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-metadata-") as directory:
@@ -122,11 +130,34 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
             manifest_path = self._manifest(root, media, {"expected_segment_count": None})
 
             with self.assertRaisesRegex(BenchmarkError, "expected_segment_count"):
-                load_manifest(manifest_path)
+                self._load_manifest(manifest_path)
 
             manifest_path = self._manifest(root, media, {"expected_metadata": {}})
             with self.assertRaisesRegex(BenchmarkError, "non-empty expected_metadata"):
-                load_manifest(manifest_path)
+                self._load_manifest(manifest_path)
+
+    def test_manifest_rejects_media_metadata_mismatch(self):
+        with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-media-metadata-") as directory:
+            root = Path(directory)
+            media = root / "source.bin"
+            media.write_bytes(b"synthetic-only")
+            manifest_path = self._manifest(root, media, {
+                "expected_metadata": {"container": "mp4", "duration_seconds": 30.0},
+            })
+
+            with patch(
+                "tools.benchmark_incremental_ingestion.probe_media_metadata",
+                return_value={"container_names": ["matroska"], "duration_seconds": 30.0},
+            ):
+                with self.assertRaisesRegex(BenchmarkError, "container metadata mismatch"):
+                    load_manifest(manifest_path)
+
+            with patch(
+                "tools.benchmark_incremental_ingestion.probe_media_metadata",
+                return_value={"container_names": ["mp4"], "duration_seconds": 12.0},
+            ):
+                with self.assertRaisesRegex(BenchmarkError, "duration metadata mismatch"):
+                    load_manifest(manifest_path)
 
     def test_manifest_rejects_source_hash_mismatch(self):
         with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-hash-") as directory:
@@ -136,7 +167,7 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
             manifest_path = self._manifest(root, media, {"sha256": "0" * 64})
 
             with self.assertRaisesRegex(BenchmarkError, "SHA-256 mismatch"):
-                load_manifest(manifest_path)
+                self._load_manifest(manifest_path)
 
     def test_manifest_rejects_expired_approval(self):
         with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-expiry-") as directory:
@@ -146,7 +177,7 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
             manifest_path = self._manifest(root, media, {"expires_at": "2020-01-01"})
 
             with self.assertRaisesRegex(BenchmarkError, "approval has expired"):
-                load_manifest(manifest_path)
+                self._load_manifest(manifest_path)
 
     def test_manifest_rejects_duplicate_source_ids(self):
         with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-duplicate-") as directory:
@@ -159,7 +190,7 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
             with self.assertRaisesRegex(BenchmarkError, "duplicate source_id"):
-                load_manifest(manifest_path)
+                self._load_manifest(manifest_path)
 
     def test_manifest_rejects_non_grant_license_labels(self):
         with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-license-") as directory:
@@ -169,7 +200,7 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
             manifest_path = self._manifest(root, media, {"license_spdx_id": "NOASSERTION"})
 
             with self.assertRaisesRegex(BenchmarkError, "not an affirmative grant"):
-                load_manifest(manifest_path)
+                self._load_manifest(manifest_path)
 
     def test_endpoint_fingerprint_never_records_credentials_or_query_tokens(self):
         identity = _safe_endpoint_identity(
@@ -227,6 +258,24 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
         self.assertEqual(retries, 2)
         self.assertGreaterEqual(waited, 0.06)
         self.assertLess(waited, 0.2)
+
+    def test_backpressure_timeout_allows_initial_attempt_but_no_late_retry(self):
+        class AlwaysFull:
+            def __init__(self):
+                self.calls = 0
+
+            def accept_chunk(self, *_args):
+                self.calls += 1
+                raise IngestionBackpressure("bounded upload window is full")
+
+        service = AlwaysFull()
+        with self.assertRaisesRegex(BenchmarkError, "retry deadline exceeded"):
+            accept_chunk_with_backpressure(
+                service, "ingestion", "chunk", 0, 0, b"chunk",
+                retry_timeout_seconds=0,
+                sleep=lambda _delay: None,
+            )
+        self.assertEqual(service.calls, 1)
 
     def test_backpressure_deadline_fails_without_silently_dropping_chunk(self):
         class FullService:
