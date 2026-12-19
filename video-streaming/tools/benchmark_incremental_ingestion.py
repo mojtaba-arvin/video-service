@@ -276,6 +276,36 @@ def run_baseline(store, source, run_id, repetition):
     }
 
 
+def accept_chunk_with_backpressure(
+    service, ingestion_id, chunk_id, index, offset, payload,
+    retry_timeout_seconds, sleep=time.sleep,
+):
+    """Retry only the service's explicit bounded-capacity refusal."""
+    deadline = time.monotonic() + retry_timeout_seconds
+    retries = 0
+    retry_wait = 0.0
+    while True:
+        try:
+            service.accept_chunk(
+                ingestion_id,
+                chunk_id,
+                index,
+                offset,
+                payload,
+                hashlib.sha256(payload).hexdigest(),
+            )
+            return retries, retry_wait
+        except IngestionBackpressure:
+            retries += 1
+            if time.monotonic() >= deadline:
+                raise BenchmarkError(
+                    "backpressure retry deadline exceeded for chunk {}".format(index)
+                )
+            delay = min(0.01 * (2 ** min(retries, 5)), 0.25)
+            sleep(delay)
+            retry_wait += delay
+
+
 def run_incremental(
     database_url, store, source, run_id, repetition, chunk_size_bytes,
     max_pending_chunks, upload_concurrency, upload_workers,
@@ -325,29 +355,10 @@ def run_incremental(
             if len(payload) != expected_size:
                 raise BenchmarkError("source changed while reading a chunk")
             chunk_id = str(uuid.uuid4())
-            deadline = time.monotonic() + backpressure_timeout_seconds
-            retries = 0
-            retry_wait = 0.0
-            while True:
-                try:
-                    service.accept_chunk(
-                        ingestion_id,
-                        chunk_id,
-                        index,
-                        offset,
-                        payload,
-                        hashlib.sha256(payload).hexdigest(),
-                    )
-                    break
-                except IngestionBackpressure:
-                    retries += 1
-                    if time.monotonic() >= deadline:
-                        raise BenchmarkError(
-                            "backpressure retry deadline exceeded for chunk {}".format(index)
-                        )
-                    delay = min(0.01 * (2 ** min(retries, 5)), 0.25)
-                    time.sleep(delay)
-                    retry_wait += delay
+            retries, retry_wait = accept_chunk_with_backpressure(
+                service, ingestion_id, chunk_id, index, offset, payload,
+                backpressure_timeout_seconds,
+            )
             with first_prefix_lock:
                 if (
                     first_prefix_seconds[0] is None
