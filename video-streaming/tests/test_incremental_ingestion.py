@@ -1435,6 +1435,48 @@ class IncrementalIngestionTests(unittest.TestCase):
             self.assertEqual(ingestion.revision, 2)
         repository.close()
 
+
+    def test_cancel_during_chunk_upload_discards_uncommitted_object(self):
+        ingestion_id = self.create(b"abcdefgh")
+        upload_started = threading.Event()
+        release_upload = threading.Event()
+        original_put = self.store.put_bytes_for_ingestion
+        errors = []
+
+        def pause_upload(*args, **kwargs):
+            upload_started.set()
+            if not release_upload.wait(timeout=10):
+                raise RuntimeError("test upload gate timed out")
+            return original_put(*args, **kwargs)
+
+        def upload():
+            try:
+                self.add(ingestion_id, 0, b"abcd")
+            except Exception as exc:
+                errors.append(exc)
+
+        self.store.put_bytes_for_ingestion = pause_upload
+        worker = threading.Thread(target=upload)
+        try:
+            worker.start()
+            self.assertTrue(upload_started.wait(timeout=5))
+            cancelled = self.service.cancel(ingestion_id)
+            self.assertEqual(cancelled["state"], "CANCELLED")
+            release_upload.set()
+            worker.join(timeout=10)
+        finally:
+            release_upload.set()
+            worker.join(timeout=10)
+            self.store.put_bytes_for_ingestion = original_put
+
+        self.assertFalse(worker.is_alive(), "upload worker must finish after cancellation")
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], IngestionCancelled)
+        snapshot = self.service.get(ingestion_id)
+        self.assertEqual(snapshot["state"], "CANCELLED")
+        self.assertEqual(snapshot["chunks"], [])
+        self.assertEqual(self.s3.objects, {})
+
     def test_missing_chunk_prevents_finalization_then_retry_succeeds(self):
         source = b"abcdefghij"
         ingestion_id = self.create(source)
