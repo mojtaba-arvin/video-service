@@ -176,6 +176,23 @@ def load_manifest(manifest_path):
         if not source_path.is_file():
             raise BenchmarkError("pre-acquired source is missing: {}".format(source_id))
         size_bytes = source_path.stat().st_size
+        declared_size = item.get("source_length_bytes")
+        if (
+            isinstance(declared_size, bool)
+            or not isinstance(declared_size, int)
+            or declared_size != size_bytes
+        ):
+            raise BenchmarkError("source_length_bytes must match the pre-acquired file for {}".format(source_id))
+        expected_segment_count = item.get("expected_segment_count")
+        if expected_segment_count is not None and (
+            isinstance(expected_segment_count, bool)
+            or not isinstance(expected_segment_count, int)
+            or expected_segment_count < 1
+        ):
+            raise BenchmarkError("expected_segment_count must be a positive integer for {}".format(source_id))
+        expected_metadata = item.get("expected_metadata", {})
+        if not isinstance(expected_metadata, dict):
+            raise BenchmarkError("expected_metadata must be an object for {}".format(source_id))
         if size_bytes < 1 or size_bytes > MAX_SOURCE_BYTES:
             raise BenchmarkError("source size is outside the supported bound: {}".format(source_id))
         actual_hash = sha256_file(source_path)
@@ -185,6 +202,9 @@ def load_manifest(manifest_path):
             "source_id": source_id,
             "path": str(source_path),
             "size_bytes": size_bytes,
+            "source_length_bytes": size_bytes,
+            "expected_segment_count": expected_segment_count,
+            "expected_metadata": expected_metadata,
             "sha256": actual_hash,
             "content_class": item["content_class"].strip(),
             "license_spdx_id": item["license_spdx_id"].strip(),
@@ -295,6 +315,8 @@ def run_baseline(store, source, run_id, repetition):
         "final_artifact_uri": result["uri"],
         "final_artifact_sha256": result["checksum_sha256"],
         "final_artifact_size_bytes": result["size_bytes"],
+        "chunk_count": None,
+        "objects_written": 1,
     }
 
 
@@ -447,6 +469,8 @@ def run_incremental(
             "final_artifact_uri": final["final_artifact_uri"],
             "final_artifact_sha256": final["final_sha256"],
             "final_artifact_size_bytes": final["final_size_bytes"],
+            "chunk_count": chunk_count,
+            "objects_written": chunk_count + 1,
         }
     finally:
         if service is not None:
@@ -530,6 +554,8 @@ def _summary(samples):
         "backpressure_retries",
         "backpressure_wait_seconds",
         "logical_object_bytes_written",
+        "chunk_count",
+        "objects_written",
         "provisional_storage_bytes",
         "final_artifact_storage_bytes",
     )
