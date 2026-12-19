@@ -1,13 +1,21 @@
 # Product execution plan
 
-> **Current branch policy (2026-12-18):** `main` is the only supported PR/CI integration branch. References to `develop` in dated checkpoints and merged-PR history below are historical only. The post-PR #558 live branch inventory at `0e2614bd21156f21771e53a9e8d513f37c6f5eae` contains only protected `main`; PR #558's `work/issue-469-execution` branch was automatically deleted and no open PRs remain.
+> **Current branch policy (2026-12-19):** `main` is the only supported PR/CI integration branch. References to `develop` in dated checkpoints and merged-PR history below are historical only. The post-PR #559 live branch inventory at `5cd08bd10256fb48945e4823f83dddded9caf647` contains only protected `main`; PR #558's `work/issue-469-execution` branch was automatically deleted and no open PRs remain.
 
 - **Status:** Active product plan
-- **Baseline:** `0e2614bd21156f21771e53a9e8d513f37c6f5eae` (live `main` after PR #558; product release `v0.1.0` remains pinned to its original source commit)
-- **Last reviewed:** 2026-12-18
+- **Baseline:** `5cd08bd10256fb48945e4823f83dddded9caf647` (live `main` after PR #559; product release `v0.1.0` remains pinned to its original source commit)
+- **Last reviewed:** 2026-12-19
 - **Parent backlog:** [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54)
 - **Planning rule:** Sequence by dependency and risk; execute independent workstreams in parallel.
 - **Status precedence:** Sections 1–5 are strategic constraints. The latest dated execution-status section is authoritative; earlier dated checkpoints are retained as history and must not override later verified state. The [verified current-state document](../architecture/current-state.md) is the implementation inventory, and the [roadmap](../roadmap/README.md) is the outcome-status index.
+
+## Current execution status — 2026-12-19
+
+- **Live baseline:** `main` is `5cd08bd10256fb48945e4823f83dddded9caf647`; the complete current branch listing contains only protected `main`, and there are no open PRs. PR [#559](https://github.com/mojtaba-arvin/video-service/pull/559) merged the post-#558 scratch-state and branch-inventory reconciliation. Main CI [#50362797062](https://github.com/mojtaba-arvin/video-service/actions/runs/50362797062) passed on this exact SHA.
+- **Legacy Celery scratch (#469):** repository implementation and regression work through PR #558 is merged. Both `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` and `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` remain disabled. Remaining work is owning-host reaper acceptance, a live mixed-version in-flight drain/rollback rehearsal, and only then retirement of shared TMP roots and Compose mounts. Do not treat CI as host acceptance.
+- **Attempt/Ingestion scratch and resource limits (#470/#72):** implementation is present; owning-host reaper validation and filesystem-boundary quota selection, hard byte enforcement, current/high-water accounting, and privileged Linux acceptance remain open. No enforcement or reaper flag is enabled.
+- **Release (#430):** `v0.1.0`, digest-pinned GHCR publication, signed provenance, release manifest, and anonymous pull verification are complete. Package retention remains an explicit owner decision, not an engineering default.
+- **Measurement and external gates:** licensed representative corpus approval and provider-cost reconciliation (#262/#75/#301), staging dispatch/identity/monitoring (#212/#214/#215/#238), receiver-side webhook deduplication (#315), and retention/legal approval (#261) remain distinct dependencies. Continue repository-owned work without inventing external evidence or enabling production flags.
 
 This plan turns the repository's six strategic outcomes into an executable, evidence-led delivery system. It is not a date-based promise: no delivery dates or percentage estimates are invented without throughput, capacity, or representative workload data.
 
