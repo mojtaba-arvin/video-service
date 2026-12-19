@@ -103,7 +103,9 @@ python video-streaming/tools/benchmark_incremental_ingestion.py \
 ```
 
 The output directory must not already exist. Run order alternates between
-baseline-first and incremental-first across repetitions. The tool writes
+baseline-first and incremental-first across repetitions. The report includes
+local source paths and private S3 artifact URIs; keep the evidence directory
+private and do not commit it to the repository. The tool writes
 `measurements.jsonl` incrementally and a final
 `benchmark-report.json` with corpus, manifest, configuration
 and environment fingerprints plus p50/p95 summaries.
