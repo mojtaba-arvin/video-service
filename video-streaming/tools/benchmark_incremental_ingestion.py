@@ -189,6 +189,10 @@ def load_manifest(manifest_path):
             "source_uri": item["source_uri"],
             "approved_by": item["approved_by"].strip(),
             "approval_reference": item["approval_reference"],
+            "ci_use_allowed": item["ci_use_allowed"],
+            "processing_allowed": item["processing_allowed"],
+            "storage_use_allowed": item["storage_use_allowed"],
+            "derivatives_allowed": item["derivatives_allowed"],
             "acquired_at": item["acquired_at"],
             "expires_at": item.get("expires_at"),
         })
@@ -636,6 +640,11 @@ def main():
         "run_id": args.run_id,
         "corpus_id": manifest["corpus_id"],
         "manifest_sha256": manifest_sha,
+        "corpus_approval": {
+            "approved_for_benchmark": manifest["approved_for_benchmark"],
+            "approved_by": manifest["approved_by"],
+            "approval_reference": manifest["approval_reference"],
+        },
         "sources": sources,
         "configuration": configuration,
         "configuration_sha256": canonical_sha256(configuration),
