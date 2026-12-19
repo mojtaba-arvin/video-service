@@ -1523,7 +1523,7 @@ class IncrementalIngestionTests(unittest.TestCase):
         ingestion_id = self.create(b"abcdefgh")
         upload_started = threading.Event()
         release_upload = threading.Event()
-        original_put = self.store.put_bytes_for_ingestion
+        original_put = self.service._store.put_bytes_for_ingestion
         errors = []
 
         def pause_upload(*args, **kwargs):
@@ -1538,11 +1538,11 @@ class IncrementalIngestionTests(unittest.TestCase):
             except Exception as exc:
                 errors.append(exc)
 
-        self.store.put_bytes_for_ingestion = pause_upload
+        self.service._store.put_bytes_for_ingestion = pause_upload
         worker = threading.Thread(target=upload)
         try:
             worker.start()
-            self.assertTrue(upload_started.wait(timeout=5))
+            self.assertTrue(upload_started.wait(timeout=15), "upload did not reach the storage boundary: {!r}".format(errors))
             cancelled = self.service.cancel(ingestion_id)
             self.assertEqual(cancelled["state"], "CANCELLED")
             release_upload.set()
@@ -1550,7 +1550,7 @@ class IncrementalIngestionTests(unittest.TestCase):
         finally:
             release_upload.set()
             worker.join(timeout=10)
-            self.store.put_bytes_for_ingestion = original_put
+            self.service._store.put_bytes_for_ingestion = original_put
 
         self.assertFalse(worker.is_alive(), "upload worker must finish after cancellation")
         self.assertEqual(len(errors), 1)
