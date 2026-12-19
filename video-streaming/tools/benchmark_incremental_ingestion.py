@@ -302,6 +302,7 @@ def accept_chunk_with_backpressure(
     retries = 0
     retry_wait = 0.0
     while True:
+        call_started = time.perf_counter()
         try:
             service.accept_chunk(
                 ingestion_id,
@@ -313,6 +314,7 @@ def accept_chunk_with_backpressure(
             )
             return retries, retry_wait
         except IngestionBackpressure:
+            retry_wait += time.perf_counter() - call_started
             retries += 1
             if time.monotonic() >= deadline:
                 raise BenchmarkError(
