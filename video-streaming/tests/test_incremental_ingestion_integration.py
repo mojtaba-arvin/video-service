@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import boto3
 from botocore.config import Config
-from sqlalchemy import create_engine, event, update
+from sqlalchemy import create_engine, event, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
@@ -389,6 +389,41 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             first_service.close()
             second_service.close()
             second_engine.dispose()
+
+    def test_admission_connections_do_not_starve_a_single_connection_ledger_pool(self):
+        # Even with multiple active uploads, advisory-lock sessions use their
+        # own NullPool and cannot occupy the only ledger connection.
+        small_pool_engine = create_engine(
+            self.database_url,
+            future=True,
+            pool_pre_ping=True,
+            pool_size=1,
+            max_overflow=0,
+            pool_timeout=0.2,
+        )
+        service = IncrementalIngestionService(
+            artifact_store=self.store,
+            engine=small_pool_engine,
+            max_chunk_size_bytes=1024,
+            max_concurrent_uploads=2,
+            max_concurrent_uploads_per_tenant=1,
+            upload_wait_seconds=0.05,
+        )
+        reservations = []
+        try:
+            first = service._acquire_distributed_upload_slot("tenant-a")
+            second = service._acquire_distributed_upload_slot("tenant-b")
+            self.assertIsNotNone(first)
+            self.assertIsNotNone(second)
+            reservations.extend([first, second])
+
+            with service._sessions.begin() as session:
+                self.assertEqual(session.execute(text("SELECT 1")).scalar(), 1)
+        finally:
+            for reservation in reversed(reservations):
+                service._release_distributed_upload_slot(reservation)
+            service.close()
+            small_pool_engine.dispose()
 
     def test_get_snapshot_holds_ingestion_revision_lock_across_chunk_read(self):
         chunk_size = 4
