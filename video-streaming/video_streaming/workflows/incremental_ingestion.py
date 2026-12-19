@@ -318,8 +318,10 @@ class IncrementalIngestionService:
         """Hold PostgreSQL session locks across one upload on a dedicated connection.
 
         Session locks are released by PostgreSQL if the worker or its connection
-        dies. SQLite unit tests retain the process-local semaphore and do not
-        claim cross-process admission control.
+        dies. Every replica must use the same global and per-tenant slot counts;
+        the slot IDs are derived from those configured bounds. SQLite unit tests
+        retain the process-local semaphore and do not claim cross-process
+        admission control.
         """
         if self._engine.dialect.name != "postgresql":
             return None
@@ -380,9 +382,10 @@ class IncrementalIngestionService:
                 reservation["global_slot"],
             )
         except Exception:
-            # Never return a possibly lock-bearing session to the connection pool.
+            # Closing the server session releases every remaining advisory lock.
+            # Invalidate rather than return a possibly lock-bearing connection to
+            # the pool, and do not mask the upload's original exception.
             connection.invalidate()
-            raise
         finally:
             connection.close()
 
