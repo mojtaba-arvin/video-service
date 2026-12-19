@@ -437,7 +437,7 @@ def run_incremental(
             ),
             "provisional_storage_bytes": provisional_storage_bytes,
             "final_artifact_storage_bytes": final_storage_bytes,
-                    "final_artifact_uri": final["final_artifact_uri"],
+            "final_artifact_uri": final["final_artifact_uri"],
             "final_artifact_sha256": final["final_sha256"],
             "final_artifact_size_bytes": final["final_size_bytes"],
         }
