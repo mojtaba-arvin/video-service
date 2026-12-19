@@ -1,9 +1,9 @@
 # Product execution plan
 
-> **Current branch policy (2026-12-19):** `main` is the only supported PR/CI integration branch. References to `develop` in dated checkpoints and merged-PR history below are historical only. The post-PR #560 live branch inventory at `df69d26e055ce67c4153c974610689e2730724cb` contains only protected `main`; PR #560's `work/issue-470-execution` branch was automatically deleted and no open PRs remain.
+> **Current branch policy (2026-12-19):** `main` is the only supported PR/CI integration branch. References to `develop` in dated checkpoints and merged-PR history below are historical only. The pre-PR #562 base `4f8aad78f0e25cfa52d6574c5a9445fbdda9cf5d` had only protected `main`; PR #561's `work/issue-75-execution` branch was automatically deleted. PR #562's `work/issue-301-execution` is the sole active work branch and sole open PR in this snapshot.
 
 - **Status:** Active product plan
-- **Baseline:** `df69d26e055ce67c4153c974610689e2730724cb` (live `main` after PR #560; product release `v0.1.0` remains pinned to its original source commit)
+- **Baseline:** `4f8aad78f0e25cfa52d6574c5a9445fbdda9cf5d` (live `main` after PR #561 and before PR #562; product release `v0.1.0` remains pinned to its original source commit)
 - **Last reviewed:** 2026-12-19
 - **Parent backlog:** [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54)
 - **Planning rule:** Sequence by dependency and risk; execute independent workstreams in parallel.
@@ -11,11 +11,12 @@
 
 ## Current execution status — 2026-12-19
 
-- **Live baseline:** `main` is `df69d26e055ce67c4153c974610689e2730724cb`; the complete branch listing contains only protected `main`, and the open-PR inventory is empty. PR [#560](https://github.com/mojtaba-arvin/video-service/pull/560) merged the roadmap/execution-plan refresh and its source branch was automatically deleted. Main CI [#50451664271](https://github.com/mojtaba-arvin/video-service/actions/runs/50451664271) passed on this exact SHA.
+- **Live baseline before PR #562:** `main` is `4f8aad78f0e25cfa52d6574c5a9445fbdda9cf5d`; the complete branch listing at that base contained only protected `main`. PR [#561](https://github.com/mojtaba-arvin/video-service/pull/561) merged the verified codec rerun/roadmap refresh and its source branch was automatically deleted. PR #562 / `work/issue-301-execution` is the only active work item in this snapshot. Main CI [#50465630275](https://github.com/mojtaba-arvin/video-service/actions/runs/50465630275) passed on this exact base SHA.
 - **Legacy Celery scratch (#469):** repository implementation and regression work through PR #558 is merged. Both `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` and `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` remain disabled. Remaining work is owning-host reaper acceptance, a live mixed-version in-flight drain/rollback rehearsal, and only then retirement of shared TMP roots and Compose mounts. Do not treat CI as host acceptance.
 - **Attempt/Ingestion scratch and resource limits (#470/#72):** implementation is present; owning-host reaper validation and filesystem-boundary quota selection, hard byte enforcement, current/high-water accounting, and privileged Linux acceptance remain open. No enforcement or reaper flag is enabled.
 - **Release (#430):** `v0.1.0`, digest-pinned GHCR publication, signed provenance, release manifest, and anonymous pull verification are complete. Package retention remains an explicit owner decision, not an engineering default.
 - **Codec repeatability (#75):** a second licensed Sintel run [#50228642560](https://github.com/mojtaba-arvin/video-service/actions/runs/50228642560) reproduced the first run with identical configuration/environment fingerprints and a fully checksummed 21-observation artifact. This validates repeatability for one CPU/software-encoder animation source only; representative corpus/player compatibility, GPU, scratch, queue, egress, retention and provider-invoice evidence remain open under #75/#262.
+- **Ingestion benchmark harness (#301):** PR #562 adds a rights-gated operator runner for whole-file versus incremental ingestion, byte-prefix timing, final Artifact validation, explicit backpressure retry accounting, raw samples and p50/p95 fingerprints. It uses one process with bounded threads; it does not prove multi-process fairness or measure per-trial peak RSS, scratch, queue wait, network egress or provider billing. A separate approved ingestion corpus and multi-worker acceptance remain required under #262/#301.
 - **Measurement and external gates:** licensed representative corpus approval and provider-cost reconciliation (#262/#75/#301), staging dispatch/identity/monitoring (#212/#214/#215/#238), receiver-side webhook deduplication (#315), and retention/legal approval (#261) remain distinct dependencies. Continue repository-owned work without inventing external evidence or enabling production flags.
 
 This plan turns the repository's six strategic outcomes into an executable, evidence-led delivery system. It is not a date-based promise: no delivery dates or percentage estimates are invented without throughput, capacity, or representative workload data.
@@ -324,7 +325,7 @@ Issue #74 is closed after the supported Python 3.12 runtime and compatibility wo
 - **Third — #469:** after all call sites are execution-scoped and host acceptance passes, remove legacy shared TMP roots/mounts with a rollback rehearsal. Keep both scratch flags off.
 - **Fourth — #212/#214/#215/#238:** complete live durable-dispatch staging, cloud identity/storage, broker redelivery, monitoring, and rollback; keep the durable flag off until all gates pass.
 - **Fifth — #430:** merge this PR's `0.1.0` selection, verify exact-main CI, create the matching protected-main `v0.1.0` tag, run the GHCR publish/provenance/manifest workflow, then verify the package's public visibility and image digest.
-- **Sixth — #301/#75/#262:** use an approved fixed/representative corpus for incremental-ingestion, codec, and provider-cost evidence.
+- **Sixth — #301/#75/#262:** run the new ingestion benchmark harness (#562) against an approved fixed/representative corpus for incremental-ingestion evidence, then complete codec/player/GPU and provider-cost measurements. Harness availability does not satisfy corpus, multi-process fairness, or provider-billing gates.
 - **Seventh — #261/#83:** obtain retention/legal policy; defer Edge–Cloud until a measured workload justifies it.
 - **Branch cleanup — #527:** once the Gateway App installation permissions are updated, close the tracking issue before GH-005 preflight and delete only the five exact terminal refs (three `DISCARD`, two `DELETE`). The owner-standing branch policy removes the need for a separate batch-authorization issue.
 
