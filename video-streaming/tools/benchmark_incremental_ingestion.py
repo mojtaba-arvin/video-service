@@ -35,7 +35,7 @@ if str(VIDEO_STREAMING_ROOT) not in sys.path:
 import boto3
 import botocore
 from botocore.config import Config
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker
 
 from video_streaming import settings
@@ -90,8 +90,11 @@ def _https_reference(value, field):
 
 def load_manifest(manifest_path):
     """Load a source-specific rights manifest and verify pre-acquired bytes."""
-    manifest_path = Path(manifest_path).expanduser().resolve()
-    if not manifest_path.is_file() or manifest_path.is_symlink():
+    manifest_path = Path(manifest_path).expanduser()
+    if manifest_path.is_symlink():
+        raise BenchmarkError("manifest must not be a symlink")
+    manifest_path = manifest_path.resolve()
+    if not manifest_path.is_file():
         raise BenchmarkError("manifest must be an existing regular file")
     try:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -126,19 +129,29 @@ def load_manifest(manifest_path):
         seen.add(source_id)
         for field in (
             "license_spdx_id", "rights_holder", "attribution", "approved_by",
-            "content_class", "source_uri", "local_path",
+            "content_class", "source_uri", "local_path", "acquired_at",
         ):
             if not isinstance(item.get(field), str) or not item[field].strip():
                 raise BenchmarkError("{} is required for {}".format(field, source_id))
+        if item["license_spdx_id"].strip().upper() in {"NOASSERTION", "NONE", "UNLICENSED"}:
+            raise BenchmarkError("source license is not an affirmative grant: {}".format(source_id))
         _https_reference(item.get("source_uri"), "source_uri")
         _https_reference(item.get("license_url"), "license_url")
         _https_reference(item.get("approval_reference"), "source approval_reference")
+        if item.get("ci_use_allowed") is not True:
+            raise BenchmarkError("CI-use permission is not approved for {}".format(source_id))
         if item.get("processing_allowed") is not True:
             raise BenchmarkError("processing permission is not approved for {}".format(source_id))
         if item.get("storage_use_allowed") is not True:
             raise BenchmarkError("storage permission is not approved for {}".format(source_id))
         if item.get("derivatives_allowed") is not True:
             raise BenchmarkError("derivative permission is not approved for {}".format(source_id))
+        try:
+            acquired_at = date.fromisoformat(item["acquired_at"])
+        except (TypeError, ValueError):
+            raise BenchmarkError("acquired_at must be an ISO date")
+        if acquired_at > date.today():
+            raise BenchmarkError("acquired_at cannot be in the future")
         if item.get("expires_at"):
             try:
                 expiry = date.fromisoformat(item["expires_at"])
@@ -176,7 +189,7 @@ def load_manifest(manifest_path):
             "source_uri": item["source_uri"],
             "approved_by": item["approved_by"].strip(),
             "approval_reference": item["approval_reference"],
-            "acquired_at": item.get("acquired_at"),
+            "acquired_at": item["acquired_at"],
             "expires_at": item.get("expires_at"),
         })
     return data, normalized, sha256_file(manifest_path)
@@ -434,9 +447,24 @@ def run_incremental(
 def _environment(database_url, endpoint_url, region, bucket, image_digest):
     engine = create_engine(database_url, future=True, pool_pre_ping=True)
     try:
+        if engine.dialect.name != "postgresql":
+            raise BenchmarkError("benchmark evidence requires PostgreSQL, not {}".format(engine.dialect.name))
+        required_tables = {
+            "workflow_jobs", "workflow_ingestions",
+            "workflow_ingestion_chunks", "workflow_artifacts",
+        }
+        missing = sorted(
+            name for name in required_tables
+            if not inspect(engine).has_table(name)
+        )
+        if missing:
+            raise BenchmarkError("database is missing migrated workflow tables: {}".format(", ".join(missing)))
+        with engine.connect() as connection:
+            version = connection.exec_driver_sql("SELECT version()").scalar_one()
         database = {
             "dialect": engine.dialect.name,
             "driver": engine.dialect.driver,
+            "version": version,
         }
     finally:
         engine.dispose()
@@ -532,6 +560,8 @@ def main():
         parser.error("first-prefix byte contract must fit every source")
     if args.chunk_size_bytes > MAX_SOURCE_BYTES:
         parser.error("chunk size exceeds the service source bound")
+    if args.max_pending_chunks > 1024:
+        parser.error("--max-pending-chunks cannot exceed the service limit of 1024")
 
     output_dir = Path(args.output_dir).expanduser().resolve()
     if output_dir.exists():
@@ -590,6 +620,7 @@ def main():
                     sample.update({
                         "run_id": args.run_id,
                         "corpus_id": manifest["corpus_id"],
+                        "manifest_sha256": manifest_sha,
                         "source_sha256": source["sha256"],
                         "source_size_bytes": source["size_bytes"],
                         "configuration_sha256": canonical_sha256(configuration),
