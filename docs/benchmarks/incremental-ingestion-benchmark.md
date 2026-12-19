@@ -78,8 +78,8 @@ The database must be PostgreSQL with the workflow, ingestion, chunk and artifact
 migrations already applied. The S3 bucket must already exist and be dedicated
 to benchmark data. Credentials and endpoint are read from the normal video
 service S3 settings or AWS environment variables. The runner performs a
-read-only PostgreSQL/table preflight and `head_bucket` before
-writing.
+PostgreSQL/table and write-permission preflight (a Job insert is flushed then
+rolled back), plus `head_bucket`, before benchmark writes.
 
 The mandatory `--confirm-dedicated-resources` switch is an
 operator assertion, not an automatic production-safety detector. The runner
