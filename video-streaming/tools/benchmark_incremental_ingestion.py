@@ -541,7 +541,9 @@ def main():
     parser.add_argument("--bucket", required=True)
     parser.add_argument("--database-url", default=settings.WORKFLOW_DATABASE_URL)
     parser.add_argument("--s3-endpoint-url", default=settings.S3_ENDPOINT_URL or None)
-    parser.add_argument("--s3-region", default=settings.S3_REGION_NAME or "us-east-1")
+    parser.add_argument("--s3-region", default=(
+        settings.S3_REGION_NAME or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1"
+    ))
     parser.add_argument("--image-digest", default=os.environ.get("VIDEO_SERVICE_IMAGE_DIGEST"))
     parser.add_argument("--run-id", default=uuid.uuid4().hex)
     parser.add_argument("--repetitions", type=int, default=3)
@@ -594,6 +596,7 @@ def main():
         "endpoint_url": args.s3_endpoint_url,
         "aws_access_key_id": access_key or None,
         "aws_secret_access_key": secret_key or None,
+        "aws_session_token": os.environ.get("AWS_SESSION_TOKEN") or None,
         "region_name": args.s3_region,
     }
     if args.s3_endpoint_url:
