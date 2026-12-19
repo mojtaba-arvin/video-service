@@ -458,7 +458,8 @@ def _safe_endpoint_identity(endpoint_url):
     host = parsed.hostname
     if parsed.port:
         host = "{}:{}".format(host, parsed.port)
-    return "{}://{}{}".format(parsed.scheme, host, parsed.path.rstrip("/"))
+    path_hash = hashlib.sha256(parsed.path.rstrip("/").encode("utf-8")).hexdigest() if parsed.path else "none"
+    return "{}://{}#path-sha256={}".format(parsed.scheme, host, path_hash)
 
 
 def _environment(database_url, endpoint_url, region, bucket, image_digest):
