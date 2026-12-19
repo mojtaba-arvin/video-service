@@ -102,8 +102,10 @@ python video-streaming/tools/benchmark_incremental_ingestion.py \
   --confirm-dedicated-resources
 ```
 
-The output directory must not already exist. Run order alternates between
-baseline-first and incremental-first across repetitions. The report includes
+The output directory must not already exist. The S3 client uses pinned
+5-second connect and 60-second read timeouts with standard retries capped at
+three attempts; these settings are included in the configuration fingerprint.
+Run order alternates between baseline-first and incremental-first across repetitions. The report includes
 local source paths and private S3 artifact URIs; keep the evidence directory
 private and do not commit it to the repository. The tool writes
 `measurements.jsonl` incrementally and a final
