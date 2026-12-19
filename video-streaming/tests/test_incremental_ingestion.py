@@ -170,6 +170,46 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.assertEqual([chunk["index"] for chunk in snapshot["chunks"]], [0])
         self.assertEqual(len(self.s3.objects), 1)
 
+
+    def test_database_commit_failure_removes_uploaded_chunk_object(self):
+        ingestion_id = self.create(b"abcdefgh")
+        chunk_id = str(uuid4())
+        original_enqueue = self.service._enqueue_eligible_stage_dispatches
+
+        def fail_before_commit(session, row):
+            raise RuntimeError("simulated database-side commit preparation failure")
+
+        self.service._enqueue_eligible_stage_dispatches = fail_before_commit
+        try:
+            with self.assertRaisesRegex(RuntimeError, "database-side commit preparation failure"):
+                self.service.accept_chunk(
+                    ingestion_id,
+                    chunk_id,
+                    0,
+                    0,
+                    b"abcd",
+                    hashlib.sha256(b"abcd").hexdigest(),
+                )
+        finally:
+            self.service._enqueue_eligible_stage_dispatches = original_enqueue
+
+        snapshot = self.service.get(ingestion_id)
+        self.assertEqual(snapshot["state"], "OPEN")
+        self.assertEqual(snapshot["chunks"], [])
+        self.assertEqual(self.s3.objects, {})
+
+        accepted = self.service.accept_chunk(
+            ingestion_id,
+            chunk_id,
+            0,
+            0,
+            b"abcd",
+            hashlib.sha256(b"abcd").hexdigest(),
+        )
+        self.assertTrue(accepted["accepted"])
+        self.assertEqual([chunk["index"] for chunk in self.service.get(ingestion_id)["chunks"]], [0])
+        self.assertEqual(len(self.s3.objects), 1)
+
     def test_interrupted_ingestion_resumes_and_publishes_only_verified_source(self):
         source = b"abcdefghij"
         ingestion_id = self.create(source)
