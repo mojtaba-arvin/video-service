@@ -627,6 +627,13 @@ class IncrementalIngestionService:
                     media_type="application/octet-stream",
                     chunk_id=chunk_id,
                 )
+            # The distributed reservation protects the object-store upload,
+            # not the subsequent ledger transaction. Release its dedicated
+            # connection before opening a ledger session so small SQLAlchemy
+            # pools (including pool_size=1) retain capacity for commit/cleanup.
+            self._release_distributed_upload_slot(distributed_reservation)
+            distributed_reservation = None
+
             try:
                 with self._sessions.begin() as session:
                     row = session.query(IngestionSessionRecord).filter_by(
