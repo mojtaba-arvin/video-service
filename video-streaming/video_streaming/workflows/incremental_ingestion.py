@@ -22,6 +22,7 @@ from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
     ForeignKeyConstraint, Index, Integer, String, UniqueConstraint, text,
 )
+from sqlalchemy.exc import SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm import sessionmaker
 
 from video_streaming import settings
@@ -326,7 +327,12 @@ class IncrementalIngestionService:
         if self._engine.dialect.name != "postgresql":
             return None
 
-        connection = self._engine.connect()
+        try:
+            connection = self._engine.connect()
+        except SQLAlchemyTimeoutError as exc:
+            raise IngestionBackpressure(
+                "database connection capacity is exhausted for upload admission"
+            ) from exc
         deadline = time.monotonic() + self._upload_wait
         global_scope = "video-service:ingestion:global"
         tenant_scope = "video-service:ingestion:tenant:" + str(tenant_id or "system")
@@ -362,7 +368,7 @@ class IncrementalIngestionService:
                     connection.close()
                     return None
                 time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
-            except Exception:
+            except SQLAlchemyError:
                 connection.invalidate()
                 raise
 
@@ -381,7 +387,7 @@ class IncrementalIngestionService:
                 reservation["global_scope"],
                 reservation["global_slot"],
             )
-        except Exception:
+        except SQLAlchemyError:
             # Closing the server session releases every remaining advisory lock.
             # Invalidate rather than return a possibly lock-bearing connection to
             # the pool, and do not mask the upload's original exception.
