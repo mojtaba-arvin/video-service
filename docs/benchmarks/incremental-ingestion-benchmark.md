@@ -29,10 +29,13 @@ Every source must include:
 - A content-class label, non-empty expected metadata object, positive expected segment count and optional expiry date.
 
 The corpus itself must set `approved_for_benchmark: true` and
-include an approver and HTTPS approval reference. The runner verifies local
-file hashes and fails closed on missing permissions, expired approval,
-unapproved corpus, unsafe identifiers, duplicate source IDs or unapproved
-placeholder license labels (NOASSERTION, NONE or UNLICENSED). It never fetches `source_uri`. A valid
+include an approver and HTTPS approval reference. The runner verifies declared source length and local file hashes, then uses
+`ffprobe` to compare the acquired media's container and duration with the
+manifest before any benchmark write. `ffprobe` must be installed on the
+operator host. Duration tolerance is 1% or 50 ms, whichever is larger. The
+runner fails closed on missing permissions, expired approval, unapproved
+corpus, unsafe identifiers, duplicate source IDs or unapproved placeholder
+license labels (NOASSERTION, NONE or UNLICENSED). It never fetches `source_uri`. A valid
 manifest is not a legal opinion; attach the actual rights decision to the
 approval reference.
 
