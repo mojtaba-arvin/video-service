@@ -35,6 +35,7 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
             "attribution": "Synthetic bytes used only to test manifest validation",
             "approved_by": "test-only",
             "approval_reference": "https://example.invalid/approvals/test-only",
+            "ci_use_allowed": True,
             "processing_allowed": True,
             "storage_use_allowed": True,
             "derivatives_allowed": True,
@@ -85,7 +86,7 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
                 load_manifest(manifest_path)
 
     def test_manifest_requires_processing_storage_and_derivative_rights(self):
-        for field in ("processing_allowed", "storage_use_allowed", "derivatives_allowed"):
+        for field in ("ci_use_allowed", "processing_allowed", "storage_use_allowed", "derivatives_allowed"):
             with self.subTest(field=field):
                 with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-rights-") as directory:
                     root = Path(directory)
