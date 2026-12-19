@@ -17,6 +17,7 @@ from tools.benchmark_incremental_ingestion import (
     canonical_sha256,
     load_manifest,
     summarize,
+    _safe_endpoint_identity,
 )
 from video_streaming.workflows.incremental_ingestion import IngestionBackpressure
 
@@ -129,6 +130,26 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
 
             with self.assertRaisesRegex(BenchmarkError, "duplicate source_id"):
                 load_manifest(manifest_path)
+
+    def test_manifest_rejects_non_grant_license_labels(self):
+        with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-license-") as directory:
+            root = Path(directory)
+            media = root / "source.bin"
+            media.write_bytes(b"synthetic-only")
+            manifest_path = self._manifest(root, media, {"license_spdx_id": "NOASSERTION"})
+
+            with self.assertRaisesRegex(BenchmarkError, "not an affirmative grant"):
+                load_manifest(manifest_path)
+
+    def test_endpoint_fingerprint_never_records_credentials_or_query_tokens(self):
+        identity = _safe_endpoint_identity(
+            "https://user:secret@example.invalid:9443/minio?token=private#fragment"
+        )
+
+        self.assertEqual(identity, "https://example.invalid:9443/minio")
+        self.assertNotIn("user", identity)
+        self.assertNotIn("secret", identity)
+        self.assertNotIn("token", identity)
 
     def test_fingerprint_is_stable_and_sensitive_to_configuration(self):
         first = canonical_sha256({"workers": 4, "chunk": 1024})
