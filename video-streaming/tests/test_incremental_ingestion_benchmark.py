@@ -114,6 +114,20 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
             with self.assertRaisesRegex(BenchmarkError, "source_length_bytes must match"):
                 load_manifest(manifest_path)
 
+    def test_manifest_requires_expected_segment_count_and_metadata(self):
+        with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-metadata-") as directory:
+            root = Path(directory)
+            media = root / "source.bin"
+            media.write_bytes(b"synthetic-only")
+            manifest_path = self._manifest(root, media, {"expected_segment_count": None})
+
+            with self.assertRaisesRegex(BenchmarkError, "expected_segment_count"):
+                load_manifest(manifest_path)
+
+            manifest_path = self._manifest(root, media, {"expected_metadata": {}})
+            with self.assertRaisesRegex(BenchmarkError, "non-empty expected_metadata"):
+                load_manifest(manifest_path)
+
     def test_manifest_rejects_source_hash_mismatch(self):
         with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-hash-") as directory:
             root = Path(directory)
