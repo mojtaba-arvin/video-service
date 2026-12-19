@@ -31,7 +31,7 @@ The corpus itself must set `approved_for_benchmark: true` and
 include an approver and HTTPS approval reference. The runner verifies local
 file hashes and fails closed on missing permissions, expired approval,
 unapproved corpus, unsafe identifiers, duplicate source IDs or unapproved
-license labels. It never fetches `source_uri`. A valid
+placeholder license labels (NOASSERTION, NONE or UNLICENSED). It never fetches `source_uri`. A valid
 manifest is not a legal opinion; attach the actual rights decision to the
 approval reference.
 
