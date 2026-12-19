@@ -602,8 +602,12 @@ def main():
         "aws_session_token": os.environ.get("AWS_SESSION_TOKEN") or None,
         "region_name": args.s3_region,
     }
-    if args.s3_endpoint_url:
-        client_options["config"] = Config(s3={"addressing_style": "path"})
+    client_options["config"] = Config(
+        connect_timeout=5,
+        read_timeout=60,
+        retries={"max_attempts": 3, "mode": "standard"},
+        s3={"addressing_style": "path"} if args.s3_endpoint_url else {},
+    )
     s3 = boto3.client("s3", **client_options)
     s3.head_bucket(Bucket=args.bucket)
     store = S3ArtifactStore(s3, args.bucket)
@@ -617,6 +621,10 @@ def main():
         "worker_process_count": 1,
         "first_prefix_min_bytes": first_prefix_bytes,
         "backpressure_timeout_seconds": args.backpressure_timeout_seconds,
+        "s3_connect_timeout_seconds": 5,
+        "s3_read_timeout_seconds": 60,
+        "s3_retry_mode": "standard",
+        "s3_max_attempts": 3,
         "run_order": "alternating_baseline_first_and_incremental_first",
     }
     environment = _environment(
