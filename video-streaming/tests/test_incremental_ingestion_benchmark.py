@@ -30,6 +30,9 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
             "source_uri": "https://example.invalid/media/source.bin",
             "local_path": source_path.name,
             "sha256": hashlib.sha256(source_path.read_bytes()).hexdigest(),
+            "source_length_bytes": len(source_path.read_bytes()),
+            "expected_segment_count": 1,
+            "expected_metadata": {"duration_seconds": 1.0, "container": "synthetic"},
             "license_spdx_id": "CC0-1.0",
             "license_url": "https://example.invalid/licenses/cc0-1.0",
             "rights_holder": "Synthetic test fixture",
@@ -72,6 +75,9 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
             self.assertEqual(sources[0]["path"], str(media.resolve()))
             self.assertEqual(sources[0]["sha256"], hashlib.sha256(media.read_bytes()).hexdigest())
             self.assertEqual(sources[0]["size_bytes"], len(media.read_bytes()))
+            self.assertEqual(sources[0]["source_length_bytes"], len(media.read_bytes()))
+            self.assertEqual(sources[0]["expected_segment_count"], 1)
+            self.assertEqual(sources[0]["expected_metadata"]["container"], "synthetic")
             self.assertEqual(len(manifest_sha), 64)
 
     def test_manifest_fails_closed_without_benchmark_approval(self):
@@ -97,6 +103,16 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
 
                     with self.assertRaisesRegex(BenchmarkError, "permission is not approved"):
                         load_manifest(manifest_path)
+
+    def test_manifest_rejects_declared_source_length_mismatch(self):
+        with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-length-") as directory:
+            root = Path(directory)
+            media = root / "source.bin"
+            media.write_bytes(b"synthetic-only")
+            manifest_path = self._manifest(root, media, {"source_length_bytes": 1})
+
+            with self.assertRaisesRegex(BenchmarkError, "source_length_bytes must match"):
+                load_manifest(manifest_path)
 
     def test_manifest_rejects_source_hash_mismatch(self):
         with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-hash-") as directory:
