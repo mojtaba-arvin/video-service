@@ -1,7 +1,7 @@
 # Verified current-state architecture
 
 **Snapshot:** 2026-12-19  
-**Repository baseline reviewed:** `main` at `978ee3c0192e584c20b0aebd30b8e031505253c7` (post-PR #562)  
+**Repository baseline reviewed:** `main` at `bf256b39373578a5ebf94c5d2f7e365a3bb78962` (post-PR #563)  
 **Authority:** merged source and tests describe implementation; [roadmap](../roadmap/README.md) and [execution plan](../product/EXECUTION_PLAN.md) describe delivery state.
 
 This document is an implementation inventory. It is not the target architecture and does not claim production deployment acceptance.
@@ -15,7 +15,7 @@ The repository currently combines a Python service and a set of replaceable infr
 | Request interface | gRPC server and typed request/response contracts | OIDC bearer authentication protects application RPCs; the registered `Health/Check` and `Health/Watch` RPCs bypass the OIDC interceptor and remain unauthenticated, so expose them only over required TLS and account for their public status surface |
 | Asynchronous execution | Celery worker and Beat processes managed by Circus | RabbitMQ is the broker; Redis is used for result/cache behavior |
 | Media processing | FFmpeg and FFprobe subprocesses | Process supervision, deadlines, cancellation, and resource controls are implemented in repository code |
-| Durable workflow state | PostgreSQL Job/Workflow/Stage/Attempt/Artifact/Event records and transactional outbox | PostgreSQL is authoritative workflow state; broker delivery is not authoritative. Current Alembic head on `main` is `0035_legacy_consumer_results`; the complete migration chain passed in PR #562 exact-head PostgreSQL acceptance. |
+| Durable workflow state | PostgreSQL Job/Workflow/Stage/Attempt/Artifact/Event records and transactional outbox | PostgreSQL is authoritative workflow state; broker delivery is not authoritative. Current Alembic head on `main` is `0035_legacy_consumer_results`; the complete migration chain passed in PR #562 exact-head PostgreSQL acceptance. PR #563 changed documentation only; main CI for its merge is tracked by [run #50472576557](https://github.com/mojtaba-arvin/video-service/actions/runs/50472576557) and was queued at this snapshot. |
 | Artifact storage | S3-compatible adapter | Bucket/prefix authorization is tenant-scoped and fails closed when policy is absent |
 | Agent integration | Typed MCP adapter | Uses the same application/domain contracts; production OIDC and tenant-policy provisioning remain deployment gates |
 | Runtime image | Python 3.12.11 on Alpine 3.22 with FFmpeg/FFprobe from the same Alpine userspace | Container build/smoke checks are not a production deployment |
