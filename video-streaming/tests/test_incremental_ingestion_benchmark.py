@@ -1,0 +1,187 @@
+"""Tests for the incremental-ingestion benchmark evidence gate."""
+
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.benchmark_incremental_ingestion import (
+    BenchmarkError,
+    accept_chunk_with_backpressure,
+    canonical_sha256,
+    load_manifest,
+    summarize,
+)
+from video_streaming.workflows.incremental_ingestion import IngestionBackpressure
+
+
+class IncrementalIngestionBenchmarkTests(unittest.TestCase):
+
+    def _manifest(self, root, source_path, overrides=None, corpus_overrides=None):
+        source = {
+            "source_id": "vod-source-01",
+            "source_uri": "https://example.invalid/media/source.bin",
+            "local_path": source_path.name,
+            "sha256": hashlib.sha256(source_path.read_bytes()).hexdigest(),
+            "license_spdx_id": "CC0-1.0",
+            "license_url": "https://example.invalid/licenses/cc0-1.0",
+            "rights_holder": "Synthetic test fixture",
+            "attribution": "Synthetic bytes used only to test manifest validation",
+            "approved_by": "test-only",
+            "approval_reference": "https://example.invalid/approvals/test-only",
+            "processing_allowed": True,
+            "storage_use_allowed": True,
+            "derivatives_allowed": True,
+            "content_class": "synthetic-test",
+            "acquired_at": "2026-01-01",
+        }
+        source.update(overrides or {})
+        manifest = {
+            "schema_version": 1,
+            "corpus_id": "ingestion-benchmark-test-corpus",
+            "purpose": "incremental_ingestion_benchmark",
+            "approved_for_benchmark": True,
+            "approved_by": "test-only",
+            "approval_reference": "https://example.invalid/approvals/test-corpus",
+            "sources": [source],
+        }
+        manifest.update(corpus_overrides or {})
+        path = root / "manifest.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        return path
+
+    def test_manifest_verifies_preacquired_bytes_and_rights(self):
+        with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-manifest-") as directory:
+            root = Path(directory)
+            media = root / "source.bin"
+            media.write_bytes(b"synthetic-only-ingestion-fixture")
+            manifest_path = self._manifest(root, media)
+
+            manifest, sources, manifest_sha = load_manifest(manifest_path)
+
+            self.assertEqual(manifest["corpus_id"], "ingestion-benchmark-test-corpus")
+            self.assertEqual(len(sources), 1)
+            self.assertEqual(sources[0]["path"], str(media.resolve()))
+            self.assertEqual(sources[0]["sha256"], hashlib.sha256(media.read_bytes()).hexdigest())
+            self.assertEqual(sources[0]["size_bytes"], len(media.read_bytes()))
+            self.assertEqual(len(manifest_sha), 64)
+
+    def test_manifest_fails_closed_without_benchmark_approval(self):
+        with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-manifest-") as directory:
+            root = Path(directory)
+            media = root / "source.bin"
+            media.write_bytes(b"synthetic-only")
+            manifest_path = self._manifest(
+                root, media, corpus_overrides={"approved_for_benchmark": False},
+            )
+
+            with self.assertRaisesRegex(BenchmarkError, "not approved"):
+                load_manifest(manifest_path)
+
+    def test_manifest_requires_processing_storage_and_derivative_rights(self):
+        for field in ("processing_allowed", "storage_use_allowed", "derivatives_allowed"):
+            with self.subTest(field=field):
+                with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-rights-") as directory:
+                    root = Path(directory)
+                    media = root / "source.bin"
+                    media.write_bytes(b"synthetic-only")
+                    manifest_path = self._manifest(root, media, {field: False})
+
+                    with self.assertRaisesRegex(BenchmarkError, "permission is not approved"):
+                        load_manifest(manifest_path)
+
+    def test_manifest_rejects_source_hash_mismatch(self):
+        with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-hash-") as directory:
+            root = Path(directory)
+            media = root / "source.bin"
+            media.write_bytes(b"synthetic-only")
+            manifest_path = self._manifest(root, media, {"sha256": "0" * 64})
+
+            with self.assertRaisesRegex(BenchmarkError, "SHA-256 mismatch"):
+                load_manifest(manifest_path)
+
+    def test_manifest_rejects_expired_approval(self):
+        with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-expiry-") as directory:
+            root = Path(directory)
+            media = root / "source.bin"
+            media.write_bytes(b"synthetic-only")
+            manifest_path = self._manifest(root, media, {"expires_at": "2020-01-01"})
+
+            with self.assertRaisesRegex(BenchmarkError, "approval has expired"):
+                load_manifest(manifest_path)
+
+    def test_manifest_rejects_duplicate_source_ids(self):
+        with tempfile.TemporaryDirectory(prefix="ingestion-benchmark-duplicate-") as directory:
+            root = Path(directory)
+            media = root / "source.bin"
+            media.write_bytes(b"synthetic-only")
+            manifest_path = self._manifest(root, media)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["sources"].append(dict(manifest["sources"][0]))
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+            with self.assertRaisesRegex(BenchmarkError, "duplicate source_id"):
+                load_manifest(manifest_path)
+
+    def test_fingerprint_is_stable_and_sensitive_to_configuration(self):
+        first = canonical_sha256({"workers": 4, "chunk": 1024})
+        reordered = canonical_sha256({"chunk": 1024, "workers": 4})
+        changed = canonical_sha256({"workers": 8, "chunk": 1024})
+
+        self.assertEqual(first, reordered)
+        self.assertNotEqual(first, changed)
+
+    def test_summary_reports_p50_p95_and_unknown_values(self):
+        measured = summarize([1, 2, 3, 4, 5, None])
+        self.assertEqual(measured["status"], "measured")
+        self.assertEqual(measured["observations"], 5)
+        self.assertEqual(measured["p50"], 3)
+        self.assertEqual(measured["p95"], 5)
+
+        unavailable = summarize([None, None])
+        self.assertEqual(unavailable["status"], "unavailable")
+        self.assertIsNone(unavailable["p50"])
+        self.assertIsNone(unavailable["p95"])
+
+    def test_explicit_backpressure_is_retried_and_counted(self):
+        class FlakyService:
+            def __init__(self):
+                self.calls = 0
+
+            def accept_chunk(self, *_args):
+                self.calls += 1
+                if self.calls < 3:
+                    raise IngestionBackpressure("bounded upload window is full")
+
+        service = FlakyService()
+        retries, waited = accept_chunk_with_backpressure(
+            service, "ingestion", "chunk", 0, 0, b"chunk",
+            retry_timeout_seconds=5,
+            sleep=lambda _delay: None,
+        )
+
+        self.assertEqual(service.calls, 3)
+        self.assertEqual(retries, 2)
+        self.assertAlmostEqual(waited, 0.06)
+
+    def test_backpressure_deadline_fails_without_silently_dropping_chunk(self):
+        class FullService:
+            def accept_chunk(self, *_args):
+                raise IngestionBackpressure("bounded upload window is full")
+
+        with self.assertRaisesRegex(BenchmarkError, "retry deadline exceeded"):
+            accept_chunk_with_backpressure(
+                FullService(), "ingestion", "chunk", 0, 0, b"chunk",
+                retry_timeout_seconds=0,
+                sleep=lambda _delay: None,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
