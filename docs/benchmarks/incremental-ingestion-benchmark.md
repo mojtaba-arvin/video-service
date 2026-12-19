@@ -26,7 +26,7 @@ Every source must include:
   `processing_allowed`,
   `storage_use_allowed` and
   `derivatives_allowed` decisions, all true for this runner.
-- A content-class label, expected metadata object, optional expected segment count and optional expiry date.
+- A content-class label, non-empty expected metadata object, positive expected segment count and optional expiry date.
 
 The corpus itself must set `approved_for_benchmark: true` and
 include an approver and HTTPS approval reference. The runner verifies local
