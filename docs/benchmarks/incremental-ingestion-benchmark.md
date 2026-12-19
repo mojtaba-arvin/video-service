@@ -5,9 +5,10 @@ whole-file `S3ArtifactStore.put_file` path with the durable
 `IncrementalIngestionService` path using the same pre-acquired
 source, PostgreSQL database and S3 bucket.
 
-It is a measurement tool, not a rollout approval. It does not download media,
-create or delete buckets, delete benchmark rows/objects, or change production
-flags. Run it only against a dedicated benchmark database and private benchmark
+It is a measurement tool, not a rollout approval. It never fetches source media
+from source_uri; it requires pre-acquired local files and reads back its own S3
+objects for validation. It does not create or delete buckets, delete benchmark
+rows/objects, or change production flags. Run it only against a dedicated benchmark database and private benchmark
 bucket after the database migrations are applied.
 
 ## Corpus manifest
