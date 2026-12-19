@@ -19,14 +19,14 @@ codec-only Sintel manifest or treat codec measurements as ingestion evidence.
 Every source must include:
 
 - A stable `source_id`, HTTPS `source_uri`,
-  pre-acquired `local_path` and exact lowercase SHA-256.
+  pre-acquired `local_path`, declared `source_length_bytes` and exact lowercase SHA-256.
 - SPDX license identifier, license URL, rights holder, exact attribution,
   acquisition date, approver and HTTPS approval reference.
 - Explicit `ci_use_allowed`,
   `processing_allowed`,
   `storage_use_allowed` and
   `derivatives_allowed` decisions, all true for this runner.
-- A content-class label and optional expiry date.
+- A content-class label, expected metadata object, optional expected segment count and optional expiry date.
 
 The corpus itself must set `approved_for_benchmark: true` and
 include an approver and HTTPS approval reference. The runner verifies local
@@ -52,6 +52,9 @@ Example shape only (not a grant and not runnable):
       "source_uri": "https://example.invalid/source.mp4",
       "local_path": "source.mp4",
       "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "source_length_bytes": 123456,
+      "expected_segment_count": 12,
+      "expected_metadata": {"duration_seconds": 30.0, "container": "mp4"},
       "license_spdx_id": "CC-BY-4.0",
       "license_url": "https://example.invalid/license",
       "rights_holder": "Rights holder",
