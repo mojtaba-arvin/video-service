@@ -106,6 +106,8 @@ def load_manifest(manifest_path):
     except (OSError, ValueError):
         raise BenchmarkError("manifest could not be read as JSON")
 
+    if not isinstance(data, dict):
+        raise BenchmarkError("manifest top-level value must be an object")
     if data.get("schema_version") != 1:
         raise BenchmarkError("unsupported ingestion corpus manifest schema")
     if data.get("purpose") != "incremental_ingestion_benchmark":
@@ -510,10 +512,21 @@ def _environment(database_url, endpoint_url, region, bucket, image_digest):
             raise BenchmarkError("database is missing migrated workflow tables: {}".format(", ".join(missing)))
         with engine.connect() as connection:
             version = connection.exec_driver_sql("SELECT version()").scalar_one()
+        Session = sessionmaker(bind=engine, expire_on_commit=False, future=True)
+        with Session() as session:
+            session.add(JobRecord(
+                id=str(uuid.uuid4()),
+                idempotency_key="ingestion-benchmark-preflight:{}".format(uuid.uuid4().hex),
+                request_hash="0" * 64,
+                reference_id="ingestion-benchmark-preflight",
+            ))
+            session.flush()
+            session.rollback()
         database = {
             "dialect": engine.dialect.name,
             "driver": engine.dialect.driver,
             "version": version,
+            "write_preflight": "insert_flush_rollback",
         }
     finally:
         engine.dispose()
