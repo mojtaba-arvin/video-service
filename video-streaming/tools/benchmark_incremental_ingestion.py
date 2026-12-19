@@ -186,15 +186,15 @@ def load_manifest(manifest_path):
         ):
             raise BenchmarkError("source_length_bytes must match the pre-acquired file for {}".format(source_id))
         expected_segment_count = item.get("expected_segment_count")
-        if expected_segment_count is not None and (
+        if (
             isinstance(expected_segment_count, bool)
             or not isinstance(expected_segment_count, int)
             or expected_segment_count < 1
         ):
             raise BenchmarkError("expected_segment_count must be a positive integer for {}".format(source_id))
-        expected_metadata = item.get("expected_metadata", {})
-        if not isinstance(expected_metadata, dict):
-            raise BenchmarkError("expected_metadata must be an object for {}".format(source_id))
+        expected_metadata = item.get("expected_metadata")
+        if not isinstance(expected_metadata, dict) or not expected_metadata:
+            raise BenchmarkError("non-empty expected_metadata is required for {}".format(source_id))
         if size_bytes < 1 or size_bytes > MAX_SOURCE_BYTES:
             raise BenchmarkError("source size is outside the supported bound: {}".format(source_id))
         actual_hash = sha256_file(source_path)
