@@ -238,6 +238,7 @@ def load_manifest(manifest_path):
         actual_hash = sha256_file(source_path)
         if actual_hash != expected_hash:
             raise BenchmarkError("source SHA-256 mismatch: {}".format(source_id))
+        validate_expected_metadata(source_path, expected_metadata)
         normalized.append({
             "source_id": source_id,
             "path": str(source_path),
