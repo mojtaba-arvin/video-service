@@ -549,7 +549,7 @@ def _environment(database_url, endpoint_url, region, bucket, image_digest):
         if engine.dialect.name != "postgresql":
             raise BenchmarkError("benchmark evidence requires PostgreSQL, not {}".format(engine.dialect.name))
         required_columns = {
-            "workflow_jobs": {"id", "idempotency_key", "request_hash", "reference_id"},
+            "workflow_jobs": {"id", "idempotency_key", "request_hash", "reference_id", "owner_tenant_id", "project_id", "project_revision_id", "owner_issuer", "owner_subject", "state", "metadata_json", "created_at", "updated_at", "version"},
             "workflow_ingestions": {
                 "id", "job_id", "source_name", "chunk_size_bytes", "max_pending_chunks",
                 "expected_size_bytes", "expected_sha256", "state", "revision",
