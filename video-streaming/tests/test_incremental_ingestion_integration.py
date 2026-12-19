@@ -4,6 +4,7 @@ This suite is intentionally opt-in: CI supplies a migrated PostgreSQL database
 and a S3-compatible endpoint. The SQLite/unit fake remains a fast logic test only.
 """
 import hashlib
+import multiprocessing
 import os
 import tempfile
 import threading
@@ -28,6 +29,46 @@ from video_streaming.workflows.repository import (
     ArtifactRecord, JobRecord, OutboxRecord, StageRecord,
     WorkflowRecord, WorkflowRepository, WorkflowTenantDispatchCursorRecord,
 )
+
+
+def _accept_ingestion_chunk_in_process(
+        database_url, endpoint, bucket, ingestion_id, chunk_index,
+        payload, barrier, result_queue):
+    """Run one independent service/engine process against shared PostgreSQL/S3."""
+    engine = create_engine(database_url, future=True, pool_pre_ping=True)
+    try:
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=endpoint,
+            aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
+            aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
+            region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
+            config=Config(s3={"addressing_style": "path"}),
+        )
+        service = IncrementalIngestionService(
+            artifact_store=S3ArtifactStore(s3, bucket),
+            engine=engine,
+            max_chunk_size_bytes=1024,
+            max_concurrent_uploads=2,
+            upload_wait_seconds=5,
+        )
+        try:
+            barrier.wait(timeout=20)
+            service.accept_chunk(
+                ingestion_id,
+                str(uuid4()),
+                chunk_index,
+                chunk_index * 4,
+                payload,
+                hashlib.sha256(payload).hexdigest(),
+            )
+            result_queue.put(("accepted", chunk_index))
+        except Exception as exc:
+            result_queue.put((type(exc).__name__, chunk_index))
+        finally:
+            service.close()
+    finally:
+        engine.dispose()
 
 
 @unittest.skipUnless(
@@ -556,6 +597,85 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             repository.claim_node_attempt(
                 self.job_id, "preview", lease_owner="stale-dispatch-worker"
             )
+
+
+    def test_multi_process_reorder_window_is_database_enforced(self):
+        """Independent workers cannot exceed the durable per-ingestion reorder window."""
+        payloads = [b"aaaa", b"bbbb", b"cccc", b"dddd"]
+        ingestion_id = self.service.create(
+            self.job_id,
+            "multi-process.mp4",
+            4,
+            expected_size_bytes=16,
+            expected_sha256=hashlib.sha256(b"".join(payloads)).hexdigest(),
+            max_pending_chunks=2,
+        )["id"]
+        context = multiprocessing.get_context("spawn")
+
+        def run_workers(indices):
+            barrier = context.Barrier(len(indices))
+            result_queue = context.Queue()
+            workers = [
+                context.Process(
+                    target=_accept_ingestion_chunk_in_process,
+                    args=(
+                        self.database_url,
+                        self.endpoint,
+                        self.bucket,
+                        ingestion_id,
+                        index,
+                        payloads[index],
+                        barrier,
+                        result_queue,
+                    ),
+                )
+                for index in indices
+            ]
+            for worker in workers:
+                worker.start()
+            results = []
+            try:
+                for _ in workers:
+                    results.append(result_queue.get(timeout=30))
+            finally:
+                for worker in workers:
+                    worker.join(timeout=30)
+                    if worker.is_alive():
+                        worker.terminate()
+                        worker.join(timeout=5)
+                result_queue.close()
+            self.assertTrue(
+                all(worker.exitcode == 0 for worker in workers),
+                "all independent ingestion workers must exit cleanly",
+            )
+            return sorted(results)
+
+        # With no contiguous prefix, indexes 2 and 3 are outside the shared
+        # two-chunk reorder window, even though each process has its own semaphore.
+        self.assertEqual(
+            run_workers([2, 3]),
+            [("IngestionBackpressure", 2), ("IngestionBackpressure", 3)],
+        )
+        self.assertEqual(self.service.get(ingestion_id)["chunks"], [])
+
+        # Once indexes 0 and 1 are durable, two independent processes may
+        # concurrently fill the newly opened window without losing either chunk.
+        for index in (0, 1):
+            self.service.accept_chunk(
+                ingestion_id,
+                str(uuid4()),
+                index,
+                index * 4,
+                payloads[index],
+                hashlib.sha256(payloads[index]).hexdigest(),
+            )
+        self.assertEqual(
+            run_workers([2, 3]),
+            [("accepted", 2), ("accepted", 3)],
+        )
+        snapshot = self.service.get(ingestion_id)
+        self.assertEqual(snapshot["contiguous_bytes"], 16)
+        self.assertEqual([chunk["index"] for chunk in snapshot["chunks"]], [0, 1, 2, 3])
 
 if __name__ == "__main__":
     unittest.main()
