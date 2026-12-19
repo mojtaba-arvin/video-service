@@ -71,6 +71,44 @@ def _accept_ingestion_chunk_in_process(
         engine.dispose()
 
 
+def _accept_chunk_then_exit_process(
+        database_url, endpoint, bucket, ingestion_id, chunk_id,
+        chunk_index, chunk_size, payload, result_queue):
+    """Commit one chunk from a disposable worker process, then exit."""
+    engine = create_engine(database_url, future=True, pool_pre_ping=True)
+    service = None
+    try:
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=endpoint,
+            aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
+            aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
+            region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
+            config=Config(s3={"addressing_style": "path"}),
+        )
+        service = IncrementalIngestionService(
+            artifact_store=S3ArtifactStore(s3, bucket),
+            engine=engine,
+            max_chunk_size_bytes=1024,
+            max_concurrent_uploads=2,
+        )
+        service.accept_chunk(
+            ingestion_id,
+            chunk_id,
+            chunk_index,
+            chunk_index * chunk_size,
+            payload,
+            hashlib.sha256(payload).hexdigest(),
+        )
+        result_queue.put(("accepted", chunk_index))
+    except Exception as exc:
+        result_queue.put((type(exc).__name__, str(exc)))
+    finally:
+        if service is not None:
+            service.close()
+        engine.dispose()
+
+
 @unittest.skipUnless(
     os.environ.get("WORKFLOW_DATABASE_URL", "").startswith("postgresql")
     and os.environ.get("WORKFLOW_TEST_S3_ENDPOINT"),
@@ -221,6 +259,78 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 1,
             )
         restarted.close()
+
+
+    def test_ingestion_resumes_after_worker_process_exits(self):
+        source = b"aaaaBBBB"
+        chunk_size = 4
+        ingestion_id = self.service.create(
+            self.job_id,
+            "process-restart.mp4",
+            chunk_size,
+            expected_size_bytes=len(source),
+            expected_sha256=hashlib.sha256(source).hexdigest(),
+        )["id"]
+        remote_chunk_id = "6a70f3b2-cba8-4ed1-bf8f-88c273c3e2e1"
+        context = multiprocessing.get_context("spawn")
+        result_queue = context.Queue()
+        worker = context.Process(
+            target=_accept_chunk_then_exit_process,
+            args=(
+                self.database_url,
+                self.endpoint,
+                self.bucket,
+                ingestion_id,
+                remote_chunk_id,
+                1,
+                chunk_size,
+                source[chunk_size:],
+                result_queue,
+            ),
+        )
+        worker.start()
+        result = result_queue.get(timeout=30)
+        worker.join(timeout=30)
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(timeout=5)
+        result_queue.close()
+        self.assertEqual(result, ("accepted", 1))
+        self.assertEqual(worker.exitcode, 0)
+
+        # The parent service has no worker memory to rely on: it must discover
+        # the committed out-of-order chunk from PostgreSQL after child exit.
+        resumed = self.service.get(ingestion_id)
+        self.assertEqual([chunk["index"] for chunk in resumed["chunks"]], [1])
+        self.assertEqual(resumed["contiguous_bytes"], 0)
+
+        first = source[:chunk_size]
+        self.service.accept_chunk(
+            ingestion_id,
+            str(uuid4()),
+            0,
+            0,
+            first,
+            hashlib.sha256(first).hexdigest(),
+        )
+        # Retrying the exact remote identity after process restart is idempotent.
+        replay = self.service.accept_chunk(
+            ingestion_id,
+            remote_chunk_id,
+            1,
+            chunk_size,
+            source[chunk_size:],
+            hashlib.sha256(source[chunk_size:]).hexdigest(),
+        )
+        self.assertTrue(replay["replayed"])
+        snapshot = self.service.get(ingestion_id)
+        self.assertEqual(snapshot["contiguous_bytes"], len(source))
+        self.assertEqual([chunk["index"] for chunk in snapshot["chunks"]], [0, 1])
+
+        final = self.service.finalize(ingestion_id)
+        self.assertEqual(final["state"], "COMPLETE")
+        self.assertEqual(final["final_size_bytes"], len(source))
+        self.assertEqual(final["final_sha256"], hashlib.sha256(source).hexdigest())
 
     def test_get_snapshot_holds_ingestion_revision_lock_across_chunk_read(self):
         chunk_size = 4
