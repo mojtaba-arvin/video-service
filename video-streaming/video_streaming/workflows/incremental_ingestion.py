@@ -13,6 +13,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import uuid
 from datetime import timedelta, timezone
 from dataclasses import dataclass
@@ -266,6 +267,7 @@ class IncrementalIngestionService:
         max_chunk_size_bytes=8 * 1024 * 1024,
         max_concurrent_uploads=4, upload_wait_seconds=0.05,
         max_source_size_bytes=20 * 1024 * 1024 * 1024,
+        max_concurrent_uploads_per_tenant=None,
     ):
         if artifact_store is None:
             raise ValueError("artifact_store is required")
@@ -278,9 +280,111 @@ class IncrementalIngestionService:
         self._max_chunk_size = int(max_chunk_size_bytes)
         self._max_source_size = int(max_source_size_bytes)
         self._upload_slots = threading.BoundedSemaphore(int(max_concurrent_uploads))
+        self._max_concurrent_uploads = int(max_concurrent_uploads)
+        self._max_concurrent_uploads_per_tenant = int(
+            max_concurrent_uploads if max_concurrent_uploads_per_tenant is None
+            else max_concurrent_uploads_per_tenant
+        )
         self._upload_wait = float(upload_wait_seconds)
-        if self._max_chunk_size < 1 or self._max_source_size < 1 or max_concurrent_uploads < 1:
+        if (
+            self._max_chunk_size < 1 or self._max_source_size < 1
+            or self._max_concurrent_uploads < 1
+            or self._max_concurrent_uploads_per_tenant < 1
+        ):
             raise ValueError("ingestion resource bounds must be positive")
+
+    def _try_upload_advisory_lock(self, connection, scope, slot):
+        acquired = connection.execute(
+            text(
+                "SELECT pg_try_advisory_lock("
+                "hashtextextended(:scope, :slot))"
+            ),
+            {"scope": scope, "slot": slot},
+        ).scalar()
+        connection.commit()
+        return bool(acquired)
+
+    def _release_upload_advisory_lock(self, connection, scope, slot):
+        connection.execute(
+            text(
+                "SELECT pg_advisory_unlock("
+                "hashtextextended(:scope, :slot))"
+            ),
+            {"scope": scope, "slot": slot},
+        )
+        connection.commit()
+
+    def _acquire_distributed_upload_slot(self, tenant_id):
+        """Hold PostgreSQL session locks across one upload on a dedicated connection.
+
+        Session locks are released by PostgreSQL if the worker or its connection
+        dies. SQLite unit tests retain the process-local semaphore and do not
+        claim cross-process admission control.
+        """
+        if self._engine.dialect.name != "postgresql":
+            return None
+
+        connection = self._engine.connect()
+        deadline = time.monotonic() + self._upload_wait
+        global_scope = "video-service:ingestion:global"
+        tenant_scope = "video-service:ingestion:tenant:" + str(tenant_id or "system")
+        while True:
+            global_slot = None
+            tenant_slot = None
+            try:
+                for slot in range(self._max_concurrent_uploads):
+                    if self._try_upload_advisory_lock(
+                        connection, global_scope, slot
+                    ):
+                        global_slot = slot
+                        break
+                if global_slot is not None:
+                    for slot in range(self._max_concurrent_uploads_per_tenant):
+                        if self._try_upload_advisory_lock(
+                            connection, tenant_scope, slot
+                        ):
+                            tenant_slot = slot
+                            break
+                    if tenant_slot is not None:
+                        return {
+                            "connection": connection,
+                            "global_scope": global_scope,
+                            "global_slot": global_slot,
+                            "tenant_scope": tenant_scope,
+                            "tenant_slot": tenant_slot,
+                        }
+                    self._release_upload_advisory_lock(
+                        connection, global_scope, global_slot
+                    )
+                if time.monotonic() >= deadline:
+                    connection.close()
+                    return None
+                time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
+            except Exception:
+                connection.invalidate()
+                raise
+
+    def _release_distributed_upload_slot(self, reservation):
+        if reservation is None:
+            return
+        connection = reservation["connection"]
+        try:
+            self._release_upload_advisory_lock(
+                connection,
+                reservation["tenant_scope"],
+                reservation["tenant_slot"],
+            )
+            self._release_upload_advisory_lock(
+                connection,
+                reservation["global_scope"],
+                reservation["global_slot"],
+            )
+        except Exception:
+            # Never return a possibly lock-bearing session to the connection pool.
+            connection.invalidate()
+            raise
+        finally:
+            connection.close()
 
     def _delete_uri(self, uri, ingestion_id, chunk_id):
         """Delete only the provisional object owned by this failed chunk write."""
@@ -437,6 +541,7 @@ class IncrementalIngestionService:
 
         if not self._upload_slots.acquire(timeout=self._upload_wait):
             raise IngestionBackpressure("concurrent chunk upload capacity is exhausted")
+        distributed_reservation = None
         try:
             with self._sessions() as session:
                 row = session.get(IngestionSessionRecord, ingestion_id)
@@ -485,6 +590,17 @@ class IncrementalIngestionService:
                 if row.state == "FINALIZING":
                     raise IngestionConflict("finalization has already started")
                 chunk_size = row.chunk_size_bytes
+                job = session.get(JobRecord, row.job_id)
+                tenant_id = (
+                    job.owner_tenant_id if job is not None and job.owner_tenant_id
+                    else "system"
+                )
+
+            distributed_reservation = self._acquire_distributed_upload_slot(tenant_id)
+            if self._engine.dialect.name == "postgresql" and distributed_reservation is None:
+                raise IngestionBackpressure(
+                    "shared global or tenant upload capacity is exhausted"
+                )
 
             configured_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT or tempfile.gettempdir()
             scratch_root = ensure_safe_scratch_root(
@@ -566,7 +682,10 @@ class IncrementalIngestionService:
                 raise
             return {"accepted": True, "replayed": False, "chunk_id": chunk_id}
         finally:
-            self._upload_slots.release()
+            try:
+                self._release_distributed_upload_slot(distributed_reservation)
+            finally:
+                self._upload_slots.release()
 
     def progressive_view(self, ingestion_id):
         snapshot = self.get(ingestion_id)
