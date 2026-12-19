@@ -1,9 +1,9 @@
 # Product execution plan
 
-> **Current branch policy (2026-12-19):** `main` is the only supported PR/CI integration branch. References to `develop` in dated checkpoints and merged-PR history below are historical only. The post-PR #560 live branch inventory at `df69d26e055ce67c4153c974610689e2730724cb` contains only protected `main`; PR #560's `work/issue-470-execution` branch was automatically deleted and no open PRs remain.
+> **Current branch policy (2026-12-19):** `main` is the only supported PR/CI integration branch. References to `develop` in dated checkpoints and merged-PR history below are historical only. The pre-PR #562 base `4f8aad78f0e25cfa52d6574c5a9445fbdda9cf5d` had only protected `main`; PR #561's `work/issue-75-execution` branch was automatically deleted. PR #562's `work/issue-301-execution` is the sole active work branch and sole open PR in this snapshot.
 
 - **Status:** Active product plan
-- **Baseline:** `df69d26e055ce67c4153c974610689e2730724cb` (live `main` after PR #560; product release `v0.1.0` remains pinned to its original source commit)
+- **Baseline:** `4f8aad78f0e25cfa52d6574c5a9445fbdda9cf5d` (live `main` after PR #561 and before PR #562; product release `v0.1.0` remains pinned to its original source commit)
 - **Last reviewed:** 2026-12-19
 - **Parent backlog:** [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54)
 - **Planning rule:** Sequence by dependency and risk; execute independent workstreams in parallel.
@@ -11,7 +11,7 @@
 
 ## Current execution status — 2026-12-19
 
-- **Live baseline:** `main` is `df69d26e055ce67c4153c974610689e2730724cb`; the complete branch listing contains only protected `main`, and the open-PR inventory is empty. PR [#560](https://github.com/mojtaba-arvin/video-service/pull/560) merged the roadmap/execution-plan refresh and its source branch was automatically deleted. Main CI [#50451664271](https://github.com/mojtaba-arvin/video-service/actions/runs/50451664271) passed on this exact SHA.
+- **Live baseline before PR #562:** `main` is `4f8aad78f0e25cfa52d6574c5a9445fbdda9cf5d`; the complete branch listing at that base contained only protected `main`. PR [#561](https://github.com/mojtaba-arvin/video-service/pull/561) merged the verified codec rerun/roadmap refresh and its source branch was automatically deleted. PR #562 / `work/issue-301-execution` is the only active work item in this snapshot. Main CI [#50465630275](https://github.com/mojtaba-arvin/video-service/actions/runs/50465630275) passed on this exact base SHA.
 - **Legacy Celery scratch (#469):** repository implementation and regression work through PR #558 is merged. Both `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` and `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` remain disabled. Remaining work is owning-host reaper acceptance, a live mixed-version in-flight drain/rollback rehearsal, and only then retirement of shared TMP roots and Compose mounts. Do not treat CI as host acceptance.
 - **Attempt/Ingestion scratch and resource limits (#470/#72):** implementation is present; owning-host reaper validation and filesystem-boundary quota selection, hard byte enforcement, current/high-water accounting, and privileged Linux acceptance remain open. No enforcement or reaper flag is enabled.
 - **Release (#430):** `v0.1.0`, digest-pinned GHCR publication, signed provenance, release manifest, and anonymous pull verification are complete. Package retention remains an explicit owner decision, not an engineering default.
