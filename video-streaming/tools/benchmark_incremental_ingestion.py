@@ -557,7 +557,10 @@ def main():
         parser.error("--backpressure-timeout-seconds must be positive")
 
     manifest, sources, manifest_sha = load_manifest(args.manifest)
-    first_prefix_bytes = args.first_prefix_min_bytes or args.chunk_size_bytes
+    first_prefix_bytes = (
+        args.chunk_size_bytes if args.first_prefix_min_bytes is None
+        else args.first_prefix_min_bytes
+    )
     if first_prefix_bytes < 1 or any(
         first_prefix_bytes > source["size_bytes"] for source in sources
     ):
@@ -637,10 +640,12 @@ def main():
     report = {
         "schema_version": 1,
         "benchmark": "incremental-ingestion-v1",
+        "command_line": sys.argv,
         "run_id": args.run_id,
         "corpus_id": manifest["corpus_id"],
         "manifest_sha256": manifest_sha,
         "corpus_approval": {
+            "purpose": manifest["purpose"],
             "approved_for_benchmark": manifest["approved_for_benchmark"],
             "approved_by": manifest["approved_by"],
             "approval_reference": manifest["approval_reference"],
