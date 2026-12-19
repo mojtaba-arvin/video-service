@@ -282,6 +282,20 @@ class IncrementalIngestionService:
         if self._max_chunk_size < 1 or self._max_source_size < 1 or max_concurrent_uploads < 1:
             raise ValueError("ingestion resource bounds must be positive")
 
+    def _delete_uri(self, uri, ingestion_id, chunk_id):
+        """Delete only the provisional object owned by this failed chunk write."""
+        bucket, key = parse_artifact_uri(uri)
+        existing = self._store.client.head_object(Bucket=bucket, Key=key)
+        metadata = existing.get("Metadata", {})
+        if (
+            metadata.get("ingestion_id") != ingestion_id
+            or metadata.get("chunk_id") != chunk_id
+        ):
+            raise ArtifactStoreError(
+                "provisional chunk object ownership metadata does not match"
+            )
+        self._store.client.delete_object(Bucket=bucket, Key=key)
+
     def create(self, job_id, source_name, chunk_size_bytes, expected_size_bytes=None,
                expected_sha256=None, max_pending_chunks=4, ingestion_id=None):
         if not isinstance(source_name, str) or not _NAME.fullmatch(source_name.strip()):
@@ -546,7 +560,7 @@ class IncrementalIngestionService:
                     ).one_or_none()
                 if committed is None:
                     try:
-                        self._delete_uri(stored["uri"])
+                        self._delete_uri(stored["uri"], ingestion_id, chunk_id)
                     except Exception:
                         pass
                 raise
