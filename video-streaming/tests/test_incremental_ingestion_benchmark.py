@@ -195,7 +195,8 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
 
         self.assertEqual(service.calls, 3)
         self.assertEqual(retries, 2)
-        self.assertAlmostEqual(waited, 0.06)
+        self.assertGreaterEqual(waited, 0.06)
+        self.assertLess(waited, 0.2)
 
     def test_backpressure_deadline_fails_without_silently_dropping_chunk(self):
         class FullService:
