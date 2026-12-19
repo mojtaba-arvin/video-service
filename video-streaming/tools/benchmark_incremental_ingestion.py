@@ -55,6 +55,11 @@ SOURCE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_SOURCE_BYTES = 20 * 1024 * 1024 * 1024
+MAX_CHUNK_BYTES = 64 * 1024 * 1024
+MAX_IN_FLIGHT_UPLOAD_BYTES = 512 * 1024 * 1024
+MAX_UPLOAD_WORKERS = 256
+MAX_REPETITIONS = 100
+MAX_BACKPRESSURE_TIMEOUT_SECONDS = 3600
 
 
 class BenchmarkError(RuntimeError):
@@ -571,8 +576,8 @@ def main():
         args.upload_concurrency, args.upload_workers,
     ) < 1:
         parser.error("repetitions and all concurrency/chunk bounds must be positive")
-    if args.backpressure_timeout_seconds <= 0:
-        parser.error("--backpressure-timeout-seconds must be positive")
+    if args.backpressure_timeout_seconds <= 0 or args.backpressure_timeout_seconds > MAX_BACKPRESSURE_TIMEOUT_SECONDS:
+        parser.error("--backpressure-timeout-seconds must be between 0 and 3600")
 
     manifest, sources, manifest_sha = load_manifest(args.manifest)
     first_prefix_bytes = (
@@ -587,6 +592,19 @@ def main():
         parser.error("chunk size exceeds the service source bound")
     if args.max_pending_chunks > 1024:
         parser.error("--max-pending-chunks cannot exceed the service limit of 1024")
+    if args.repetitions > MAX_REPETITIONS:
+        parser.error("--repetitions cannot exceed 100")
+    if args.upload_workers > MAX_UPLOAD_WORKERS or args.upload_concurrency > MAX_UPLOAD_WORKERS:
+        parser.error("upload worker and concurrency limits cannot exceed 256")
+    if args.chunk_size_bytes > MAX_CHUNK_BYTES:
+        parser.error("--chunk-size-bytes cannot exceed 64 MiB")
+    if args.upload_workers * args.chunk_size_bytes > MAX_IN_FLIGHT_UPLOAD_BYTES:
+        parser.error("upload_workers * chunk_size_bytes cannot exceed 512 MiB")
+    if any(
+        (source["size_bytes"] + args.chunk_size_bytes - 1) // args.chunk_size_bytes > 100000
+        for source in sources
+    ):
+        parser.error("a source would exceed the service limit of 100000 chunks")
 
     output_dir = Path(args.output_dir).expanduser().resolve()
     if output_dir.exists():
@@ -619,6 +637,7 @@ def main():
         "upload_concurrency": args.upload_concurrency,
         "upload_workers": args.upload_workers,
         "worker_process_count": 1,
+        "estimated_max_inflight_payload_bytes": args.upload_workers * args.chunk_size_bytes,
         "first_prefix_min_bytes": first_prefix_bytes,
         "backpressure_timeout_seconds": args.backpressure_timeout_seconds,
         "s3_connect_timeout_seconds": 5,
