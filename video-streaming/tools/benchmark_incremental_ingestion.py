@@ -55,6 +55,7 @@ SOURCE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_SOURCE_BYTES = 20 * 1024 * 1024 * 1024
+MAX_SINGLE_PUT_BYTES = 5_000_000_000
 MAX_CHUNK_BYTES = 64 * 1024 * 1024
 MAX_IN_FLIGHT_UPLOAD_BYTES = 512 * 1024 * 1024
 MAX_UPLOAD_WORKERS = 256
@@ -91,6 +92,43 @@ def _https_reference(value, field):
         or parsed.username or parsed.password or parsed.query or parsed.fragment
     ):
         raise BenchmarkError("{} must be a clean HTTPS reference".format(field))
+
+
+
+def probe_media_metadata(source_path):
+    """Read container and duration with ffprobe; fail closed if unavailable."""
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=format_name,duration", "-of", "json", str(source_path)],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30,
+        )
+        media_format = (json.loads(result.stdout).get("format") or {})
+        names = media_format.get("format_name")
+        duration = float(media_format.get("duration"))
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, json.JSONDecodeError):
+        raise BenchmarkError("ffprobe could not verify media metadata for {}".format(source_path))
+    if not isinstance(names, str) or not names or not math.isfinite(duration) or duration <= 0:
+        raise BenchmarkError("ffprobe returned incomplete media metadata for {}".format(source_path))
+    return {"container_names": [name.strip().lower() for name in names.split(",")], "duration_seconds": duration}
+
+
+def validate_expected_metadata(source_path, expected):
+    if not isinstance(expected, dict) or set(expected) != {"container", "duration_seconds"}:
+        raise BenchmarkError("expected_metadata must contain only container and duration_seconds")
+    container = expected.get("container")
+    duration = expected.get("duration_seconds")
+    if not isinstance(container, str) or not container.strip():
+        raise BenchmarkError("expected_metadata.container must be non-empty text")
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not math.isfinite(float(duration)) or float(duration) <= 0:
+        raise BenchmarkError("expected_metadata.duration_seconds must be finite and positive")
+    actual = probe_media_metadata(source_path)
+    expected_container = container.strip().lower()
+    aliases = {"mp4": {"mov", "mp4", "m4a", "3gp", "3g2", "mj2"}, "mkv": {"matroska", "webm"}}
+    accepted = aliases.get(expected_container, {expected_container})
+    if not accepted.intersection(actual["container_names"]):
+        raise BenchmarkError("media container metadata mismatch for {}".format(source_path))
+    if not math.isclose(actual["duration_seconds"], float(duration), rel_tol=0.01, abs_tol=0.05):
+        raise BenchmarkError("media duration metadata mismatch for {}".format(source_path))
 
 
 def load_manifest(manifest_path):
@@ -195,7 +233,7 @@ def load_manifest(manifest_path):
         expected_metadata = item.get("expected_metadata")
         if not isinstance(expected_metadata, dict) or not expected_metadata:
             raise BenchmarkError("non-empty expected_metadata is required for {}".format(source_id))
-        if size_bytes < 1 or size_bytes > MAX_SOURCE_BYTES:
+        if size_bytes < 1 or size_bytes > min(MAX_SOURCE_BYTES, MAX_SINGLE_PUT_BYTES):
             raise BenchmarkError("source size is outside the supported bound: {}".format(source_id))
         actual_hash = sha256_file(source_path)
         if actual_hash != expected_hash:
@@ -330,7 +368,11 @@ def accept_chunk_with_backpressure(
     deadline = time.monotonic() + retry_timeout_seconds
     retries = 0
     retry_wait = 0.0
+    first_attempt = True
     while True:
+        if not first_attempt and time.monotonic() >= deadline:
+            raise BenchmarkError("backpressure retry deadline exceeded for chunk {}".format(index))
+        first_attempt = False
         call_started = time.perf_counter()
         try:
             service.accept_chunk(
@@ -349,9 +391,14 @@ def accept_chunk_with_backpressure(
                 raise BenchmarkError(
                     "backpressure retry deadline exceeded for chunk {}".format(index)
                 )
-            delay = min(0.01 * (2 ** min(retries, 5)), 0.25)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise BenchmarkError("backpressure retry deadline exceeded for chunk {}".format(index))
+            delay = min(0.01 * (2 ** min(retries, 5)), 0.25, remaining)
             sleep(delay)
             retry_wait += delay
+            if time.monotonic() >= deadline:
+                raise BenchmarkError("backpressure retry deadline exceeded for chunk {}".format(index))
 
 
 def run_incremental(
@@ -500,16 +547,40 @@ def _environment(database_url, endpoint_url, region, bucket, image_digest):
     try:
         if engine.dialect.name != "postgresql":
             raise BenchmarkError("benchmark evidence requires PostgreSQL, not {}".format(engine.dialect.name))
-        required_tables = {
-            "workflow_jobs", "workflow_ingestions",
-            "workflow_ingestion_chunks", "workflow_artifacts",
+        required_columns = {
+            "workflow_jobs": {"id", "idempotency_key", "request_hash", "reference_id"},
+            "workflow_ingestions": {
+                "id", "job_id", "source_name", "chunk_size_bytes", "max_pending_chunks",
+                "expected_size_bytes", "expected_sha256", "state", "revision",
+                "final_artifact_id", "final_artifact_uri", "final_size_bytes", "final_sha256",
+                "finalization_token_sha256", "finalization_lease_expires_at",
+                "finalization_worker_id", "finalization_boot_id", "finalization_process_pid",
+                "finalization_process_start_ticks", "finalization_pid_namespace_inode",
+                "finalization_attempts", "cleanup_pending", "created_at", "updated_at",
+            },
+            "workflow_ingestion_chunks": {
+                "id", "ingestion_id", "chunk_id", "chunk_index", "byte_offset",
+                "size_bytes", "checksum_sha256", "object_uri", "start_seconds", "end_seconds", "created_at",
+            },
+            "workflow_artifacts": {
+                "id", "job_id", "stage_id", "attempt_id", "artifact_type",
+                "logical_name", "uri", "media_type", "size_bytes", "checksum_sha256",
+                "status", "metadata_json", "created_at",
+            },
         }
-        missing = sorted(
-            name for name in required_tables
-            if not inspect(engine).has_table(name)
-        )
-        if missing:
-            raise BenchmarkError("database is missing migrated workflow tables: {}".format(", ".join(missing)))
+        inspector = inspect(engine)
+        missing_tables = sorted(name for name in required_columns if not inspector.has_table(name))
+        missing_columns = {
+            name: sorted(required - {column["name"] for column in inspector.get_columns(name)})
+            for name, required in required_columns.items() if name not in missing_tables
+        }
+        missing_columns = {name: columns for name, columns in missing_columns.items() if columns}
+        if missing_tables or missing_columns:
+            details = []
+            if missing_tables:
+                details.append("tables=" + ",".join(missing_tables))
+            details.extend("{} missing columns: {}".format(name, ",".join(columns)) for name, columns in sorted(missing_columns.items()))
+            raise BenchmarkError("database workflow schema is incompatible: {}".format("; ".join(details)))
         with engine.connect() as connection:
             version = connection.exec_driver_sql("SELECT version()").scalar_one()
         Session = sessionmaker(bind=engine, expire_on_commit=False, future=True)
@@ -615,7 +686,11 @@ def main():
         args.upload_concurrency, args.upload_workers,
     ) < 1:
         parser.error("repetitions and all concurrency/chunk bounds must be positive")
-    if args.backpressure_timeout_seconds <= 0 or args.backpressure_timeout_seconds > MAX_BACKPRESSURE_TIMEOUT_SECONDS:
+    if (
+        not math.isfinite(args.backpressure_timeout_seconds)
+        or args.backpressure_timeout_seconds <= 0
+        or args.backpressure_timeout_seconds > MAX_BACKPRESSURE_TIMEOUT_SECONDS
+    ):
         parser.error("--backpressure-timeout-seconds must be between 0 and 3600")
 
     manifest, sources, manifest_sha = load_manifest(args.manifest)
@@ -662,7 +737,7 @@ def main():
     client_options["config"] = Config(
         connect_timeout=5,
         read_timeout=60,
-        retries={"max_attempts": 3, "mode": "standard"},
+        retries={"total_max_attempts": 3, "mode": "standard"},
         s3={"addressing_style": "path"} if args.s3_endpoint_url else {},
     )
     s3 = boto3.client("s3", **client_options)
@@ -682,7 +757,7 @@ def main():
         "s3_connect_timeout_seconds": 5,
         "s3_read_timeout_seconds": 60,
         "s3_retry_mode": "standard",
-        "s3_max_attempts": 3,
+        "s3_total_max_attempts": 3,
         "run_order": "alternating_baseline_first_and_incremental_first",
     }
     environment = _environment(
