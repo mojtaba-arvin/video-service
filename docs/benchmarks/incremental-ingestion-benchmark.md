@@ -106,7 +106,7 @@ python video-streaming/tools/benchmark_incremental_ingestion.py \
   --confirm-dedicated-resources
 ```
 
-The runner caps chunk size at 64 MiB, upload threads and upload concurrency at 256, pending chunks at 1024, repetitions at 100, and estimated in-flight chunk payloads at 512 MiB. These are safety bounds for the harness, not production recommendations.
+The runner caps source size at 5,000,000,000 bytes because both the whole-file baseline and incremental finalization currently use a single S3 PutObject request; chunk size is capped at 64 MiB, upload threads and upload concurrency at 256, pending chunks at 1024, repetitions at 100, and estimated in-flight chunk payloads at 512 MiB. Larger sources require multipart support and are intentionally rejected by this harness. These are safety bounds for the harness, not production recommendations.
 
 The output directory must not already exist. The S3 client uses pinned
 5-second connect and 60-second read timeouts with standard retries capped at
