@@ -269,7 +269,7 @@ def run_baseline(store, source, run_id, repetition):
         "worker_process_count": 1,
         "upload_workers": 1,
         "logical_object_bytes_written": result["size_bytes"],
-        "observed_storage_bytes": _head_size(store, result["uri"]),
+        "final_artifact_storage_bytes": _head_size(store, result["uri"]),
         "final_artifact_uri": result["uri"],
         "final_artifact_sha256": result["checksum_sha256"],
         "final_artifact_size_bytes": result["size_bytes"],
@@ -279,7 +279,7 @@ def run_baseline(store, source, run_id, repetition):
 def run_incremental(
     database_url, store, source, run_id, repetition, chunk_size_bytes,
     max_pending_chunks, upload_concurrency, upload_workers,
-    first_prefix_min_bytes, first_prefix_min_duration_seconds,
+    first_prefix_min_bytes,
     backpressure_timeout_seconds,
 ):
     engine = create_engine(database_url, future=True, pool_pre_ping=True)
@@ -310,10 +310,7 @@ def run_incremental(
         chunk_count = (
             source["size_bytes"] + chunk_size_bytes - 1
         ) // chunk_size_bytes
-        contract = InputContract(
-            min_bytes=first_prefix_min_bytes,
-            min_duration_seconds=first_prefix_min_duration_seconds,
-        )
+        contract = InputContract(min_bytes=first_prefix_min_bytes)
         first_prefix_seconds = [None]
         first_prefix_lock = threading.Lock()
 
@@ -412,10 +409,7 @@ def run_incremental(
             ),
             "provisional_storage_bytes": provisional_storage_bytes,
             "final_storage_bytes": final_storage_bytes,
-            "observed_storage_bytes": (
-                provisional_storage_bytes + final_storage_bytes
-            ),
-            "final_artifact_uri": final["final_artifact_uri"],
+                    "final_artifact_uri": final["final_artifact_uri"],
             "final_artifact_sha256": final["final_sha256"],
             "final_artifact_size_bytes": final["final_size_bytes"],
         }
@@ -472,7 +466,8 @@ def _summary(samples):
         "backpressure_retries",
         "backpressure_wait_seconds",
         "logical_object_bytes_written",
-        "observed_storage_bytes",
+        "provisional_storage_bytes",
+        "final_artifact_storage_bytes",
     )
     for method in ("whole_file", "incremental"):
         selected = [item for item in samples if item["method"] == method]
@@ -499,7 +494,6 @@ def main():
     parser.add_argument("--upload-concurrency", type=int, default=4)
     parser.add_argument("--upload-workers", type=int, default=4)
     parser.add_argument("--first-prefix-min-bytes", type=int)
-    parser.add_argument("--first-prefix-min-duration-seconds", type=float, default=0.0)
     parser.add_argument("--backpressure-timeout-seconds", type=float, default=120.0)
     parser.add_argument(
         "--confirm-dedicated-resources", action="store_true", required=True,
@@ -518,8 +512,6 @@ def main():
         parser.error("repetitions and all concurrency/chunk bounds must be positive")
     if args.backpressure_timeout_seconds <= 0:
         parser.error("--backpressure-timeout-seconds must be positive")
-    if args.first_prefix_min_duration_seconds < 0:
-        parser.error("--first-prefix-min-duration-seconds cannot be negative")
 
     manifest, sources, manifest_sha = load_manifest(args.manifest)
     first_prefix_bytes = args.first_prefix_min_bytes or args.chunk_size_bytes
@@ -557,7 +549,6 @@ def main():
         "upload_workers": args.upload_workers,
         "worker_process_count": 1,
         "first_prefix_min_bytes": first_prefix_bytes,
-        "first_prefix_min_duration_seconds": args.first_prefix_min_duration_seconds,
         "backpressure_timeout_seconds": args.backpressure_timeout_seconds,
         "run_order": "alternating_baseline_first_and_incremental_first",
     }
@@ -583,7 +574,6 @@ def main():
                             args.chunk_size_bytes, args.max_pending_chunks,
                             args.upload_concurrency, args.upload_workers,
                             first_prefix_bytes,
-                            args.first_prefix_min_duration_seconds,
                             args.backpressure_timeout_seconds,
                         )
                     sample.update({
