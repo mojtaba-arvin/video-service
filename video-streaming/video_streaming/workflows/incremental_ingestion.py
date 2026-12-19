@@ -24,6 +24,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.exc import SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 
 from video_streaming import settings
 from video_streaming.scratch_paths import (
@@ -276,6 +277,14 @@ class IncrementalIngestionService:
             raise ValueError("database_url or engine is required")
         from sqlalchemy import create_engine
         self._engine = engine or create_engine(database_url, future=True, pool_pre_ping=True)
+        # Advisory-lock sessions must not consume connections from the ledger
+        # pool: concurrent uploads can otherwise starve commits when that pool
+        # is intentionally small. NullPool gives each bounded local upload its
+        # own short-lived admission session; PostgreSQL owns the shared limit.
+        self._admission_engine = (
+            create_engine(self._engine.url, future=True, poolclass=NullPool, pool_pre_ping=True)
+            if self._engine.dialect.name == "postgresql" else None
+        )
         self._sessions = sessionmaker(bind=self._engine, expire_on_commit=False, future=True)
         self._store = artifact_store
         self._max_chunk_size = int(max_chunk_size_bytes)
@@ -328,7 +337,7 @@ class IncrementalIngestionService:
             return None
 
         try:
-            connection = self._engine.connect()
+            connection = self._admission_engine.connect()
         except SQLAlchemyTimeoutError as exc:
             raise IngestionBackpressure(
                 "database connection capacity is exhausted for upload admission"
@@ -1661,4 +1670,6 @@ class IncrementalIngestionService:
         return not failed
 
     def close(self):
+        if self._admission_engine is not None:
+            self._admission_engine.dispose()
         self._engine.dispose()
