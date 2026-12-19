@@ -436,7 +436,7 @@ def run_incremental(
                 provisional_storage_bytes + final_storage_bytes
             ),
             "provisional_storage_bytes": provisional_storage_bytes,
-            "final_storage_bytes": final_storage_bytes,
+            "final_artifact_storage_bytes": final_storage_bytes,
                     "final_artifact_uri": final["final_artifact_uri"],
             "final_artifact_sha256": final["final_sha256"],
             "final_artifact_size_bytes": final["final_size_bytes"],
@@ -446,6 +446,19 @@ def run_incremental(
             service.close()
         else:
             engine.dispose()
+
+
+def _safe_endpoint_identity(endpoint_url):
+    """Fingerprint an endpoint without recording credentials or query tokens."""
+    if not endpoint_url:
+        return "aws-default-endpoint"
+    parsed = urlparse(endpoint_url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise BenchmarkError("S3 endpoint must be an HTTP(S) URL with a hostname")
+    host = parsed.hostname
+    if parsed.port:
+        host = "{}:{}".format(host, parsed.port)
+    return "{}://{}{}".format(parsed.scheme, host, parsed.path.rstrip("/"))
 
 
 def _environment(database_url, endpoint_url, region, bucket, image_digest):
@@ -489,7 +502,7 @@ def _environment(database_url, endpoint_url, region, bucket, image_digest):
         "git_sha": git_sha,
         "image_digest": image_digest,
         "database": database,
-        "object_store_endpoint": endpoint_url or "aws-default-endpoint",
+        "object_store_endpoint": _safe_endpoint_identity(endpoint_url),
         "object_store_region": region,
         "object_store_bucket": bucket,
         "boto3_version": boto3.__version__,
@@ -640,8 +653,7 @@ def main():
     report = {
         "schema_version": 1,
         "benchmark": "incremental-ingestion-v1",
-        "command_line": sys.argv,
-        "run_id": args.run_id,
+                "run_id": args.run_id,
         "corpus_id": manifest["corpus_id"],
         "manifest_sha256": manifest_sha,
         "corpus_approval": {
