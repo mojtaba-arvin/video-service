@@ -137,10 +137,13 @@ and environment fingerprints plus p50/p95 summaries.
   bounded upload/reorder capacity. It does not count SDK-internal retries.
 - CPU time is measured per trial. Per-trial peak RSS, scratch peak, queue wait,
   network egress and provider billing are explicitly unavailable.
-- The current runner uses one process with bounded upload threads. It does not
-  prove multi-process fairness, cross-process admission limits, or deployed
-  worker behavior. Multi-process burst/fairness and object-store degradation
-  require separate coordinated acceptance.
+- The current benchmark runner uses one process with bounded upload threads.
+  The opt-in PostgreSQL/S3 integration suite separately exercises the durable
+  per-ingestion reorder window with independent spawned worker processes; this
+  verifies that the database re-check enforces that window across processes.
+  It does not establish a global upload-concurrency cap, cross-tenant fairness,
+  worker-pool fairness, or deployed worker behavior. Those and object-store
+  degradation still require separate coordinated acceptance.
 
 Synthetic fixtures may test the manifest validator, summary math and retry
 accounting only. They are not corpus evidence. Do not substitute the codec
