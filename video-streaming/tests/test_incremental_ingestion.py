@@ -2,12 +2,14 @@ import hashlib
 import io
 import os
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from sqlalchemy import create_engine
+from sqlalchemy.pool import StaticPool
 from sqlalchemy.orm import sessionmaker
 
 from video_streaming.workflows.artifact_store import (
@@ -91,7 +93,9 @@ class _S3:
 class IncrementalIngestionTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine(
-            "sqlite:///:memory:", connect_args={"check_same_thread": False},
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
             future=True,
         )
         Base.metadata.create_all(self.engine)
@@ -126,6 +130,88 @@ class IncrementalIngestionTests(unittest.TestCase):
             ingestion_id, chunk_id or str(uuid4()), index, index * 4,
             payload, hashlib.sha256(payload).hexdigest(), start, end,
         )
+
+
+    def test_transient_object_store_outage_leaves_chunk_retryable(self):
+        ingestion_id = self.create(b"abcdefgh")
+        chunk_id = str(uuid4())
+        original_put = self.s3.put_object
+
+        def unavailable(*args, **kwargs):
+            raise RuntimeError("simulated temporary object-store outage")
+
+        self.s3.put_object = unavailable
+        try:
+            with self.assertRaisesRegex(RuntimeError, "temporary object-store outage"):
+                self.service.accept_chunk(
+                    ingestion_id,
+                    chunk_id,
+                    0,
+                    0,
+                    b"abcd",
+                    hashlib.sha256(b"abcd").hexdigest(),
+                )
+        finally:
+            self.s3.put_object = original_put
+
+        snapshot = self.service.get(ingestion_id)
+        self.assertEqual(snapshot["state"], "OPEN")
+        self.assertEqual(snapshot["chunks"], [])
+        self.assertEqual(self.s3.objects, {})
+
+        accepted = self.service.accept_chunk(
+            ingestion_id,
+            chunk_id,
+            0,
+            0,
+            b"abcd",
+            hashlib.sha256(b"abcd").hexdigest(),
+        )
+        self.assertTrue(accepted["accepted"])
+        self.assertFalse(accepted["replayed"])
+        snapshot = self.service.get(ingestion_id)
+        self.assertEqual([chunk["index"] for chunk in snapshot["chunks"]], [0])
+        self.assertEqual(len(self.s3.objects), 1)
+
+
+    def test_database_commit_failure_removes_uploaded_chunk_object(self):
+        ingestion_id = self.create(b"abcdefgh")
+        chunk_id = str(uuid4())
+        original_enqueue = self.service._enqueue_eligible_stage_dispatches
+
+        def fail_before_commit(session, row):
+            raise RuntimeError("simulated database-side commit preparation failure")
+
+        self.service._enqueue_eligible_stage_dispatches = fail_before_commit
+        try:
+            with self.assertRaisesRegex(RuntimeError, "database-side commit preparation failure"):
+                self.service.accept_chunk(
+                    ingestion_id,
+                    chunk_id,
+                    0,
+                    0,
+                    b"abcd",
+                    hashlib.sha256(b"abcd").hexdigest(),
+                )
+        finally:
+            self.service._enqueue_eligible_stage_dispatches = original_enqueue
+
+        snapshot = self.service.get(ingestion_id)
+        self.assertEqual(snapshot["state"], "OPEN")
+        self.assertEqual(snapshot["chunks"], [])
+        self.assertEqual(self.s3.objects, {})
+
+        accepted = self.service.accept_chunk(
+            ingestion_id,
+            chunk_id,
+            0,
+            0,
+            b"abcd",
+            hashlib.sha256(b"abcd").hexdigest(),
+        )
+        self.assertTrue(accepted["accepted"])
+        self.assertEqual([chunk["index"] for chunk in self.service.get(ingestion_id)["chunks"]], [0])
+        self.assertEqual(len(self.s3.objects), 1)
 
     def test_interrupted_ingestion_resumes_and_publishes_only_verified_source(self):
         source = b"abcdefghij"
@@ -1434,6 +1520,48 @@ class IncrementalIngestionTests(unittest.TestCase):
             self.assertEqual(ingestion.state, "CANCELLED")
             self.assertEqual(ingestion.revision, 2)
         repository.close()
+
+
+    def test_cancel_during_chunk_upload_discards_uncommitted_object(self):
+        ingestion_id = self.create(b"abcdefgh")
+        upload_started = threading.Event()
+        release_upload = threading.Event()
+        original_put = self.service._store.put_bytes_for_ingestion
+        errors = []
+
+        def pause_upload(*args, **kwargs):
+            upload_started.set()
+            if not release_upload.wait(timeout=10):
+                raise RuntimeError("test upload gate timed out")
+            return original_put(*args, **kwargs)
+
+        def upload():
+            try:
+                self.add(ingestion_id, 0, b"abcd")
+            except Exception as exc:
+                errors.append(exc)
+
+        self.service._store.put_bytes_for_ingestion = pause_upload
+        worker = threading.Thread(target=upload)
+        try:
+            worker.start()
+            self.assertTrue(upload_started.wait(timeout=15), "upload did not reach the storage boundary: {!r}".format(errors))
+            cancelled = self.service.cancel(ingestion_id)
+            self.assertEqual(cancelled["state"], "CANCELLED")
+            release_upload.set()
+            worker.join(timeout=10)
+        finally:
+            release_upload.set()
+            worker.join(timeout=10)
+            self.service._store.put_bytes_for_ingestion = original_put
+
+        self.assertFalse(worker.is_alive(), "upload worker must finish after cancellation")
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], IngestionCancelled)
+        snapshot = self.service.get(ingestion_id)
+        self.assertEqual(snapshot["state"], "CANCELLED")
+        self.assertEqual(snapshot["chunks"], [])
+        self.assertEqual(self.s3.objects, {})
 
     def test_missing_chunk_prevents_finalization_then_retry_succeeds(self):
         source = b"abcdefghij"
