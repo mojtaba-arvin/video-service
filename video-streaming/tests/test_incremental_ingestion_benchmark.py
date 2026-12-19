@@ -146,7 +146,12 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
             "https://user:secret@example.invalid:9443/minio?token=private#fragment"
         )
 
-        self.assertEqual(identity, "https://example.invalid:9443/minio")
+        expected_path_hash = hashlib.sha256(b"/minio").hexdigest()
+        self.assertEqual(
+            identity,
+            "https://example.invalid:9443#path-sha256={}".format(expected_path_hash),
+        )
+        self.assertNotIn("/minio", identity)
         self.assertNotIn("user", identity)
         self.assertNotIn("secret", identity)
         self.assertNotIn("token", identity)
