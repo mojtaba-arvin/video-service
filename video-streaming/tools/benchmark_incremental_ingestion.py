@@ -728,6 +728,7 @@ def _summary(samples):
         "finalization_seconds",
         "throughput_bytes_per_second",
         "cpu_seconds",
+        "peak_rss_bytes",
         "backpressure_retries",
         "backpressure_wait_seconds",
         "logical_object_bytes_written",
