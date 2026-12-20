@@ -104,6 +104,7 @@ class UploadAdmissionCoordinator:
         self._reconcile_object = reconcile_object
         self._reaper_batch_size = reaper_batch_size
         self._reaper_after = None
+        self._pending_completion_obligations = {}
 
     @staticmethod
     def _tenant_key(tenant_id):
@@ -539,6 +540,8 @@ class UploadAdmissionCoordinator:
             row.upload_finished_at = now
             row.last_error = error_code
             row.updated_at = now
+            if outcome == "RECONCILE_REQUIRED":
+                row.lease_expires_at = now
             if outcome in ("RELEASED", "EXPIRED"):
                 row.released_at = now
                 row.worker_id = None
@@ -549,6 +552,79 @@ class UploadAdmissionCoordinator:
                 row.lease_token_sha256 = None
                 row.lease_expires_at = None
             return row.state
+
+    def complete_with_retry(
+        self,
+        reservation,
+        outcome="RELEASED",
+        error_code=None,
+        max_attempts=3,
+        initial_backoff_seconds=0.05,
+    ):
+        """Persist completion with bounded retries and retain a local obligation."""
+        if not isinstance(max_attempts, int) or max_attempts < 1:
+            raise ValueError("max_attempts must be a positive integer")
+        for attempt in range(max_attempts):
+            try:
+                self.complete(
+                    reservation,
+                    outcome=outcome,
+                    error_code=error_code,
+                )
+                self._pending_completion_obligations.pop(
+                    reservation["request_id"], None
+                )
+                return True
+            except Exception:
+                if attempt + 1 < max_attempts:
+                    time.sleep(initial_backoff_seconds * (2 ** attempt))
+
+        try:
+            state = self.get_state(reservation["request_id"])
+        except Exception:
+            state = "UNKNOWN"
+        if state != "RESERVED":
+            return True
+
+        self._pending_completion_obligations[reservation["request_id"]] = {
+            "reservation": dict(reservation),
+            "outcome": outcome,
+            "error_code": error_code,
+            "attempts": max_attempts,
+            "next_attempt_at": 0.0,
+        }
+        return False
+
+    def retry_pending_completions(self):
+        """Retry known-finished reservations without reclaiming live uploads."""
+        now = time.monotonic()
+        completed = 0
+        for request_id, obligation in list(
+            self._pending_completion_obligations.items()
+        ):
+            if now < obligation["next_attempt_at"]:
+                continue
+            try:
+                state = self.get_state(request_id)
+                if state != "RESERVED":
+                    self._pending_completion_obligations.pop(request_id, None)
+                    completed += 1
+                    continue
+                self.complete(
+                    obligation["reservation"],
+                    outcome=obligation["outcome"],
+                    error_code=obligation["error_code"],
+                )
+                self._pending_completion_obligations.pop(request_id, None)
+                completed += 1
+            except Exception:
+                obligation["attempts"] += 1
+                delay = min(
+                    0.05 * (2 ** min(obligation["attempts"] - 1, 7)),
+                    5.0,
+                )
+                obligation["next_attempt_at"] = now + delay
+        return completed
 
     def cancel(self, request_id, error_code="queue_cancelled"):
         now = utcnow()
@@ -594,6 +670,11 @@ class UploadAdmissionCoordinator:
             time.sleep(min(0.01, remaining))
 
     def _owner_process_is_terminal(self, row):
+        if row.upload_finished_at is not None and not (
+            row.state == "RECONCILE_REQUIRED"
+            and row.last_error == "reconciliation_claimed"
+        ):
+            return True
         if row.boot_id != self._boot_id:
             return True
         try:
@@ -639,11 +720,12 @@ class UploadAdmissionCoordinator:
                 row.updated_at = now
 
     def reap_terminal(self):
-        """Reconcile only expired leases whose owning process is proven terminal.
+        """Reconcile finished or terminal-owner reservations under a fenced claim.
 
         PID/boot identity is host-local. Rows owned by another host remain active;
         an expired lease alone is never permission to reuse a capacity slot.
         """
+        self.retry_pending_completions()
         if self._reconcile_object is None:
             return 0
         now = utcnow()
