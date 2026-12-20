@@ -129,7 +129,7 @@ The shared `/metrics` endpoint includes these bounded-cardinality upload-admissi
 
 - `video_workflow_upload_admission_requests{state}` for current request rows by fixed state.
 - `video_workflow_upload_admission_queue_depth` and `video_workflow_upload_admission_active_reservations` for current queue/capacity gauges.
-- `video_workflow_upload_admission_queue_wait_seconds` and `video_workflow_upload_admission_wait_seconds` histograms for the bounded recent sample.
+- `video_workflow_upload_admission_queue_wait_p50_seconds`, `video_workflow_upload_admission_queue_wait_p95_seconds`, `video_workflow_upload_admission_wait_p50_seconds`, and `video_workflow_upload_admission_wait_p95_seconds` gauges from the bounded recent sample, with corresponding sample-count gauges.
 - `video_workflow_upload_admission_rejection_records{reason}` for the fixed `global_queue_full`, `tenant_queue_full`, `queue_deadline_expired`, and `admission_wait_deadline_expired` reason codes.
 - `video_workflow_upload_admission_outcome_records{outcome}` for aggregate durable request outcomes.
 
