@@ -25,7 +25,7 @@ Do not reuse `workflow_tenant_dispatch_cursors` as the upload cursor table. Outb
 Introduce upload-admission request and cursor records in a dedicated migration:
 
 - **Request identity:** stable request ID, ingestion ID, job ID, tenant ID, and a scoped idempotency identity for one actual object-upload attempt. Duplicate chunk replays that do not need an object upload must not enter the queue.
-- **Queue state:** `QUEUED`, `RESERVED`, `RELEASED`, `CANCELLED`, or `EXPIRED`, with timestamps and bounded attempt/retry metadata.
+- **Queue state:** `QUEUED`, `RESERVED`, `RECONCILE_REQUIRED`, `RELEASED`, `CANCELLED`, or `EXPIRED`, with timestamps and bounded attempt/retry metadata.
 - **Reservation fencing:** owner identity, one-time token hash, lease expiry, and monotonically increasing generation/fencing value. Only the current owner/token may renew or release a reservation.
 - **Tenant cursor:** last successful admission time and update time, stored independently from the outbox cursor.
 - **Indexes:** bounded discovery of active tenant cursors, one or a small fixed number of oldest queued requests per tenant, expired reservations, and scoped active idempotency. Denormalize tenant ID only with a composite ownership constraint back to the authoritative Job tenant.
