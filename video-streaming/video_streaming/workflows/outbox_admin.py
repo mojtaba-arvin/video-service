@@ -15,7 +15,7 @@ def _parser():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("stats", help="show bounded relay health counters")
     metrics = commands.add_parser(
-        "metrics-server", help="serve private Prometheus outbox metrics"
+        "metrics-server", help="serve private Prometheus workflow metrics"
     )
     metrics.add_argument(
         "--host",
@@ -37,6 +37,12 @@ def _parser():
             "WORKFLOW_OUTBOX_METRICS_QUERY_TIMEOUT_MS", default=2000, cast=int
         ),
     )
+    admission = commands.add_parser(
+        "admission-stats",
+        help="show durable upload admission outcomes grouped by tenant key",
+    )
+    admission.add_argument("--tenant-key")
+    admission.add_argument("--limit", type=int, default=100)
     dead = commands.add_parser("dead", help="list dead-lettered dispatch rows")
     dead.add_argument("--limit", type=int, default=100)
     inspect = commands.add_parser("inspect", help="inspect one outbox row")
@@ -76,6 +82,11 @@ def main(argv=None):
                 allow_remote=allow_remote,
             )
             return 0
+        elif args.command == "admission-stats":
+            output = repository.get_upload_admission_tenant_stats(
+                tenant_key=args.tenant_key,
+                limit=args.limit,
+            )
         elif args.command == "dead":
             output = repository.list_outbox("DEAD", args.limit)
         elif args.command == "inspect":
