@@ -81,6 +81,6 @@ Any starvation statement must be conditional on stated assumptions: bounded acti
 ## Rollout and dependency
 
 - Keep the feature disabled by default until the PostgreSQL failure matrix, telemetry, multi-worker acceptance, and owning-host staging checks pass.
-- PR #574 provides shared global/per-tenant hard ceilings; PR #577 provides durable request/cursor/fencing schema; PR #579 is the first runtime increment.
+- PR #574 provides shared global/per-tenant hard ceilings; PR #577 provides durable request/cursor/fencing schema; PR #579 merged the first runtime increment at `b7ebc71`.
 - #301 remains responsible for the approved fixed corpus, burst/resource measurements, and provider-specific operational evidence. Synthetic tests do not satisfy that evidence gate.
 - No new broker, Redis dependency, microservice, or worker provider is introduced.
