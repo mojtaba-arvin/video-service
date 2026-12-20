@@ -364,7 +364,7 @@ class WorkflowOutboxTelemetryTests(unittest.TestCase):
             with self.assertRaises(HTTPError) as error:
                 urlopen(url, timeout=2)
             self.assertEqual(error.exception.code, 503)
-            self.assertEqual(error.exception.read(), b"telemetry unavailable\\n")
+            self.assertEqual(error.exception.read(), b"telemetry unavailable\n")
         finally:
             server.shutdown()
             server.server_close()
