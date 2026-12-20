@@ -358,5 +358,48 @@ class SettingsEnvironmentTests(unittest.TestCase):
 
 
 
+    def test_upload_admission_is_disabled_by_default_with_finite_queue_bounds(self):
+        settings = load_settings({})
+        self.assertFalse(settings.WORKFLOW_UPLOAD_ADMISSION_ENABLED)
+        self.assertFalse(settings.WORKFLOW_UPLOAD_ADMISSION_REAPER_ENABLED)
+        self.assertEqual(settings.WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED, 256)
+        self.assertEqual(
+            settings.WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED_PER_TENANT, 64
+        )
+        self.assertEqual(settings.WORKFLOW_UPLOAD_ADMISSION_LEASE_TTL_SECONDS, 300)
+        self.assertEqual(settings.WORKFLOW_UPLOAD_ADMISSION_DISCOVERY_TENANTS, 128)
+        self.assertEqual(settings.WORKFLOW_UPLOAD_ADMISSION_REAPER_BATCH_SIZE, 25)
+
+    def test_upload_admission_requires_owner_terminal_reaper_and_host_identity(self):
+        with self.assertRaisesRegex(ValueError, "requires its owner-terminal reaper"):
+            load_settings({"WORKFLOW_UPLOAD_ADMISSION_ENABLED": "True"})
+        with self.assertRaisesRegex(ValueError, "WORKFLOW_HOST_WORKER_ID"):
+            load_settings({
+                "WORKFLOW_UPLOAD_ADMISSION_ENABLED": "True",
+                "WORKFLOW_UPLOAD_ADMISSION_REAPER_ENABLED": "True",
+            })
+        settings = load_settings({
+            "WORKFLOW_UPLOAD_ADMISSION_ENABLED": "True",
+            "WORKFLOW_UPLOAD_ADMISSION_REAPER_ENABLED": "True",
+            "WORKFLOW_HOST_WORKER_ID": "host-worker-1",
+        })
+        self.assertTrue(settings.WORKFLOW_UPLOAD_ADMISSION_ENABLED)
+        self.assertTrue(settings.WORKFLOW_UPLOAD_ADMISSION_REAPER_ENABLED)
+
+    def test_upload_admission_queue_bounds_are_validated(self):
+        invalid = (
+            ("WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED", "0"),
+            ("WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED_PER_TENANT", "257"),
+            ("WORKFLOW_UPLOAD_ADMISSION_LEASE_TTL_SECONDS", "5"),
+            ("WORKFLOW_UPLOAD_ADMISSION_DISCOVERY_TENANTS", "513"),
+            ("WORKFLOW_UPLOAD_ADMISSION_REAPER_BATCH_SIZE", "101"),
+        )
+        for name, value in invalid:
+            with self.subTest(name=name, value=value):
+                with self.assertRaisesRegex(ValueError, name):
+                    load_settings({name: value})
+
+
+
 if __name__ == "__main__":
     unittest.main()
