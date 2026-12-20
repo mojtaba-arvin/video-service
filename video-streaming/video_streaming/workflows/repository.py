@@ -10457,6 +10457,15 @@ class WorkflowRepository:
                     max(0.0, (upload_started_at - created_at).total_seconds())
                 )
 
+        def _sample_quantile(samples, quantile):
+            if not samples:
+                return None
+            ordered = sorted(samples)
+            index = max(0, min(len(ordered) - 1, int(
+                (len(ordered) * quantile) + 0.999999
+            ) - 1))
+            return ordered[index]
+
         states = {
             name.lower(): state_counts.get(name, 0)
             for name in state_names
@@ -10471,8 +10480,12 @@ class WorkflowRepository:
                 max(0.0, (now - oldest).total_seconds())
                 if oldest is not None else None
             ),
-            "queue_wait_samples_seconds": queue_wait_samples,
-            "admission_wait_samples_seconds": admission_wait_samples,
+            "queue_wait_p50_seconds": _sample_quantile(queue_wait_samples, 0.50),
+            "queue_wait_p95_seconds": _sample_quantile(queue_wait_samples, 0.95),
+            "queue_wait_sample_count": len(queue_wait_samples),
+            "admission_wait_p50_seconds": _sample_quantile(admission_wait_samples, 0.50),
+            "admission_wait_p95_seconds": _sample_quantile(admission_wait_samples, 0.95),
+            "admission_wait_sample_count": len(admission_wait_samples),
             "rejections": {
                 reason: rejection_counts.get(reason, 0)
                 for reason in rejection_reasons
