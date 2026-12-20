@@ -27,9 +27,6 @@ UPLOAD_ADMISSION_REJECTIONS = (
 UPLOAD_ADMISSION_OUTCOMES = (
     "enqueued", "reserved", "released", "expired", "cancelled", "reconcile_required",
 )
-UPLOAD_ADMISSION_WAIT_BUCKETS = (
-    0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0,
-)
 
 
 def _number(value):
@@ -265,45 +262,59 @@ def render_prometheus_metrics(
                 )
             )
 
-        def _append_wait_histogram(metric_name, help_text, samples_key):
-            samples = admission.get(samples_key)
-            if not isinstance(samples, (list, tuple)) or len(samples) > 1000:
-                raise ValueError("upload admission wait samples must be a bounded sequence")
-            normalized = []
-            for sample in samples:
-                if (
-                    isinstance(sample, bool)
-                    or not isinstance(sample, (int, float))
-                    or not math.isfinite(float(sample))
-                    or sample < 0
-                ):
-                    raise ValueError("upload admission wait samples must be finite and nonnegative")
-                normalized.append(float(sample))
-            lines.extend([
-                "# HELP {} {}".format(metric_name, help_text),
-                "# TYPE {} histogram".format(metric_name),
-            ])
-            for bucket in UPLOAD_ADMISSION_WAIT_BUCKETS:
-                count = sum(1 for sample in normalized if sample <= bucket)
-                lines.append(
-                    '{}_bucket{{le="{}"}} {}'.format(
-                        metric_name, _number(bucket), count
+        for wait_name, help_text in (
+            (
+                "queue_wait",
+                "Sampled time from enqueue to durable reservation.",
+            ),
+            (
+                "admission_wait",
+                "Sampled time from enqueue to upload start.",
+            ),
+        ):
+            for quantile in ("p50", "p95"):
+                metric_name = (
+                    "video_workflow_upload_admission_{}_{}_seconds".format(
+                        wait_name, quantile
                     )
                 )
-            lines.append('{}_bucket{{le="+Inf"}} {}'.format(metric_name, len(normalized)))
-            lines.append("{}_sum {}".format(metric_name, _number(sum(normalized))))
-            lines.append("{}_count {}".format(metric_name, len(normalized)))
+                value = admission.get("{}_{}_seconds".format(
+                    wait_name, quantile
+                ))
+                if value is None:
+                    continue
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(float(value))
+                    or value < 0
+                ):
+                    raise ValueError("upload admission wait quantiles must be finite and nonnegative")
+                lines.extend([
+                    "# HELP {} {} {}".format(metric_name, quantile, help_text),
+                    "# TYPE {} gauge".format(metric_name),
+                    "{} {}".format(metric_name, _number(value)),
+                ])
+            sample_count = admission.get("{}_sample_count".format(wait_name))
+            if (
+                isinstance(sample_count, bool)
+                or not isinstance(sample_count, int)
+                or sample_count < 0
+            ):
+                raise ValueError("upload admission wait sample counts must be nonnegative integers")
+            sample_metric = (
+                "video_workflow_upload_admission_{}_sample_count".format(
+                    wait_name
+                )
+            )
+            lines.extend([
+                "# HELP {} Number of rows in the bounded recent wait sample.".format(
+                    sample_metric
+                ),
+                "# TYPE {} gauge".format(sample_metric),
+                "{} {}".format(sample_metric, sample_count),
+            ])
 
-        _append_wait_histogram(
-            "video_workflow_upload_admission_queue_wait_seconds",
-            "Sampled time from enqueue to durable reservation.",
-            "queue_wait_samples_seconds",
-        )
-        _append_wait_histogram(
-            "video_workflow_upload_admission_wait_seconds",
-            "Sampled time from enqueue to upload start.",
-            "admission_wait_samples_seconds",
-        )
 
     last_success = snapshot.get("last_success_timestamp_seconds")
     if (
