@@ -604,7 +604,11 @@ class UploadAdmissionCoordinator:
         now = time.monotonic()
         completed = 0
         with self._pending_completion_lock:
-            pending = list(self._pending_completion_obligations.items())
+            pending = [
+                (request_id, dict(obligation))
+                for request_id, obligation
+                in self._pending_completion_obligations.items()
+            ]
         for request_id, obligation in pending:
             if now < obligation["next_attempt_at"]:
                 continue
