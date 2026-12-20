@@ -488,16 +488,20 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             process.start()
 
         completed = set()
+        acquired = set()
         errors = []
         while len(completed) < len(request_ids):
             try:
-                message = result_queue.get(timeout=45)
+                message = result_queue.get(timeout=30)
             except Exception:
                 errors.append("timed out waiting for independent admission workers")
                 break
             kind, request_id, tenant_id, pid = message
-            if kind == "error":
+            if kind == "acquired":
+                acquired.add(request_id)
+            elif kind == "error":
                 errors.append("{}: {}".format(request_id, tenant_id))
+                completed.add(request_id)
             elif kind == "done":
                 completed.add(request_id)
 
@@ -512,6 +516,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     process.exitcode
                 ))
         self.assertEqual(errors, [])
+        self.assertEqual(acquired, set(request_ids))
 
         with self.sessions() as session:
             rows = (
