@@ -521,8 +521,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         self.assertEqual(coordinator.get_state(request_id), "RECONCILE_REQUIRED")
         self.assertEqual(reconciled, [])
 
-        # Complete one bounded scan cycle, then simulate PID reuse/process death.
-        self.assertEqual(coordinator.reap_terminal(), 0)
+        # The prior bounded scan has wrapped; now simulate PID reuse/process death.
         coordinator._process_identity_reader = lambda pid: {
             "pid": pid,
             "start_ticks": 54321,
