@@ -13,6 +13,7 @@ import threading
 from datetime import timedelta
 
 from sqlalchemy import and_, case, func, or_, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from video_streaming.scratch_paths import read_process_identity
 from .incremental_ingestion import (
@@ -798,7 +799,6 @@ class UploadAdmissionCoordinator:
                 session.query(UploadAdmissionRequestRecord)
                 .filter(
                     UploadAdmissionRequestRecord.state == "RECONCILE_REQUIRED",
-                    UploadAdmissionRequestRecord.worker_id == self._worker_id,
                     UploadAdmissionRequestRecord.reconciliation_result.isnot(None),
                 )
                 .order_by(
@@ -869,7 +869,7 @@ class UploadAdmissionCoordinator:
             self.retry_pending_completions()
             try:
                 recovered, pending_complete = self._retry_pending_reconciliation_work()
-            except UploadAdmissionBackpressure:
+            except (UploadAdmissionBackpressure, SQLAlchemyError):
                 return 0
             if not pending_complete:
                 return recovered
@@ -986,7 +986,7 @@ class UploadAdmissionCoordinator:
                             self._reaper_after = None
                             self._reaper_scan_boundary = None
                             cycle_finished = True
-                except UploadAdmissionBackpressure:
+                except (UploadAdmissionBackpressure, SQLAlchemyError):
                     return recovered
 
                 if snapshot is not None:
