@@ -1108,6 +1108,10 @@ class UploadAdmissionCoordinator:
                 try:
                     with self._sessions.begin() as session:
                         self._scheduler_lock(session)
+                        if _current_boot_is_fenced(
+                            session, self._worker_id, self._boot_id
+                        ):
+                            return recovered
                         if self._reaper_scan_boundary is None:
                             boundary_row = (
                                 session.query(
