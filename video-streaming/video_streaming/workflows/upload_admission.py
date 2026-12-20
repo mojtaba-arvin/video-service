@@ -735,9 +735,16 @@ class UploadAdmissionCoordinator:
                 != reservation["lease_token_sha256"]
             ):
                 raise UploadAdmissionConflict("upload admission lease was fenced")
-            if _reservation_owner_is_fenced(session, row):
+            if (
+                row.worker_id != self._worker_id
+                or row.boot_id != self._boot_id
+                or _current_boot_is_fenced(
+                    session, self._worker_id, self._boot_id
+                )
+                or _reservation_owner_is_fenced(session, row)
+            ):
                 raise UploadAdmissionConflict(
-                    "upload admission owner boot epoch has been fenced"
+                    "upload admission owner boot epoch has been fenced or transferred"
                 )
             row.lease_expires_at = now + timedelta(
                 seconds=self._lease_ttl_seconds
@@ -767,9 +774,16 @@ class UploadAdmissionCoordinator:
                 != reservation["lease_token_sha256"]
             ):
                 raise UploadAdmissionConflict("upload admission lease was fenced")
-            if _reservation_owner_is_fenced(session, row):
+            if (
+                row.worker_id != self._worker_id
+                or row.boot_id != self._boot_id
+                or _current_boot_is_fenced(
+                    session, self._worker_id, self._boot_id
+                )
+                or _reservation_owner_is_fenced(session, row)
+            ):
                 raise UploadAdmissionConflict(
-                    "upload admission owner boot epoch has been fenced"
+                    "upload admission owner boot epoch has been fenced or transferred"
                 )
             row.state = outcome
             row.upload_finished_at = now
@@ -961,6 +975,15 @@ class UploadAdmissionCoordinator:
                 or row.generation != snapshot["generation"]
             ):
                 return False
+            if (
+                row.worker_id != self._worker_id
+                or row.boot_id != self._boot_id
+                or _current_boot_is_fenced(
+                    session, self._worker_id, self._boot_id
+                )
+                or _reservation_owner_is_fenced(session, row)
+            ):
+                return False
             row.last_error = error_code
             row.lease_expires_at = now + timedelta(
                 seconds=self._lease_ttl_seconds
@@ -982,6 +1005,15 @@ class UploadAdmissionCoordinator:
                 row is None
                 or row.state != "RECONCILE_REQUIRED"
                 or row.generation != snapshot["generation"]
+            ):
+                return False
+            if (
+                row.worker_id != self._worker_id
+                or row.boot_id != self._boot_id
+                or _current_boot_is_fenced(
+                    session, self._worker_id, self._boot_id
+                )
+                or _reservation_owner_is_fenced(session, row)
             ):
                 return False
             if row.reconciliation_result not in (None, outcome):
@@ -1006,6 +1038,15 @@ class UploadAdmissionCoordinator:
                 row is None
                 or row.state != "RECONCILE_REQUIRED"
                 or row.generation != snapshot["generation"]
+            ):
+                return False
+            if (
+                row.worker_id != self._worker_id
+                or row.boot_id != self._boot_id
+                or _current_boot_is_fenced(
+                    session, self._worker_id, self._boot_id
+                )
+                or _reservation_owner_is_fenced(session, row)
             ):
                 return False
             if row.reconciliation_result != outcome:
