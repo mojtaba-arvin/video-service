@@ -764,10 +764,8 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                         migration.downgrade()
 
                     connection.execute(text(
-                        "DELETE FROM workflow_upload_admission_host_fences"
-                    ))
-                    connection.execute(text(
-                        "DELETE FROM workflow_upload_admission_host_fence_counters"
+                        "TRUNCATE TABLE workflow_upload_admission_host_fences, "
+                        "workflow_upload_admission_host_fence_counters"
                     ))
                     connection.execute(text(
                         """UPDATE workflow_upload_admission_requests
