@@ -640,6 +640,7 @@ def self_test():
         author_id=GATEWAY_AUTOMATION_ACCOUNT_ID,
     )
     gateway_merge["parents"] = [{"sha": "1"}, {"sha": "2"}]
+    assert AUTO_LOGINS == {GATEWAY_AUTOMATION_LOGIN}
     assert not validate(gateway_pr, [gateway_merge])
     assert validate(dict(gateway_pr, labels=[]), [gateway_merge])
     assert validate(dict(gateway_pr, labels=[{"name": "unrelated-label"}]), [gateway_merge])
@@ -648,6 +649,9 @@ def self_test():
     assert validate(gateway_pr, [wrong_gateway_identity])
     wrong_gateway_identity = dict(gateway_merge)
     wrong_gateway_identity["author"] = dict(gateway_merge["author"], login="other[bot]")
+    assert validate(gateway_pr, [wrong_gateway_identity])
+    wrong_gateway_identity = dict(gateway_merge)
+    wrong_gateway_identity["author"] = dict(gateway_merge["author"], type="User")
     assert validate(gateway_pr, [wrong_gateway_identity])
     wrong_gateway_identity = dict(gateway_merge)
     wrong_gateway_identity["commit"] = dict(gateway_merge["commit"])
