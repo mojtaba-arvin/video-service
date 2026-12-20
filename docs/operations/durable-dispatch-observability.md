@@ -165,3 +165,7 @@ ring: monitor the supervisor sweep's `disabled` or
 `invalid_key_configuration` result separately. Missing signing keys prevent
 new receipts but do not prevent an already-authenticated, persisted receipt
 from being re-applied after lease expiry.
+
+## Upload-admission telemetry rollout boundary
+
+The upload-admission metric families and dashboard panels are implemented by PR #581, but their presence in the exporter is not a production acceptance claim. Keep the durable upload-admission feature disabled until the independent-process fairness/starvation, worker-death/restart, lease-renewal, cross-host fencing, and approved workload evidence in #580, #582, and #301 is complete. Queue-wait p50/p95 values are bounded recent-sample trend signals, not contractual latency SLOs; set thresholds only from a reproducible staging baseline. Per-tenant diagnostics remain restricted to the administrative CLI and must never become Prometheus labels.
