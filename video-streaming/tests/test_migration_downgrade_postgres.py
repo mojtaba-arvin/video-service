@@ -775,15 +775,19 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                     migration.downgrade()
 
                 self.assertTrue(connection.execute(text(
-                    """SELECT to_regclass('workflow_upload_admission_host_fences') IS NULL
-                    AND to_regclass('workflow_upload_admission_host_fence_counters') IS NULL
+                    """SELECT to_regclass(:fences_table) IS NULL
+                    AND to_regclass(:counters_table) IS NULL
                     AND NOT EXISTS (
                         SELECT 1 FROM pg_attribute
-                        WHERE attrelid = to_regclass('workflow_upload_admission_requests')
+                        WHERE attrelid = to_regclass(:requests_table)
                         AND attname IN ('owner_fence_epoch', 'last_heartbeat_at')
                         AND NOT attisdropped
                     )"""
-                )).scalar())
+                ), {
+                    "fences_table": schema + ".workflow_upload_admission_host_fences",
+                    "counters_table": schema + ".workflow_upload_admission_host_fence_counters",
+                    "requests_table": schema + ".workflow_upload_admission_requests",
+                }).scalar())
             finally:
                 connection.rollback()
 
