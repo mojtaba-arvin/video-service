@@ -461,6 +461,66 @@ if WORKFLOW_INGESTION_SCRATCH_REAPER_ENABLED:
             "WORKFLOW_HOST_WORKER_ID is required when the ingestion scratch reaper is enabled"
         )
 
+
+# Fair incremental-upload admission is opt-in. Runtime admission must never be
+# enabled without its owner-terminal recovery worker: lease expiry alone is
+# not proof that an in-flight object-store request has stopped.
+WORKFLOW_UPLOAD_ADMISSION_ENABLED = env_config.get(
+    "WORKFLOW_UPLOAD_ADMISSION_ENABLED", default=False, cast=bool
+)
+WORKFLOW_UPLOAD_ADMISSION_REAPER_ENABLED = env_config.get(
+    "WORKFLOW_UPLOAD_ADMISSION_REAPER_ENABLED", default=False, cast=bool
+)
+WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED = env_config.get(
+    "WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED", default=256, cast=int
+)
+WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED_PER_TENANT = env_config.get(
+    "WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED_PER_TENANT", default=64, cast=int
+)
+WORKFLOW_UPLOAD_ADMISSION_LEASE_TTL_SECONDS = env_config.get(
+    "WORKFLOW_UPLOAD_ADMISSION_LEASE_TTL_SECONDS", default=300, cast=int
+)
+WORKFLOW_UPLOAD_ADMISSION_DISCOVERY_TENANTS = env_config.get(
+    "WORKFLOW_UPLOAD_ADMISSION_DISCOVERY_TENANTS", default=128, cast=int
+)
+WORKFLOW_UPLOAD_ADMISSION_REAPER_BATCH_SIZE = env_config.get(
+    "WORKFLOW_UPLOAD_ADMISSION_REAPER_BATCH_SIZE", default=25, cast=int
+)
+if not 1 <= WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED <= 100000:
+    raise ValueError(
+        "WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED must be between 1 and 100000"
+    )
+if not 1 <= WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED_PER_TENANT <= WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED:
+    raise ValueError(
+        "WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED_PER_TENANT must be positive "
+        "and no greater than the global queue bound"
+    )
+if not 30 <= WORKFLOW_UPLOAD_ADMISSION_LEASE_TTL_SECONDS <= 3600:
+    raise ValueError(
+        "WORKFLOW_UPLOAD_ADMISSION_LEASE_TTL_SECONDS must be between 30 and 3600"
+    )
+if not 1 <= WORKFLOW_UPLOAD_ADMISSION_DISCOVERY_TENANTS <= 512:
+    raise ValueError(
+        "WORKFLOW_UPLOAD_ADMISSION_DISCOVERY_TENANTS must be between 1 and 512"
+    )
+if not 1 <= WORKFLOW_UPLOAD_ADMISSION_REAPER_BATCH_SIZE <= 100:
+    raise ValueError(
+        "WORKFLOW_UPLOAD_ADMISSION_REAPER_BATCH_SIZE must be between 1 and 100"
+    )
+if WORKFLOW_UPLOAD_ADMISSION_ENABLED:
+    if not WORKFLOW_UPLOAD_ADMISSION_REAPER_ENABLED:
+        raise ValueError(
+            "WORKFLOW_UPLOAD_ADMISSION_ENABLED requires its owner-terminal reaper"
+        )
+    if not WORKFLOW_HOST_WORKER_ID:
+        raise ValueError(
+            "WORKFLOW_HOST_WORKER_ID is required when upload admission is enabled"
+        )
+if WORKFLOW_UPLOAD_ADMISSION_REAPER_ENABLED and not WORKFLOW_HOST_WORKER_ID:
+    raise ValueError(
+        "WORKFLOW_HOST_WORKER_ID is required when the upload admission reaper is enabled"
+    )
+
 # Legacy Celery scratch recovery is host-local and opt-in. It does not enable
 # any Celery task path or remove the existing TMP_* roots.
 WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED = env_config.get(
