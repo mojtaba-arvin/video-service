@@ -300,6 +300,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         max_queued_per_tenant=5,
         reconcile_object=None,
         discovery_tenants=16,
+        reaper_batch_size=16,
     ):
         # The integration class shares one PostgreSQL database across methods;
         # queue rows/cursors are global by design, so isolate each test explicitly.
@@ -337,6 +338,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             max_queued_uploads_per_tenant=max_queued_per_tenant,
             lease_ttl_seconds=60,
             discovery_tenants=discovery_tenants,
+            reaper_batch_size=reaper_batch_size,
             process_identity_reader=lambda pid: {
                 "pid": pid,
                 "start_ticks": 12345,
@@ -545,6 +547,53 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         self.assertEqual(reconciled, [request_id])
         self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
 
+
+    def test_upload_admission_reaper_advances_past_live_owner(self):
+        job_a, ingestion_a = self._create_tenant_ingestion("tenant-reaper-live", "a")
+        job_b, ingestion_b = self._create_tenant_ingestion("tenant-reaper-dead", "b")
+        reconciled = []
+        coordinator, acquired, released = self._upload_admission_coordinator(
+            max_concurrent=2,
+            max_per_tenant=2,
+            reaper_batch_size=1,
+            reconcile_object=lambda snapshot: (
+                reconciled.append(snapshot["request_id"]) or "CLEANED"
+            ),
+        )
+        request_a = coordinator.enqueue(
+            ingestion_a, job_a, "tenant-reaper-live", str(uuid4()),
+            "s3://video-test/" + ingestion_a + "/live-chunk", 5,
+        )
+        reservation_a = coordinator.try_reserve(request_a)
+        self.assertIsNotNone(reservation_a)
+        request_b = coordinator.enqueue(
+            ingestion_b, job_b, "tenant-reaper-dead", str(uuid4()),
+            "s3://video-test/" + ingestion_b + "/dead-chunk", 5,
+        )
+        reservation_b = coordinator.try_reserve(request_b)
+        self.assertIsNotNone(reservation_b)
+        coordinator.release_connection(reservation_a)
+        coordinator.release_connection(reservation_b)
+
+        now = datetime.now(timezone.utc)
+        with self.sessions.begin() as session:
+            row_a = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_a
+            ).with_for_update().one()
+            row_b = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_b
+            ).with_for_update().one()
+            row_a.lease_expires_at = now - timedelta(seconds=10)
+            row_b.lease_expires_at = now - timedelta(seconds=5)
+            row_b.process_start_ticks = 99999
+
+        # The first bounded scan sees the live owner and advances its cursor.
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(coordinator.get_state(request_a), "RESERVED")
+        # The next scan reaches B instead of selecting A forever.
+        self.assertEqual(coordinator.reap_terminal(), 1)
+        self.assertEqual(coordinator.get_state(request_b), "EXPIRED")
+        self.assertEqual(reconciled, [request_b])
 
     def test_accept_chunk_persists_admission_before_upload_and_releases_after_commit(self):
         job_id, ingestion_id = self._create_tenant_ingestion("tenant-service", "a")
