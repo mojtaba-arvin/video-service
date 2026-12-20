@@ -135,6 +135,7 @@ class UploadAdmissionCoordinator:
     @staticmethod
     def _scheduler_lock_blocking(session):
         """Serialize terminal completion behind the scheduler without dropping it."""
+        session.execute(text("SET LOCAL lock_timeout = '2000ms'"))
         session.execute(
             text(
                 "SELECT pg_advisory_xact_lock("
