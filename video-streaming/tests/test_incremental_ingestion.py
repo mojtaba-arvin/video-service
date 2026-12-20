@@ -142,6 +142,9 @@ class IncrementalIngestionTests(unittest.TestCase):
             def connect(self):
                 raise self.error
 
+            def dispose(self):
+                pass
+
         cases = (
             OperationalError(
                 "connect", {}, RuntimeError("remaining connection slots are reserved")
@@ -164,6 +167,9 @@ class IncrementalIngestionTests(unittest.TestCase):
 
             def connect(self):
                 raise self.error
+
+            def dispose(self):
+                pass
 
         error = OperationalError(
             "connect", {}, RuntimeError("password authentication failed")
