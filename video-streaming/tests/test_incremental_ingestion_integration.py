@@ -326,6 +326,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         def release_slot(slot):
             released.append(slot["tenant_id"])
 
+        namespace_inode = os.stat("/proc/self/ns/pid").st_ino
         coordinator = UploadAdmissionCoordinator(
             self.sessions,
             acquire_slot,
@@ -342,8 +343,8 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             process_identity_reader=lambda pid: {
                 "pid": pid,
                 "start_ticks": 12345,
-                "pid_namespace_inode": 67890,
-                "current_pid_namespace_inode": 67890,
+                "pid_namespace_inode": namespace_inode,
+                "current_pid_namespace_inode": namespace_inode,
                 "state": "S",
             },
             reconcile_object=reconcile_object,
@@ -683,7 +684,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             raise RuntimeError("simulated durable completion write failure")
 
         coordinator.complete = fail_completion
-        payload = b"durable-commit-before-admission-complete"
+        payload = b"ok"
         chunk_id = str(uuid4())
         result = self.service.accept_chunk(
             ingestion_id,
