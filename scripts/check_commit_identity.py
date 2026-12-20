@@ -731,8 +731,8 @@ def self_test():
                 "headRefName": "feature/large-pr",
                 "baseRefName": "develop",
                 "labels": {
-                    "totalCount": 0,
-                    "nodes": [],
+                    "totalCount": 1,
+                    "nodes": [{"name": "allow-automation-commits"}],
                     "pageInfo": {"hasNextPage": False, "endCursor": None},
                 },
             },
@@ -747,6 +747,7 @@ def self_test():
         }
 
     graph_pr, graph_result = collect_graphql_pages(graphql_fixture)
+    assert graph_pr["labels"] == [{"name": "allow-automation-commits"}]
     assert len(graph_result) == 251
     hydrate_graphql_author_types(
         graph_result,
