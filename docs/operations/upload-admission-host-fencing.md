@@ -46,6 +46,6 @@ The same command with the same boot ID and identical audit evidence is idempoten
 - A reservation owned by an unfenced remote boot remains untouched, even when its heartbeat is missing and its lease has expired.
 - The old owner’s `renew` and `complete` calls fail after fencing. A new boot ID is not fenced by an older boot's record.
 - Fencing the current reaper's own boot stops that process from claiming work; another healthy worker must perform recovery.
-- `last_heartbeat_at` is updated on reservation and lease renewal but is never used as proof of host termination.
+- `last_heartbeat_at` is updated on reservation, lease renewal, and completion but is never used as proof of host termination.
 
 The feature remains opt-in. This command does not enable upload-admission or reaper feature flags. Migration downgrade refuses while fence records, non-zero owner fence epochs, or heartbeat observations remain.
