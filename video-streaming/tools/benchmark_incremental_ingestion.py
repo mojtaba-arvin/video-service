@@ -11,6 +11,7 @@ separate measurements.
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import date
+import functools
 import hashlib
 import json
 import math
@@ -61,10 +62,99 @@ MAX_IN_FLIGHT_UPLOAD_BYTES = 512 * 1024 * 1024
 MAX_UPLOAD_WORKERS = 256
 MAX_REPETITIONS = 100
 MAX_BACKPRESSURE_TIMEOUT_SECONDS = 3600
+PEAK_RSS_SAMPLE_INTERVAL_SECONDS = 0.05
 
 
 class BenchmarkError(RuntimeError):
     """Raised when a benchmark cannot produce auditable evidence."""
+
+
+def _current_rss_bytes():
+    """Return this process's resident set size on supported local platforms."""
+    system = platform.system()
+    if system == "Linux":
+        fields = Path("/proc/self/statm").read_text(encoding="ascii").split()
+        if len(fields) < 2:
+            return None
+        return int(fields[1]) * int(os.sysconf("SC_PAGE_SIZE"))
+    if system == "Darwin":
+        result = subprocess.run(
+            ["ps", "-o", "rss=", "-p", str(os.getpid())],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=1,
+        )
+        value = result.stdout.strip()
+        return int(value) * 1024 if value else None
+    return None
+
+
+class PeakRssSampler:
+    """Sample process RSS during one benchmark trial (not a hard peak guarantee)."""
+
+    def __init__(self, interval_seconds=PEAK_RSS_SAMPLE_INTERVAL_SECONDS):
+        self.interval_seconds = interval_seconds
+        self.peak_rss_bytes = None
+        self.sample_count = 0
+        self._stop_event = threading.Event()
+        self._thread = None
+
+    def _sample(self):
+        try:
+            value = _current_rss_bytes()
+        except (OSError, subprocess.SubprocessError, ValueError):
+            value = None
+        if isinstance(value, int) and value > 0:
+            self.peak_rss_bytes = (
+                value if self.peak_rss_bytes is None
+                else max(self.peak_rss_bytes, value)
+            )
+            self.sample_count += 1
+
+    def _run(self):
+        while not self._stop_event.wait(self.interval_seconds):
+            self._sample()
+
+    def start(self):
+        self._sample()
+        self._thread = threading.Thread(
+            target=self._run,
+            name="ingestion-benchmark-rss",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self):
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=max(1.0, self.interval_seconds * 4))
+        self._sample()
+        return {
+            "peak_rss_bytes": self.peak_rss_bytes,
+            "peak_rss_status": (
+                "sampled" if self.peak_rss_bytes is not None else "unavailable"
+            ),
+            "peak_rss_samples": self.sample_count,
+            "peak_rss_sampling_interval_ms": int(
+                self.interval_seconds * 1000
+            ),
+        }
+
+
+def measure_peak_rss(function):
+    """Attach sampled per-trial process RSS without hiding trial exceptions."""
+    @functools.wraps(function)
+    def measured(*args, **kwargs):
+        sampler = PeakRssSampler()
+        sampler.start()
+        try:
+            sample = function(*args, **kwargs)
+        finally:
+            metrics = sampler.stop()
+        sample.update(metrics)
+        return sample
+    return measured
 
 
 def canonical_sha256(value):
@@ -311,6 +401,7 @@ def _head_size(store, uri):
     return int(response["ContentLength"])
 
 
+@measure_peak_rss
 def run_baseline(store, source, run_id, repetition):
     """Whole-file upload plus checksum-verified read-back."""
     attempt_id = uuid.uuid4().hex
@@ -346,7 +437,7 @@ def run_baseline(store, source, run_id, repetition):
         "throughput_bytes_per_second": source["size_bytes"] / wall_seconds,
         "cpu_seconds": cpu_seconds,
         "peak_rss_bytes": None,
-        "peak_rss_status": "not_measured_per_trial",
+        "peak_rss_status": "pending_sampler",
         "backpressure_retries": None,
         "backpressure_wait_seconds": None,
         "worker_process_count": 1,
@@ -402,6 +493,7 @@ def accept_chunk_with_backpressure(
                 raise BenchmarkError("backpressure retry deadline exceeded for chunk {}".format(index))
 
 
+@measure_peak_rss
 def run_incremental(
     database_url, store, source, run_id, repetition, chunk_size_bytes,
     max_pending_chunks, upload_concurrency, upload_workers,
@@ -506,7 +598,7 @@ def run_incremental(
             "throughput_bytes_per_second": source["size_bytes"] / wall_seconds,
             "cpu_seconds": cpu_seconds,
             "peak_rss_bytes": None,
-            "peak_rss_status": "not_measured_per_trial",
+            "peak_rss_status": "pending_sampler",
             "backpressure_retries": retry_count,
             "backpressure_wait_seconds": retry_wait_seconds,
             "worker_process_count": 1,
@@ -760,6 +852,7 @@ def main():
         "s3_retry_mode": "standard",
         "s3_total_max_attempts": 3,
         "run_order": "alternating_baseline_first_and_incremental_first",
+        "peak_rss_sampling_interval_ms": int(PEAK_RSS_SAMPLE_INTERVAL_SECONDS * 1000),
     }
     environment = _environment(
         args.database_url, args.s3_endpoint_url, args.s3_region,
@@ -817,7 +910,7 @@ def main():
         "environment_sha256": canonical_sha256(environment),
         "resource_coverage": {
             "cpu_seconds": "measured_per_trial",
-            "peak_rss_bytes": "not_measured_per_trial",
+            "peak_rss_bytes": "sampled_per_trial",
             "scratch_peak_bytes": "not_measured",
             "queue_wait_seconds": "not_measured",
             "network_egress_bytes": "not_measured",
@@ -829,7 +922,7 @@ def main():
             "The runner uses one process with bounded upload threads; it does not prove multi-process fairness.",
             "A single S3-compatible endpoint does not establish provider-specific production behavior.",
             "Observed object bytes are logical stored-object measurements, not provider billing or network egress.",
-            "Peak RSS, scratch peak, queue wait, network egress and provider billing are not measured per trial.",
+            "Peak RSS is sampled every 50 ms and can miss shorter-lived spikes; scratch peak, queue wait, network egress and provider billing remain unmeasured.",
             "Do not change production defaults or claim rollout readiness from this run alone.",
         ],
         "samples": samples,
