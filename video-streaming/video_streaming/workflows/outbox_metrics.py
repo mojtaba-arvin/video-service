@@ -1,4 +1,4 @@
-"""Private, dependency-free Prometheus exporter for durable workflow outbox state."""
+"""Private, dependency-free Prometheus exporter for workflow and upload admission state."""
 
 import ipaddress
 import logging
@@ -378,7 +378,7 @@ def create_metrics_handler(repository, thresholds=None, query_timeout_ms=2000):
         raise ValueError("query_timeout_ms must be between 1 and 30000")
 
     class MetricsHandler(BaseHTTPRequestHandler):
-        server_version = "VideoServiceOutboxMetrics/1.0"
+        server_version = "VideoServiceWorkflowMetrics/1.0"
         sys_version = ""
 
         def log_message(self, _format, *_args):
