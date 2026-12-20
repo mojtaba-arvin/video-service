@@ -262,12 +262,14 @@ def render_prometheus_metrics(
                 )
             )
 
-        for wait_name, help_text in (
+        for metric_prefix, sample_prefix, help_text in (
             (
+                "queue_wait",
                 "queue_wait",
                 "Sampled time from enqueue to durable reservation.",
             ),
             (
+                "wait",
                 "admission_wait",
                 "Sampled time from enqueue to upload start.",
             ),
@@ -275,11 +277,11 @@ def render_prometheus_metrics(
             for quantile in ("p50", "p95"):
                 metric_name = (
                     "video_workflow_upload_admission_{}_{}_seconds".format(
-                        wait_name, quantile
+                        metric_prefix, quantile
                     )
                 )
                 value = admission.get("{}_{}_seconds".format(
-                    wait_name, quantile
+                    sample_prefix, quantile
                 ))
                 if value is None:
                     continue
@@ -295,7 +297,7 @@ def render_prometheus_metrics(
                     "# TYPE {} gauge".format(metric_name),
                     "{} {}".format(metric_name, _number(value)),
                 ])
-            sample_count = admission.get("{}_sample_count".format(wait_name))
+            sample_count = admission.get("{}_sample_count".format(sample_prefix))
             if (
                 isinstance(sample_count, bool)
                 or not isinstance(sample_count, int)
@@ -304,7 +306,7 @@ def render_prometheus_metrics(
                 raise ValueError("upload admission wait sample counts must be nonnegative integers")
             sample_metric = (
                 "video_workflow_upload_admission_{}_sample_count".format(
-                    wait_name
+                    metric_prefix
                 )
             )
             lines.extend([
