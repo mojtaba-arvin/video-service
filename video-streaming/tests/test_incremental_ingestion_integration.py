@@ -228,14 +228,31 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 created_at=now,
                 updated_at=now,
             ))
+        tenant_job_id = str(uuid4())
+        with self.sessions.begin() as session:
+            session.add(JobRecord(
+                id=tenant_job_id,
+                idempotency_key="admission-tenant-" + tenant_job_id,
+                request_hash="b" * 64,
+                reference_id="upload-admission-tenant-scope",
+                owner_tenant_id="real-tenant",
+                owner_issuer="https://issuer.example",
+                owner_subject="subject-1",
+            ))
+        tenant_ingestion = self.service.create(
+            tenant_job_id,
+            "tenant-admission-schema.mp4",
+            4,
+            expected_size_bytes=4,
+        )
         with self.assertRaises(DBAPIError):
             with self.sessions.begin() as session:
                 session.add(UploadAdmissionRequestRecord(
                     id=str(uuid4()),
-                    ingestion_id=ingestion["id"],
-                    job_id=self.job_id,
-                    tenant_id="spoofed-tenant",
-                    tenant_key="tenant:spoofed-tenant",
+                    ingestion_id=tenant_ingestion["id"],
+                    job_id=tenant_job_id,
+                    tenant_id=None,
+                    tenant_key="system",
                     chunk_id=str(uuid4()),
                     attempt_number=0,
                     idempotency_key_sha256="b" * 64,
