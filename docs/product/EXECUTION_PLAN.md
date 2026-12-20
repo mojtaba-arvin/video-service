@@ -3,17 +3,20 @@
 > **Current branch policy (2026-12-20):** `main` is the only supported PR/CI integration branch and is currently `748aed3170b1e77ef850c0cfb6d6f6aeb1f84a85`. PR #579 merged at `b7ebc71deea2f2d8513f3c6f580d6308200126e7`; PR #584 merged at the current main SHA. Both source branches were automatically deleted. The complete live inventory has two non-default refs and one open PR (#581). PR #581's exact head `45cfe83b28e535b3eee82197b17af15a29b4a5c7` passed Quality gates [#50628484253](https://github.com/mojtaba-arvin/video-service/actions/runs/50628484253) and Dependency Review [#50628484231](https://github.com/mojtaba-arvin/video-service/actions/runs/50628484231), but it is behind the updated base; Gateway GH-020 request [#10294](https://github.com/mojtaba-arvin/github-agent-gateway/issues/10294) is queued to update it. The superseded runtime-v2 branch is being retired through GH-005 request [#10297](https://github.com/mojtaba-arvin/github-agent-gateway/issues/10297); deletion remains unverified.
 
 - **Status:** Active product plan
-- **Baseline:** `3304d9e69f45bd8a28f4f47f7a854e6162825f33` (live `main` after PR #565; product release `v0.1.0` remains pinned to its original source commit)
-- **Last reviewed:** 2026-12-19
+- **Baseline:** `748aed3170b1e77ef850c0cfb6d6f6aeb1f84a85` (live `main` after PR #584; product release `v0.1.0` remains pinned to its original source commit)
+- **Last reviewed:** 2026-12-20
 - **Parent backlog:** [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54)
 - **Planning rule:** Sequence by dependency and risk; execute independent workstreams in parallel.
 - **Status precedence:** Sections 1–5 are strategic constraints. The latest dated execution-status section is authoritative; earlier dated checkpoints are retained as history and must not override later verified state. The [verified current-state document](../architecture/current-state.md) is the implementation inventory, and the [roadmap](../roadmap/README.md) is the outcome-status index.
 
-## Historical execution status — 2026-12-19
+## Current execution status — 2026-12-20
 
 - **Durable admission:** PR #579 merged to main at `b7ebc71`. Its implementation remains disabled by default. PR #581 contains the next telemetry/multiprocess increment; its exact-head CI passed, but the branch must be updated against current main and all required checks rerun. #580 still owns sustained multi-process fairness, worker-death, telemetry-cardinality and recovery acceptance. #582 owns audited cross-host fencing; no authoritative host-termination evidence source has been identified.
 - **Branch lifecycle:** the only open PR is #581. PR #584 merged the GH-005 routing correction at `748aed3`; PR #579 and #584 source refs auto-deleted. The obsolete runtime-v2 branch has an exact-SHA GH-005 retirement request pending; do not report deletion until terminal Gateway result and direct ref read-back.
 - **Rollout gate:** `WORKFLOW_UPLOAD_ADMISSION_ENABLED` and `WORKFLOW_UPLOAD_ADMISSION_REAPER_ENABLED` remain false. Repository CI does not substitute for owning-host acceptance, authoritative remote-host termination evidence, or #301 representative workload/cost evidence.
+
+
+## Historical execution status — 2026-12-19
 
 - **Live baseline after PR #565: `main` is `3304d9e69f45bd8a28f4f47f7a854e6162825f33`; the complete branch listing contains only protected `main`, and the open-PR inventory is empty. PR [#565](https://github.com/mojtaba-arvin/video-service/pull/565) merged through the normal PR path and its source branch was automatically deleted. Exact-head Quality gates [#50477240576](https://github.com/mojtaba-arvin/video-service/actions/runs/50477240576) and Dependency Review [#50477240397](https://github.com/mojtaba-arvin/video-service/actions/runs/50477240397) passed. Python 3.9/3.12 regression and PostgreSQL/S3-compatible ingestion acceptance ran successfully; skipped environment-specific jobs are not represented as passes.
 - **Legacy Celery scratch (#469):** repository implementation and regression work through PR #558 is merged. Both `WORKFLOW_LEGACY_TASK_SCRATCH_ENABLED` and `WORKFLOW_LEGACY_TASK_SCRATCH_REAPER_ENABLED` remain disabled. Remaining work is owning-host reaper acceptance, a live mixed-version in-flight drain/rollback rehearsal, and only then retirement of shared TMP roots and Compose mounts. Do not treat CI as host acceptance.
