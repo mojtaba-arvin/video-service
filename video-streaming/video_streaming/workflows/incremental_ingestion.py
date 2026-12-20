@@ -523,7 +523,9 @@ class IncrementalIngestionService:
                 max_concurrent_uploads=self._max_concurrent_uploads,
                 max_concurrent_uploads_per_tenant=self._max_concurrent_uploads_per_tenant,
                 max_queued_uploads=settings.WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED,
-                max_queued_uploads_per_tenant=settings.WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED_PER_TENANT,
+                max_queued_uploads_per_tenant=(
+                    settings.WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED_PER_TENANT
+                ),
                 lease_ttl_seconds=settings.WORKFLOW_UPLOAD_ADMISSION_LEASE_TTL_SECONDS,
                 discovery_tenants=settings.WORKFLOW_UPLOAD_ADMISSION_DISCOVERY_TENANTS,
                 process_identity_reader=read_process_identity,
@@ -969,9 +971,12 @@ class IncrementalIngestionService:
             try:
                 with self._sessions.begin() as session:
                     if durable_reservation is not None:
-                        admission = session.query(
-                            UploadAdmissionRequestRecord
-                        ).filter_by(id=durable_reservation["request_id"]).with_for_update().one_or_none()
+                        admission = (
+                            session.query(UploadAdmissionRequestRecord)
+                            .filter_by(id=durable_reservation["request_id"])
+                            .with_for_update()
+                            .one_or_none()
+                        )
                         if (
                             admission is None
                             or admission.state != "RESERVED"
