@@ -11,7 +11,7 @@ import secrets
 import time
 from datetime import timedelta
 
-from sqlalchemy import case, func, or_, text
+from sqlalchemy import and_, case, func, or_, text
 
 from video_streaming.scratch_paths import read_process_identity
 from .incremental_ingestion import (
@@ -99,6 +99,7 @@ class UploadAdmissionCoordinator:
         self._process_identity_reader = process_identity_reader
         self._reconcile_object = reconcile_object
         self._reaper_batch_size = reaper_batch_size
+        self._reaper_after = None
 
     @staticmethod
     def _tenant_key(tenant_id):
@@ -111,13 +112,17 @@ class UploadAdmissionCoordinator:
 
     @staticmethod
     def _scheduler_lock(session):
-        session.execute(
+        acquired = session.execute(
             text(
-                "SELECT pg_advisory_xact_lock("
+                "SELECT pg_try_advisory_xact_lock("
                 "hashtextextended(:lock_key, 0))"
             ),
             {"lock_key": _SCHEDULER_LOCK_KEY},
-        )
+        ).scalar()
+        if not acquired:
+            raise UploadAdmissionBackpressure(
+                "upload admission scheduler is busy"
+            )
 
     def enqueue(
         self,
@@ -298,9 +303,27 @@ class UploadAdmissionCoordinator:
                     .correlate(UploadAdmissionTenantCursorRecord)
                     .exists()
                 )
+                active_counts = (
+                    session.query(
+                        UploadAdmissionRequestRecord.tenant_key.label("tenant_key"),
+                        func.count(UploadAdmissionRequestRecord.id).label("active_count"),
+                    )
+                    .filter(UploadAdmissionRequestRecord.state.in_(_ACTIVE_STATES))
+                    .group_by(UploadAdmissionRequestRecord.tenant_key)
+                    .subquery()
+                )
                 discovered = (
                     session.query(UploadAdmissionTenantCursorRecord)
-                    .filter(queued_for_cursor)
+                    .outerjoin(
+                        active_counts,
+                        active_counts.c.tenant_key
+                        == UploadAdmissionTenantCursorRecord.tenant_key,
+                    )
+                    .filter(
+                        queued_for_cursor,
+                        func.coalesce(active_counts.c.active_count, 0)
+                        < self._max_concurrent_uploads_per_tenant,
+                    )
                     .order_by(
                         UploadAdmissionTenantCursorRecord.last_admitted_at.asc().nullsfirst(),
                         UploadAdmissionTenantCursorRecord.tenant_key.asc(),
@@ -412,7 +435,7 @@ class UploadAdmissionCoordinator:
                 if first_eligible is None or first_eligible.id != request.id:
                     return None
 
-                slot = self._acquire_slot(request.tenant_key, wait=False)
+                slot = self._acquire_slot(request.tenant_id, wait=False)
                 if slot is None:
                     return None
                 identity = self._process_identity()
@@ -551,7 +574,10 @@ class UploadAdmissionCoordinator:
     def wait_for_reservation(self, request_id, timeout_seconds):
         deadline = time.monotonic() + max(0.0, timeout_seconds)
         while True:
-            reservation = self.try_reserve(request_id)
+            try:
+                reservation = self.try_reserve(request_id)
+            except UploadAdmissionBackpressure:
+                reservation = None
             if reservation is not None:
                 return reservation
             state = self.get_state(request_id)
@@ -564,10 +590,6 @@ class UploadAdmissionCoordinator:
             time.sleep(min(0.01, remaining))
 
     def _owner_process_is_terminal(self, row):
-        # A non-null upload_finished_at is written only after the synchronous
-        # object-store call has returned; no in-flight writer remains.
-        if row.upload_finished_at is not None:
-            return True
         if row.boot_id != self._boot_id:
             return True
         try:
@@ -607,6 +629,9 @@ class UploadAdmissionCoordinator:
                 and row.generation == snapshot["generation"]
             ):
                 row.last_error = error_code
+                row.lease_expires_at = now + timedelta(
+                    seconds=self._lease_ttl_seconds
+                )
                 row.updated_at = now
 
     def reap_terminal(self):
@@ -621,17 +646,24 @@ class UploadAdmissionCoordinator:
         snapshots = []
         with self._sessions.begin() as session:
             self._scheduler_lock(session)
-            rows = (
-                session.query(UploadAdmissionRequestRecord)
-                .filter(
-                    UploadAdmissionRequestRecord.state.in_(_ACTIVE_STATES),
-                    UploadAdmissionRequestRecord.worker_id == self._worker_id,
+            query = session.query(UploadAdmissionRequestRecord).filter(
+                UploadAdmissionRequestRecord.state.in_(_ACTIVE_STATES),
+                UploadAdmissionRequestRecord.worker_id == self._worker_id,
+                UploadAdmissionRequestRecord.lease_expires_at <= now,
+            )
+            if self._reaper_after is not None:
+                after_expires, after_id = self._reaper_after
+                query = query.filter(
                     or_(
-                        UploadAdmissionRequestRecord.lease_expires_at <= now,
-                        UploadAdmissionRequestRecord.upload_finished_at.is_not(None),
-                    ),
+                        UploadAdmissionRequestRecord.lease_expires_at > after_expires,
+                        and_(
+                            UploadAdmissionRequestRecord.lease_expires_at == after_expires,
+                            UploadAdmissionRequestRecord.id > after_id,
+                        ),
+                    )
                 )
-                .order_by(
+            rows = (
+                query.order_by(
                     UploadAdmissionRequestRecord.lease_expires_at.asc(),
                     UploadAdmissionRequestRecord.id.asc(),
                 )
@@ -639,14 +671,30 @@ class UploadAdmissionCoordinator:
                 .with_for_update(skip_locked=True)
                 .all()
             )
+            if not rows and self._reaper_after is not None:
+                self._reaper_after = None
+                return 0
+            if rows:
+                self._reaper_after = (
+                    rows[-1].lease_expires_at,
+                    rows[-1].id,
+                )
+            reaper_identity = self._process_identity() if rows else None
             for row in rows:
                 if not self._owner_process_is_terminal(row):
                     continue
-                if row.state == "RESERVED":
-                    row.state = "RECONCILE_REQUIRED"
-                    row.generation += 1
-                    row.last_error = "owner_process_terminated"
-                    row.updated_at = now
+                row.state = "RECONCILE_REQUIRED"
+                row.generation += 1
+                row.worker_id = self._worker_id
+                row.boot_id = self._boot_id
+                row.process_pid = reaper_identity["pid"]
+                row.process_start_ticks = reaper_identity["start_ticks"]
+                row.pid_namespace_inode = reaper_identity["pid_namespace_inode"]
+                row.lease_expires_at = now + timedelta(
+                    seconds=self._lease_ttl_seconds
+                )
+                row.last_error = "reconciliation_claimed"
+                row.updated_at = now
                 snapshots.append({
                     "request_id": row.id,
                     "generation": row.generation,
