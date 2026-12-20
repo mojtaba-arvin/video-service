@@ -573,6 +573,12 @@ class UploadAdmissionCoordinator:
         if row.boot_id != self._boot_id:
             return True
         try:
+            current_namespace_inode = os.stat("/proc/self/ns/pid").st_ino
+        except OSError:
+            return False
+        if current_namespace_inode != row.pid_namespace_inode:
+            return False
+        try:
             identity = self._process_identity_reader(row.process_pid)
         except Exception:
             return False
