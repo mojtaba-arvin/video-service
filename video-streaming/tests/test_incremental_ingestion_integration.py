@@ -299,6 +299,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         max_queued=10,
         max_queued_per_tenant=5,
         reconcile_object=None,
+        discovery_tenants=16,
     ):
         # The integration class shares one PostgreSQL database across methods;
         # queue rows/cursors are global by design, so isolate each test explicitly.
@@ -335,7 +336,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             max_queued_uploads=max_queued,
             max_queued_uploads_per_tenant=max_queued_per_tenant,
             lease_ttl_seconds=60,
-            discovery_tenants=16,
+            discovery_tenants=discovery_tenants,
             process_identity_reader=lambda pid: {
                 "pid": pid,
                 "start_ticks": 12345,
@@ -445,6 +446,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         coordinator, _acquired, _released = self._upload_admission_coordinator(
             max_concurrent=2,
             max_per_tenant=1,
+            discovery_tenants=1,
         )
         request_a1 = coordinator.enqueue(
             ingestion_a, job_a, "tenant-saturated", str(uuid4()),
