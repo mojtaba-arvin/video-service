@@ -372,14 +372,14 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         self.assertIsNone(coordinator.try_reserve(request_b))
 
         coordinator.release_connection(reservation_a)
-        self.assertEqual(released, ["tenant:tenant-a"])
+        self.assertEqual(released, ["tenant-a"])
         coordinator.complete(reservation_a, outcome="RELEASED")
         reservation_b = coordinator.try_reserve(request_b)
         self.assertIsNotNone(reservation_b)
         self.assertEqual(reservation_b["tenant_key"], "tenant:tenant-b")
         coordinator.release_connection(reservation_b)
         coordinator.complete(reservation_b, outcome="RELEASED")
-        self.assertEqual(acquired, ["tenant:tenant-a", "tenant:tenant-b"])
+        self.assertEqual(acquired, ["tenant-a", "tenant-b"])
 
     def test_durable_upload_admission_bounds_queue_and_fences_stale_tokens(self):
         job_id, ingestion_id = self._create_tenant_ingestion("tenant-cap", "a")
@@ -484,7 +484,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         coordinator.release_connection(reservation_a2)
         coordinator.complete(reservation_a2, outcome="RELEASED")
 
-    def test_upload_admission_reaper_requires_terminal_owner_or_finished_upload(self):
+    def test_upload_admission_reaper_requires_terminal_owner_after_upload_finished(self):
         job_id, ingestion_id = self._create_tenant_ingestion("tenant-reaper", "a")
         reconciled = []
         coordinator, acquired, released = self._upload_admission_coordinator(
@@ -510,13 +510,26 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         self.assertEqual(coordinator.reap_terminal(), 0)
         self.assertEqual(coordinator.get_state(request_id), "RESERVED")
 
-        # Once the upload call has returned and cleanup is uncertain, the durable
-        # row records that fact; the reaper can now safely retry object reconciliation.
         coordinator.complete(
             reservation,
             outcome="RECONCILE_REQUIRED",
             error_code="object_cleanup_pending",
         )
+        # upload_finished_at alone is not a terminal-owner proof; the uploader
+        # remains the reconciliation owner until its process is actually gone.
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(coordinator.get_state(request_id), "RECONCILE_REQUIRED")
+        self.assertEqual(reconciled, [])
+
+        # Complete one bounded scan cycle, then simulate PID reuse/process death.
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        coordinator._process_identity_reader = lambda pid: {
+            "pid": pid,
+            "start_ticks": 54321,
+            "pid_namespace_inode": 67890,
+            "current_pid_namespace_inode": 67890,
+            "state": "S",
+        }
         self.assertEqual(coordinator.reap_terminal(), 1)
         self.assertEqual(reconciled, [request_id])
         self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
