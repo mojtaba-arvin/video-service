@@ -19,6 +19,7 @@ from tools.benchmark_incremental_ingestion import (
     canonical_sha256,
     load_manifest,
     summarize,
+    _summary,
     _safe_endpoint_identity,
 )
 from video_streaming.workflows.incremental_ingestion import IngestionBackpressure
@@ -263,6 +264,26 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
         self.assertIsNone(result["peak_rss_bytes"])
         self.assertEqual(result["peak_rss_status"], "unavailable")
         self.assertEqual(result["peak_rss_samples"], 0)
+
+    def test_summary_includes_per_trial_peak_rss_percentiles(self):
+        report = _summary([
+            {"method": "whole_file", "peak_rss_bytes": 1000},
+            {"method": "whole_file", "peak_rss_bytes": 3000},
+            {"method": "incremental", "peak_rss_bytes": 2000},
+            {"method": "incremental", "peak_rss_bytes": None},
+        ])
+        self.assertEqual(
+            report["whole_file"]["peak_rss_bytes"]["p50"], 2000
+        )
+        self.assertEqual(
+            report["whole_file"]["peak_rss_bytes"]["p95"], 3000
+        )
+        self.assertEqual(
+            report["incremental"]["peak_rss_bytes"]["observations"], 1
+        )
+        self.assertEqual(
+            report["incremental"]["peak_rss_bytes"]["p50"], 2000
+        )
 
     def test_explicit_backpressure_is_retried_and_counted(self):
         class FlakyService:
