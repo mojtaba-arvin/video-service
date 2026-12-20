@@ -131,7 +131,21 @@ class UploadAdmissionCoordinator:
         """Create or replay one bounded queue request for a chunk attempt."""
         if wait_seconds <= 0:
             raise ValueError("wait_seconds must be positive")
+        for name, value in (
+            ("ingestion_id", ingestion_id),
+            ("job_id", job_id),
+            ("chunk_id", chunk_id),
+            ("object_uri", object_uri),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("{} must be a non-empty string".format(name))
+        if tenant_id is not None and (
+            not isinstance(tenant_id, str) or not tenant_id.strip()
+        ):
+            raise ValueError("tenant_id must be null or a non-empty string")
         tenant_key = self._tenant_key(tenant_id)
+        if len(tenant_key) > 264 or len(object_uri) > 2048:
+            raise ValueError("upload admission identity exceeds its storage bound")
         now = utcnow()
         deadline = now + timedelta(seconds=wait_seconds)
         with self._sessions.begin() as session:
