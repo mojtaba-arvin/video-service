@@ -724,7 +724,7 @@ class UploadAdmissionCoordinator:
             if remaining <= 0:
                 self.cancel(request_id, "admission_wait_deadline_expired")
                 return None
-            time.sleep(min(0.01, remaining))
+            time.sleep(min(0.05, remaining))
 
     def _owner_process_is_terminal(self, row):
         if row.upload_finished_at is not None and not (
