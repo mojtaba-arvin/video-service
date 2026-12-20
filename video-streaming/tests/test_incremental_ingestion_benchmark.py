@@ -14,10 +14,13 @@ if str(ROOT) not in sys.path:
 
 from tools.benchmark_incremental_ingestion import (
     BenchmarkError,
+    PeakRssSampler,
+    _current_rss_bytes,
     accept_chunk_with_backpressure,
     canonical_sha256,
     load_manifest,
     summarize,
+    _summary,
     _safe_endpoint_identity,
 )
 from video_streaming.workflows.incremental_ingestion import IngestionBackpressure
@@ -236,6 +239,59 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
         self.assertEqual(unavailable["status"], "unavailable")
         self.assertIsNone(unavailable["p50"])
         self.assertIsNone(unavailable["p95"])
+
+    def test_current_rss_reports_unsupported_platform_as_unavailable(self):
+        with patch(
+            "tools.benchmark_incremental_ingestion.platform.system",
+            return_value="Windows",
+        ):
+            self.assertIsNone(_current_rss_bytes())
+
+    def test_peak_rss_sampler_reports_maximum_sample_and_coverage(self):
+        sampler = PeakRssSampler(interval_seconds=0.01)
+        with patch(
+            "tools.benchmark_incremental_ingestion._current_rss_bytes",
+            side_effect=[1024, 4096, 2048, 3072],
+        ):
+            sampler._sample()
+            sampler._sample()
+            sampler._sample()
+            result = sampler.stop()
+        self.assertEqual(result["peak_rss_bytes"], 4096)
+        self.assertEqual(result["peak_rss_status"], "sampled")
+        self.assertEqual(result["peak_rss_samples"], 4)
+        self.assertEqual(result["peak_rss_sampling_interval_ms"], 10)
+
+    def test_peak_rss_sampler_marks_unsupported_or_unavailable_measurements(self):
+        sampler = PeakRssSampler(interval_seconds=0.01)
+        with patch(
+            "tools.benchmark_incremental_ingestion._current_rss_bytes",
+            return_value=None,
+        ):
+            result = sampler.stop()
+        self.assertIsNone(result["peak_rss_bytes"])
+        self.assertEqual(result["peak_rss_status"], "unavailable")
+        self.assertEqual(result["peak_rss_samples"], 0)
+
+    def test_summary_includes_per_trial_peak_rss_percentiles(self):
+        report = _summary([
+            {"method": "whole_file", "peak_rss_bytes": 1000},
+            {"method": "whole_file", "peak_rss_bytes": 3000},
+            {"method": "incremental", "peak_rss_bytes": 2000},
+            {"method": "incremental", "peak_rss_bytes": None},
+        ])
+        self.assertEqual(
+            report["whole_file"]["peak_rss_bytes"]["p50"], 2000
+        )
+        self.assertEqual(
+            report["whole_file"]["peak_rss_bytes"]["p95"], 3000
+        )
+        self.assertEqual(
+            report["incremental"]["peak_rss_bytes"]["observations"], 1
+        )
+        self.assertEqual(
+            report["incremental"]["peak_rss_bytes"]["p50"], 2000
+        )
 
     def test_explicit_backpressure_is_retried_and_counted(self):
         class FlakyService:
