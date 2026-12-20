@@ -9,6 +9,7 @@ import hashlib
 import os
 import secrets
 import time
+import threading
 from datetime import timedelta
 
 from sqlalchemy import and_, case, func, or_, text
@@ -105,6 +106,7 @@ class UploadAdmissionCoordinator:
         self._reaper_batch_size = reaper_batch_size
         self._reaper_after = None
         self._pending_completion_obligations = {}
+        self._pending_completion_lock = threading.Lock()
 
     @staticmethod
     def _tenant_key(tenant_id):
@@ -571,9 +573,10 @@ class UploadAdmissionCoordinator:
                     outcome=outcome,
                     error_code=error_code,
                 )
-                self._pending_completion_obligations.pop(
-                    reservation["request_id"], None
-                )
+                with self._pending_completion_lock:
+                    self._pending_completion_obligations.pop(
+                        reservation["request_id"], None
+                    )
                 return True
             except Exception:
                 if attempt + 1 < max_attempts:
@@ -586,28 +589,30 @@ class UploadAdmissionCoordinator:
         if state not in ("RESERVED", "UNKNOWN"):
             return True
 
-        self._pending_completion_obligations[reservation["request_id"]] = {
-            "reservation": dict(reservation),
-            "outcome": outcome,
-            "error_code": error_code,
-            "attempts": max_attempts,
-            "next_attempt_at": 0.0,
-        }
+        with self._pending_completion_lock:
+            self._pending_completion_obligations[reservation["request_id"]] = {
+                "reservation": dict(reservation),
+                "outcome": outcome,
+                "error_code": error_code,
+                "attempts": max_attempts,
+                "next_attempt_at": 0.0,
+            }
         return False
 
     def retry_pending_completions(self):
         """Retry known-finished reservations without reclaiming live uploads."""
         now = time.monotonic()
         completed = 0
-        for request_id, obligation in list(
-            self._pending_completion_obligations.items()
-        ):
+        with self._pending_completion_lock:
+            pending = list(self._pending_completion_obligations.items())
+        for request_id, obligation in pending:
             if now < obligation["next_attempt_at"]:
                 continue
             try:
                 state = self.get_state(request_id)
                 if state != "RESERVED":
-                    self._pending_completion_obligations.pop(request_id, None)
+                    with self._pending_completion_lock:
+                        self._pending_completion_obligations.pop(request_id, None)
                     completed += 1
                     continue
                 self.complete(
@@ -615,15 +620,19 @@ class UploadAdmissionCoordinator:
                     outcome=obligation["outcome"],
                     error_code=obligation["error_code"],
                 )
-                self._pending_completion_obligations.pop(request_id, None)
+                with self._pending_completion_lock:
+                    self._pending_completion_obligations.pop(request_id, None)
                 completed += 1
             except Exception:
-                obligation["attempts"] += 1
-                delay = min(
-                    0.05 * (2 ** min(obligation["attempts"] - 1, 7)),
-                    5.0,
-                )
-                obligation["next_attempt_at"] = now + delay
+                with self._pending_completion_lock:
+                    current = self._pending_completion_obligations.get(request_id)
+                    if current is not None:
+                        current["attempts"] += 1
+                        delay = min(
+                            0.05 * (2 ** min(current["attempts"] - 1, 7)),
+                            5.0,
+                        )
+                        current["next_attempt_at"] = now + delay
         return completed
 
     def cancel(self, request_id, error_code="queue_cancelled"):
