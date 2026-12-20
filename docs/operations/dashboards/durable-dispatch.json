@@ -438,6 +438,108 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       }
+    },
+    {
+      "id": 12,
+      "title": "Upload admission queue depth",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 46
+      },
+      "targets": [
+        {
+          "expr": "video_workflow_upload_admission_queue_depth",
+          "legendFormat": "queued"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "Active upload reservations",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 46
+      },
+      "targets": [
+        {
+          "expr": "video_workflow_upload_admission_active_reservations",
+          "legendFormat": "active"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Upload queue wait — p95 sample",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 54
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (video_workflow_upload_admission_queue_wait_seconds_bucket))",
+          "legendFormat": "queue wait p95"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "Upload admission wait — p95 sample",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 54
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (video_workflow_upload_admission_wait_seconds_bucket))",
+          "legendFormat": "admission wait p95"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "Durable upload rejections by reason",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 62
+      },
+      "targets": [
+        {
+          "expr": "video_workflow_upload_admission_rejection_records",
+          "legendFormat": "{{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "title": "Aggregate upload admission outcomes",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 62
+      },
+      "targets": [
+        {
+          "expr": "video_workflow_upload_admission_outcome_records",
+          "legendFormat": "{{outcome}}"
+        }
+      ]
     }
   ],
   "refresh": "30s",
