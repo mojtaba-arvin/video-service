@@ -32,10 +32,14 @@ GENERIC_AGENT_EMAILS = {
 }
 BOT_EMAIL_RE = re.compile(r"\[bot\]@users\.noreply\.github\.com$", re.I)
 
-# Dependabot is the sole current automation-author exception. Both the PR
-# origin and canonical author metadata must agree; a label cannot grant access.
+# Dependabot and the exact Gateway update-branch merge are the only automation
+# exceptions. A per-PR label is necessary for the Gateway path, never sufficient.
 DEPENDABOT_LOGIN = "dependabot[bot]"
 DEPENDABOT_EMAIL = "49699333+dependabot[bot]@users.noreply.github.com"
+GATEWAY_AUTOMATION_LOGIN = "mojtaba-repository-automation[bot]"
+GATEWAY_AUTOMATION_EMAIL = "365439602+mojtaba-repository-automation[bot]@users.noreply.github.com"
+GATEWAY_AUTOMATION_ACCOUNT_ID = 365439602
+AUTO_LOGINS = {"mojtaba-repository-automation[bot]"}
 
 
 def normalize(value):
@@ -73,17 +77,22 @@ def is_approved_automation(pr, name, email, login, account_type):
     )
 
 
-GATEWAY_AUTOMATION_LOGIN = "mojtaba-repository-automation[bot]"
-GATEWAY_AUTOMATION_EMAIL = "365439602+mojtaba-repository-automation[bot]@users.noreply.github.com"
-
-
 def is_gateway_update_merge(pr, item, name, email, login, account_type):
-    """Allow only Gateway's exact base-into-head merge commit on maintainer PRs."""
+    """Allow only the explicitly labelled Gateway base-into-head merge commit."""
     user = pr.get("user") or {}
     head = pr.get("head") or {}
     base = pr.get("base") or {}
     commit = item.get("commit") or {}
+    author = item.get("author") or {}
     parents = item.get("parents")
+    labels = pr.get("labels")
+    if not isinstance(labels, list):
+        return False
+    label_names = set()
+    for label in labels:
+        if not isinstance(label, dict) or not isinstance(label.get("name"), str):
+            return False
+        label_names.add(label["name"].casefold())
     expected_message = "Merge branch '{}' into {}".format(
         base.get("ref", ""), head.get("ref", "")
     )
@@ -91,7 +100,10 @@ def is_gateway_update_merge(pr, item, name, email, login, account_type):
         user.get("login") == "mojtaba-arvin"
         and bool(head.get("ref"))
         and bool(base.get("ref"))
+        and "allow-automation-commits" in label_names
+        and login in AUTO_LOGINS
         and login == GATEWAY_AUTOMATION_LOGIN
+        and author.get("id") == GATEWAY_AUTOMATION_ACCOUNT_ID
         and account_type == "Bot"
         and name == GATEWAY_AUTOMATION_LOGIN
         and email.casefold() == GATEWAY_AUTOMATION_EMAIL.casefold()
@@ -262,6 +274,11 @@ query PullRequestCommitIdentity($owner: String!, $name: String!, $number: Int!, 
       headRefName
       baseRefName
       author { login __typename }
+      labels(first: 100) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
+        nodes { name }
+      }
       commits(first: 100, after: $cursor) {
         totalCount
         pageInfo { hasNextPage endCursor }
@@ -383,7 +400,10 @@ def get_user_json(login, token):
         if (
                 not isinstance(user, dict)
                 or user.get("login") != login
-                or user.get("type") not in ("User", "Bot")):
+                or user.get("type") not in ("User", "Bot")
+                or not isinstance(user.get("id"), int)
+                or isinstance(user.get("id"), bool)
+                or user.get("id") < 1):
             raise RuntimeError("GitHub REST user lookup returned incomplete account metadata")
         return user
     finally:
@@ -405,21 +425,26 @@ def hydrate_graphql_author_types(commits, fetch_user):
                 len(logins), MAX_AUTHOR_LOOKUPS
             )
         )
-    account_types = {}
+    account_metadata = {}
     for login in logins:
         user = fetch_user(login)
         if (
                 not isinstance(user, dict)
                 or user.get("login") != login
-                or user.get("type") not in ("User", "Bot")):
+                or user.get("type") not in ("User", "Bot")
+                or not isinstance(user.get("id"), int)
+                or isinstance(user.get("id"), bool)
+                or user.get("id") < 1):
             raise RuntimeError(
-                "GitHub REST user lookup returned invalid account type for {}".format(login)
+                "GitHub REST user lookup returned invalid account metadata for {}".format(login)
             )
-        account_types[login] = user["type"]
+        account_metadata[login] = {"type": user["type"], "id": user["id"]}
     for item in commits:
         author = item.get("author") if isinstance(item, dict) else None
-        if isinstance(author, dict) and author.get("login") in account_types:
-            author["type"] = account_types[author["login"]]
+        if isinstance(author, dict) and author.get("login") in account_metadata:
+            metadata = account_metadata[author["login"]]
+            author["type"] = metadata["type"]
+            author["id"] = metadata["id"]
     return commits
 
 
@@ -478,17 +503,39 @@ def collect_graphql_pages(fetch_page):
         raise RuntimeError("GitHub GraphQL returned duplicate commits")
     author = pull_request.get("author") or {}
     author_login = author.get("login")
-    if not author_login or not pull_request.get("headRefName"):
+    head_ref = pull_request.get("headRefName")
+    base_ref = pull_request.get("baseRefName")
+    if not author_login or not head_ref or not base_ref:
         raise RuntimeError("GitHub GraphQL returned incomplete PR attribution")
     if (
             author.get("__typename") == "Bot"
             and not author_login.casefold().endswith("[bot]")):
         author_login += "[bot]"
+    label_connection = pull_request.get("labels")
+    if not isinstance(label_connection, dict):
+        raise RuntimeError("GitHub GraphQL returned incomplete PR labels")
+    label_total = label_connection.get("totalCount")
+    label_nodes = label_connection.get("nodes")
+    label_page_info = label_connection.get("pageInfo")
+    if (
+            not isinstance(label_total, int) or isinstance(label_total, bool)
+            or label_total < 0 or label_total > 100
+            or not isinstance(label_nodes, list)
+            or len(label_nodes) != label_total
+            or not isinstance(label_page_info, dict)
+            or label_page_info.get("hasNextPage") is not False):
+        raise RuntimeError("incomplete PR label coverage")
+    labels = []
+    for node in label_nodes:
+        if not isinstance(node, dict) or not isinstance(node.get("name"), str) or not node["name"].strip():
+            raise RuntimeError("GitHub GraphQL returned invalid PR label metadata")
+        labels.append({"name": node["name"]})
     normalized_pr = {
         "body": pull_request.get("body") or "",
         "user": {"login": author_login},
-        "head": {"ref": pull_request["headRefName"]},
-        "base": {"ref": pull_request["baseRefName"]},
+        "head": {"ref": head_ref},
+        "base": {"ref": base_ref},
+        "labels": labels,
     }
     return normalized_pr, commits
 
@@ -496,7 +543,10 @@ def collect_graphql_pages(fetch_page):
 def self_test():
     def item(name, email, login, account_type, message="feat: test",
              committer_name="web-flow", committer_email="noreply@github.com",
-             committer_login="web-flow"):
+             committer_login="web-flow", author_id=None):
+        author = {"login": login, "type": account_type} if login else None
+        if isinstance(author, dict) and author_id is not None:
+            author["id"] = author_id
         return {
             "sha": "a" * 40,
             "commit": {
@@ -504,7 +554,7 @@ def self_test():
                 "committer": {"name": committer_name, "email": committer_email},
                 "message": message,
             },
-            "author": {"login": login, "type": account_type} if login else None,
+            "author": author,
             "committer": {"login": committer_login, "type": "Bot"},
         }
 
@@ -579,6 +629,7 @@ def self_test():
         user={"login": "mojtaba-arvin"},
         head={"ref": "feature/gateway-update"},
         base={"ref": "develop"},
+        labels=[{"name": "allow-automation-commits"}],
     )
     gateway_merge = item(
         GATEWAY_AUTOMATION_LOGIN,
@@ -586,9 +637,25 @@ def self_test():
         GATEWAY_AUTOMATION_LOGIN,
         "Bot",
         "Merge branch 'develop' into feature/gateway-update",
+        author_id=GATEWAY_AUTOMATION_ACCOUNT_ID,
     )
     gateway_merge["parents"] = [{"sha": "1"}, {"sha": "2"}]
     assert not validate(gateway_pr, [gateway_merge])
+    assert validate(dict(gateway_pr, labels=[]), [gateway_merge])
+    assert validate(dict(gateway_pr, labels=[{"name": "unrelated-label"}]), [gateway_merge])
+    wrong_gateway_identity = dict(gateway_merge)
+    wrong_gateway_identity["author"] = dict(gateway_merge["author"], id=1)
+    assert validate(gateway_pr, [wrong_gateway_identity])
+    wrong_gateway_identity = dict(gateway_merge)
+    wrong_gateway_identity["author"] = dict(gateway_merge["author"], login="other[bot]")
+    assert validate(gateway_pr, [wrong_gateway_identity])
+    wrong_gateway_identity = dict(gateway_merge)
+    wrong_gateway_identity["commit"] = dict(gateway_merge["commit"])
+    wrong_gateway_identity["commit"]["author"] = {
+        "name": GATEWAY_AUTOMATION_LOGIN,
+        "email": "wrong@example.org",
+    }
+    assert validate(gateway_pr, [wrong_gateway_identity])
     wrong_gateway_merge = dict(gateway_merge)
     wrong_gateway_merge["parents"] = [{"sha": "1"}]
     assert validate(gateway_pr, [wrong_gateway_merge])
@@ -659,6 +726,11 @@ def self_test():
                 "author": {"login": "human"},
                 "headRefName": "feature/large-pr",
                 "baseRefName": "develop",
+                "labels": {
+                    "totalCount": 0,
+                    "nodes": [],
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                },
             },
             "connection": {
                 "totalCount": len(graph_commits),
@@ -674,7 +746,7 @@ def self_test():
     assert len(graph_result) == 251
     hydrate_graphql_author_types(
         graph_result,
-        lambda login: {"login": login, "type": "User"},
+        lambda login: {"login": login, "type": "User", "id": 123},
     )
     assert not validate(graph_pr, graph_result)
 
@@ -686,6 +758,11 @@ def self_test():
             "author": {"login": "dependabot", "__typename": "Bot"},
             "headRefName": "dependabot/pip/example-1.2.3",
             "baseRefName": "develop",
+            "labels": {
+                "totalCount": 0,
+                "nodes": [],
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+            },
         },
         "connection": {
             "totalCount": 1,
@@ -712,7 +789,7 @@ def self_test():
     assert bot_commits[0]["author"]["type"] == "User"
     hydrate_graphql_author_types(
         bot_commits,
-        lambda login: {"login": login, "type": "Bot"},
+        lambda login: {"login": login, "type": "Bot", "id": 999},
     )
     assert bot_commits[0]["author"]["type"] == "Bot"
     assert not validate(bot_pr, bot_commits)
@@ -721,6 +798,12 @@ def self_test():
             "pull_request": {
                 "body": "", "author": {"login": "human"},
                 "headRefName": "feature/large-pr",
+                "baseRefName": "develop",
+                "labels": {
+                    "totalCount": 0,
+                    "nodes": [],
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                },
             },
             "connection": {
                 "totalCount": 251,
@@ -731,6 +814,29 @@ def self_test():
         raise AssertionError("repeated GraphQL cursor must fail closed")
     except RuntimeError as exc:
         assert "pagination cursor" in str(exc)
+
+    try:
+        collect_graphql_pages(lambda cursor: {
+            "pull_request": {
+                "body": "",
+                "author": {"login": "human"},
+                "headRefName": "feature/large-pr",
+                "baseRefName": "develop",
+                "labels": {
+                    "totalCount": 1,
+                    "nodes": [],
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                },
+            },
+            "connection": {
+                "totalCount": 1,
+                "nodes": [graph_commits[0]],
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+            },
+        })
+        raise AssertionError("incomplete PR label coverage must fail closed")
+    except RuntimeError as exc:
+        assert "PR label coverage" in str(exc)
 
     for bad_url in (
         "http://api.github.com/repos/owner/repo/pulls/1",
