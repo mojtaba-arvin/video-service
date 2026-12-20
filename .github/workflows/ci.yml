@@ -4,7 +4,7 @@ run-name: ${{ inputs.gateway_request_id || github.event.pull_request.number || g
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
   push:
     branches: [main]
   workflow_dispatch:
