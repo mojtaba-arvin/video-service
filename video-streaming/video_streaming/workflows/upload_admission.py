@@ -119,6 +119,12 @@ def fence_worker(
     operator_id = _bounded_audit_text("operator_id", operator_id, 255)
     reason = _bounded_audit_text("reason", reason, 1000)
     evidence_ref = _bounded_audit_text("evidence_ref", evidence_ref, 2048)
+    if worker_id.casefold() == "unknown":
+        raise ValueError("worker_id must identify a known host")
+    if boot_id.casefold() == "unknown":
+        raise ValueError("boot_id must identify a known host boot epoch")
+    if operator_id.casefold() == "unknown":
+        raise ValueError("operator_id must identify the responsible operator")
     if (
         isinstance(expected_fence_epoch, bool)
         or not isinstance(expected_fence_epoch, int)
