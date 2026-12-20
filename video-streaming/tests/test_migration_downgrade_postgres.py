@@ -693,8 +693,8 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 connection.rollback()
 
 
-    def test_0037_host_fence_audit_is_append_only_and_downgrade_refuses_live_evidence(self):
-        migration = _load_migration("0037_upload_admission_host_fencing.py")
+    def test_0038_host_fence_audit_is_append_only_and_downgrade_refuses_live_evidence(self):
+        migration = _load_migration("0038_upload_admission_host_fencing.py")
         schema = "scratch_upload_fence_" + uuid4().hex
         with self.engine.connect() as connection:
             try:
