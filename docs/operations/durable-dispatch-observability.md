@@ -133,7 +133,7 @@ The shared `/metrics` endpoint includes these bounded-cardinality upload-admissi
 - `video_workflow_upload_admission_rejection_records{reason}` for the fixed `global_queue_full`, `tenant_queue_full`, `queue_deadline_expired`, and `admission_wait_deadline_expired` reason codes.
 - `video_workflow_upload_admission_outcome_records{outcome}` for aggregate durable request outcomes.
 
-Queue-capacity rejections are committed as `CANCELLED` request rows before backpressure is returned, so their reason codes remain queryable. Use `admission-stats` to inspect per-tenant hashed keys and durable state/reason counts. Do not add tenant keys or tenant IDs to scrape labels. The bounded sample is an operational trend signal, not a latency SLO; derive thresholds only from an accepted staging baseline.
+Queue-capacity rejections are committed as `CANCELLED` request rows before backpressure is returned, so their reason codes remain queryable. Use `admission-stats` to inspect per-tenant keys and durable state/reason counts. Do not add tenant keys or tenant IDs to scrape labels. The bounded sample is an operational trend signal, not a latency SLO; derive thresholds only from an accepted staging baseline.
 
 ## Related
 
