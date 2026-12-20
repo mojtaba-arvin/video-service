@@ -910,7 +910,7 @@ def main():
         "environment_sha256": canonical_sha256(environment),
         "resource_coverage": {
             "cpu_seconds": "measured_per_trial",
-            "peak_rss_bytes": "sampled_per_trial",
+            "peak_rss_bytes": "sampled_per_trial_when_supported",
             "scratch_peak_bytes": "not_measured",
             "queue_wait_seconds": "not_measured",
             "network_egress_bytes": "not_measured",
