@@ -551,6 +551,44 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
 
 
+    def test_upload_admission_reaper_requires_terminal_owner_or_finished_upload(self):
+        job_id, ingestion_id = self._create_tenant_ingestion("tenant-reaper", "a")
+        reconciled = []
+        coordinator, acquired, released = self._upload_admission_coordinator(
+            reconcile_object=lambda snapshot: (
+                reconciled.append(snapshot["request_id"]) or "CLEANED"
+            ),
+        )
+        request_id = coordinator.enqueue(
+            ingestion_id, job_id, "tenant-reaper", str(uuid4()),
+            "s3://video-test/" + ingestion_id + "/reaper-chunk", 5,
+        )
+        reservation = coordinator.try_reserve(request_id)
+        self.assertIsNotNone(reservation)
+        coordinator.release_connection(reservation)
+
+        with self.sessions.begin() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).with_for_update().one()
+            row.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+        # An expired lease is not proof that the synchronous object upload stopped.
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(coordinator.get_state(request_id), "RESERVED")
+
+        # Once the upload call has returned and cleanup is uncertain, the durable
+        # row records that fact; the reaper can now safely retry object reconciliation.
+        coordinator.complete(
+            reservation,
+            outcome="RECONCILE_REQUIRED",
+            error_code="object_cleanup_pending",
+        )
+        self.assertEqual(coordinator.reap_terminal(), 1)
+        self.assertEqual(reconciled, [request_id])
+        self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
+
+
     def test_upload_admission_reaper_advances_past_live_owner(self):
         job_a, ingestion_a = self._create_tenant_ingestion("tenant-reaper-live", "a")
         job_b, ingestion_b = self._create_tenant_ingestion("tenant-reaper-dead", "b")
