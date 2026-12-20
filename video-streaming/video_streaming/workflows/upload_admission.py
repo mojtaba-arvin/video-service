@@ -583,7 +583,7 @@ class UploadAdmissionCoordinator:
             state = self.get_state(reservation["request_id"])
         except Exception:
             state = "UNKNOWN"
-        if state != "RESERVED":
+        if state not in ("RESERVED", "UNKNOWN"):
             return True
 
         self._pending_completion_obligations[reservation["request_id"]] = {
