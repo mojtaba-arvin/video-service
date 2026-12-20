@@ -38,7 +38,7 @@ from video_streaming.scratch_paths import (
 )
 from video_streaming.execution.ingestion_scratch import ingestion_temporary_directory
 
-from .artifact_store import parse_artifact_uri
+from .artifact_store import ArtifactStoreError, parse_artifact_uri
 from .repository import (
     ArtifactRecord, Base, JobRecord, OutboxRecord, StageRecord,
     WorkflowRecord, WorkflowScratchOwnershipRecord,
@@ -454,6 +454,7 @@ class IncrementalIngestionService:
         max_concurrent_uploads=4, upload_wait_seconds=0.05,
         max_source_size_bytes=20 * 1024 * 1024 * 1024,
         max_concurrent_uploads_per_tenant=None,
+        upload_admission_coordinator=None,
     ):
         if artifact_store is None:
             raise ValueError("artifact_store is required")
@@ -497,6 +498,39 @@ class IncrementalIngestionService:
         ):
             raise ValueError("ingestion resource bounds must be positive")
 
+        self._upload_admission = upload_admission_coordinator
+        if (
+            self._upload_admission is not None
+            and self._engine.dialect.name != "postgresql"
+        ):
+            raise ValueError("durable upload admission requires PostgreSQL")
+        if self._upload_admission is None and settings.WORKFLOW_UPLOAD_ADMISSION_ENABLED:
+            if self._engine.dialect.name != "postgresql":
+                raise ValueError("durable upload admission requires PostgreSQL")
+            if self._upload_wait <= 0:
+                raise ValueError("durable upload admission requires a positive wait deadline")
+            worker_id = settings.WORKFLOW_HOST_WORKER_ID
+            boot_id = read_boot_id()
+            if not worker_id or not boot_id or boot_id == "unknown":
+                raise ValueError("durable upload admission requires stable host and boot identity")
+            from .upload_admission import UploadAdmissionCoordinator
+            self._upload_admission = UploadAdmissionCoordinator(
+                self._sessions,
+                self._acquire_distributed_upload_slot,
+                self._release_distributed_upload_slot,
+                worker_id=worker_id,
+                boot_id=boot_id,
+                max_concurrent_uploads=self._max_concurrent_uploads,
+                max_concurrent_uploads_per_tenant=self._max_concurrent_uploads_per_tenant,
+                max_queued_uploads=settings.WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED,
+                max_queued_uploads_per_tenant=settings.WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED_PER_TENANT,
+                lease_ttl_seconds=settings.WORKFLOW_UPLOAD_ADMISSION_LEASE_TTL_SECONDS,
+                discovery_tenants=settings.WORKFLOW_UPLOAD_ADMISSION_DISCOVERY_TENANTS,
+                process_identity_reader=read_process_identity,
+                reconcile_object=self._reconcile_upload_admission_object,
+                reaper_batch_size=settings.WORKFLOW_UPLOAD_ADMISSION_REAPER_BATCH_SIZE,
+            )
+
     def _try_upload_advisory_lock(self, connection, scope, slot):
         acquired = connection.execute(
             text(
@@ -518,7 +552,7 @@ class IncrementalIngestionService:
         )
         connection.commit()
 
-    def _acquire_distributed_upload_slot(self, tenant_id):
+    def _acquire_distributed_upload_slot(self, tenant_id, wait=True):
         """Hold PostgreSQL session locks across one upload on a dedicated connection.
 
         PostgreSQL releases session locks immediately if the admission connection
@@ -544,7 +578,7 @@ class IncrementalIngestionService:
                     "PostgreSQL upload admission is temporarily unavailable"
                 ) from exc
             raise
-        deadline = time.monotonic() + self._upload_wait
+        deadline = time.monotonic() + (self._upload_wait if wait else 0.0)
         global_scope = "video-service:ingestion:global"
         tenant_scope = "video-service:ingestion:tenant:" + str(tenant_id or "system")
         while True:
@@ -619,6 +653,36 @@ class IncrementalIngestionService:
                 "provisional chunk object ownership metadata does not match"
             )
         self._store.client.delete_object(Bucket=bucket, Key=key)
+
+
+    def _reconcile_upload_admission_object(self, snapshot):
+        """Reconcile a terminal worker's provisional chunk without guessing ownership."""
+        if not snapshot.get("object_uri"):
+            raise ArtifactStoreError("upload admission row has no provisional object URI")
+        with self._sessions() as session:
+            committed = session.query(IngestionChunkRecord).filter_by(
+                ingestion_id=snapshot["ingestion_id"],
+                chunk_id=snapshot["chunk_id"],
+            ).one_or_none()
+        if committed is not None:
+            if committed.object_uri != snapshot["object_uri"]:
+                raise ArtifactStoreError(
+                    "committed chunk URI does not match its admission reservation"
+                )
+            return "COMMITTED"
+        try:
+            self._delete_uri(
+                snapshot["object_uri"],
+                snapshot["ingestion_id"],
+                snapshot["chunk_id"],
+            )
+        except Exception as exc:
+            response = getattr(exc, "response", {}) or {}
+            status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            code = response.get("Error", {}).get("Code")
+            if status != 404 and code not in ("404", "NoSuchKey", "NotFound"):
+                raise
+        return "CLEANED"
 
     def create(self, job_id, source_name, chunk_size_bytes, expected_size_bytes=None,
                expected_sha256=None, max_pending_chunks=4, ingestion_id=None):
@@ -762,7 +826,14 @@ class IncrementalIngestionService:
         if not self._upload_slots.acquire(timeout=self._upload_wait):
             raise IngestionBackpressure("concurrent chunk upload capacity is exhausted")
         distributed_reservation = None
+        durable_reservation = None
+        admission_completed = False
+        ledger_committed = False
+        object_uri = None
+        stored = None
         try:
+            if self._upload_admission is not None:
+                self._upload_admission.reap_terminal()
             with self._sessions() as session:
                 row = session.get(IngestionSessionRecord, ingestion_id)
                 if row is None:
@@ -810,17 +881,53 @@ class IncrementalIngestionService:
                 if row.state == "FINALIZING":
                     raise IngestionConflict("finalization has already started")
                 chunk_size = row.chunk_size_bytes
+                job_id = row.job_id
                 job = session.get(JobRecord, row.job_id)
-                tenant_id = (
-                    job.owner_tenant_id if job is not None and job.owner_tenant_id
-                    else "system"
+                owner_tenant_id = (
+                    job.owner_tenant_id if job is not None else None
                 )
+                tenant_id = owner_tenant_id or "system"
 
-            distributed_reservation = self._acquire_distributed_upload_slot(tenant_id)
-            if self._engine.dialect.name == "postgresql" and distributed_reservation is None:
-                raise IngestionBackpressure(
-                    "shared global or tenant upload capacity is exhausted"
+            if self._upload_admission is not None:
+                from .upload_admission import (
+                    UploadAdmissionBackpressure,
+                    UploadAdmissionIdentityError,
                 )
+                logical_key = "chunks/{:08d}".format(chunk_index)
+                object_uri = self._store.uri_for_ingestion(logical_key, ingestion_id)
+                try:
+                    request_id = self._upload_admission.enqueue(
+                        ingestion_id,
+                        job_id,
+                        owner_tenant_id,
+                        chunk_id,
+                        object_uri,
+                        wait_seconds=max(self._upload_wait, 0.01),
+                    )
+                    durable_reservation = self._upload_admission.wait_for_reservation(
+                        request_id,
+                        max(self._upload_wait, 0.01),
+                    )
+                except (UploadAdmissionBackpressure, UploadAdmissionIdentityError) as exc:
+                    try:
+                        if "request_id" in locals():
+                            self._upload_admission.cancel(
+                                request_id, "admission_identity_or_capacity_unavailable"
+                            )
+                    except Exception:
+                        pass
+                    raise IngestionBackpressure(str(exc)) from exc
+                if durable_reservation is None:
+                    raise IngestionBackpressure(
+                        "fair upload admission queue did not reserve capacity before its deadline"
+                    )
+                distributed_reservation = durable_reservation["slot"]
+            else:
+                distributed_reservation = self._acquire_distributed_upload_slot(tenant_id)
+                if self._engine.dialect.name == "postgresql" and distributed_reservation is None:
+                    raise IngestionBackpressure(
+                        "shared global or tenant upload capacity is exhausted"
+                    )
 
             configured_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT or tempfile.gettempdir()
             scratch_root = ensure_safe_scratch_root(
@@ -844,15 +951,38 @@ class IncrementalIngestionService:
                     media_type="application/octet-stream",
                     chunk_id=chunk_id,
                 )
-            # The distributed reservation protects the object-store upload,
-            # not the subsequent ledger transaction. Release its dedicated
-            # connection before opening a ledger session so small SQLAlchemy
-            # pools (including pool_size=1) retain capacity for commit/cleanup.
-            self._release_distributed_upload_slot(distributed_reservation)
-            distributed_reservation = None
+            if durable_reservation is not None:
+                if stored["uri"] != durable_reservation["object_uri"]:
+                    raise IngestionConflict(
+                        "uploaded object URI differs from its durable admission reservation"
+                    )
+                self._upload_admission.release_connection(durable_reservation)
+                distributed_reservation = None
+            else:
+                # The distributed reservation protects the object-store upload,
+                # not the subsequent ledger transaction. Release its dedicated
+                # connection before opening a ledger session so small SQLAlchemy
+                # pools (including pool_size=1) retain capacity for commit/cleanup.
+                self._release_distributed_upload_slot(distributed_reservation)
+                distributed_reservation = None
 
+            replayed = False
             try:
                 with self._sessions.begin() as session:
+                    if durable_reservation is not None:
+                        admission = session.query(
+                            UploadAdmissionRequestRecord
+                        ).filter_by(id=durable_reservation["request_id"]).with_for_update().one_or_none()
+                        if (
+                            admission is None
+                            or admission.state != "RESERVED"
+                            or admission.generation != durable_reservation["generation"]
+                            or admission.lease_token_sha256
+                            != durable_reservation["lease_token_sha256"]
+                        ):
+                            raise IngestionConflict(
+                                "durable upload admission lease was fenced before ledger commit"
+                            )
                     row = session.query(IngestionSessionRecord).filter_by(
                         id=ingestion_id
                     ).with_for_update().one()
@@ -869,48 +999,128 @@ class IncrementalIngestionService:
                             and existing.end_seconds == end_seconds
                         )
                         if same:
-                            return {"accepted": True, "replayed": True, "chunk_id": chunk_id}
-                        raise IngestionConflict("concurrent chunk writer committed a conflicting chunk")
-                    identity = session.query(IngestionChunkRecord).filter_by(
-                        ingestion_id=ingestion_id, chunk_id=chunk_id
-                    ).one_or_none()
-                    if identity is not None:
-                        raise IngestionConflict("chunk identity was concurrently committed at a different index")
-                    ordered = session.query(IngestionChunkRecord).filter_by(
-                        ingestion_id=ingestion_id
-                    ).order_by(IngestionChunkRecord.chunk_index).all()
-                    contiguous = 0
-                    for item in ordered:
-                        if item.chunk_index != contiguous:
-                            break
-                        contiguous += 1
-                    if chunk_index >= contiguous + row.max_pending_chunks:
-                        raise IngestionBackpressure("chunk is outside the bounded reorder window")
-                    session.add(IngestionChunkRecord(
-                        id=new_id(), ingestion_id=ingestion_id, chunk_id=chunk_id,
-                        chunk_index=chunk_index, byte_offset=byte_offset,
-                        size_bytes=len(payload), checksum_sha256=actual,
-                        object_uri=stored["uri"], start_seconds=start_seconds,
-                        end_seconds=end_seconds, created_at=utcnow(),
-                    ))
-                    row.revision += 1
-                    row.updated_at = utcnow()
-                    self._enqueue_eligible_stage_dispatches(session, row)
+                            replayed = True
+                        else:
+                            raise IngestionConflict("concurrent chunk writer committed a conflicting chunk")
+                    else:
+                        identity = session.query(IngestionChunkRecord).filter_by(
+                            ingestion_id=ingestion_id, chunk_id=chunk_id
+                        ).one_or_none()
+                        if identity is not None:
+                            raise IngestionConflict("chunk identity was concurrently committed at a different index")
+                        ordered = session.query(IngestionChunkRecord).filter_by(
+                            ingestion_id=ingestion_id
+                        ).order_by(IngestionChunkRecord.chunk_index).all()
+                        contiguous = 0
+                        for item in ordered:
+                            if item.chunk_index != contiguous:
+                                break
+                            contiguous += 1
+                        if chunk_index >= contiguous + row.max_pending_chunks:
+                            raise IngestionBackpressure("chunk is outside the bounded reorder window")
+                        session.add(IngestionChunkRecord(
+                            id=new_id(), ingestion_id=ingestion_id, chunk_id=chunk_id,
+                            chunk_index=chunk_index, byte_offset=byte_offset,
+                            size_bytes=len(payload), checksum_sha256=actual,
+                            object_uri=stored["uri"], start_seconds=start_seconds,
+                            end_seconds=end_seconds, created_at=utcnow(),
+                        ))
+                        row.revision += 1
+                        row.updated_at = utcnow()
+                        self._enqueue_eligible_stage_dispatches(session, row)
+                ledger_committed = True
             except Exception:
                 with self._sessions() as session:
                     committed = session.query(IngestionChunkRecord).filter_by(
                         ingestion_id=ingestion_id, object_uri=stored["uri"]
                     ).one_or_none()
-                if committed is None:
+                if committed is not None:
+                    ledger_committed = True
+                    cleanup_succeeded = True
+                else:
+                    cleanup_succeeded = False
                     try:
                         self._delete_uri(stored["uri"], ingestion_id, chunk_id)
+                        cleanup_succeeded = True
+                    except Exception as exc:
+                        response = getattr(exc, "response", {}) or {}
+                        status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                        code = response.get("Error", {}).get("Code")
+                        cleanup_succeeded = status == 404 or code in (
+                            "404", "NoSuchKey", "NotFound"
+                        )
+                if durable_reservation is not None and not admission_completed:
+                    outcome = (
+                        "RELEASED" if committed is not None
+                        else "EXPIRED" if cleanup_succeeded
+                        else "RECONCILE_REQUIRED"
+                    )
+                    error_code = (
+                        None if committed is not None or cleanup_succeeded
+                        else "object_cleanup_pending"
+                    )
+                    try:
+                        self._upload_admission.complete(
+                            durable_reservation,
+                            outcome=outcome,
+                            error_code=error_code,
+                        )
+                        admission_completed = True
                     except Exception:
                         pass
                 raise
-            return {"accepted": True, "replayed": False, "chunk_id": chunk_id}
+
+            if durable_reservation is not None and not admission_completed:
+                self._upload_admission.complete(durable_reservation, outcome="RELEASED")
+                admission_completed = True
+            return {"accepted": True, "replayed": replayed, "chunk_id": chunk_id}
+        except Exception:
+            if durable_reservation is not None and not admission_completed:
+                if ledger_committed:
+                    outcome = "RELEASED"
+                    error_code = None
+                else:
+                    cleanup_succeeded = False
+                    cleanup_uris = []
+                    if stored is not None and stored.get("uri"):
+                        cleanup_uris.append(stored["uri"])
+                    if object_uri is not None and object_uri not in cleanup_uris:
+                        cleanup_uris.append(object_uri)
+                    cleanup_succeeded = bool(cleanup_uris)
+                    for cleanup_uri in cleanup_uris:
+                        try:
+                            self._delete_uri(cleanup_uri, ingestion_id, chunk_id)
+                        except Exception as exc:
+                            response = getattr(exc, "response", {}) or {}
+                            status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                            code = response.get("Error", {}).get("Code")
+                            if status != 404 and code not in (
+                                "404", "NoSuchKey", "NotFound"
+                            ):
+                                cleanup_succeeded = False
+                    outcome = "EXPIRED" if cleanup_succeeded else "RECONCILE_REQUIRED"
+                    error_code = None if cleanup_succeeded else "object_cleanup_pending"
+                try:
+                    self._upload_admission.complete(
+                        durable_reservation,
+                        outcome=outcome,
+                        error_code=error_code,
+                    )
+                    admission_completed = True
+                except Exception:
+                    pass
+            raise
         finally:
             try:
-                self._release_distributed_upload_slot(distributed_reservation)
+                try:
+                    if durable_reservation is not None:
+                        self._upload_admission.release_connection(durable_reservation)
+                    else:
+                        self._release_distributed_upload_slot(distributed_reservation)
+                except Exception:
+                    # A lost admission connection releases PostgreSQL session locks;
+                    # the durable RESERVED row remains counted until owner recovery.
+                    pass
             finally:
                 self._upload_slots.release()
 
