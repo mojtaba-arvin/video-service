@@ -132,6 +132,17 @@ class UploadAdmissionCoordinator:
                 "upload admission scheduler is busy"
             )
 
+    @staticmethod
+    def _scheduler_lock_blocking(session):
+        """Serialize terminal completion behind the scheduler without dropping it."""
+        session.execute(
+            text(
+                "SELECT pg_advisory_xact_lock("
+                "hashtextextended(:lock_key, 0))"
+            ),
+            {"lock_key": _SCHEDULER_LOCK_KEY},
+        )
+
     def enqueue(
         self,
         ingestion_id,
@@ -556,7 +567,7 @@ class UploadAdmissionCoordinator:
             raise ValueError("unsupported upload admission outcome")
         now = utcnow()
         with self._sessions.begin() as session:
-            self._scheduler_lock(session)
+            self._scheduler_lock_blocking(session)
             row = (
                 session.query(UploadAdmissionRequestRecord)
                 .filter_by(id=reservation["request_id"])
