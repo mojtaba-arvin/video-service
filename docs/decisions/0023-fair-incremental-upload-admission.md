@@ -4,8 +4,8 @@
 - Parent: #301
 - Implementation: #569
 - Dependencies: PR #574 (shared PostgreSQL upload ceilings), PR #577 (durable queue schema)
-- Runtime increment: PR #579 (open; exact-head validation pending)
-- Follow-up acceptance: #580
+- Runtime increment: PR #579 (merged at `b7ebc71deea2f2d8513f3c6f580d6308200126e7`)
+- Follow-up acceptance: #580 (telemetry/multiprocess recovery) and #582 (audited cross-host host fencing)
 - Date: 2026-12-20
 
 ## Context
@@ -58,10 +58,11 @@ The precise interaction between the durable lease, PostgreSQL session lock, and 
 
 - **PR #574** merged shared PostgreSQL global/per-tenant hard ceilings, a dedicated `NullPool` admission connection, bounded connection timeout, and precise backpressure error mapping. It does not provide durable queue fairness or recovery after admission-session loss.
 - **PR #577** merged `UploadAdmissionRequestRecord` and independent `UploadAdmissionTenantCursorRecord`, bounded indexes, lease/process identity fields, and PostgreSQL tenant-owner validation. This was schema only.
-- **PR #579** is the first runtime increment (open; exact-head CI pending). It adds bounded/idempotent enqueue, one head per tenant, equal-weight cursor rotation using `fair_queue_order`, active global/per-tenant counts, PostgreSQL advisory-lock reinforcement, pre-upload deterministic object URI, token/generation/host/boot/PID/start-ticks/PID-namespace fencing, and owner-local object/ledger reconciliation. The admission connection is released before the ledger transaction.
-- The reaper is invoked on the next upload request and only reconciles rows owned by the same configured host identity. `WORKFLOW_HOST_WORKER_ID` must be stable and unique per physical host; never share it across replicas. A matching boot identity and PID namespace are required before process-based terminality is inferred.
-- Configuration defaults: `WORKFLOW_UPLOAD_ADMISSION_ENABLED=false`, `WORKFLOW_UPLOAD_ADMISSION_REAPER_ENABLED=false`, global queued bound 256, per-tenant queued bound 64, lease TTL 300 seconds, bounded tenant discovery 128, and reaper batch size 25. Enabling admission requires both flags and a valid host identity. No deployment enables these flags.
-- The current implementation does not yet expose the required bounded-cardinality telemetry, prove sustained fairness across independent OS processes/replicas, periodically renew long-running upload leases, or recover reservations owned by a permanently unreachable host. These are tracked by [#580](https://github.com/mojtaba-arvin/video-service/issues/580). Remote-host reservations remain active rather than being reclaimed from lease expiry alone.
+- **PR #579** merged to `main` at `b7ebc71deea2f2d8513f3c6f580d6308200126e7`. It provides bounded/idempotent enqueue, one head per tenant, equal-weight cursor rotation using `fair_queue_order`, active global/per-tenant counts, advisory-lock reinforcement, pre-upload deterministic object URI, token/generation/host/boot/PID/start-ticks/PID-namespace fencing, and owner-local object/ledger reconciliation. The admission connection is released before the ledger transaction. The feature remains disabled by default.
+- **PR #581** is the telemetry/multiprocess acceptance increment. Its exact head `45cfe83b28e535b3eee82197b17af15a29b4a5c7` passed Quality gates and Dependency Review, but its base update was rejected before mutation by Gateway GH-020 request [#10294](https://github.com/mojtaba-arvin/github-agent-gateway/issues/10294): the target commit-identity policy lacks the machine-readable Gateway bot allowlist and per-PR authorization label. Issue [#586](https://github.com/mojtaba-arvin/video-service/issues/586) tracks the narrow validator-enforced alignment. PR #581's head is unchanged; submit a fresh GH-020 request only after #586 merges and the label is applied, then rerun all required checks.
+- **#580** owns bounded-cardinality metrics, sustained independent-process/multi-replica fairness and starvation tests, worker-death failure injection, and safe handling of a permanently unreachable owner host. Remote-host reservations remain active when local process-terminal proof is unavailable.
+- **#582** owns durable host-fence records, monotonically increasing fence epochs, stale-generation rejection, and the audited operator reconciliation command. No deployment control plane or authoritative host-termination evidence source is identified yet. Lease/heartbeat expiry remains only a retry/backoff signal; it must never be treated as proof of owner death.
+- Configuration defaults remain: `WORKFLOW_UPLOAD_ADMISSION_ENABLED=false`, `WORKFLOW_UPLOAD_ADMISSION_REAPER_ENABLED=false`, global queued bound 256, per-tenant queued bound 64, lease TTL 300 seconds, bounded tenant discovery 128, and reaper batch size 25. No deployment enables these flags.
 - No starvation-time, throughput, production-readiness, or cost-improvement claim is made. Whole-file VOD remains the correctness baseline.
 
 ## Fairness contract
@@ -80,6 +81,6 @@ Any starvation statement must be conditional on stated assumptions: bounded acti
 ## Rollout and dependency
 
 - Keep the feature disabled by default until the PostgreSQL failure matrix, telemetry, multi-worker acceptance, and owning-host staging checks pass.
-- PR #574 provides shared global/per-tenant hard ceilings; PR #577 provides durable request/cursor/fencing schema; PR #579 is the first runtime increment.
+- PR #574 provides shared global/per-tenant hard ceilings; PR #577 provides durable request/cursor/fencing schema; PR #579 merged the first runtime increment at `b7ebc71`.
 - #301 remains responsible for the approved fixed corpus, burst/resource measurements, and provider-specific operational evidence. Synthetic tests do not satisfy that evidence gate.
 - No new broker, Redis dependency, microservice, or worker provider is introduced.
