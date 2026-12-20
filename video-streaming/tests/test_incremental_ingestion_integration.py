@@ -592,6 +592,80 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             self.assertIsNotNone(admission.upload_finished_at)
             self.assertIsNotNone(admission.released_at)
 
+    def test_failed_admission_completion_preserves_committed_object_for_recovery(self):
+        job_id, ingestion_id = self._create_tenant_ingestion("tenant-completion", "a")
+        coordinator = UploadAdmissionCoordinator(
+            self.sessions,
+            self.service._acquire_distributed_upload_slot,
+            self.service._release_distributed_upload_slot,
+            worker_id="integration-host",
+            boot_id="integration-boot",
+            max_concurrent_uploads=self.service._max_concurrent_uploads,
+            max_concurrent_uploads_per_tenant=self.service._max_concurrent_uploads_per_tenant,
+            max_queued_uploads=10,
+            max_queued_uploads_per_tenant=5,
+            lease_ttl_seconds=60,
+            discovery_tenants=16,
+            process_identity_reader=lambda pid: {
+                "pid": pid,
+                "start_ticks": 12345,
+                "pid_namespace_inode": 67890,
+                "current_pid_namespace_inode": 67890,
+                "state": "S",
+            },
+            reconcile_object=self.service._reconcile_upload_admission_object,
+        )
+        self.service._upload_admission = coordinator
+        original_complete = coordinator.complete
+
+        def fail_completion(*args, **kwargs):
+            raise RuntimeError("simulated durable completion write failure")
+
+        coordinator.complete = fail_completion
+        payload = b"durable-commit-before-admission-complete"
+        chunk_id = str(uuid4())
+        with self.assertRaisesRegex(RuntimeError, "completion write failure"):
+            self.service.accept_chunk(
+                ingestion_id,
+                chunk_id,
+                0,
+                0,
+                payload,
+                hashlib.sha256(payload).hexdigest(),
+            )
+
+        with self.sessions.begin() as session:
+            admission = session.query(UploadAdmissionRequestRecord).filter_by(
+                ingestion_id=ingestion_id,
+                chunk_id=chunk_id,
+            ).one()
+            chunk = session.query(IngestionChunkRecord).filter_by(
+                ingestion_id=ingestion_id,
+                chunk_id=chunk_id,
+            ).one()
+            self.assertEqual(admission.state, "RESERVED")
+            self.assertEqual(admission.object_uri, chunk.object_uri)
+            admission.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+        # A failed completion write leaves the active reservation and committed
+        # object intact; recovery may proceed only after the recorded owner is terminal.
+        coordinator._process_identity_reader = lambda pid: {
+            "pid": pid,
+            "start_ticks": 54321,
+            "pid_namespace_inode": 67890,
+            "current_pid_namespace_inode": 67890,
+            "state": "S",
+        }
+        self.assertEqual(coordinator.reap_terminal(), 1)
+        self.assertEqual(coordinator.get_state(admission.id), "RELEASED")
+        with self.sessions() as session:
+            committed = session.query(IngestionChunkRecord).filter_by(
+                ingestion_id=ingestion_id,
+                chunk_id=chunk_id,
+            ).one()
+            self.assertEqual(committed.object_uri, admission.object_uri)
+        coordinator.complete = original_complete
+
     def test_postgres_resume_s3_immutability_and_final_artifact_boundary(self):
         source = b"postgres-s3-incremental-source"
         chunk_size = 12
