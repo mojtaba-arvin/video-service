@@ -12,8 +12,6 @@ from sqlalchemy.pool import StaticPool
 from video_streaming.workflows.repository import Base, JobRecord, utcnow
 from video_streaming.workflows.incremental_ingestion import (
     IngestionSessionRecord,
-    UploadAdmissionHostFenceCounterRecord,
-    UploadAdmissionHostFenceRecord,
     UploadAdmissionRequestRecord,
     UploadAdmissionTenantCursorRecord,
 )
