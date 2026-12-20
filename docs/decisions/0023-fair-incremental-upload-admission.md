@@ -4,8 +4,8 @@
 - Parent: #301
 - Implementation: #569
 - Dependencies: PR #574 (shared PostgreSQL upload ceilings), PR #577 (durable queue schema)
-- Runtime increment: PR #579 (open; exact-head validation pending)
-- Follow-up acceptance: #580
+- Runtime increment: PR #579 (merged at `b7ebc71deea2f2d8513f3c6f580d6308200126e7`)
+- Follow-up acceptance: #580 (telemetry/multiprocess recovery) and #582 (audited cross-host host fencing)
 - Date: 2026-12-20
 
 ## Context
