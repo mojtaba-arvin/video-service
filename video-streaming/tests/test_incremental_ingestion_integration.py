@@ -123,6 +123,54 @@ def _accept_chunk_then_exit_process(
     and os.environ.get("WORKFLOW_TEST_S3_ENDPOINT"),
     "PostgreSQL + S3-compatible integration services are not configured",
 )
+def _reserve_upload_admission_in_process(
+        database_url, request_id, worker_id, boot_id, result_queue):
+    """Reserve and finish one admission request in an independent process."""
+    engine = create_engine(database_url, future=True, pool_pre_ping=True)
+    sessions = sessionmaker(bind=engine, future=True)
+
+    def acquire_slot(tenant_key, wait=False):
+        return {"tenant_key": tenant_key}
+
+    def release_slot(_slot):
+        return None
+
+    coordinator = UploadAdmissionCoordinator(
+        sessions,
+        acquire_slot,
+        release_slot,
+        worker_id=worker_id,
+        boot_id=boot_id,
+        max_concurrent_uploads=1,
+        max_concurrent_uploads_per_tenant=1,
+        max_queued_uploads=10,
+        max_queued_uploads_per_tenant=5,
+        lease_ttl_seconds=30,
+    )
+    try:
+        reservation = coordinator.wait_for_reservation(
+            request_id, timeout_seconds=30
+        )
+        if reservation is None:
+            result_queue.put(("error", request_id, "reservation timed out"))
+            return
+        result_queue.put((
+            "acquired", request_id, reservation["tenant_id"], os.getpid()
+        ))
+        time.sleep(0.05)
+        coordinator.release_connection(reservation)
+        if not coordinator.complete_with_retry(reservation):
+            result_queue.put(("error", request_id, "completion was not persisted"))
+            return
+        result_queue.put((
+            "done", request_id, reservation["tenant_id"], os.getpid()
+        ))
+    except Exception as exc:
+        result_queue.put(("error", request_id, repr(exc)))
+    finally:
+        engine.dispose()
+
+
 class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -392,6 +440,99 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         )
         self.assertEqual(queued["states"]["queued"], 1)
         self.assertEqual(coordinator.get_state(request_a), "QUEUED")
+
+    def test_upload_admission_fairness_and_capacity_across_independent_processes(self):
+        tenant_requests = {}
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            max_concurrent=1,
+            max_per_tenant=1,
+            max_queued=10,
+            max_queued_per_tenant=5,
+        )
+        for tenant in ("tenant-process-a", "tenant-process-b", "tenant-process-c"):
+            job_id, ingestion_id = self._create_tenant_ingestion(tenant, tenant[-1])
+            tenant_requests[tenant] = []
+            for index in range(2):
+                request_id = coordinator.enqueue(
+                    ingestion_id,
+                    job_id,
+                    tenant,
+                    "{}-{}".format(tenant, index),
+                    "s3://video-test/{}/process-{}".format(ingestion_id, index),
+                    30,
+                )
+                tenant_requests[tenant].append(request_id)
+
+        request_ids = [
+            request_id
+            for requests in tenant_requests.values()
+            for request_id in requests
+        ]
+        context = multiprocessing.get_context("spawn")
+        result_queue = context.Queue()
+        database_url = self.engine.url.render_as_string(hide_password=False)
+        processes = [
+            context.Process(
+                target=_reserve_upload_admission_in_process,
+                args=(
+                    database_url,
+                    request_id,
+                    "integration-host",
+                    "integration-boot",
+                    result_queue,
+                ),
+            )
+            for request_id in request_ids
+        ]
+        for process in processes:
+            process.start()
+
+        completed = set()
+        errors = []
+        while len(completed) < len(request_ids):
+            try:
+                message = result_queue.get(timeout=45)
+            except Exception:
+                errors.append("timed out waiting for independent admission workers")
+                break
+            kind, request_id, tenant_id, pid = message
+            if kind == "error":
+                errors.append("{}: {}".format(request_id, tenant_id))
+            elif kind == "done":
+                completed.add(request_id)
+
+        for process in processes:
+            process.join(timeout=10)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+                errors.append("independent admission worker did not exit")
+            if process.exitcode not in (0, None):
+                errors.append("independent admission worker exited {}".format(
+                    process.exitcode
+                ))
+        self.assertEqual(errors, [])
+
+        with self.sessions() as session:
+            rows = (
+                session.query(UploadAdmissionRequestRecord)
+                .filter(UploadAdmissionRequestRecord.id.in_(request_ids))
+                .order_by(
+                    UploadAdmissionRequestRecord.reserved_at.asc(),
+                    UploadAdmissionRequestRecord.id.asc(),
+                )
+                .all()
+            )
+        self.assertEqual(len(rows), 6)
+        self.assertTrue(all(row.state == "RELEASED" for row in rows))
+        self.assertTrue(all(row.reserved_at is not None for row in rows))
+        self.assertTrue(all(row.released_at is not None for row in rows))
+
+        admitted_tenants = [row.tenant_id for row in rows]
+        self.assertEqual(len(set(admitted_tenants[:3])), 3)
+        self.assertEqual(len(set(admitted_tenants[3:])), 3)
+        for previous, following in zip(rows, rows[1:]):
+            self.assertLessEqual(previous.released_at, following.reserved_at)
 
     def test_durable_upload_admission_rotates_tenant_heads_and_counts_reservations(self):
         job_a, ingestion_a = self._create_tenant_ingestion("tenant-a", "a")
