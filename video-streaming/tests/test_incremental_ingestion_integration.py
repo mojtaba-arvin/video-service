@@ -9,12 +9,13 @@ import os
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import boto3
 from botocore.config import Config
-from sqlalchemy import create_engine, event, text, update
+from sqlalchemy import create_engine, event, inspect, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
@@ -22,6 +23,8 @@ from video_streaming.workflows.artifact_store import ArtifactNotFound, S3Artifac
 from video_streaming.workflows.incremental_ingestion import (
     IncrementalIngestionService,
     InputContract,
+    UploadAdmissionRequestRecord,
+    UploadAdmissionTenantCursorRecord,
 )
 from video_streaming.workflows.domain import InvalidStateTransition
 from video_streaming.workflows.execution_plan import execution_plan_sha256
@@ -168,6 +171,99 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         finally:
             self.service.close()
             self.engine.dispose()
+
+
+    def test_upload_admission_queue_schema_is_tenant_scoped_and_fenced(self):
+        inspector = inspect(self.engine)
+        request_columns = {
+            column["name"]
+            for column in inspector.get_columns("workflow_upload_admission_requests")
+        }
+        self.assertTrue({
+            "tenant_id",
+            "tenant_key",
+            "generation",
+            "lease_token_sha256",
+            "process_start_ticks",
+            "pid_namespace_inode",
+            "upload_started_at",
+            "upload_finished_at",
+        }.issubset(request_columns))
+        index_names = {
+            index["name"]
+            for index in inspector.get_indexes("workflow_upload_admission_requests")
+        }
+        self.assertTrue({
+            "ix_workflow_upload_admission_ready",
+            "ix_workflow_upload_admission_tenant_head",
+            "ix_workflow_upload_admission_expired_lease",
+        }.issubset(index_names))
+
+        ingestion = self.service.create(
+            self.job_id,
+            "admission-schema.mp4",
+            4,
+            expected_size_bytes=4,
+        )
+        now = datetime.now(timezone.utc)
+        with self.sessions.begin() as session:
+            session.add(UploadAdmissionTenantCursorRecord(
+                tenant_key="system",
+                tenant_id=None,
+                updated_at=now,
+            ))
+            session.add(UploadAdmissionRequestRecord(
+                id=str(uuid4()),
+                ingestion_id=ingestion["id"],
+                job_id=self.job_id,
+                tenant_id=None,
+                tenant_key="system",
+                chunk_id=str(uuid4()),
+                attempt_number=0,
+                idempotency_key_sha256="a" * 64,
+                state="QUEUED",
+                attempts=0,
+                available_at=now,
+                generation=0,
+                created_at=now,
+                updated_at=now,
+            ))
+        tenant_job_id = str(uuid4())
+        with self.sessions.begin() as session:
+            session.add(JobRecord(
+                id=tenant_job_id,
+                idempotency_key="admission-tenant-" + tenant_job_id,
+                request_hash="b" * 64,
+                reference_id="upload-admission-tenant-scope",
+                owner_tenant_id="real-tenant",
+                owner_issuer="https://issuer.example",
+                owner_subject="subject-1",
+            ))
+        tenant_ingestion = self.service.create(
+            tenant_job_id,
+            "tenant-admission-schema.mp4",
+            4,
+            expected_size_bytes=4,
+        )
+        with self.assertRaises(DBAPIError):
+            with self.sessions.begin() as session:
+                session.add(UploadAdmissionRequestRecord(
+                    id=str(uuid4()),
+                    ingestion_id=tenant_ingestion["id"],
+                    job_id=tenant_job_id,
+                    tenant_id=None,
+                    tenant_key="system",
+                    chunk_id=str(uuid4()),
+                    attempt_number=0,
+                    idempotency_key_sha256="b" * 64,
+                    state="QUEUED",
+                    attempts=0,
+                    available_at=now,
+                    generation=0,
+                    created_at=now,
+                    updated_at=now,
+                ))
+                session.flush()
 
     def test_postgres_resume_s3_immutability_and_final_artifact_boundary(self):
         source = b"postgres-s3-incremental-source"

@@ -284,6 +284,167 @@ class InputContract:
             raise ValueError("input contract bounds are invalid")
 
 
+
+class UploadAdmissionTenantCursorRecord(Base):
+    """Independent durable LRU cursor for incremental-upload tenant fairness."""
+
+    __tablename__ = "workflow_upload_admission_tenant_cursors"
+    __table_args__ = (
+        CheckConstraint(
+            "length(tenant_key) BETWEEN 1 AND 264",
+            name="ck_workflow_upload_admission_cursor_key",
+        ),
+        CheckConstraint(
+            "(tenant_id IS NULL AND tenant_key = 'system') OR "
+            "(tenant_id IS NOT NULL AND tenant_key = 'tenant:' || tenant_id)",
+            name="ck_workflow_upload_admission_cursor_tenant_key",
+        ),
+        UniqueConstraint(
+            "tenant_id",
+            name="uq_workflow_upload_admission_cursor_tenant",
+        ),
+        Index(
+            "ix_workflow_upload_admission_cursor_lru",
+            "last_admitted_at",
+            "tenant_key",
+        ),
+    )
+
+    tenant_key = Column(String(264), primary_key=True)
+    tenant_id = Column(String(255), nullable=True)
+    last_admitted_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class UploadAdmissionRequestRecord(Base):
+    """Durable, fenced identity for one actual provisional object upload attempt."""
+
+    __tablename__ = "workflow_upload_admission_requests"
+    __table_args__ = (
+        UniqueConstraint(
+            "ingestion_id", "chunk_id", "attempt_number",
+            name="uq_workflow_upload_admission_attempt",
+        ),
+        UniqueConstraint(
+            "idempotency_key_sha256",
+            name="uq_workflow_upload_admission_idempotency",
+        ),
+        ForeignKeyConstraint(
+            ["ingestion_id", "job_id"],
+            ["workflow_ingestions.id", "workflow_ingestions.job_id"],
+            ondelete="CASCADE",
+            name="fk_workflow_upload_admission_ingestion_job",
+        ),
+        ForeignKeyConstraint(
+            ["job_id", "tenant_id"],
+            ["workflow_jobs.id", "workflow_jobs.owner_tenant_id"],
+            ondelete="CASCADE",
+            name="fk_workflow_upload_admission_job_tenant",
+        ),
+        CheckConstraint(
+            "tenant_id IS NULL OR length(tenant_id) > 0",
+            name="ck_workflow_upload_admission_tenant",
+        ),
+        CheckConstraint(
+            "length(tenant_key) BETWEEN 1 AND 264",
+            name="ck_workflow_upload_admission_tenant_key_length",
+        ),
+        CheckConstraint(
+            "(tenant_id IS NULL AND tenant_key = 'system') OR "
+            "(tenant_id IS NOT NULL AND tenant_key = 'tenant:' || tenant_id)",
+            name="ck_workflow_upload_admission_tenant_key",
+        ),
+        CheckConstraint(
+            "length(chunk_id) = 36",
+            name="ck_workflow_upload_admission_chunk_id",
+        ),
+        CheckConstraint(
+            "attempt_number >= 0 AND attempts >= 0 AND generation >= 0",
+            name="ck_workflow_upload_admission_counters",
+        ),
+        CheckConstraint(
+            "length(idempotency_key_sha256) = 64",
+            name="ck_workflow_upload_admission_idempotency_hash",
+        ),
+        CheckConstraint(
+            "state IN ('QUEUED', 'RESERVED', 'RELEASED', 'CANCELLED', "
+            "'EXPIRED', 'RECONCILE_REQUIRED')",
+            name="ck_workflow_upload_admission_state",
+        ),
+        CheckConstraint(
+            "((state IN ('RESERVED', 'RECONCILE_REQUIRED') "
+            "AND worker_id IS NOT NULL AND length(worker_id) > 0 "
+            "AND boot_id IS NOT NULL AND length(boot_id) > 0 "
+            "AND process_pid > 0 AND process_start_ticks > 0 "
+            "AND pid_namespace_inode > 0 "
+            "AND lease_token_sha256 IS NOT NULL "
+            "AND length(lease_token_sha256) = 64 "
+            "AND lease_expires_at IS NOT NULL AND reserved_at IS NOT NULL) "
+            "OR (state IN ('QUEUED', 'RELEASED', 'CANCELLED', 'EXPIRED') "
+            "AND worker_id IS NULL AND boot_id IS NULL "
+            "AND process_pid IS NULL AND process_start_ticks IS NULL "
+            "AND pid_namespace_inode IS NULL "
+            "AND lease_token_sha256 IS NULL AND lease_expires_at IS NULL))",
+            name="ck_workflow_upload_admission_lease_state",
+        ),
+        CheckConstraint(
+            "upload_finished_at IS NULL OR upload_started_at IS NOT NULL",
+            name="ck_workflow_upload_admission_upload_timestamps",
+        ),
+        Index(
+            "ix_workflow_upload_admission_ready",
+            "state", "available_at", "created_at", "id",
+            postgresql_where=text("state = 'QUEUED'"),
+        ),
+        Index(
+            "ix_workflow_upload_admission_tenant_head",
+            "tenant_key", "state", "available_at", "created_at", "id",
+            postgresql_where=text("state = 'QUEUED'"),
+        ),
+        Index(
+            "ix_workflow_upload_admission_expired_lease",
+            "state", "lease_expires_at", "created_at", "id",
+            postgresql_where=text(
+                "state IN ('RESERVED', 'RECONCILE_REQUIRED') "
+                "AND lease_expires_at IS NOT NULL"
+            ),
+        ),
+        Index(
+            "ix_workflow_upload_admission_ingestion",
+            "ingestion_id", "state",
+        ),
+    )
+
+    id = Column(String(36), primary_key=True)
+    ingestion_id = Column(String(36), nullable=False)
+    job_id = Column(String(36), nullable=False)
+    tenant_id = Column(String(255), nullable=True)
+    tenant_key = Column(String(264), nullable=False)
+    chunk_id = Column(String(36), nullable=False)
+    attempt_number = Column(Integer, nullable=False, default=0)
+    idempotency_key_sha256 = Column(String(64), nullable=False)
+    state = Column(String(24), nullable=False, default="QUEUED")
+    attempts = Column(Integer, nullable=False, default=0)
+    available_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    deadline_at = Column(DateTime(timezone=True), nullable=True)
+    worker_id = Column(String(255), nullable=True)
+    boot_id = Column(String(64), nullable=True)
+    process_pid = Column(BigInteger, nullable=True)
+    process_start_ticks = Column(BigInteger, nullable=True)
+    pid_namespace_inode = Column(BigInteger, nullable=True)
+    lease_token_sha256 = Column(String(64), nullable=True)
+    lease_expires_at = Column(DateTime(timezone=True), nullable=True)
+    generation = Column(Integer, nullable=False, default=0)
+    reserved_at = Column(DateTime(timezone=True), nullable=True)
+    upload_started_at = Column(DateTime(timezone=True), nullable=True)
+    upload_finished_at = Column(DateTime(timezone=True), nullable=True)
+    object_uri = Column(String(2048), nullable=True)
+    last_error = Column(String(128), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    released_at = Column(DateTime(timezone=True), nullable=True)
+
+
 class IncrementalIngestionService:
     """PostgreSQL-backed chunk ledger with immutable S3 provisional/final objects."""
 
