@@ -21,6 +21,7 @@ from video_streaming.workflows.upload_admission import (
     fence_worker,
     get_worker_fence_state,
 )
+from video_streaming.workflows.upload_admission_admin import _parser as upload_admission_admin_parser
 
 
 class UploadAdmissionHostFencingTests(unittest.TestCase):
@@ -302,6 +303,26 @@ class UploadAdmissionHostFencingTests(unittest.TestCase):
                     expected_fence_epoch=0,
                     **kwargs
                 )
+
+    def test_fence_worker_cli_requires_full_audit_context(self):
+        args = upload_admission_admin_parser().parse_args([
+            "fence-worker",
+            "--worker-id", "worker-a",
+            "--boot-id", "boot-a",
+            "--expected-fence-epoch", "0",
+            "--operator-id", "operator@example.test",
+            "--reason", "Host termination independently verified.",
+            "--evidence-ref", "INC-582-cli",
+        ])
+        self.assertEqual(args.command, "fence-worker")
+        self.assertEqual(args.expected_fence_epoch, 0)
+        with self.assertRaises(SystemExit):
+            upload_admission_admin_parser().parse_args([
+                "fence-worker",
+                "--worker-id", "worker-a",
+                "--boot-id", "boot-a",
+                "--expected-fence-epoch", "0",
+            ])
 
     def test_current_fenced_boot_cannot_acquire_new_reservations(self):
         row = self._request(
