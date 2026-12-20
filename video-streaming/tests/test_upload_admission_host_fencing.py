@@ -330,6 +330,20 @@ class UploadAdmissionHostFencingTests(unittest.TestCase):
             boot_id="fenced-boot",
             state="QUEUED",
         )
+        remote = self._request(
+            worker_id="other-worker",
+            boot_id="other-boot",
+            lease_expires_at=utcnow() + timedelta(hours=1),
+        )
+        fence_worker(
+            self.sessions,
+            worker_id="other-worker",
+            boot_id="other-boot",
+            operator_id="operator@example.test",
+            reason="Remote host termination independently verified.",
+            evidence_ref="INC-582-reaper-stopped",
+            expected_fence_epoch=0,
+        )
         fence_worker(
             self.sessions,
             worker_id="fenced-worker",
@@ -339,10 +353,18 @@ class UploadAdmissionHostFencingTests(unittest.TestCase):
             evidence_ref="INC-582-no-new-reservations",
             expected_fence_epoch=0,
         )
-        worker = self._coordinator("fenced-worker", "fenced-boot")
+        worker = self._coordinator(
+            "fenced-worker",
+            "fenced-boot",
+            reconcile_object=lambda snapshot: "CLEANED",
+        )
         with self.assertRaises(UploadAdmissionConflict):
             worker.try_reserve(row["id"])
         self.assertEqual(worker.reap_terminal(), 0)
+        with self.sessions() as session:
+            stored_remote = session.get(UploadAdmissionRequestRecord, remote["id"])
+            self.assertEqual(stored_remote.state, "RESERVED")
+            self.assertEqual(stored_remote.worker_id, "other-worker")
 
 
 if __name__ == "__main__":
