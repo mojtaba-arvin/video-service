@@ -114,11 +114,11 @@ def upgrade():
     op.execute(
         """
         CREATE FUNCTION workflow_reject_upload_admission_host_fence_mutation()
-        RETURNS trigger LANGUAGE plpgsql AS $
+        RETURNS trigger LANGUAGE plpgsql AS $fence$
         BEGIN
             RAISE EXCEPTION 'upload admission host fence records are append-only';
         END;
-        $
+        $fence$
         """
     )
     op.execute(
