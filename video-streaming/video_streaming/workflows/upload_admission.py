@@ -379,8 +379,6 @@ class UploadAdmissionCoordinator:
                     .all()
                 )
                 ordered = fair_upload_admission_order(heads, cursor_order)
-                if not ordered or ordered[0].id != request.id:
-                    return None
 
                 active_global = (
                     session.query(func.count(UploadAdmissionRequestRecord.id))
