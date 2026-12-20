@@ -10562,9 +10562,14 @@ class WorkflowRepository:
             item = tenants.setdefault(
                 key, {"tenant_key": key, "states": {}, "rejections": {}}
             )
-            item["states"][state.lower()] = int(count)
+            state_name = state.lower()
+            item["states"][state_name] = (
+                item["states"].get(state_name, 0) + int(count)
+            )
             if reason:
-                item["rejections"][reason] = int(count)
+                item["rejections"][reason] = (
+                    item["rejections"].get(reason, 0) + int(count)
+                )
         return list(tenants.values())
 
     def cancel_outbox_if_job_cancelled(self, outbox_id, lease_token, now=None):
