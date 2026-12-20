@@ -121,7 +121,7 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
             "ingestion-owned scratch records",
         ),
         (
-            "0037_upload_admission_host_fencing.py",
+            "0038_upload_admission_host_fencing.py",
             "workflow_upload_admission_host_fences",
             "host-fencing evidence remains",
         ),
