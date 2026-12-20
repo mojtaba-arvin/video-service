@@ -1,6 +1,6 @@
 """Persist audited host-boot fencing for cross-host upload admission.
 
-Revision ID: 0038_upload_admission_host_fencing
+Revision ID: 0038_upload_admission_host_fence
 Revises: 0036_upload_admission_queue
 """
 
@@ -8,8 +8,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0038_upload_admission_host_fencing"
-down_revision = "0037_upload_admission_reconciliation_results"
+revision = "0038_upload_admission_host_fence"
+down_revision = "0037_upload_admission_recon"
 branch_labels = None
 depends_on = None
 
