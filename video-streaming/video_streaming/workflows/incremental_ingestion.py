@@ -391,6 +391,16 @@ class UploadAdmissionRequestRecord(Base):
             "upload_finished_at IS NULL OR upload_started_at IS NOT NULL",
             name="ck_workflow_upload_admission_upload_timestamps",
         ),
+        CheckConstraint(
+            "reconciliation_result IS NULL OR "
+            "reconciliation_result IN ('COMMITTED', 'CLEANED')",
+            name="ck_workflow_upload_admission_reconciliation_result",
+        ),
+        CheckConstraint(
+            "(reconciliation_result IS NULL AND reconciliation_result_at IS NULL) "
+            "OR (reconciliation_result IS NOT NULL AND reconciliation_result_at IS NOT NULL)",
+            name="ck_workflow_upload_admission_reconciliation_result_timestamp",
+        ),
         Index(
             "ix_workflow_upload_admission_ready",
             "state", "available_at", "created_at", "id",
@@ -438,6 +448,8 @@ class UploadAdmissionRequestRecord(Base):
     reserved_at = Column(DateTime(timezone=True), nullable=True)
     upload_started_at = Column(DateTime(timezone=True), nullable=True)
     upload_finished_at = Column(DateTime(timezone=True), nullable=True)
+    reconciliation_result = Column(String(16), nullable=True)
+    reconciliation_result_at = Column(DateTime(timezone=True), nullable=True)
     object_uri = Column(String(2048), nullable=True)
     last_error = Column(String(128), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
