@@ -720,7 +720,7 @@ class UploadAdmissionCoordinator:
                 row.updated_at = now
 
     def reap_terminal(self):
-        """Reconcile finished or terminal-owner reservations under a fenced claim.
+        """Retry known-finished completions and reconcile under a fenced claim.
 
         PID/boot identity is host-local. Rows owned by another host remain active;
         an expired lease alone is never permission to reuse a capacity slot.
