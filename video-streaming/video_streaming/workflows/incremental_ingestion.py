@@ -1064,12 +1064,12 @@ class IncrementalIngestionService:
                         )
                 if durable_reservation is not None and not admission_completed:
                     outcome = (
-                        "RELEASED" if committed is not None
+                        "RELEASED" if ledger_committed
                         else "EXPIRED" if cleanup_succeeded
                         else "RECONCILE_REQUIRED"
                     )
                     error_code = (
-                        None if committed is not None or cleanup_succeeded
+                        None if ledger_committed or cleanup_succeeded
                         else "object_cleanup_pending"
                     )
                     try:
@@ -1080,6 +1080,8 @@ class IncrementalIngestionService:
                         )
                         admission_completed = True
                     except Exception:
+                        # Keep the durable reservation active; owner-terminal recovery
+                        # remains responsible for the unfinished completion obligation.
                         pass
                 raise
 
@@ -1089,28 +1091,36 @@ class IncrementalIngestionService:
             return {"accepted": True, "replayed": replayed, "chunk_id": chunk_id}
         except Exception:
             if durable_reservation is not None and not admission_completed:
-                if ledger_committed:
+                cleanup_uris = []
+                if stored is not None and stored.get("uri"):
+                    cleanup_uris.append(stored["uri"])
+                if object_uri is not None and object_uri not in cleanup_uris:
+                    cleanup_uris.append(object_uri)
+                cleanup_succeeded = True
+                for cleanup_uri in cleanup_uris:
+                    try:
+                        with self._sessions() as session:
+                            committed = session.query(IngestionChunkRecord).filter_by(
+                                ingestion_id=ingestion_id,
+                                chunk_id=chunk_id,
+                            ).one_or_none()
+                        if committed is not None and committed.object_uri == cleanup_uri:
+                            ledger_committed = True
+                            continue
+                        self._delete_uri(cleanup_uri, ingestion_id, chunk_id)
+                    except Exception as exc:
+                        response = getattr(exc, "response", {}) or {}
+                        status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                        code = response.get("Error", {}).get("Code")
+                        if status != 404 and code not in (
+                            "404", "NoSuchKey", "NotFound"
+                        ):
+                            cleanup_succeeded = False
+                            break
+                if ledger_committed and cleanup_succeeded:
                     outcome = "RELEASED"
                     error_code = None
                 else:
-                    cleanup_succeeded = False
-                    cleanup_uris = []
-                    if stored is not None and stored.get("uri"):
-                        cleanup_uris.append(stored["uri"])
-                    if object_uri is not None and object_uri not in cleanup_uris:
-                        cleanup_uris.append(object_uri)
-                    cleanup_succeeded = bool(cleanup_uris)
-                    for cleanup_uri in cleanup_uris:
-                        try:
-                            self._delete_uri(cleanup_uri, ingestion_id, chunk_id)
-                        except Exception as exc:
-                            response = getattr(exc, "response", {}) or {}
-                            status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-                            code = response.get("Error", {}).get("Code")
-                            if status != 404 and code not in (
-                                "404", "NoSuchKey", "NotFound"
-                            ):
-                                cleanup_succeeded = False
                     outcome = "EXPIRED" if cleanup_succeeded else "RECONCILE_REQUIRED"
                     error_code = None if cleanup_succeeded else "object_cleanup_pending"
                 try:
@@ -1121,6 +1131,8 @@ class IncrementalIngestionService:
                     )
                     admission_completed = True
                 except Exception:
+                    # Do not release capacity when completion could not be persisted.
+                    # The RESERVED row remains visible to owner-terminal recovery.
                     pass
             raise
         finally:
