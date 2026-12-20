@@ -1254,6 +1254,24 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 "$IDENTITY_HISTORY_VALIDATOR"
 
+  commit-identity-policy-self-test:
+    name: Commit identity policy self-test
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Check out pull request policy code (read-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Run pull-request validator self-tests without credentials
+        run: python3 scripts/check_commit_identity.py --self-test
+
   branch-name:
     name: Branch name policy
     if: github.event_name == 'pull_request'
@@ -1354,6 +1372,7 @@ jobs:
       - local-compose
       - cgroup-v2-linux-acceptance
       - commit-identity
+      - commit-identity-policy-self-test
       - commit-message
       - branch-name
     runs-on: ubuntu-24.04
@@ -1379,6 +1398,7 @@ jobs:
       LOCAL_COMPOSE_RESULT: ${{ needs.local-compose.result }}
       CGROUP_RESULT: ${{ needs.cgroup-v2-linux-acceptance.result }}
       IDENTITY_RESULT: ${{ needs.commit-identity.result }}
+      IDENTITY_POLICY_RESULT: ${{ needs.commit-identity-policy-self-test.result }}
       MESSAGE_RESULT: ${{ needs.commit-message.result }}
       BRANCH_NAME_RESULT: ${{ needs.branch-name.result }}
     steps:
@@ -1398,6 +1418,7 @@ jobs:
           # On push/dispatch events the PR-only identity job is intentionally skipped.
           if [[ "$IS_PULL_REQUEST" == "true" ]]; then
             [[ "$IDENTITY_RESULT" == "success" ]] || fail "Commit identity validation did not pass."
+            [[ "$IDENTITY_POLICY_RESULT" == "success" ]] || fail "PR branch commit-identity policy self-tests did not pass."
             [[ "$MESSAGE_RESULT" == "success" ]] || fail "Commit message validation did not pass."
             [[ "$BRANCH_NAME_RESULT" == "success" ]] || fail "Branch-name policy validation did not pass."
           fi
