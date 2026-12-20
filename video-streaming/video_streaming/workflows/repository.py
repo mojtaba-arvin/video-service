@@ -10490,10 +10490,18 @@ class WorkflowRepository:
             "last_success_timestamp_seconds": now.timestamp(),
         }
 
-    def get_upload_admission_tenant_stats(self, tenant_key=None, limit=100):
+    def get_upload_admission_tenant_stats(
+        self, tenant_key=None, limit=100, statement_timeout_ms=2000
+    ):
         """Return durable per-tenant state/reason counts; never used as metric labels."""
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
             raise ValueError("limit must be between 1 and 1000")
+        if (
+            isinstance(statement_timeout_ms, bool)
+            or not isinstance(statement_timeout_ms, int)
+            or not 1 <= statement_timeout_ms <= 30000
+        ):
+            raise ValueError("statement_timeout_ms must be between 1 and 30000")
         if tenant_key is not None and (
             not isinstance(tenant_key, str)
             or not tenant_key.strip()
@@ -10528,7 +10536,12 @@ class WorkflowRepository:
             )
             .limit(limit)
         )
-        with self._session() as session:
+        with self._session.begin() as session:
+            if session.bind.dialect.name == "postgresql":
+                session.execute(
+                    text("SELECT set_config('statement_timeout', :timeout, true)"),
+                    {"timeout": "{}ms".format(statement_timeout_ms)},
+                )
             rows = session.execute(query).all()
 
         tenants = {}
