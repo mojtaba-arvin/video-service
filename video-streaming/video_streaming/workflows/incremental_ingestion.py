@@ -664,12 +664,11 @@ class IncrementalIngestionService:
                 ingestion_id=snapshot["ingestion_id"],
                 chunk_id=snapshot["chunk_id"],
             ).one_or_none()
-        if committed is not None:
-            if committed.object_uri != snapshot["object_uri"]:
-                raise ArtifactStoreError(
-                    "committed chunk URI does not match its admission reservation"
-                )
+        if committed is not None and committed.object_uri == snapshot["object_uri"]:
             return "COMMITTED"
+        # A concurrent writer may have committed the same chunk identity under
+        # another URI. The reserved URI is then provisional and is deleted only
+        # after _delete_uri verifies its ingestion/chunk ownership metadata.
         try:
             self._delete_uri(
                 snapshot["object_uri"],
