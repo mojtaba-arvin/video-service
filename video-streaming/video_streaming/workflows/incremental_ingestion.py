@@ -829,6 +829,7 @@ class IncrementalIngestionService:
         distributed_reservation = None
         durable_reservation = None
         admission_completed = False
+        completion_obligation_retained = False
         ledger_committed = False
         object_uri = None
         stored = None
@@ -1072,25 +1073,27 @@ class IncrementalIngestionService:
                         None if ledger_committed or cleanup_succeeded
                         else "object_cleanup_pending"
                     )
-                    try:
-                        self._upload_admission.complete(
-                            durable_reservation,
-                            outcome=outcome,
-                            error_code=error_code,
-                        )
-                        admission_completed = True
-                    except Exception:
-                        # Keep the durable reservation active; owner-terminal recovery
-                        # remains responsible for the unfinished completion obligation.
-                        pass
+                    admission_completed = self._upload_admission.complete_with_retry(
+                        durable_reservation,
+                        outcome=outcome,
+                        error_code=error_code,
+                    )
+                    completion_obligation_retained = not admission_completed
                 raise
 
             if durable_reservation is not None and not admission_completed:
-                self._upload_admission.complete(durable_reservation, outcome="RELEASED")
-                admission_completed = True
+                admission_completed = self._upload_admission.complete_with_retry(
+                    durable_reservation,
+                    outcome="RELEASED",
+                )
+                completion_obligation_retained = not admission_completed
             return {"accepted": True, "replayed": replayed, "chunk_id": chunk_id}
         except Exception:
-            if durable_reservation is not None and not admission_completed:
+            if (
+                durable_reservation is not None
+                and not admission_completed
+                and not completion_obligation_retained
+            ):
                 cleanup_uris = []
                 if stored is not None and stored.get("uri"):
                     cleanup_uris.append(stored["uri"])
@@ -1123,17 +1126,12 @@ class IncrementalIngestionService:
                 else:
                     outcome = "EXPIRED" if cleanup_succeeded else "RECONCILE_REQUIRED"
                     error_code = None if cleanup_succeeded else "object_cleanup_pending"
-                try:
-                    self._upload_admission.complete(
-                        durable_reservation,
-                        outcome=outcome,
-                        error_code=error_code,
-                    )
-                    admission_completed = True
-                except Exception:
-                    # Do not release capacity when completion could not be persisted.
-                    # The RESERVED row remains visible to owner-terminal recovery.
-                    pass
+                admission_completed = self._upload_admission.complete_with_retry(
+                    durable_reservation,
+                    outcome=outcome,
+                    error_code=error_code,
+                )
+                completion_obligation_retained = not admission_completed
             raise
         finally:
             try:
