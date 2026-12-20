@@ -679,10 +679,12 @@ class UploadAdmissionCoordinator:
                     rows[-1].lease_expires_at,
                     rows[-1].id,
                 )
-            reaper_identity = self._process_identity() if rows else None
+            reaper_identity = None
             for row in rows:
                 if not self._owner_process_is_terminal(row):
                     continue
+                if reaper_identity is None:
+                    reaper_identity = self._process_identity()
                 row.state = "RECONCILE_REQUIRED"
                 row.generation += 1
                 row.worker_id = self._worker_id
