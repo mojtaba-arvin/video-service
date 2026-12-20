@@ -131,10 +131,11 @@ class UploadAdmissionHostFencingTests(unittest.TestCase):
             max_queued_uploads=20,
             max_queued_uploads_per_tenant=10,
             lease_ttl_seconds=60,
-            process_identity_reader=lambda: {
-                "pid": 1001,
+            process_identity_reader=lambda pid: {
+                "pid": pid,
                 "start_ticks": 2002,
                 "pid_namespace_inode": 3003,
+                "current_pid_namespace_inode": 3003,
             },
             reconcile_object=reconcile_object,
             reaper_batch_size=10,
