@@ -81,6 +81,18 @@ def _current_boot_is_fenced(session, worker_id, boot_id):
     ).first() is not None
 
 
+def _current_fence_epoch(session, worker_id):
+    counter = session.get(UploadAdmissionHostFenceCounterRecord, worker_id)
+    recorded_epoch = (
+        session.query(func.max(UploadAdmissionHostFenceRecord.fence_epoch))
+        .filter_by(worker_id=worker_id)
+        .scalar()
+        or 0
+    )
+    counter_epoch = 0 if counter is None else counter.fence_epoch
+    return max(counter_epoch, recorded_epoch)
+
+
 def _bounded_audit_text(name, value, maximum):
     if not isinstance(value, str) or not value.strip():
         raise ValueError("{} must be a non-empty string".format(name))
@@ -161,14 +173,23 @@ def fence_worker(
             .with_for_update()
             .one_or_none()
         )
+        recorded_epoch = (
+            session.query(func.max(UploadAdmissionHostFenceRecord.fence_epoch))
+            .filter_by(worker_id=worker_id)
+            .scalar()
+            or 0
+        )
         if counter is None:
             counter = UploadAdmissionHostFenceCounterRecord(
                 worker_id=worker_id,
-                fence_epoch=0,
+                fence_epoch=recorded_epoch,
                 updated_at=now,
             )
             session.add(counter)
             session.flush()
+        elif counter.fence_epoch < recorded_epoch:
+            counter.fence_epoch = recorded_epoch
+            counter.updated_at = now
         if counter.fence_epoch != expected_fence_epoch:
             raise UploadAdmissionConflict(
                 "worker fence epoch changed: expected {}, current {}".format(
@@ -224,7 +245,10 @@ def get_worker_fence_state(sessions, worker_id, limit=100):
         )
         return {
             "worker_id": worker_id,
-            "current_fence_epoch": 0 if counter is None else counter.fence_epoch,
+            "current_fence_epoch": max(
+                0 if counter is None else counter.fence_epoch,
+                max((record.fence_epoch for record in fences), default=0),
+            ),
             "fenced_boot_epochs": [
                 _fence_record_snapshot(record, created=False) for record in fences
             ],
@@ -657,11 +681,8 @@ class UploadAdmissionCoordinator:
                     raise UploadAdmissionConflict(
                         "this worker boot epoch has been fenced"
                     )
-                fence_counter = session.get(
-                    UploadAdmissionHostFenceCounterRecord, self._worker_id
-                )
-                owner_fence_epoch = (
-                    0 if fence_counter is None else fence_counter.fence_epoch
+                owner_fence_epoch = _current_fence_epoch(
+                    session, self._worker_id
                 )
                 slot = self._acquire_slot(request.tenant_id, wait=False)
                 if slot is None:
@@ -1271,13 +1292,8 @@ class UploadAdmissionCoordinator:
                                 row.generation += 1
                                 row.worker_id = self._worker_id
                                 row.boot_id = self._boot_id
-                                current_counter = session.get(
-                                    UploadAdmissionHostFenceCounterRecord,
-                                    self._worker_id,
-                                )
-                                row.owner_fence_epoch = (
-                                    0 if current_counter is None
-                                    else current_counter.fence_epoch
+                                row.owner_fence_epoch = _current_fence_epoch(
+                                    session, self._worker_id
                                 )
                                 row.last_heartbeat_at = now
                                 row.process_pid = reaper_identity["pid"]
