@@ -212,6 +212,18 @@ class UploadAdmissionHostFencingTests(unittest.TestCase):
                 UploadAdmissionRequestRecord, row["id"]
             ).last_heartbeat_at
         self.assertGreaterEqual(heartbeat_after, heartbeat_before)
+        state_before_fence = get_worker_fence_state(
+            self.sessions, "remote-worker"
+        )
+        self.assertEqual(len(state_before_fence["active_reservations"]), 1)
+        self.assertEqual(
+            state_before_fence["active_reservations"][0]["boot_id"],
+            "remote-boot",
+        )
+        self.assertEqual(
+            state_before_fence["active_reservations"][0]["last_heartbeat_at"],
+            heartbeat_after.isoformat(),
+        )
 
         fence_worker(
             self.sessions,
@@ -309,6 +321,7 @@ class UploadAdmissionHostFencingTests(unittest.TestCase):
         worker = self._coordinator("fenced-worker", "fenced-boot")
         with self.assertRaises(UploadAdmissionConflict):
             worker.try_reserve(row["id"])
+        self.assertEqual(worker.reap_terminal(), 0)
 
 
 if __name__ == "__main__":
