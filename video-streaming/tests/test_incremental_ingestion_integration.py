@@ -9,7 +9,7 @@ import os
 import tempfile
 import threading
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
@@ -23,8 +23,14 @@ from video_streaming.workflows.artifact_store import ArtifactNotFound, S3Artifac
 from video_streaming.workflows.incremental_ingestion import (
     IncrementalIngestionService,
     InputContract,
+    IngestionChunkRecord,
     UploadAdmissionRequestRecord,
     UploadAdmissionTenantCursorRecord,
+)
+from video_streaming.workflows.upload_admission import (
+    UploadAdmissionBackpressure,
+    UploadAdmissionConflict,
+    UploadAdmissionCoordinator,
 )
 from video_streaming.workflows.domain import InvalidStateTransition
 from video_streaming.workflows.execution_plan import execution_plan_sha256
@@ -264,6 +270,761 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     updated_at=now,
                 ))
                 session.flush()
+
+
+    def _create_tenant_ingestion(self, tenant_id, suffix):
+        job_id = str(uuid4())
+        with self.sessions.begin() as session:
+            session.add(JobRecord(
+                id=job_id,
+                idempotency_key="upload-admission-" + suffix + "-" + job_id,
+                request_hash=("c" if suffix == "a" else "d") * 64,
+                reference_id="upload-admission-" + suffix + "-" + job_id,
+                owner_tenant_id=tenant_id,
+                owner_issuer="https://issuer.example",
+                owner_subject="subject-" + suffix,
+            ))
+        ingestion = self.service.create(
+            job_id,
+            "upload-admission-" + suffix + ".mp4",
+            8,
+            expected_size_bytes=8,
+        )
+        return job_id, ingestion["id"]
+
+    def _upload_admission_coordinator(
+        self,
+        max_concurrent=1,
+        max_per_tenant=1,
+        max_queued=10,
+        max_queued_per_tenant=5,
+        reconcile_object=None,
+        discovery_tenants=16,
+        reaper_batch_size=16,
+        clear_existing=True,
+    ):
+        # The integration class shares one PostgreSQL database across methods;
+        # queue rows/cursors are global by design, so isolate each test explicitly.
+        if clear_existing:
+            with self.sessions.begin() as session:
+                session.query(UploadAdmissionRequestRecord).delete(
+                    synchronize_session=False
+                )
+                session.query(UploadAdmissionTenantCursorRecord).delete(
+                    synchronize_session=False
+                )
+        acquired = []
+        released = []
+
+        def acquire_slot(tenant_key, wait=False):
+            acquired.append(tenant_key)
+            return {
+                "connection": object(),
+                "global_slot": 0,
+                "tenant_slot": 0,
+                "tenant_id": tenant_key,
+            }
+
+        def release_slot(slot):
+            released.append(slot["tenant_id"])
+
+        namespace_inode = os.stat("/proc/self/ns/pid").st_ino
+        coordinator = UploadAdmissionCoordinator(
+            self.sessions,
+            acquire_slot,
+            release_slot,
+            worker_id="integration-host",
+            boot_id="integration-boot",
+            max_concurrent_uploads=max_concurrent,
+            max_concurrent_uploads_per_tenant=max_per_tenant,
+            max_queued_uploads=max_queued,
+            max_queued_uploads_per_tenant=max_queued_per_tenant,
+            lease_ttl_seconds=60,
+            discovery_tenants=discovery_tenants,
+            reaper_batch_size=reaper_batch_size,
+            process_identity_reader=lambda pid: {
+                "pid": pid,
+                "start_ticks": 12345,
+                "pid_namespace_inode": namespace_inode,
+                "current_pid_namespace_inode": namespace_inode,
+                "state": "S",
+            },
+            reconcile_object=reconcile_object,
+        )
+        return coordinator, acquired, released
+
+    def test_durable_upload_admission_rotates_tenant_heads_and_counts_reservations(self):
+        job_a, ingestion_a = self._create_tenant_ingestion("tenant-a", "a")
+        job_b, ingestion_b = self._create_tenant_ingestion("tenant-b", "b")
+        coordinator, acquired, released = self._upload_admission_coordinator(
+            max_concurrent=1,
+            max_per_tenant=1,
+        )
+        chunk_a = str(uuid4())
+        chunk_b = str(uuid4())
+        request_a = coordinator.enqueue(
+            ingestion_a, job_a, "tenant-a", chunk_a,
+            "s3://video-test/" + ingestion_a + "/chunk-a", 5,
+        )
+        request_b = coordinator.enqueue(
+            ingestion_b, job_b, "tenant-b", chunk_b,
+            "s3://video-test/" + ingestion_b + "/chunk-b", 5,
+        )
+
+        self.assertIsNone(coordinator.try_reserve(request_b))
+        reservation_a = coordinator.try_reserve(request_a)
+        self.assertIsNotNone(reservation_a)
+        self.assertEqual(reservation_a["tenant_key"], "tenant:tenant-a")
+        self.assertIsNone(coordinator.try_reserve(request_b))
+
+        coordinator.release_connection(reservation_a)
+        self.assertEqual(released, ["tenant-a"])
+        coordinator.complete(reservation_a, outcome="RELEASED")
+        reservation_b = coordinator.try_reserve(request_b)
+        self.assertIsNotNone(reservation_b)
+        self.assertEqual(reservation_b["tenant_key"], "tenant:tenant-b")
+        coordinator.release_connection(reservation_b)
+        coordinator.complete(reservation_b, outcome="RELEASED")
+        self.assertEqual(acquired, ["tenant-a", "tenant-b"])
+
+    def test_durable_upload_admission_bounds_queue_and_fences_stale_tokens(self):
+        job_id, ingestion_id = self._create_tenant_ingestion("tenant-cap", "a")
+        coordinator, acquired, released = self._upload_admission_coordinator(
+            max_concurrent=1,
+            max_per_tenant=1,
+            max_queued=4,
+            max_queued_per_tenant=1,
+        )
+        chunk_id = str(uuid4())
+        request_id = coordinator.enqueue(
+            ingestion_id, job_id, "tenant-cap", chunk_id,
+            "s3://video-test/" + ingestion_id + "/chunk", 5,
+        )
+        self.assertEqual(
+            coordinator.enqueue(
+                ingestion_id, job_id, "tenant-cap", chunk_id,
+                "s3://video-test/" + ingestion_id + "/chunk", 5,
+            ),
+            request_id,
+        )
+        with self.assertRaises(UploadAdmissionBackpressure):
+            coordinator.enqueue(
+                ingestion_id, job_id, "tenant-cap", str(uuid4()),
+                "s3://video-test/" + ingestion_id + "/other", 5,
+            )
+
+        reservation = coordinator.try_reserve(request_id)
+        self.assertIsNotNone(reservation)
+        stale = dict(reservation)
+        stale["lease_token_sha256"] = "0" * 64
+        with self.assertRaises(UploadAdmissionConflict):
+            coordinator.complete(stale, outcome="RELEASED")
+        renewed_until = coordinator.renew(reservation)
+        self.assertIsNotNone(renewed_until)
+        coordinator.release_connection(reservation)
+        coordinator.complete(
+            reservation,
+            outcome="RECONCILE_REQUIRED",
+            error_code="object_cleanup_pending",
+        )
+        with self.sessions() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).one()
+            self.assertEqual(row.state, "RECONCILE_REQUIRED")
+            self.assertIsNotNone(row.lease_token_sha256)
+            self.assertIsNotNone(row.lease_expires_at)
+        coordinator.complete(reservation, outcome="EXPIRED")
+        with self.sessions() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).one()
+            self.assertEqual(row.state, "EXPIRED")
+            self.assertIsNone(row.lease_token_sha256)
+            self.assertIsNone(row.lease_expires_at)
+
+
+
+    def test_saturated_tenant_head_does_not_block_another_tenant(self):
+        job_a, ingestion_a = self._create_tenant_ingestion("tenant-saturated", "a")
+        job_b, ingestion_b = self._create_tenant_ingestion("tenant-available", "b")
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            max_concurrent=2,
+            max_per_tenant=1,
+            discovery_tenants=1,
+        )
+        request_a1 = coordinator.enqueue(
+            ingestion_a, job_a, "tenant-saturated", str(uuid4()),
+            "s3://video-test/" + ingestion_a + "/chunk-a1", 5,
+        )
+        reservation_a1 = coordinator.try_reserve(request_a1)
+        self.assertIsNotNone(reservation_a1)
+
+        request_a2 = coordinator.enqueue(
+            ingestion_a, job_a, "tenant-saturated", str(uuid4()),
+            "s3://video-test/" + ingestion_a + "/chunk-a2", 5,
+        )
+        request_b1 = coordinator.enqueue(
+            ingestion_b, job_b, "tenant-available", str(uuid4()),
+            "s3://video-test/" + ingestion_b + "/chunk-b1", 5,
+        )
+        reservation_b1 = coordinator.try_reserve(request_b1)
+        self.assertIsNotNone(reservation_b1)
+        coordinator.release_connection(reservation_b1)
+        coordinator.complete(reservation_b1, outcome="RELEASED")
+
+        request_b2 = coordinator.enqueue(
+            ingestion_b, job_b, "tenant-available", str(uuid4()),
+            "s3://video-test/" + ingestion_b + "/chunk-b2", 5,
+        )
+        self.assertIsNone(coordinator.try_reserve(request_a2))
+        reservation_b2 = coordinator.try_reserve(request_b2)
+        self.assertIsNotNone(reservation_b2)
+        self.assertEqual(reservation_b2["tenant_key"], "tenant:tenant-available")
+
+        coordinator.release_connection(reservation_a1)
+        coordinator.complete(reservation_a1, outcome="RELEASED")
+        coordinator.release_connection(reservation_b2)
+        coordinator.complete(reservation_b2, outcome="RELEASED")
+        reservation_a2 = coordinator.try_reserve(request_a2)
+        self.assertIsNotNone(reservation_a2)
+        coordinator.release_connection(reservation_a2)
+        coordinator.complete(reservation_a2, outcome="RELEASED")
+
+    def test_upload_admission_reaper_claims_finished_upload_exclusively(self):
+        job_id, ingestion_id = self._create_tenant_ingestion("tenant-reaper", "a")
+        reconciled = []
+        holder = {"calls": 0}
+        coordinator = None
+
+        def reconcile(snapshot):
+            holder["calls"] += 1
+            self.assertEqual(coordinator.reap_terminal(), 0)
+            if holder["calls"] == 1:
+                raise RuntimeError("simulated transient reconciliation failure")
+            reconciled.append(snapshot["request_id"])
+            return "CLEANED"
+
+        coordinator, acquired, released = self._upload_admission_coordinator(
+            reconcile_object=reconcile,
+        )
+        request_id = coordinator.enqueue(
+            ingestion_id, job_id, "tenant-reaper", str(uuid4()),
+            "s3://video-test/" + ingestion_id + "/reaper-chunk", 5,
+        )
+        reservation = coordinator.try_reserve(request_id)
+        self.assertIsNotNone(reservation)
+        coordinator.release_connection(reservation)
+
+        with self.sessions.begin() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).with_for_update().one()
+            row.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+        # An expired lease is not proof that the synchronous object upload stopped.
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(coordinator.get_state(request_id), "RESERVED")
+
+        coordinator.complete(
+            reservation,
+            outcome="RECONCILE_REQUIRED",
+            error_code="object_cleanup_pending",
+        )
+        # The finished upload is now eligible, but the reaper claims it before
+        # calling external cleanup; a nested reaper cannot acquire the same claim.
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(holder["calls"], 1)
+        self.assertEqual(coordinator.get_state(request_id), "RECONCILE_REQUIRED")
+
+        # A failed callback is no longer in flight. Its backoff expires before
+        # the same process can safely retry the row.
+        with self.sessions.begin() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).with_for_update().one()
+            row.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        self.assertEqual(coordinator.reap_terminal(), 1)
+        self.assertEqual(holder["calls"], 2)
+        self.assertEqual(reconciled, [request_id])
+        self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
+
+
+    def test_upload_admission_reaper_requires_terminal_owner_or_finished_upload(self):
+        job_id, ingestion_id = self._create_tenant_ingestion("tenant-reaper", "a")
+        reconciled = []
+        coordinator, acquired, released = self._upload_admission_coordinator(
+            reconcile_object=lambda snapshot: (
+                reconciled.append(snapshot["request_id"]) or "CLEANED"
+            ),
+        )
+        request_id = coordinator.enqueue(
+            ingestion_id, job_id, "tenant-reaper", str(uuid4()),
+            "s3://video-test/" + ingestion_id + "/reaper-chunk", 5,
+        )
+        reservation = coordinator.try_reserve(request_id)
+        self.assertIsNotNone(reservation)
+        coordinator.release_connection(reservation)
+
+        with self.sessions.begin() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).with_for_update().one()
+            row.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+        # An expired lease is not proof that the synchronous object upload stopped.
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(coordinator.get_state(request_id), "RESERVED")
+
+        # Once the upload call has returned and cleanup is uncertain, the durable
+        # row records that fact; the reaper can now safely retry object reconciliation.
+        coordinator.complete(
+            reservation,
+            outcome="RECONCILE_REQUIRED",
+            error_code="object_cleanup_pending",
+        )
+        self.assertEqual(coordinator.reap_terminal(), 1)
+        self.assertEqual(reconciled, [request_id])
+        self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
+
+
+    def test_upload_admission_reaper_advances_past_live_owner(self):
+        job_a, ingestion_a = self._create_tenant_ingestion("tenant-reaper-live", "a")
+        job_b, ingestion_b = self._create_tenant_ingestion("tenant-reaper-dead", "b")
+        reconciled = []
+        coordinator, acquired, released = self._upload_admission_coordinator(
+            max_concurrent=2,
+            max_per_tenant=2,
+            reaper_batch_size=1,
+            reconcile_object=lambda snapshot: (
+                reconciled.append(snapshot["request_id"]) or "CLEANED"
+            ),
+        )
+        request_a = coordinator.enqueue(
+            ingestion_a, job_a, "tenant-reaper-live", str(uuid4()),
+            "s3://video-test/" + ingestion_a + "/live-chunk", 5,
+        )
+        reservation_a = coordinator.try_reserve(request_a)
+        self.assertIsNotNone(reservation_a)
+        request_b = coordinator.enqueue(
+            ingestion_b, job_b, "tenant-reaper-dead", str(uuid4()),
+            "s3://video-test/" + ingestion_b + "/dead-chunk", 5,
+        )
+        reservation_b = coordinator.try_reserve(request_b)
+        self.assertIsNotNone(reservation_b)
+        coordinator.release_connection(reservation_a)
+        coordinator.release_connection(reservation_b)
+
+        now = datetime.now(timezone.utc)
+        with self.sessions.begin() as session:
+            row_a = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_a
+            ).with_for_update().one()
+            row_b = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_b
+            ).with_for_update().one()
+            row_a.lease_expires_at = now - timedelta(seconds=10)
+            row_b.lease_expires_at = now - timedelta(seconds=5)
+            row_b.process_start_ticks = 99999
+
+        # The first bounded scan sees the live owner and advances its cursor.
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(coordinator.get_state(request_a), "RESERVED")
+        # The next scan reaches B instead of selecting A forever.
+        self.assertEqual(coordinator.reap_terminal(), 1)
+        self.assertEqual(coordinator.get_state(request_b), "EXPIRED")
+        self.assertEqual(reconciled, [request_b])
+
+    def test_upload_admission_reaper_wraps_scan_after_retry_moves_lease(self):
+        job_a, ingestion_a = self._create_tenant_ingestion("tenant-wrap-a", "a")
+        job_b, ingestion_b = self._create_tenant_ingestion("tenant-wrap-b", "b")
+        holder = {"request_b": None, "b_calls": 0, "a_calls": 0}
+
+        def reconcile(snapshot):
+            if snapshot["request_id"] == holder["request_b"]:
+                holder["b_calls"] += 1
+                return "INCOMPLETE"
+            holder["a_calls"] += 1
+            return "CLEANED"
+
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            max_concurrent=2,
+            max_per_tenant=2,
+            reaper_batch_size=1,
+            reconcile_object=reconcile,
+        )
+        request_a = coordinator.enqueue(
+            ingestion_a, job_a, "tenant-wrap-a", str(uuid4()),
+            "s3://video-test/" + ingestion_a + "/wrap-a", 5,
+        )
+        reservation_a = coordinator.try_reserve(request_a)
+        self.assertIsNotNone(reservation_a)
+        request_b = coordinator.enqueue(
+            ingestion_b, job_b, "tenant-wrap-b", str(uuid4()),
+            "s3://video-test/" + ingestion_b + "/wrap-b", 5,
+        )
+        holder["request_b"] = request_b
+        reservation_b = coordinator.try_reserve(request_b)
+        self.assertIsNotNone(reservation_b)
+        coordinator.release_connection(reservation_a)
+        coordinator.release_connection(reservation_b)
+
+        now = datetime.now(timezone.utc)
+        with self.sessions.begin() as session:
+            row_a = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_a
+            ).with_for_update().one()
+            row_b = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_b
+            ).with_for_update().one()
+            row_a.lease_expires_at = now - timedelta(seconds=10)
+            row_b.lease_expires_at = now - timedelta(seconds=5)
+            row_b.process_start_ticks = 99999
+            row_b.upload_finished_at = now
+
+        # A is skipped while its owner is alive; B then fails and moves its
+        # lease beyond the fixed scan boundary.
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(holder["b_calls"], 1)
+
+        # Once A's owner is terminal and B's backoff has elapsed, a new scan
+        # cycle must revisit A instead of repeatedly selecting B.
+        with self.sessions.begin() as session:
+            row_a = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_a
+            ).with_for_update().one()
+            row_b = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_b
+            ).with_for_update().one()
+            row_a.process_start_ticks = 99999
+            row_b.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+        self.assertEqual(coordinator.reap_terminal(), 1)
+        self.assertEqual(coordinator.get_state(request_a), "EXPIRED")
+        self.assertEqual(coordinator.get_state(request_b), "RECONCILE_REQUIRED")
+        self.assertEqual(holder["a_calls"], 1)
+        self.assertEqual(holder["b_calls"], 1)
+
+    def test_upload_admission_reaper_claim_preserves_terminal_owner_evidence(self):
+        job_id, ingestion_id = self._create_tenant_ingestion("tenant-terminal-evidence", "a")
+        calls = {"count": 0}
+
+        def reconcile(_snapshot):
+            calls["count"] += 1
+            return "INCOMPLETE" if calls["count"] == 1 else "CLEANED"
+
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            reconcile_object=reconcile,
+        )
+        request_id = coordinator.enqueue(
+            ingestion_id, job_id, "tenant-terminal-evidence", str(uuid4()),
+            "s3://video-test/" + ingestion_id + "/terminal-evidence", 5,
+        )
+        reservation = coordinator.try_reserve(request_id)
+        self.assertIsNotNone(reservation)
+        coordinator.release_connection(reservation)
+
+        with self.sessions.begin() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).with_for_update().one()
+            row.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            row.process_start_ticks = 99999
+
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        with self.sessions() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).one()
+            self.assertIsNotNone(row.upload_finished_at)
+            self.assertEqual(row.last_error, "reconciliation_incomplete")
+
+        with self.sessions.begin() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).with_for_update().one()
+            row.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+        self.assertEqual(coordinator.reap_terminal(), 1)
+        self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
+        self.assertEqual(calls["count"], 2)
+
+    def test_upload_admission_reaper_finalizes_persisted_result_after_retryable_failure(self):
+        job_id, ingestion_id = self._create_tenant_ingestion("tenant-finalize-retry", "a")
+        callback_calls = {"count": 0}
+
+        def reconcile(_snapshot):
+            callback_calls["count"] += 1
+            return "CLEANED"
+
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            reconcile_object=reconcile,
+        )
+        request_id = coordinator.enqueue(
+            ingestion_id, job_id, "tenant-finalize-retry", str(uuid4()),
+            "s3://video-test/" + ingestion_id + "/finalize-retry", 5,
+        )
+        reservation = coordinator.try_reserve(request_id)
+        self.assertIsNotNone(reservation)
+        coordinator.release_connection(reservation)
+        with self.sessions.begin() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).with_for_update().one()
+            row.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            row.process_start_ticks = 99999
+
+        original_finalize = coordinator._finalize_reconciliation
+        fail_once = {"value": True}
+
+        def finalize_once(snapshot, outcome):
+            if fail_once["value"]:
+                fail_once["value"] = False
+                raise RuntimeError("simulated transient finalization failure")
+            return original_finalize(snapshot, outcome)
+
+        coordinator._finalize_reconciliation = finalize_once
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        with self.sessions() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).one()
+            self.assertEqual(row.state, "RECONCILE_REQUIRED")
+            self.assertEqual(row.reconciliation_result, "CLEANED")
+            self.assertIsNotNone(row.reconciliation_result_at)
+
+        recovery, _acquired, _released = self._upload_admission_coordinator(
+            reconcile_object=lambda _snapshot: self.fail(
+                "persisted reconciliation results must finalize without rerunning cleanup"
+            ),
+            clear_existing=False,
+        )
+        self.assertEqual(recovery.reap_terminal(), 1)
+        self.assertEqual(recovery.get_state(request_id), "EXPIRED")
+        self.assertEqual(callback_calls["count"], 1)
+
+    def test_upload_admission_reaper_does_not_preclaim_unstarted_batch_rows(self):
+        job_a, ingestion_a = self._create_tenant_ingestion("tenant-preclaim-a", "a")
+        job_b, ingestion_b = self._create_tenant_ingestion("tenant-preclaim-b", "b")
+        holder = {"request_a": None, "calls": []}
+
+        def reconcile(snapshot):
+            holder["calls"].append(snapshot["request_id"])
+            if snapshot["request_id"] == holder["request_a"]:
+                raise RuntimeError("simulated first callback failure")
+            return "CLEANED"
+
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            max_concurrent=2,
+            max_per_tenant=2,
+            reaper_batch_size=2,
+            reconcile_object=reconcile,
+        )
+        request_a = coordinator.enqueue(
+            ingestion_a, job_a, "tenant-preclaim-a", str(uuid4()),
+            "s3://video-test/" + ingestion_a + "/preclaim-a", 5,
+        )
+        holder["request_a"] = request_a
+        reservation_a = coordinator.try_reserve(request_a)
+        self.assertIsNotNone(reservation_a)
+        request_b = coordinator.enqueue(
+            ingestion_b, job_b, "tenant-preclaim-b", str(uuid4()),
+            "s3://video-test/" + ingestion_b + "/preclaim-b", 5,
+        )
+        reservation_b = coordinator.try_reserve(request_b)
+        self.assertIsNotNone(reservation_b)
+        coordinator.release_connection(reservation_a)
+        coordinator.release_connection(reservation_b)
+
+        now = datetime.now(timezone.utc)
+        with self.sessions.begin() as session:
+            row_a = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_a
+            ).with_for_update().one()
+            row_b = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_b
+            ).with_for_update().one()
+            row_a.lease_expires_at = now - timedelta(seconds=10)
+            row_b.lease_expires_at = now - timedelta(seconds=5)
+            row_a.process_start_ticks = 99999
+            row_b.process_start_ticks = 99999
+
+        original_set_error = coordinator._set_reconcile_error
+        fail_set_once = {"value": True}
+
+        def set_error_once(snapshot, error_code):
+            if snapshot["request_id"] == request_a and fail_set_once["value"]:
+                fail_set_once["value"] = False
+                raise RuntimeError("simulated error-persistence failure")
+            return original_set_error(snapshot, error_code)
+
+        coordinator._set_reconcile_error = set_error_once
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(coordinator.get_state(request_b), "RESERVED")
+
+        self.assertEqual(coordinator.reap_terminal(), 1)
+        self.assertEqual(coordinator.get_state(request_a), "RECONCILE_REQUIRED")
+        self.assertEqual(coordinator.get_state(request_b), "EXPIRED")
+        self.assertEqual(holder["calls"], [request_a, request_b])
+
+    def test_accept_chunk_skips_reaper_when_scheduler_is_contended(self):
+        job_id, ingestion_id = self._create_tenant_ingestion("tenant-reaper-contention", "a")
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            reconcile_object=lambda _snapshot: "CLEANED",
+        )
+        original_lock = coordinator._scheduler_lock
+        lock_calls = {"count": 0}
+
+        def contend_once(session):
+            if lock_calls["count"] == 0:
+                lock_calls["count"] += 1
+                raise UploadAdmissionBackpressure("simulated scheduler contention")
+            return original_lock(session)
+
+        coordinator._scheduler_lock = contend_once
+        self.service._upload_admission = coordinator
+        payload = b"12345678"
+        result = self.service.accept_chunk(
+            ingestion_id,
+            str(uuid4()),
+            0,
+            0,
+            payload,
+            hashlib.sha256(payload).hexdigest(),
+        )
+        self.assertTrue(result["accepted"])
+        self.assertEqual(lock_calls["count"], 1)
+
+    def test_accept_chunk_persists_admission_before_upload_and_releases_after_commit(self):
+        job_id, ingestion_id = self._create_tenant_ingestion("tenant-service", "a")
+        with self.sessions.begin() as session:
+            session.query(UploadAdmissionRequestRecord).delete(
+                synchronize_session=False
+            )
+            session.query(UploadAdmissionTenantCursorRecord).delete(
+                synchronize_session=False
+            )
+        coordinator = UploadAdmissionCoordinator(
+            self.sessions,
+            self.service._acquire_distributed_upload_slot,
+            self.service._release_distributed_upload_slot,
+            worker_id="integration-host",
+            boot_id="integration-boot",
+            max_concurrent_uploads=self.service._max_concurrent_uploads,
+            max_concurrent_uploads_per_tenant=self.service._max_concurrent_uploads_per_tenant,
+            max_queued_uploads=10,
+            max_queued_uploads_per_tenant=5,
+            lease_ttl_seconds=60,
+            discovery_tenants=16,
+            process_identity_reader=lambda pid: {
+                "pid": pid,
+                "start_ticks": 12345,
+                "pid_namespace_inode": 67890,
+                "current_pid_namespace_inode": 67890,
+                "state": "S",
+            },
+            reconcile_object=self.service._reconcile_upload_admission_object,
+        )
+        self.service._upload_admission = coordinator
+        payload = b"12345678"
+        chunk_id = str(uuid4())
+        result = self.service.accept_chunk(
+            ingestion_id,
+            chunk_id,
+            0,
+            0,
+            payload,
+            hashlib.sha256(payload).hexdigest(),
+        )
+        self.assertEqual(result["accepted"], True)
+        self.assertEqual(result["replayed"], False)
+        with self.sessions() as session:
+            admission = session.query(UploadAdmissionRequestRecord).filter_by(
+                ingestion_id=ingestion_id,
+                chunk_id=chunk_id,
+            ).one()
+            chunk = session.query(IngestionChunkRecord).filter_by(
+                ingestion_id=ingestion_id,
+                chunk_id=chunk_id,
+            ).one()
+            self.assertEqual(admission.state, "RELEASED")
+            self.assertEqual(admission.object_uri, chunk.object_uri)
+            self.assertIsNotNone(admission.upload_started_at)
+            self.assertIsNotNone(admission.upload_finished_at)
+            self.assertIsNotNone(admission.released_at)
+
+    def test_failed_admission_completion_is_retried_without_owner_reclamation(self):
+        job_id, ingestion_id = self._create_tenant_ingestion("tenant-completion", "a")
+        coordinator = UploadAdmissionCoordinator(
+            self.sessions,
+            self.service._acquire_distributed_upload_slot,
+            self.service._release_distributed_upload_slot,
+            worker_id="integration-host",
+            boot_id="integration-boot",
+            max_concurrent_uploads=self.service._max_concurrent_uploads,
+            max_concurrent_uploads_per_tenant=self.service._max_concurrent_uploads_per_tenant,
+            max_queued_uploads=10,
+            max_queued_uploads_per_tenant=5,
+            lease_ttl_seconds=60,
+            discovery_tenants=16,
+            process_identity_reader=lambda pid: {
+                "pid": pid,
+                "start_ticks": 12345,
+                "pid_namespace_inode": 67890,
+                "current_pid_namespace_inode": 67890,
+                "state": "S",
+            },
+            reconcile_object=self.service._reconcile_upload_admission_object,
+        )
+        self.service._upload_admission = coordinator
+        original_complete = coordinator.complete
+
+        def fail_completion(*args, **kwargs):
+            raise RuntimeError("simulated durable completion write failure")
+
+        coordinator.complete = fail_completion
+        payload = b"12345678"
+        chunk_id = str(uuid4())
+        result = self.service.accept_chunk(
+            ingestion_id,
+            chunk_id,
+            0,
+            0,
+            payload,
+            hashlib.sha256(payload).hexdigest(),
+        )
+        self.assertTrue(result["accepted"])
+
+        with self.sessions() as session:
+            admission = session.query(UploadAdmissionRequestRecord).filter_by(
+                ingestion_id=ingestion_id,
+                chunk_id=chunk_id,
+            ).one()
+            chunk = session.query(IngestionChunkRecord).filter_by(
+                ingestion_id=ingestion_id,
+                chunk_id=chunk_id,
+            ).one()
+            admission_id = admission.id
+            object_uri = admission.object_uri
+            self.assertEqual(admission.state, "RESERVED")
+            self.assertIsNone(admission.upload_finished_at)
+            self.assertEqual(admission.object_uri, chunk.object_uri)
+        self.assertEqual(len(coordinator._pending_completion_obligations), 1)
+
+        # Once the database is writable again, the next on-demand recovery pass
+        # retries the known-finished completion before considering owner reaping.
+        coordinator.complete = original_complete
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(coordinator.get_state(admission_id), "RELEASED")
+        self.assertEqual(len(coordinator._pending_completion_obligations), 0)
+        with self.sessions() as session:
+            committed = session.query(IngestionChunkRecord).filter_by(
+                ingestion_id=ingestion_id,
+                chunk_id=chunk_id,
+            ).one()
+            self.assertEqual(committed.object_uri, object_uri)
 
     def test_postgres_resume_s3_immutability_and_final_artifact_boundary(self):
         source = b"postgres-s3-incremental-source"

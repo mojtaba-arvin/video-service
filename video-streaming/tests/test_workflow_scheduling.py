@@ -4,6 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from decimal import Decimal
+from types import SimpleNamespace
 
 from video_streaming.workflows.scheduling import (
     AdmissionStatus,
@@ -15,6 +16,7 @@ from video_streaming.workflows.scheduling import (
     TenantConcurrencyUsage,
     WorkloadRequirements,
     fair_queue_order,
+    fair_upload_admission_order,
     select_capacity,
     summarize_workload_economics,
 )
@@ -384,6 +386,52 @@ class SchedulingTests(unittest.TestCase):
             [item.job_id for item in ordered],
             ["configured-job", "unlisted-job"],
         )
+
+
+    def test_fair_upload_admission_order_uses_cursor_rotation_and_request_identity(self):
+        now = datetime.now(timezone.utc)
+        requests = [
+            SimpleNamespace(id="a-1", tenant_key="tenant:a", created_at=now, deadline_at=None),
+            SimpleNamespace(id="a-2", tenant_key="tenant:a", created_at=now, deadline_at=None),
+            SimpleNamespace(id="b-1", tenant_key="tenant:b", created_at=now, deadline_at=None),
+            SimpleNamespace(id="c-1", tenant_key="tenant:c", created_at=now, deadline_at=None),
+        ]
+        ordered = fair_upload_admission_order(
+            requests,
+            ["tenant:b", "tenant:c", "tenant:a"],
+        )
+        self.assertEqual(
+            [request.id for request in ordered],
+            ["b-1", "c-1", "a-1", "a-2"],
+        )
+
+    def test_fair_upload_admission_order_prioritizes_deadlines_within_tenant(self):
+        now = datetime.now(timezone.utc)
+        requests = [
+            SimpleNamespace(
+                id="late", tenant_key="tenant:a", created_at=now,
+                deadline_at=now + timedelta(minutes=5),
+            ),
+            SimpleNamespace(
+                id="urgent", tenant_key="tenant:a", created_at=now,
+                deadline_at=now + timedelta(minutes=1),
+            ),
+            SimpleNamespace(
+                id="other", tenant_key="tenant:b", created_at=now,
+                deadline_at=None,
+            ),
+        ]
+        ordered = fair_upload_admission_order(requests, ["tenant:a", "tenant:b"])
+        self.assertEqual([request.id for request in ordered], ["urgent", "other", "late"])
+
+    def test_fair_upload_admission_order_rejects_duplicate_request_ids(self):
+        now = datetime.now(timezone.utc)
+        requests = [
+            SimpleNamespace(id="same", tenant_key="tenant:a", created_at=now, deadline_at=None),
+            SimpleNamespace(id="same", tenant_key="tenant:b", created_at=now, deadline_at=None),
+        ]
+        with self.assertRaises(ValueError):
+            fair_upload_admission_order(requests, ["tenant:a", "tenant:b"])
 
     def test_fair_queue_round_robins_tenants_and_respects_tenant_deadlines(self):
         requests = [

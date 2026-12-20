@@ -88,6 +88,11 @@ class S3ArtifactStore:
         """Expose the configured S3 client to sibling storage adapters."""
         return self._client
 
+    def uri_for_ingestion(self, logical_key, ingestion_id):
+        """Return the canonical URI for a deterministic ingestion-scoped object."""
+        key = ingestion_scoped_object_key(logical_key, ingestion_id)
+        return artifact_uri(self._default_bucket, key)
+
     def put_file(
             self, local_path, logical_key, attempt_id, media_type=None,
             on_chunk=None):

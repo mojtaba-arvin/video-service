@@ -282,6 +282,9 @@ class ArtifactStoreTests(unittest.TestCase):
                 self.assertEqual(stored["Metadata"]["ingestion_id"], "ingestion-0001")
                 self.assertNotIn("attempt_id", stored["Metadata"])
 
+                expected_chunk_uri = store.uri_for_ingestion(
+                    "chunks/00000000", "ingestion-0001"
+                )
                 chunk = store.put_bytes_for_ingestion(
                     b"chunk-payload",
                     "chunks/00000000",
@@ -290,6 +293,7 @@ class ArtifactStoreTests(unittest.TestCase):
                     scratch_root,
                     chunk_id="chunk-0001",
                 )
+                self.assertEqual(chunk["uri"], expected_chunk_uri)
                 chunk_bucket, chunk_key = parse_artifact_uri(chunk["uri"])
                 self.assertEqual(
                     chunk_key, "ingestions/ingestion-0001/chunks/00000000"

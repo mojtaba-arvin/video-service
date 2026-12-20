@@ -460,6 +460,56 @@ def fair_queue_order(requests, tenant_priority=None):
     return ordered
 
 
+
+@dataclass(frozen=True)
+class _FairUploadQueueCandidate:
+    job_id: str
+    tenant_id: str
+    enqueued_at: datetime
+    deadline_at: Optional[datetime] = None
+
+
+def fair_upload_admission_order(requests, tenant_cursor_order):
+    """Order durable upload requests using the shared tenant-round-robin policy.
+
+    tenant_cursor_order is the bounded set of tenant keys already locked by
+    the scheduler, ordered by oldest admission cursor first. Request IDs are
+    used as the unique scheduler identity because one Job may own many chunks.
+    """
+    if not isinstance(tenant_cursor_order, (list, tuple)):
+        raise TypeError("tenant_cursor_order must be a list or tuple")
+    if len(set(tenant_cursor_order)) != len(tenant_cursor_order):
+        raise ValueError("tenant_cursor_order must not contain duplicates")
+    priority = {}
+    for index, tenant_key in enumerate(tenant_cursor_order):
+        if not isinstance(tenant_key, str) or not tenant_key.strip():
+            raise ValueError("tenant cursor keys must be non-empty strings")
+        priority[tenant_key] = index
+
+    by_request_id = {}
+    candidates = []
+    for request in requests:
+        request_id = getattr(request, "id", None)
+        tenant_key = getattr(request, "tenant_key", None)
+        enqueued_at = getattr(request, "created_at", None)
+        deadline_at = getattr(request, "deadline_at", None)
+        if not isinstance(request_id, str) or not request_id.strip():
+            raise ValueError("every upload request requires a unique id")
+        if request_id in by_request_id:
+            raise ValueError("duplicate upload admission request identity")
+        by_request_id[request_id] = request
+        candidates.append(_FairUploadQueueCandidate(
+            job_id=request_id,
+            tenant_id=tenant_key,
+            enqueued_at=enqueued_at,
+            deadline_at=deadline_at,
+        ))
+
+    ordered = fair_queue_order(candidates, tenant_priority=priority)
+    return [by_request_id[item.job_id] for item in ordered]
+
+
+
 def _nearest_rank(values, percentile):
     if not values:
         return None
