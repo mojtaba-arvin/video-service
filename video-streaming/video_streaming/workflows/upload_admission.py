@@ -82,10 +82,6 @@ class UploadAdmissionCoordinator:
                 raise ValueError("{} must be a positive integer".format(name))
         if max_concurrent_uploads_per_tenant > max_concurrent_uploads:
             raise ValueError("per-tenant concurrency bound cannot exceed global concurrency bound")
-        if max_concurrent_uploads_per_tenant > max_concurrent_uploads:
-            raise ValueError(
-                "per-tenant concurrency bound cannot exceed global concurrency bound"
-            )
         if max_queued_uploads_per_tenant > max_queued_uploads:
             raise ValueError("per-tenant queue bound cannot exceed global queue bound")
         if discovery_tenants > 512:
@@ -105,8 +101,12 @@ class UploadAdmissionCoordinator:
         self._reconcile_object = reconcile_object
         self._reaper_batch_size = reaper_batch_size
         self._reaper_after = None
+        self._reaper_scan_boundary = None
+        self._reaper_lock = threading.Lock()
         self._pending_completion_obligations = {}
         self._pending_completion_lock = threading.Lock()
+        self._pending_reconciliation_results = {}
+        self._pending_reconciliation_failures = {}
 
     @staticmethod
     def _tenant_key(tenant_id):
@@ -722,129 +722,315 @@ class UploadAdmissionCoordinator:
                 .one_or_none()
             )
             if (
-                row is not None
-                and row.state == "RECONCILE_REQUIRED"
-                and row.generation == snapshot["generation"]
+                row is None
+                or row.state != "RECONCILE_REQUIRED"
+                or row.generation != snapshot["generation"]
             ):
-                row.last_error = error_code
-                row.lease_expires_at = now + timedelta(
-                    seconds=self._lease_ttl_seconds
-                )
+                return False
+            row.last_error = error_code
+            row.lease_expires_at = now + timedelta(
+                seconds=self._lease_ttl_seconds
+            )
+            row.updated_at = now
+            return True
+
+    def _persist_reconciliation_result(self, snapshot, outcome):
+        now = utcnow()
+        with self._sessions.begin() as session:
+            self._scheduler_lock(session)
+            row = (
+                session.query(UploadAdmissionRequestRecord)
+                .filter_by(id=snapshot["request_id"])
+                .with_for_update()
+                .one_or_none()
+            )
+            if (
+                row is None
+                or row.state != "RECONCILE_REQUIRED"
+                or row.generation != snapshot["generation"]
+            ):
+                return False
+            if row.reconciliation_result not in (None, outcome):
+                raise RuntimeError("reconciliation result changed for a claimed generation")
+            if row.reconciliation_result is None:
+                row.reconciliation_result = outcome
+                row.reconciliation_result_at = now
                 row.updated_at = now
+            return True
+
+    def _finalize_reconciliation(self, snapshot, outcome):
+        now = utcnow()
+        with self._sessions.begin() as session:
+            self._scheduler_lock(session)
+            row = (
+                session.query(UploadAdmissionRequestRecord)
+                .filter_by(id=snapshot["request_id"])
+                .with_for_update()
+                .one_or_none()
+            )
+            if (
+                row is None
+                or row.state != "RECONCILE_REQUIRED"
+                or row.generation != snapshot["generation"]
+            ):
+                return False
+            if row.reconciliation_result != outcome:
+                raise RuntimeError("cannot finalize an unpersisted reconciliation result")
+            row.state = "RELEASED" if outcome == "COMMITTED" else "EXPIRED"
+            row.upload_finished_at = row.upload_finished_at or now
+            row.released_at = now
+            row.last_error = None
+            row.worker_id = None
+            row.boot_id = None
+            row.process_pid = None
+            row.process_start_ticks = None
+            row.pid_namespace_inode = None
+            row.lease_token_sha256 = None
+            row.lease_expires_at = None
+            row.updated_at = now
+            return True
+
+    def _retry_pending_reconciliation_work(self):
+        recovered = 0
+        with self._sessions.begin() as session:
+            self._scheduler_lock(session)
+            durable_results = (
+                session.query(UploadAdmissionRequestRecord)
+                .filter(
+                    UploadAdmissionRequestRecord.state == "RECONCILE_REQUIRED",
+                    UploadAdmissionRequestRecord.worker_id == self._worker_id,
+                    UploadAdmissionRequestRecord.reconciliation_result.isnot(None),
+                )
+                .order_by(
+                    UploadAdmissionRequestRecord.reconciliation_result_at.asc(),
+                    UploadAdmissionRequestRecord.id.asc(),
+                )
+                .limit(self._reaper_batch_size)
+                .all()
+            )
+            durable_snapshots = [
+                {
+                    "request_id": row.id,
+                    "generation": row.generation,
+                    "outcome": row.reconciliation_result,
+                }
+                for row in durable_results
+            ]
+
+        for snapshot in durable_snapshots:
+            if self._finalize_reconciliation(snapshot, snapshot["outcome"]):
+                recovered += 1
+                self._pending_reconciliation_results.pop(
+                    snapshot["request_id"], None
+                )
+            else:
+                self._pending_reconciliation_results.pop(
+                    snapshot["request_id"], None
+                )
+
+        for request_id, pending in list(
+            self._pending_reconciliation_results.items()
+        ):
+            snapshot, outcome = pending
+            try:
+                persisted = self._persist_reconciliation_result(snapshot, outcome)
+                if not persisted:
+                    self._pending_reconciliation_results.pop(request_id, None)
+                    continue
+                if self._finalize_reconciliation(snapshot, outcome):
+                    recovered += 1
+                    self._pending_reconciliation_results.pop(request_id, None)
+                else:
+                    self._pending_reconciliation_results.pop(request_id, None)
+            except Exception:
+                return recovered, False
+
+        for request_id, pending in list(
+            self._pending_reconciliation_failures.items()
+        ):
+            snapshot, error_code = pending
+            try:
+                self._set_reconcile_error(snapshot, error_code)
+                self._pending_reconciliation_failures.pop(request_id, None)
+            except Exception:
+                return recovered, False
+
+        return recovered, True
 
     def reap_terminal(self):
-        """Retry known-finished completions and reconcile under a fenced claim.
+        """Retry durable completion work and reconcile with a fenced, single-row scan.
 
         PID/boot identity is host-local. Rows owned by another host remain active;
         an expired lease alone is never permission to reuse a capacity slot.
         """
-        self.retry_pending_completions()
-        if self._reconcile_object is None:
+        if not self._reaper_lock.acquire(blocking=False):
             return 0
-        now = utcnow()
-        snapshots = []
-        with self._sessions.begin() as session:
-            self._scheduler_lock(session)
-            query = session.query(UploadAdmissionRequestRecord).filter(
-                UploadAdmissionRequestRecord.state.in_(_ACTIVE_STATES),
-                UploadAdmissionRequestRecord.worker_id == self._worker_id,
-                UploadAdmissionRequestRecord.lease_expires_at <= now,
-            )
-            if self._reaper_after is not None:
-                after_expires, after_id = self._reaper_after
-                query = query.filter(
-                    or_(
-                        UploadAdmissionRequestRecord.lease_expires_at > after_expires,
-                        and_(
-                            UploadAdmissionRequestRecord.lease_expires_at == after_expires,
-                            UploadAdmissionRequestRecord.id > after_id,
-                        ),
-                    )
-                )
-            rows = (
-                query.order_by(
-                    UploadAdmissionRequestRecord.lease_expires_at.asc(),
-                    UploadAdmissionRequestRecord.id.asc(),
-                )
-                .limit(self._reaper_batch_size)
-                .with_for_update(skip_locked=True)
-                .all()
-            )
-            if not rows and self._reaper_after is not None:
-                self._reaper_after = None
-                return 0
-            if rows:
-                self._reaper_after = (
-                    rows[-1].lease_expires_at,
-                    rows[-1].id,
-                )
-            reaper_identity = None
-            for row in rows:
-                if not self._owner_process_is_terminal(row):
-                    continue
-                if reaper_identity is None:
-                    reaper_identity = self._process_identity()
-                row.state = "RECONCILE_REQUIRED"
-                row.generation += 1
-                row.worker_id = self._worker_id
-                row.boot_id = self._boot_id
-                row.process_pid = reaper_identity["pid"]
-                row.process_start_ticks = reaper_identity["start_ticks"]
-                row.pid_namespace_inode = reaper_identity["pid_namespace_inode"]
-                row.lease_expires_at = now + timedelta(
-                    seconds=self._lease_ttl_seconds
-                )
-                row.last_error = "reconciliation_claimed"
-                row.updated_at = now
-                snapshots.append({
-                    "request_id": row.id,
-                    "generation": row.generation,
-                    "ingestion_id": row.ingestion_id,
-                    "chunk_id": row.chunk_id,
-                    "object_uri": row.object_uri,
-                    "tenant_key": row.tenant_key,
-                })
-
-        recovered = 0
-        for snapshot in snapshots:
+        try:
+            self.retry_pending_completions()
             try:
-                outcome = self._reconcile_object(snapshot)
-            except Exception:
-                self._set_reconcile_error(snapshot, "reconciliation_failed")
-                continue
-            if outcome not in ("COMMITTED", "CLEANED"):
-                self._set_reconcile_error(snapshot, "reconciliation_incomplete")
-                continue
-            now = utcnow()
-            terminal_state = "RELEASED" if outcome == "COMMITTED" else "EXPIRED"
-            with self._sessions.begin() as session:
-                self._scheduler_lock(session)
-                row = (
-                    session.query(UploadAdmissionRequestRecord)
-                    .filter_by(id=snapshot["request_id"])
-                    .with_for_update()
-                    .one_or_none()
-                )
-                if (
-                    row is None
-                    or row.state != "RECONCILE_REQUIRED"
-                    or row.generation != snapshot["generation"]
-                ):
-                    continue
-                row.state = terminal_state
-                row.upload_finished_at = now
-                row.released_at = now
-                row.last_error = None
-                row.worker_id = None
-                row.boot_id = None
-                row.process_pid = None
-                row.process_start_ticks = None
-                row.pid_namespace_inode = None
-                row.lease_token_sha256 = None
-                row.lease_expires_at = None
-                row.updated_at = now
-                recovered += 1
-        return recovered
+                recovered, pending_complete = self._retry_pending_reconciliation_work()
+            except UploadAdmissionBackpressure:
+                return 0
+            if not pending_complete:
+                return recovered
+            if self._reconcile_object is None:
+                return recovered
+
+            examined = 0
+            while examined < self._reaper_batch_size:
+                now = utcnow()
+                snapshot = None
+                candidate_key = None
+                cycle_finished = False
+                try:
+                    with self._sessions.begin() as session:
+                        self._scheduler_lock(session)
+                        if self._reaper_scan_boundary is None:
+                            boundary_row = (
+                                session.query(
+                                    UploadAdmissionRequestRecord.lease_expires_at,
+                                    UploadAdmissionRequestRecord.id,
+                                )
+                                .filter(
+                                    UploadAdmissionRequestRecord.state.in_(_ACTIVE_STATES),
+                                    UploadAdmissionRequestRecord.worker_id == self._worker_id,
+                                    UploadAdmissionRequestRecord.lease_expires_at <= now,
+                                )
+                                .order_by(
+                                    UploadAdmissionRequestRecord.lease_expires_at.desc(),
+                                    UploadAdmissionRequestRecord.id.desc(),
+                                )
+                                .first()
+                            )
+                            if boundary_row is None:
+                                self._reaper_after = None
+                                return recovered
+                            self._reaper_scan_boundary = (
+                                boundary_row.lease_expires_at,
+                                boundary_row.id,
+                            )
+                            self._reaper_after = None
+
+                        boundary_expires, boundary_id = self._reaper_scan_boundary
+                        query = session.query(UploadAdmissionRequestRecord).filter(
+                            UploadAdmissionRequestRecord.state.in_(_ACTIVE_STATES),
+                            UploadAdmissionRequestRecord.worker_id == self._worker_id,
+                            UploadAdmissionRequestRecord.lease_expires_at <= now,
+                            or_(
+                                UploadAdmissionRequestRecord.lease_expires_at < boundary_expires,
+                                and_(
+                                    UploadAdmissionRequestRecord.lease_expires_at == boundary_expires,
+                                    UploadAdmissionRequestRecord.id <= boundary_id,
+                                ),
+                            ),
+                        )
+                        if self._reaper_after is not None:
+                            after_expires, after_id = self._reaper_after
+                            query = query.filter(
+                                or_(
+                                    UploadAdmissionRequestRecord.lease_expires_at > after_expires,
+                                    and_(
+                                        UploadAdmissionRequestRecord.lease_expires_at == after_expires,
+                                        UploadAdmissionRequestRecord.id > after_id,
+                                    ),
+                                )
+                            )
+                        row = (
+                            query.order_by(
+                                UploadAdmissionRequestRecord.lease_expires_at.asc(),
+                                UploadAdmissionRequestRecord.id.asc(),
+                            )
+                            .limit(1)
+                            .with_for_update(skip_locked=True)
+                            .one_or_none()
+                        )
+                        if row is None:
+                            self._reaper_after = None
+                            self._reaper_scan_boundary = None
+                            return recovered
+
+                        candidate_key = (row.lease_expires_at, row.id)
+                        self._reaper_after = candidate_key
+                        examined += 1
+                        if self._owner_process_is_terminal(row):
+                            try:
+                                reaper_identity = self._process_identity()
+                            except Exception:
+                                reaper_identity = None
+                            if reaper_identity is not None:
+                                row.state = "RECONCILE_REQUIRED"
+                                row.generation += 1
+                                row.worker_id = self._worker_id
+                                row.boot_id = self._boot_id
+                                row.process_pid = reaper_identity["pid"]
+                                row.process_start_ticks = reaper_identity["start_ticks"]
+                                row.pid_namespace_inode = reaper_identity["pid_namespace_inode"]
+                                row.upload_finished_at = row.upload_finished_at or now
+                                row.lease_expires_at = now + timedelta(
+                                    seconds=self._lease_ttl_seconds
+                                )
+                                row.last_error = "reconciliation_claimed"
+                                row.reconciliation_result = None
+                                row.reconciliation_result_at = None
+                                row.updated_at = now
+                                snapshot = {
+                                    "request_id": row.id,
+                                    "generation": row.generation,
+                                    "ingestion_id": row.ingestion_id,
+                                    "chunk_id": row.chunk_id,
+                                    "object_uri": row.object_uri,
+                                    "tenant_key": row.tenant_key,
+                                }
+
+                        if candidate_key >= self._reaper_scan_boundary:
+                            self._reaper_after = None
+                            self._reaper_scan_boundary = None
+                            cycle_finished = True
+                except UploadAdmissionBackpressure:
+                    return recovered
+
+                if snapshot is not None:
+                    try:
+                        outcome = self._reconcile_object(snapshot)
+                    except Exception:
+                        error_code = "reconciliation_failed"
+                        try:
+                            self._set_reconcile_error(snapshot, error_code)
+                        except Exception:
+                            self._pending_reconciliation_failures[
+                                snapshot["request_id"]
+                            ] = (snapshot, error_code)
+                            return recovered
+                    else:
+                        if outcome not in ("COMMITTED", "CLEANED"):
+                            error_code = "reconciliation_incomplete"
+                            try:
+                                self._set_reconcile_error(snapshot, error_code)
+                            except Exception:
+                                self._pending_reconciliation_failures[
+                                    snapshot["request_id"]
+                                ] = (snapshot, error_code)
+                                return recovered
+                        else:
+                            try:
+                                persisted = self._persist_reconciliation_result(
+                                    snapshot, outcome
+                                )
+                                if persisted and self._finalize_reconciliation(
+                                    snapshot, outcome
+                                ):
+                                    recovered += 1
+                            except Exception:
+                                self._pending_reconciliation_results[
+                                    snapshot["request_id"]
+                                ] = (snapshot, outcome)
+                                return recovered
+
+                if cycle_finished:
+                    break
+            return recovered
+        finally:
+            self._reaper_lock.release()
 
     def release_connection(self, reservation):
         slot = reservation.get("slot")
