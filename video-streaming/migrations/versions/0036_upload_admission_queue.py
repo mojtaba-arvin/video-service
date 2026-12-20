@@ -173,9 +173,9 @@ def upgrade():
         ["ingestion_id", "state"],
     )
 
-    op.execute("""
+    op.get_bind().exec_driver_sql("""
         CREATE FUNCTION workflow_validate_upload_admission_tenant()
-        RETURNS trigger AS $
+        RETURNS trigger AS $upload_admission$
         DECLARE
             authoritative_tenant_id VARCHAR(255);
             expected_tenant_key VARCHAR(264);
@@ -200,7 +200,7 @@ def upgrade():
             END IF;
             RETURN NEW;
         END;
-        $ LANGUAGE plpgsql
+        $upload_admission$ LANGUAGE plpgsql
     """)
     op.execute("""
         CREATE TRIGGER workflow_upload_admission_tenant_owner
