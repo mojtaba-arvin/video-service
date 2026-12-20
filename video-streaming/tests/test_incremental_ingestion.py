@@ -145,6 +145,7 @@ class IncrementalIngestionTests(unittest.TestCase):
         self.assertIn("process_start_ticks", request.c)
         self.assertIn("pid_namespace_inode", request.c)
         self.assertIn("tenant_id", request.c)
+        self.assertIn("tenant_key", request.c)
         self.assertIn("last_admitted_at", cursor.c)
         self.assertIn("tenant_key", cursor.c)
         self.assertIn(
