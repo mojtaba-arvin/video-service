@@ -22,7 +22,9 @@ from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
     ForeignKeyConstraint, Index, Integer, String, UniqueConstraint, text,
 )
-from sqlalchemy.exc import SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError
+from sqlalchemy.exc import (
+    OperationalError, SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError,
+)
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -50,6 +52,27 @@ _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,254}$")
 _MAX_CHUNKS = 100000
 _FINALIZATION_LEASE_SECONDS = 300
 _SCRATCH_ERROR_CODE = re.compile(r"^[a-z0-9_]{1,128}$")
+
+
+def _is_retryable_admission_connection_error(exc):
+    """Recognize PostgreSQL capacity exhaustion and connection timeouts only."""
+    original = getattr(exc, "orig", None)
+    sqlstate = (
+        getattr(original, "pgcode", None)
+        or getattr(original, "sqlstate", None)
+    )
+    if sqlstate == "53300":
+        return True
+    message = str(original if original is not None else exc).lower()
+    return any(fragment in message for fragment in (
+        "too many connections",
+        "too many clients already",
+        "remaining connection slots are reserved",
+        "connection limit exceeded",
+        "timeout expired",
+        "connection timed out",
+    ))
+
 
 
 def _as_utc(value):
@@ -275,6 +298,9 @@ class IncrementalIngestionService:
             raise ValueError("artifact_store is required")
         if engine is None and not database_url:
             raise ValueError("database_url or engine is required")
+        self._upload_wait = float(upload_wait_seconds)
+        if not math.isfinite(self._upload_wait) or self._upload_wait < 0:
+            raise ValueError("upload_wait_seconds must be finite and non-negative")
         from sqlalchemy import create_engine
         self._engine = engine or create_engine(database_url, future=True, pool_pre_ping=True)
         # Advisory-lock sessions must not consume connections from the ledger
@@ -282,7 +308,15 @@ class IncrementalIngestionService:
         # is intentionally small. NullPool gives each bounded local upload its
         # own short-lived admission session; PostgreSQL owns the shared limit.
         self._admission_engine = (
-            create_engine(self._engine.url, future=True, poolclass=NullPool, pool_pre_ping=True)
+            create_engine(
+                self._engine.url,
+                future=True,
+                poolclass=NullPool,
+                pool_pre_ping=True,
+                connect_args={
+                    "connect_timeout": max(1, int(math.ceil(self._upload_wait)))
+                },
+            )
             if self._engine.dialect.name == "postgresql" else None
         )
         self._sessions = sessionmaker(bind=self._engine, expire_on_commit=False, future=True)
@@ -295,7 +329,6 @@ class IncrementalIngestionService:
             max_concurrent_uploads if max_concurrent_uploads_per_tenant is None
             else max_concurrent_uploads_per_tenant
         )
-        self._upload_wait = float(upload_wait_seconds)
         if (
             self._max_chunk_size < 1 or self._max_source_size < 1
             or self._max_concurrent_uploads < 1
@@ -327,11 +360,13 @@ class IncrementalIngestionService:
     def _acquire_distributed_upload_slot(self, tenant_id):
         """Hold PostgreSQL session locks across one upload on a dedicated connection.
 
-        Session locks are released by PostgreSQL if the worker or its connection
-        dies. Every replica must use the same global and per-tenant slot counts;
-        the slot IDs are derived from those configured bounds. SQLite unit tests
-        retain the process-local semaphore and do not claim cross-process
-        admission control.
+        PostgreSQL releases session locks immediately if the admission connection
+        dies. An object-store request already in progress can continue until its
+        bounded client call returns, so the shared ceiling is best-effort during
+        admission-session loss and may be transiently exceeded in that failure
+        window. The immutable unique object key prevents overwrites; #569 owns the
+        stronger durable-lease/fencing design. Every replica must use identical
+        global and per-tenant slot counts. SQLite remains process-local only.
         """
         if self._engine.dialect.name != "postgresql":
             return None
@@ -342,6 +377,12 @@ class IncrementalIngestionService:
             raise IngestionBackpressure(
                 "database connection capacity is exhausted for upload admission"
             ) from exc
+        except OperationalError as exc:
+            if _is_retryable_admission_connection_error(exc):
+                raise IngestionBackpressure(
+                    "PostgreSQL upload admission is temporarily unavailable"
+                ) from exc
+            raise
         deadline = time.monotonic() + self._upload_wait
         global_scope = "video-service:ingestion:global"
         tenant_scope = "video-service:ingestion:tenant:" + str(tenant_id or "system")
