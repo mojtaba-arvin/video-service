@@ -43,6 +43,7 @@ def _parser():
     )
     admission.add_argument("--tenant-key")
     admission.add_argument("--limit", type=int, default=100)
+    admission.add_argument("--query-timeout-ms", type=int, default=2000)
     dead = commands.add_parser("dead", help="list dead-lettered dispatch rows")
     dead.add_argument("--limit", type=int, default=100)
     inspect = commands.add_parser("inspect", help="inspect one outbox row")
@@ -86,6 +87,7 @@ def main(argv=None):
             output = repository.get_upload_admission_tenant_stats(
                 tenant_key=args.tenant_key,
                 limit=args.limit,
+                statement_timeout_ms=args.query_timeout_ms,
             )
         elif args.command == "dead":
             output = repository.list_outbox("DEAD", args.limit)
