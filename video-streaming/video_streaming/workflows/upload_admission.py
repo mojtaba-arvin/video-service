@@ -141,7 +141,7 @@ class UploadAdmissionCoordinator:
         object_uri,
         wait_seconds,
     ):
-        """Create or replay one bounded queue request for a chunk attempt."""
+        """Create/replay one bounded request and persist capacity rejections."""
         if wait_seconds <= 0:
             raise ValueError("wait_seconds must be positive")
         for name, value in (
@@ -161,6 +161,8 @@ class UploadAdmissionCoordinator:
             raise ValueError("upload admission identity exceeds its storage bound")
         now = utcnow()
         deadline = now + timedelta(seconds=wait_seconds)
+        rejection_message = None
+        request_id = None
         with self._sessions.begin() as session:
             self._scheduler_lock(session)
             session.query(UploadAdmissionRequestRecord).filter(
@@ -191,9 +193,7 @@ class UploadAdmissionCoordinator:
                     raise UploadAdmissionBackpressure(
                         "this chunk already has an active upload admission request"
                     )
-            attempt_number = (
-                0 if prior is None else prior.attempt_number + 1
-            )
+            attempt_number = 0 if prior is None else prior.attempt_number + 1
             global_queued = (
                 session.query(func.count(UploadAdmissionRequestRecord.id))
                 .filter(UploadAdmissionRequestRecord.state == "QUEUED")
@@ -210,41 +210,73 @@ class UploadAdmissionCoordinator:
                 or 0
             )
             if global_queued >= self._max_queued_uploads:
-                raise UploadAdmissionBackpressure("global upload queue is full")
-            if tenant_queued >= self._max_queued_uploads_per_tenant:
-                raise UploadAdmissionBackpressure("tenant upload queue is full")
+                rejection_message = "global upload queue is full"
+                rejection_reason = "global_queue_full"
+            elif tenant_queued >= self._max_queued_uploads_per_tenant:
+                rejection_message = "tenant upload queue is full"
+                rejection_reason = "tenant_queue_full"
 
-            cursor = session.get(UploadAdmissionTenantCursorRecord, tenant_key)
-            if cursor is None:
-                session.add(UploadAdmissionTenantCursorRecord(
-                    tenant_key=tenant_key,
+            if rejection_message is not None:
+                rejected = UploadAdmissionRequestRecord(
+                    id=os.urandom(16).hex(),
+                    ingestion_id=ingestion_id,
+                    job_id=job_id,
                     tenant_id=tenant_id,
-                    last_admitted_at=None,
+                    tenant_key=tenant_key,
+                    chunk_id=chunk_id,
+                    attempt_number=attempt_number,
+                    idempotency_key_sha256=self._idempotency_hash(
+                        ingestion_id, chunk_id, attempt_number
+                    ),
+                    state="CANCELLED",
+                    attempts=0,
+                    available_at=now,
+                    deadline_at=deadline,
+                    generation=0,
+                    last_error=rejection_reason,
+                    object_uri=object_uri,
+                    created_at=now,
                     updated_at=now,
-                ))
-            request = UploadAdmissionRequestRecord(
-                id=os.urandom(16).hex(),
-                ingestion_id=ingestion_id,
-                job_id=job_id,
-                tenant_id=tenant_id,
-                tenant_key=tenant_key,
-                chunk_id=chunk_id,
-                attempt_number=attempt_number,
-                idempotency_key_sha256=self._idempotency_hash(
-                    ingestion_id, chunk_id, attempt_number
-                ),
-                state="QUEUED",
-                attempts=0,
-                available_at=now,
-                deadline_at=deadline,
-                generation=0,
-                object_uri=object_uri,
-                created_at=now,
-                updated_at=now,
-            )
-            session.add(request)
-            session.flush()
-            return request.id
+                )
+                session.add(rejected)
+                session.flush()
+            else:
+                cursor = session.get(UploadAdmissionTenantCursorRecord, tenant_key)
+                if cursor is None:
+                    session.add(UploadAdmissionTenantCursorRecord(
+                        tenant_key=tenant_key,
+                        tenant_id=tenant_id,
+                        last_admitted_at=None,
+                        updated_at=now,
+                    ))
+                request = UploadAdmissionRequestRecord(
+                    id=os.urandom(16).hex(),
+                    ingestion_id=ingestion_id,
+                    job_id=job_id,
+                    tenant_id=tenant_id,
+                    tenant_key=tenant_key,
+                    chunk_id=chunk_id,
+                    attempt_number=attempt_number,
+                    idempotency_key_sha256=self._idempotency_hash(
+                        ingestion_id, chunk_id, attempt_number
+                    ),
+                    state="QUEUED",
+                    attempts=0,
+                    available_at=now,
+                    deadline_at=deadline,
+                    generation=0,
+                    object_uri=object_uri,
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(request)
+                session.flush()
+                request_id = request.id
+
+        # Commit the durable rejection before returning backpressure to caller.
+        if rejection_message is not None:
+            raise UploadAdmissionBackpressure(rejection_message)
+        return request_id
 
     def _process_identity(self):
         try:
