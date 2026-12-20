@@ -490,7 +490,10 @@ if not 1 <= WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED <= 100000:
     raise ValueError(
         "WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED must be between 1 and 100000"
     )
-if not 1 <= WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED_PER_TENANT <= WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED:
+if not (
+    1 <= WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED_PER_TENANT
+    <= WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED
+):
     raise ValueError(
         "WORKFLOW_UPLOAD_ADMISSION_MAX_QUEUED_PER_TENANT must be positive "
         "and no greater than the global queue bound"
