@@ -129,8 +129,11 @@ def fence_worker(
         isinstance(expected_fence_epoch, bool)
         or not isinstance(expected_fence_epoch, int)
         or expected_fence_epoch < 0
+        or expected_fence_epoch >= 2147483647
     ):
-        raise ValueError("expected_fence_epoch must be a non-negative integer")
+        raise ValueError(
+            "expected_fence_epoch must be a non-negative 32-bit integer below exhaustion"
+        )
 
     now = utcnow()
     with sessions.begin() as session:
@@ -172,6 +175,8 @@ def fence_worker(
                     expected_fence_epoch, counter.fence_epoch
                 )
             )
+        if counter.fence_epoch >= 2147483647:
+            raise UploadAdmissionConflict("worker fence epoch is exhausted")
         next_epoch = counter.fence_epoch + 1
         counter.fence_epoch = next_epoch
         counter.updated_at = now
