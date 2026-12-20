@@ -111,6 +111,24 @@ def upgrade():
         "workflow_upload_admission_host_fences",
         ["worker_id", "boot_id", "fence_epoch"],
     )
+    op.execute(
+        """
+        CREATE FUNCTION workflow_reject_upload_admission_host_fence_mutation()
+        RETURNS trigger LANGUAGE plpgsql AS $
+        BEGIN
+            RAISE EXCEPTION 'upload admission host fence records are append-only';
+        END;
+        $
+        """
+    )
+    op.execute(
+        """
+        CREATE TRIGGER workflow_upload_admission_host_fences_append_only
+        BEFORE UPDATE OR DELETE ON workflow_upload_admission_host_fences
+        FOR EACH ROW EXECUTE FUNCTION
+        workflow_reject_upload_admission_host_fence_mutation()
+        """
+    )
 
 
 def downgrade():
@@ -149,6 +167,13 @@ def downgrade():
             .format(details)
         )
 
+    op.execute(
+        "DROP TRIGGER workflow_upload_admission_host_fences_append_only "
+        "ON workflow_upload_admission_host_fences"
+    )
+    op.execute(
+        "DROP FUNCTION workflow_reject_upload_admission_host_fence_mutation()"
+    )
     op.drop_index(
         "ix_workflow_upload_admission_host_fence_lookup",
         table_name="workflow_upload_admission_host_fences",
