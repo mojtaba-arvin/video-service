@@ -54,7 +54,7 @@ Follow [docs/commit-message-policy.md](docs/commit-message-policy.md) for the ca
 
 ## Commit identity and attribution
 
-Follow [COMMIT_IDENTITY.md](COMMIT_IDENTITY.md) for maintainer-directed AI-assisted commits, external human authorship, prohibited AI/bot identities and the narrow Dependabot exception. Disclose AI assistance in PR descriptions. Never rewrite historical commits or use bot co-author trailers. The read-only `Commit identity` job is a dependency of the required `Quality gates` aggregate, so identity-policy failures block merge without requiring a second owner-managed ruleset check.
+Follow [COMMIT_IDENTITY.md](COMMIT_IDENTITY.md) for maintainer-directed AI-assisted commits, external human authorship, prohibited AI/bot identities, Dependabot's exact exception, and the narrowly scoped Gateway GH-020 update-branch merge exception. The Gateway exception requires the exact `mojtaba-repository-automation[bot]` account and canonical author metadata, a maintainer-authored PR, exactly two parents, the exact base-into-head merge subject, the `allow-automation-commits` per-PR label, and the trusted validator's `AUTO_LOGINS`/`is_gateway_update_merge` checks; the label alone never authorizes bot implementation commits. Disclose AI assistance in PR descriptions. Never rewrite historical commits or use bot co-author trailers. The trusted read-only `Commit identity` job and the unprivileged `Commit identity policy self-test` job are dependencies of the required `Quality gates` aggregate, so identity-policy failures block merge without requiring a second owner-managed ruleset check.
 
 ## GitHub Issue title convention
 
@@ -62,7 +62,7 @@ Follow the repository's [canonical GitHub Issue title convention](docs/engineeri
 
 ## Human-authored branch naming
 
-Create or reuse a real, relevant GitHub Issue before creating a task branch. New human-authored branches must match the canonical pattern in [the branch naming policy](docs/engineering/branch-naming.md), for example `feat/issue-123-add-audio-ingestion`. Allowed prefixes are exactly `feat`, `fix`, `test`, `docs`, `refactor`, `perf`, `ci`, `build`, `chore`, `audit`, and `quality`; `main` is the only human-authored exception. Do not create new `develop`, `experiment/*`, `ops/*`, `work/*`, or agent/session-named branches.
+Create or reuse a real, relevant GitHub Issue before creating a task branch. New human-authored branches must match the canonical pattern in [the branch naming policy](docs/engineering/branch-naming.md), for example `feat/issue-123-add-audio-ingestion`. Allowed prefixes are exactly `feat`, `fix`, `test`, `docs`, `refactor`, `perf`, `ci`, `build`, `chore`, `audit`, and `quality`; `main` and the exact reserved `work/issue-N-execution` ref are the only exceptions. Do not create new `develop`, `experiment/*`, `ops/*`, arbitrary `work/*`, or agent/session-named branches.
 
 Validate locally before pushing:
 
