@@ -429,6 +429,41 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             self.assertIsNone(row.lease_expires_at)
 
 
+
+    def test_saturated_tenant_head_does_not_block_another_tenant(self):
+        job_a, ingestion_a = self._create_tenant_ingestion("tenant-saturated", "a")
+        job_b, ingestion_b = self._create_tenant_ingestion("tenant-available", "b")
+        coordinator, acquired, released = self._upload_admission_coordinator(
+            max_concurrent=2,
+            max_per_tenant=1,
+        )
+        request_a1 = coordinator.enqueue(
+            ingestion_a, job_a, "tenant-saturated", str(uuid4()),
+            "s3://video-test/" + ingestion_a + "/chunk-a1", 5,
+        )
+        request_a2 = coordinator.enqueue(
+            ingestion_a, job_a, "tenant-saturated", str(uuid4()),
+            "s3://video-test/" + ingestion_a + "/chunk-a2", 5,
+        )
+        request_b = coordinator.enqueue(
+            ingestion_b, job_b, "tenant-available", str(uuid4()),
+            "s3://video-test/" + ingestion_b + "/chunk-b", 5,
+        )
+        reservation_a1 = coordinator.try_reserve(request_a1)
+        self.assertIsNotNone(reservation_a1)
+        self.assertIsNone(coordinator.try_reserve(request_a2))
+        reservation_b = coordinator.try_reserve(request_b)
+        self.assertIsNotNone(reservation_b)
+        self.assertEqual(reservation_b["tenant_key"], "tenant:tenant-available")
+        coordinator.release_connection(reservation_a1)
+        coordinator.complete(reservation_a1, outcome="RELEASED")
+        coordinator.release_connection(reservation_b)
+        coordinator.complete(reservation_b, outcome="RELEASED")
+        reservation_a2 = coordinator.try_reserve(request_a2)
+        self.assertIsNotNone(reservation_a2)
+        coordinator.release_connection(reservation_a2)
+        coordinator.complete(reservation_a2, outcome="RELEASED")
+
     def test_upload_admission_reaper_requires_terminal_owner_or_finished_upload(self):
         job_id, ingestion_id = self._create_tenant_ingestion("tenant-reaper", "a")
         reconciled = []
