@@ -34,6 +34,10 @@ def upgrade():
             "tenant_id",
             name="uq_workflow_upload_admission_cursor_tenant",
         ),
+        sa.UniqueConstraint(
+            "tenant_id",
+            name="uq_workflow_upload_admission_cursor_tenant",
+        ),
     )
     op.create_index(
         "ix_workflow_upload_admission_cursor_lru",
@@ -47,6 +51,7 @@ def upgrade():
         sa.Column("ingestion_id", sa.String(length=36), nullable=False),
         sa.Column("job_id", sa.String(length=36), nullable=False),
         sa.Column("tenant_id", sa.String(length=255), nullable=True),
+        sa.Column("tenant_key", sa.String(length=264), nullable=False),
         sa.Column("chunk_id", sa.String(length=36), nullable=False),
         sa.Column("attempt_number", sa.Integer(), nullable=False),
         sa.Column("idempotency_key_sha256", sa.String(length=64), nullable=False),
@@ -95,6 +100,15 @@ def upgrade():
             name="ck_workflow_upload_admission_tenant",
         ),
         sa.CheckConstraint(
+            "length(tenant_key) BETWEEN 1 AND 264",
+            name="ck_workflow_upload_admission_tenant_key_length",
+        ),
+        sa.CheckConstraint(
+            "(tenant_id IS NULL AND tenant_key = 'system') OR "
+            "(tenant_id IS NOT NULL AND tenant_key = 'tenant:' || tenant_id)",
+            name="ck_workflow_upload_admission_tenant_key",
+        ),
+        sa.CheckConstraint(
             "length(chunk_id) = 36",
             name="ck_workflow_upload_admission_chunk_id",
         ),
@@ -141,7 +155,7 @@ def upgrade():
     op.create_index(
         "ix_workflow_upload_admission_tenant_head",
         "workflow_upload_admission_requests",
-        ["tenant_id", "state", "available_at", "created_at", "id"],
+        ["tenant_key", "state", "available_at", "created_at", "id"],
         postgresql_where=sa.text("state = 'QUEUED'"),
     )
     op.create_index(
@@ -158,6 +172,42 @@ def upgrade():
         "workflow_upload_admission_requests",
         ["ingestion_id", "state"],
     )
+
+    op.execute("""
+        CREATE FUNCTION workflow_validate_upload_admission_tenant()
+        RETURNS trigger AS $
+        DECLARE
+            authoritative_tenant_id VARCHAR(255);
+            expected_tenant_key VARCHAR(264);
+        BEGIN
+            SELECT owner_tenant_id
+            INTO authoritative_tenant_id
+            FROM workflow_jobs
+            WHERE id = NEW.job_id;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'upload admission Job does not exist';
+            END IF;
+            IF authoritative_tenant_id IS DISTINCT FROM NEW.tenant_id THEN
+                RAISE EXCEPTION 'upload admission tenant does not match Job owner';
+            END IF;
+            IF authoritative_tenant_id IS NULL THEN
+                expected_tenant_key := 'system';
+            ELSE
+                expected_tenant_key := 'tenant:' || authoritative_tenant_id;
+            END IF;
+            IF NEW.tenant_key IS DISTINCT FROM expected_tenant_key THEN
+                RAISE EXCEPTION 'upload admission tenant key does not match Job owner';
+            END IF;
+            RETURN NEW;
+        END;
+        $ LANGUAGE plpgsql
+    """)
+    op.execute("""
+        CREATE TRIGGER workflow_upload_admission_tenant_owner
+        BEFORE INSERT OR UPDATE OF job_id, tenant_id, tenant_key
+        ON workflow_upload_admission_requests
+        FOR EACH ROW EXECUTE FUNCTION workflow_validate_upload_admission_tenant()
+    """)
 
 
 def downgrade():
@@ -189,6 +239,13 @@ def downgrade():
             .format(details)
         )
 
+    op.execute(
+        "DROP TRIGGER IF EXISTS workflow_upload_admission_tenant_owner "
+        "ON workflow_upload_admission_requests"
+    )
+    op.execute(
+        "DROP FUNCTION IF EXISTS workflow_validate_upload_admission_tenant()"
+    )
     op.drop_index(
         "ix_workflow_upload_admission_ingestion",
         table_name="workflow_upload_admission_requests",
