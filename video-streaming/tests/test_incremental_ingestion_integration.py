@@ -300,6 +300,15 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         max_queued_per_tenant=5,
         reconcile_object=None,
     ):
+        # The integration class shares one PostgreSQL database across methods;
+        # queue rows/cursors are global by design, so isolate each test explicitly.
+        with self.sessions.begin() as session:
+            session.query(UploadAdmissionRequestRecord).delete(
+                synchronize_session=False
+            )
+            session.query(UploadAdmissionTenantCursorRecord).delete(
+                synchronize_session=False
+            )
         acquired = []
         released = []
 
@@ -504,6 +513,13 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
 
     def test_accept_chunk_persists_admission_before_upload_and_releases_after_commit(self):
         job_id, ingestion_id = self._create_tenant_ingestion("tenant-service", "a")
+        with self.sessions.begin() as session:
+            session.query(UploadAdmissionRequestRecord).delete(
+                synchronize_session=False
+            )
+            session.query(UploadAdmissionTenantCursorRecord).delete(
+                synchronize_session=False
+            )
         coordinator = UploadAdmissionCoordinator(
             self.sessions,
             self.service._acquire_distributed_upload_slot,
