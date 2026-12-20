@@ -8,7 +8,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0037_upload_admission_reconciliation_results"
+revision = "0037_upload_admission_recon"
 down_revision = "0036_upload_admission_queue"
 branch_labels = None
 depends_on = None
