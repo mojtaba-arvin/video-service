@@ -684,7 +684,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             raise RuntimeError("simulated durable completion write failure")
 
         coordinator.complete = fail_completion
-        payload = b"ok"
+        payload = b"12345678"
         chunk_id = str(uuid4())
         result = self.service.accept_chunk(
             ingestion_id,
