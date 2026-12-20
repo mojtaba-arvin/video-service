@@ -301,16 +301,18 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         reconcile_object=None,
         discovery_tenants=16,
         reaper_batch_size=16,
+        clear_existing=True,
     ):
         # The integration class shares one PostgreSQL database across methods;
         # queue rows/cursors are global by design, so isolate each test explicitly.
-        with self.sessions.begin() as session:
-            session.query(UploadAdmissionRequestRecord).delete(
-                synchronize_session=False
-            )
-            session.query(UploadAdmissionTenantCursorRecord).delete(
-                synchronize_session=False
-            )
+        if clear_existing:
+            with self.sessions.begin() as session:
+                session.query(UploadAdmissionRequestRecord).delete(
+                    synchronize_session=False
+                )
+                session.query(UploadAdmissionTenantCursorRecord).delete(
+                    synchronize_session=False
+                )
         acquired = []
         released = []
 
@@ -759,6 +761,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             reconcile_object=lambda _snapshot: self.fail(
                 "persisted reconciliation results must finalize without rerunning cleanup"
             ),
+            clear_existing=False,
         )
         self.assertEqual(recovery.reap_terminal(), 1)
         self.assertEqual(recovery.get_state(request_id), "EXPIRED")
