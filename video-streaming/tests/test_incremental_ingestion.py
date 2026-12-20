@@ -29,6 +29,8 @@ from video_streaming.workflows.incremental_ingestion import (
     IncrementalIngestionService,
     InputContract,
     IngestionSessionRecord,
+    UploadAdmissionRequestRecord,
+    UploadAdmissionTenantCursorRecord,
 )
 from video_streaming.workflows.repository import (
     ArtifactRecord, AttemptRecord, JobRecord, OutboxRecord, StageRecord,
@@ -133,6 +135,36 @@ class IncrementalIngestionTests(unittest.TestCase):
         )
 
 
+
+
+    def test_upload_admission_schema_has_independent_cursor_and_fenced_request(self):
+        request = Base.metadata.tables["workflow_upload_admission_requests"]
+        cursor = Base.metadata.tables["workflow_upload_admission_tenant_cursors"]
+        self.assertIn("generation", request.c)
+        self.assertIn("lease_token_sha256", request.c)
+        self.assertIn("process_start_ticks", request.c)
+        self.assertIn("pid_namespace_inode", request.c)
+        self.assertIn("tenant_id", request.c)
+        self.assertIn("last_admitted_at", cursor.c)
+        self.assertIn("tenant_key", cursor.c)
+        self.assertIn(
+            "uq_workflow_upload_admission_attempt",
+            {constraint.name for constraint in request.constraints},
+        )
+        self.assertIn(
+            "uq_workflow_upload_admission_idempotency",
+            {constraint.name for constraint in request.constraints},
+        )
+        self.assertNotEqual(
+            cursor.name,
+            "workflow_tenant_dispatch_cursors",
+        )
+        index_names = {index.name for index in request.indexes}
+        self.assertTrue({
+            "ix_workflow_upload_admission_ready",
+            "ix_workflow_upload_admission_tenant_head",
+            "ix_workflow_upload_admission_expired_lease",
+        }.issubset(index_names))
 
     def test_admission_connection_capacity_and_timeout_errors_are_backpressure(self):
         class FailedAdmissionEngine:
