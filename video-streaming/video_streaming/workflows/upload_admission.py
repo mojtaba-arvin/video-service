@@ -64,7 +64,7 @@ class UploadAdmissionCoordinator:
         reaper_batch_size=25,
     ):
         if not worker_id or not isinstance(worker_id, str):
-            raise ValueError("worker_id must be a non-empty stable host identity")
+            raise ValueError("worker_id must be a non-empty stable host-unique identity")
         if not boot_id or not isinstance(boot_id, str) or boot_id == "unknown":
             raise ValueError("boot_id must be a known host boot identity")
         positive = {
