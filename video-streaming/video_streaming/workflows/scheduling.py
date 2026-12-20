@@ -488,11 +488,19 @@ def fair_upload_admission_order(requests, tenant_cursor_order):
 
     by_request_id = {}
     candidates = []
+    def persisted_utc(value):
+        # SQLite drops timezone metadata for DateTime(timezone=True) columns.
+        # These values are persisted UTC instants; restore UTC explicitly before
+        # passing them through the shared scheduler's strict aware-datetime API.
+        if isinstance(value, datetime) and value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc) if isinstance(value, datetime) else value
+
     for request in requests:
         request_id = getattr(request, "id", None)
         tenant_key = getattr(request, "tenant_key", None)
-        enqueued_at = getattr(request, "created_at", None)
-        deadline_at = getattr(request, "deadline_at", None)
+        enqueued_at = persisted_utc(getattr(request, "created_at", None))
+        deadline_at = persisted_utc(getattr(request, "deadline_at", None))
         if not isinstance(request_id, str) or not request_id.strip():
             raise ValueError("every upload request requires a unique id")
         if request_id in by_request_id:
