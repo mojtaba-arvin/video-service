@@ -10,7 +10,7 @@ import os
 import secrets
 import time
 import threading
-from datetime import timedelta
+from datetime import timedelta, timezone
 
 from sqlalchemy import and_, case, func, or_, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -526,7 +526,7 @@ class UploadAdmissionCoordinator:
                 )
                 if request is None or request.state != "QUEUED":
                     return None
-                if request.deadline_at is None or request.deadline_at <= now:
+                if request.deadline_at is None or (request.deadline_at.replace(tzinfo=timezone.utc) if request.deadline_at.tzinfo is None else request.deadline_at.astimezone(timezone.utc)) <= now:
                     request.state = "CANCELLED"
                     request.last_error = "queue_deadline_expired"
                     request.updated_at = now
