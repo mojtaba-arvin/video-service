@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
 from tools.benchmark_incremental_ingestion import (
     BenchmarkError,
     PeakRssSampler,
+    _current_rss_bytes,
     accept_chunk_with_backpressure,
     canonical_sha256,
     load_manifest,
@@ -238,6 +239,13 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
         self.assertEqual(unavailable["status"], "unavailable")
         self.assertIsNone(unavailable["p50"])
         self.assertIsNone(unavailable["p95"])
+
+    def test_current_rss_reports_unsupported_platform_as_unavailable(self):
+        with patch(
+            "tools.benchmark_incremental_ingestion.platform.system",
+            return_value="Windows",
+        ):
+            self.assertIsNone(_current_rss_bytes())
 
     def test_peak_rss_sampler_reports_maximum_sample_and_coverage(self):
         sampler = PeakRssSampler(interval_seconds=0.01)
