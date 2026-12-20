@@ -464,7 +464,8 @@ if WORKFLOW_INGESTION_SCRATCH_REAPER_ENABLED:
 
 # Fair incremental-upload admission is opt-in. Runtime admission must never be
 # enabled without its owner-terminal recovery worker: lease expiry alone is
-# not proof that an in-flight object-store request has stopped.
+# not proof that an in-flight object-store request has stopped. The host ID
+# must be stable and unique per physical host, never shared across replicas.
 WORKFLOW_UPLOAD_ADMISSION_ENABLED = env_config.get(
     "WORKFLOW_UPLOAD_ADMISSION_ENABLED", default=False, cast=bool
 )
