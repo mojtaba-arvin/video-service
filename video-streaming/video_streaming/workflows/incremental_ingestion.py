@@ -13,6 +13,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import uuid
 from datetime import timedelta, timezone
 from dataclasses import dataclass
@@ -21,7 +22,11 @@ from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
     ForeignKeyConstraint, Index, Integer, String, UniqueConstraint, text,
 )
+from sqlalchemy.exc import (
+    OperationalError, SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError,
+)
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 
 from video_streaming import settings
 from video_streaming.scratch_paths import (
@@ -47,6 +52,27 @@ _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,254}$")
 _MAX_CHUNKS = 100000
 _FINALIZATION_LEASE_SECONDS = 300
 _SCRATCH_ERROR_CODE = re.compile(r"^[a-z0-9_]{1,128}$")
+
+
+def _is_retryable_admission_connection_error(exc):
+    """Recognize PostgreSQL capacity exhaustion and connection timeouts only."""
+    original = getattr(exc, "orig", None)
+    sqlstate = (
+        getattr(original, "pgcode", None)
+        or getattr(original, "sqlstate", None)
+    )
+    if sqlstate == "53300":
+        return True
+    message = str(original if original is not None else exc).lower()
+    return any(fragment in message for fragment in (
+        "too many connections",
+        "too many clients already",
+        "remaining connection slots are reserved",
+        "connection limit exceeded",
+        "timeout expired",
+        "connection timed out",
+    ))
+
 
 
 def _as_utc(value):
@@ -266,21 +292,158 @@ class IncrementalIngestionService:
         max_chunk_size_bytes=8 * 1024 * 1024,
         max_concurrent_uploads=4, upload_wait_seconds=0.05,
         max_source_size_bytes=20 * 1024 * 1024 * 1024,
+        max_concurrent_uploads_per_tenant=None,
     ):
         if artifact_store is None:
             raise ValueError("artifact_store is required")
         if engine is None and not database_url:
             raise ValueError("database_url or engine is required")
+        self._upload_wait = float(upload_wait_seconds)
+        if not math.isfinite(self._upload_wait) or self._upload_wait < 0:
+            raise ValueError("upload_wait_seconds must be finite and non-negative")
         from sqlalchemy import create_engine
         self._engine = engine or create_engine(database_url, future=True, pool_pre_ping=True)
+        # Advisory-lock sessions must not consume connections from the ledger
+        # pool: concurrent uploads can otherwise starve commits when that pool
+        # is intentionally small. NullPool gives each bounded local upload its
+        # own short-lived admission session; PostgreSQL owns the shared limit.
+        self._admission_engine = (
+            create_engine(
+                self._engine.url,
+                future=True,
+                poolclass=NullPool,
+                pool_pre_ping=True,
+                connect_args={
+                    "connect_timeout": max(1, int(math.ceil(self._upload_wait)))
+                },
+            )
+            if self._engine.dialect.name == "postgresql" else None
+        )
         self._sessions = sessionmaker(bind=self._engine, expire_on_commit=False, future=True)
         self._store = artifact_store
         self._max_chunk_size = int(max_chunk_size_bytes)
         self._max_source_size = int(max_source_size_bytes)
         self._upload_slots = threading.BoundedSemaphore(int(max_concurrent_uploads))
-        self._upload_wait = float(upload_wait_seconds)
-        if self._max_chunk_size < 1 or self._max_source_size < 1 or max_concurrent_uploads < 1:
+        self._max_concurrent_uploads = int(max_concurrent_uploads)
+        self._max_concurrent_uploads_per_tenant = int(
+            max_concurrent_uploads if max_concurrent_uploads_per_tenant is None
+            else max_concurrent_uploads_per_tenant
+        )
+        if (
+            self._max_chunk_size < 1 or self._max_source_size < 1
+            or self._max_concurrent_uploads < 1
+            or self._max_concurrent_uploads_per_tenant < 1
+        ):
             raise ValueError("ingestion resource bounds must be positive")
+
+    def _try_upload_advisory_lock(self, connection, scope, slot):
+        acquired = connection.execute(
+            text(
+                "SELECT pg_try_advisory_lock("
+                "hashtextextended(:scope, :slot))"
+            ),
+            {"scope": scope, "slot": slot},
+        ).scalar()
+        connection.commit()
+        return bool(acquired)
+
+    def _release_upload_advisory_lock(self, connection, scope, slot):
+        connection.execute(
+            text(
+                "SELECT pg_advisory_unlock("
+                "hashtextextended(:scope, :slot))"
+            ),
+            {"scope": scope, "slot": slot},
+        )
+        connection.commit()
+
+    def _acquire_distributed_upload_slot(self, tenant_id):
+        """Hold PostgreSQL session locks across one upload on a dedicated connection.
+
+        PostgreSQL releases session locks immediately if the admission connection
+        dies. An object-store request already in progress can continue until its
+        bounded client call returns, so the shared ceiling is best-effort during
+        admission-session loss and may be transiently exceeded in that failure
+        window. The immutable unique object key prevents overwrites; #569 owns the
+        stronger durable-lease/fencing design. Every replica must use identical
+        global and per-tenant slot counts. SQLite remains process-local only.
+        """
+        if self._engine.dialect.name != "postgresql":
+            return None
+
+        try:
+            connection = self._admission_engine.connect()
+        except SQLAlchemyTimeoutError as exc:
+            raise IngestionBackpressure(
+                "database connection capacity is exhausted for upload admission"
+            ) from exc
+        except OperationalError as exc:
+            if _is_retryable_admission_connection_error(exc):
+                raise IngestionBackpressure(
+                    "PostgreSQL upload admission is temporarily unavailable"
+                ) from exc
+            raise
+        deadline = time.monotonic() + self._upload_wait
+        global_scope = "video-service:ingestion:global"
+        tenant_scope = "video-service:ingestion:tenant:" + str(tenant_id or "system")
+        while True:
+            global_slot = None
+            tenant_slot = None
+            try:
+                for slot in range(self._max_concurrent_uploads):
+                    if self._try_upload_advisory_lock(
+                        connection, global_scope, slot
+                    ):
+                        global_slot = slot
+                        break
+                if global_slot is not None:
+                    for slot in range(self._max_concurrent_uploads_per_tenant):
+                        if self._try_upload_advisory_lock(
+                            connection, tenant_scope, slot
+                        ):
+                            tenant_slot = slot
+                            break
+                    if tenant_slot is not None:
+                        return {
+                            "connection": connection,
+                            "global_scope": global_scope,
+                            "global_slot": global_slot,
+                            "tenant_scope": tenant_scope,
+                            "tenant_slot": tenant_slot,
+                        }
+                    self._release_upload_advisory_lock(
+                        connection, global_scope, global_slot
+                    )
+                if time.monotonic() >= deadline:
+                    connection.close()
+                    return None
+                time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
+            except SQLAlchemyError:
+                connection.invalidate()
+                raise
+
+    def _release_distributed_upload_slot(self, reservation):
+        if reservation is None:
+            return
+        connection = reservation["connection"]
+        try:
+            self._release_upload_advisory_lock(
+                connection,
+                reservation["tenant_scope"],
+                reservation["tenant_slot"],
+            )
+            self._release_upload_advisory_lock(
+                connection,
+                reservation["global_scope"],
+                reservation["global_slot"],
+            )
+        except SQLAlchemyError:
+            # Closing the server session releases every remaining advisory lock.
+            # Invalidate rather than return a possibly lock-bearing connection to
+            # the pool, and do not mask the upload's original exception.
+            connection.invalidate()
+        finally:
+            connection.close()
 
     def _delete_uri(self, uri, ingestion_id, chunk_id):
         """Delete only the provisional object owned by this failed chunk write."""
@@ -437,6 +600,7 @@ class IncrementalIngestionService:
 
         if not self._upload_slots.acquire(timeout=self._upload_wait):
             raise IngestionBackpressure("concurrent chunk upload capacity is exhausted")
+        distributed_reservation = None
         try:
             with self._sessions() as session:
                 row = session.get(IngestionSessionRecord, ingestion_id)
@@ -485,6 +649,17 @@ class IncrementalIngestionService:
                 if row.state == "FINALIZING":
                     raise IngestionConflict("finalization has already started")
                 chunk_size = row.chunk_size_bytes
+                job = session.get(JobRecord, row.job_id)
+                tenant_id = (
+                    job.owner_tenant_id if job is not None and job.owner_tenant_id
+                    else "system"
+                )
+
+            distributed_reservation = self._acquire_distributed_upload_slot(tenant_id)
+            if self._engine.dialect.name == "postgresql" and distributed_reservation is None:
+                raise IngestionBackpressure(
+                    "shared global or tenant upload capacity is exhausted"
+                )
 
             configured_root = settings.WORKFLOW_INGESTION_SCRATCH_ROOT or tempfile.gettempdir()
             scratch_root = ensure_safe_scratch_root(
@@ -508,6 +683,13 @@ class IncrementalIngestionService:
                     media_type="application/octet-stream",
                     chunk_id=chunk_id,
                 )
+            # The distributed reservation protects the object-store upload,
+            # not the subsequent ledger transaction. Release its dedicated
+            # connection before opening a ledger session so small SQLAlchemy
+            # pools (including pool_size=1) retain capacity for commit/cleanup.
+            self._release_distributed_upload_slot(distributed_reservation)
+            distributed_reservation = None
+
             try:
                 with self._sessions.begin() as session:
                     row = session.query(IngestionSessionRecord).filter_by(
@@ -566,7 +748,10 @@ class IncrementalIngestionService:
                 raise
             return {"accepted": True, "replayed": False, "chunk_id": chunk_id}
         finally:
-            self._upload_slots.release()
+            try:
+                self._release_distributed_upload_slot(distributed_reservation)
+            finally:
+                self._upload_slots.release()
 
     def progressive_view(self, ingestion_id):
         snapshot = self.get(ingestion_id)
@@ -1526,4 +1711,6 @@ class IncrementalIngestionService:
         return not failed
 
     def close(self):
+        if self._admission_engine is not None:
+            self._admission_engine.dispose()
         self._engine.dispose()

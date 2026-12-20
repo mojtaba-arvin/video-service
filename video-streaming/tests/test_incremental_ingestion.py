@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.orm import sessionmaker
 
@@ -131,6 +132,52 @@ class IncrementalIngestionTests(unittest.TestCase):
             payload, hashlib.sha256(payload).hexdigest(), start, end,
         )
 
+
+
+    def test_admission_connection_capacity_and_timeout_errors_are_backpressure(self):
+        class FailedAdmissionEngine:
+            def __init__(self, error):
+                self.error = error
+
+            def connect(self):
+                raise self.error
+
+            def dispose(self):
+                pass
+
+        cases = (
+            OperationalError(
+                "connect", {}, RuntimeError("remaining connection slots are reserved")
+            ),
+            OperationalError(
+                "connect", {}, RuntimeError("connection timed out")
+            ),
+        )
+        for error in cases:
+            with self.subTest(error=str(error.orig)):
+                with patch.object(self.engine.dialect, "name", "postgresql"):
+                    self.service._admission_engine = FailedAdmissionEngine(error)
+                    with self.assertRaises(IngestionBackpressure):
+                        self.service._acquire_distributed_upload_slot("tenant-a")
+
+    def test_admission_authentication_errors_are_not_hidden_as_backpressure(self):
+        class FailedAdmissionEngine:
+            def __init__(self, error):
+                self.error = error
+
+            def connect(self):
+                raise self.error
+
+            def dispose(self):
+                pass
+
+        error = OperationalError(
+            "connect", {}, RuntimeError("password authentication failed")
+        )
+        with patch.object(self.engine.dialect, "name", "postgresql"):
+            self.service._admission_engine = FailedAdmissionEngine(error)
+            with self.assertRaises(OperationalError):
+                self.service._acquire_distributed_upload_slot("tenant-a")
 
     def test_transient_object_store_outage_leaves_chunk_retryable(self):
         ingestion_id = self.create(b"abcdefgh")

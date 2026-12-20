@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import boto3
 from botocore.config import Config
-from sqlalchemy import create_engine, event, update
+from sqlalchemy import create_engine, event, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
@@ -331,6 +331,99 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         self.assertEqual(final["state"], "COMPLETE")
         self.assertEqual(final["final_size_bytes"], len(source))
         self.assertEqual(final["final_sha256"], hashlib.sha256(source).hexdigest())
+
+    def test_distributed_upload_admission_is_global_and_tenant_scoped(self):
+        second_engine = create_engine(
+            self.database_url, future=True, pool_pre_ping=True
+        )
+        first_service = IncrementalIngestionService(
+            artifact_store=self.store,
+            engine=self.engine,
+            max_chunk_size_bytes=1024,
+            max_concurrent_uploads=2,
+            max_concurrent_uploads_per_tenant=1,
+            upload_wait_seconds=0.05,
+        )
+        second_service = IncrementalIngestionService(
+            artifact_store=self.store,
+            engine=second_engine,
+            max_chunk_size_bytes=1024,
+            max_concurrent_uploads=2,
+            max_concurrent_uploads_per_tenant=1,
+            upload_wait_seconds=0.05,
+        )
+        reservations = []
+        try:
+            tenant_a_first = first_service._acquire_distributed_upload_slot(
+                "tenant-a"
+            )
+            self.assertIsNotNone(tenant_a_first)
+            reservations.append((first_service, tenant_a_first))
+
+            # A second independent engine cannot exceed tenant A's one-slot cap.
+            self.assertIsNone(
+                second_service._acquire_distributed_upload_slot("tenant-a")
+            )
+
+            # Tenant B can use the other global slot while tenant A is active.
+            tenant_b = second_service._acquire_distributed_upload_slot("tenant-b")
+            self.assertIsNotNone(tenant_b)
+            reservations.append((second_service, tenant_b))
+
+            # A third tenant is bounded by the shared global pool, not its
+            # process-local semaphore or its own per-tenant allowance.
+            self.assertIsNone(
+                first_service._acquire_distributed_upload_slot("tenant-c")
+            )
+
+            first_service._release_distributed_upload_slot(tenant_a_first)
+            reservations = [
+                item for item in reservations if item[1] is not tenant_a_first
+            ]
+            tenant_c = first_service._acquire_distributed_upload_slot("tenant-c")
+            self.assertIsNotNone(tenant_c)
+            reservations.append((first_service, tenant_c))
+        finally:
+            for service, reservation in reversed(reservations):
+                service._release_distributed_upload_slot(reservation)
+            first_service.close()
+            second_service.close()
+            second_engine.dispose()
+
+    def test_admission_connections_do_not_starve_a_single_connection_ledger_pool(self):
+        # Even with multiple active uploads, advisory-lock sessions use their
+        # own NullPool and cannot occupy the only ledger connection.
+        small_pool_engine = create_engine(
+            self.database_url,
+            future=True,
+            pool_pre_ping=True,
+            pool_size=1,
+            max_overflow=0,
+            pool_timeout=0.2,
+        )
+        service = IncrementalIngestionService(
+            artifact_store=self.store,
+            engine=small_pool_engine,
+            max_chunk_size_bytes=1024,
+            max_concurrent_uploads=2,
+            max_concurrent_uploads_per_tenant=1,
+            upload_wait_seconds=0.05,
+        )
+        reservations = []
+        try:
+            first = service._acquire_distributed_upload_slot("tenant-a")
+            second = service._acquire_distributed_upload_slot("tenant-b")
+            self.assertIsNotNone(first)
+            self.assertIsNotNone(second)
+            reservations.extend([first, second])
+
+            with service._sessions.begin() as session:
+                self.assertEqual(session.execute(text("SELECT 1")).scalar(), 1)
+        finally:
+            for reservation in reversed(reservations):
+                service._release_distributed_upload_slot(reservation)
+            service.close()
+            small_pool_engine.dispose()
 
     def test_get_snapshot_holds_ingestion_revision_lock_across_chunk_read(self):
         chunk_size = 4
