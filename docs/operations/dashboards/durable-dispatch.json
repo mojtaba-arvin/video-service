@@ -548,7 +548,7 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (video_workflow_upload_admission_queue_wait_seconds_bucket))",
+          "expr": "video_workflow_upload_admission_queue_wait_p95_seconds",
           "legendFormat": "queue wait p95",
           "refId": "A"
         }
@@ -587,7 +587,7 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (video_workflow_upload_admission_wait_seconds_bucket))",
+          "expr": "video_workflow_upload_admission_wait_p95_seconds",
           "legendFormat": "admission wait p95",
           "refId": "A"
         }
