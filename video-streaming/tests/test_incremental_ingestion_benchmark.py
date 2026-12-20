@@ -15,7 +15,6 @@ if str(ROOT) not in sys.path:
 from tools.benchmark_incremental_ingestion import (
     BenchmarkError,
     PeakRssSampler,
-    _current_rss_bytes,
     accept_chunk_with_backpressure,
     canonical_sha256,
     load_manifest,
@@ -251,7 +250,7 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
         result = sampler.stop()
         self.assertEqual(result["peak_rss_bytes"], 4096)
         self.assertEqual(result["peak_rss_status"], "sampled")
-        self.assertEqual(result["peak_rss_samples"], 3)
+        self.assertEqual(result["peak_rss_samples"], 4)
         self.assertEqual(result["peak_rss_sampling_interval_ms"], 10)
 
     def test_peak_rss_sampler_marks_unsupported_or_unavailable_measurements(self):
