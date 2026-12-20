@@ -353,6 +353,46 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         )
         return coordinator, acquired, released
 
+    def test_upload_admission_rejections_are_durable_and_queryable_by_tenant(self):
+        job_a, ingestion_a = self._create_tenant_ingestion("tenant-metrics-a", "a")
+        job_b, ingestion_b = self._create_tenant_ingestion("tenant-metrics-b", "b")
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            max_queued=1,
+            max_queued_per_tenant=1,
+        )
+        request_a = coordinator.enqueue(
+            ingestion_a, job_a, "tenant-metrics-a", str(uuid4()),
+            "s3://video-test/" + ingestion_a + "/metrics-a", 5,
+        )
+        with self.assertRaises(UploadAdmissionBackpressure):
+            coordinator.enqueue(
+                ingestion_b, job_b, "tenant-metrics-b", str(uuid4()),
+                "s3://video-test/" + ingestion_b + "/metrics-b", 5,
+            )
+
+        repository = WorkflowRepository(None, engine=self.engine)
+        snapshot = repository.get_upload_admission_telemetry()
+        self.assertEqual(snapshot["queue_depth"], 1)
+        self.assertEqual(snapshot["active_reservations"], 0)
+        self.assertEqual(snapshot["rejections"]["global_queue_full"], 1)
+        self.assertEqual(snapshot["outcomes"]["enqueued"], 2)
+        self.assertEqual(snapshot["outcomes"]["cancelled"], 1)
+
+        tenant_stats = repository.get_upload_admission_tenant_stats()
+        self.assertEqual(len(tenant_stats), 2)
+        rejected = next(
+            item for item in tenant_stats
+            if item["tenant_key"] == coordinator._tenant_key("tenant-metrics-b")
+        )
+        self.assertEqual(rejected["states"]["cancelled"], 1)
+        self.assertEqual(rejected["rejections"]["global_queue_full"], 1)
+        queued = next(
+            item for item in tenant_stats
+            if item["tenant_key"] == coordinator._tenant_key("tenant-metrics-a")
+        )
+        self.assertEqual(queued["states"]["queued"], 1)
+        self.assertEqual(coordinator.get_state(request_a), "QUEUED")
+
     def test_durable_upload_admission_rotates_tenant_heads_and_counts_reservations(self):
         job_a, ingestion_a = self._create_tenant_ingestion("tenant-a", "a")
         job_b, ingestion_b = self._create_tenant_ingestion("tenant-b", "b")
