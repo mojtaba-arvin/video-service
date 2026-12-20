@@ -918,6 +918,15 @@ class IncrementalIngestionService:
                     except Exception:
                         pass
                     raise IngestionBackpressure(str(exc)) from exc
+                except Exception:
+                    try:
+                        if "request_id" in locals():
+                            self._upload_admission.cancel(
+                                request_id, "admission_reservation_failed"
+                            )
+                    except Exception:
+                        pass
+                    raise
                 if durable_reservation is None:
                     raise IngestionBackpressure(
                         "fair upload admission queue did not reserve capacity before its deadline"
