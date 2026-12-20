@@ -281,6 +281,7 @@ class UploadAdmissionCoordinator:
                         UploadAdmissionRequestRecord.state == "QUEUED",
                         UploadAdmissionRequestRecord.available_at <= now,
                     )
+                    .correlate(UploadAdmissionTenantCursorRecord)
                     .exists()
                 )
                 discovered = (
