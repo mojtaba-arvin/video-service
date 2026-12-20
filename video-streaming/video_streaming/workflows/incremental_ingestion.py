@@ -316,6 +316,79 @@ class UploadAdmissionTenantCursorRecord(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
+class UploadAdmissionHostFenceCounterRecord(Base):
+    """Monotonic fencing epoch for one stable worker identity."""
+
+    __tablename__ = "workflow_upload_admission_host_fence_counters"
+    __table_args__ = (
+        CheckConstraint(
+            "length(worker_id) BETWEEN 1 AND 255",
+            name="ck_workflow_upload_admission_fence_counter_worker",
+        ),
+        CheckConstraint(
+            "fence_epoch >= 0",
+            name="ck_workflow_upload_admission_fence_counter_epoch",
+        ),
+    )
+
+    worker_id = Column(String(255), primary_key=True)
+    fence_epoch = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class UploadAdmissionHostFenceRecord(Base):
+    """Append-only operator evidence fencing one exact worker boot epoch."""
+
+    __tablename__ = "workflow_upload_admission_host_fences"
+    __table_args__ = (
+        UniqueConstraint(
+            "worker_id", "boot_id",
+            name="uq_workflow_upload_admission_host_fence_boot",
+        ),
+        UniqueConstraint(
+            "worker_id", "fence_epoch",
+            name="uq_workflow_upload_admission_host_fence_epoch",
+        ),
+        CheckConstraint(
+            "length(worker_id) BETWEEN 1 AND 255",
+            name="ck_workflow_upload_admission_host_fence_worker",
+        ),
+        CheckConstraint(
+            "length(boot_id) BETWEEN 1 AND 64",
+            name="ck_workflow_upload_admission_host_fence_boot_id",
+        ),
+        CheckConstraint(
+            "fence_epoch > 0",
+            name="ck_workflow_upload_admission_host_fence_epoch",
+        ),
+        CheckConstraint(
+            "length(operator_id) BETWEEN 1 AND 255",
+            name="ck_workflow_upload_admission_host_fence_operator",
+        ),
+        CheckConstraint(
+            "length(reason) BETWEEN 1 AND 1000",
+            name="ck_workflow_upload_admission_host_fence_reason",
+        ),
+        CheckConstraint(
+            "length(evidence_ref) BETWEEN 1 AND 2048",
+            name="ck_workflow_upload_admission_host_fence_evidence",
+        ),
+        Index(
+            "ix_workflow_upload_admission_host_fence_lookup",
+            "worker_id", "boot_id", "fence_epoch",
+        ),
+    )
+
+    id = Column(String(36), primary_key=True)
+    worker_id = Column(String(255), nullable=False)
+    boot_id = Column(String(64), nullable=False)
+    fence_epoch = Column(Integer, nullable=False)
+    operator_id = Column(String(255), nullable=False)
+    reason = Column(String(1000), nullable=False)
+    evidence_ref = Column(String(2048), nullable=False)
+    fenced_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
 class UploadAdmissionRequestRecord(Base):
     """Durable, fenced identity for one actual provisional object upload attempt."""
 
@@ -359,7 +432,8 @@ class UploadAdmissionRequestRecord(Base):
             name="ck_workflow_upload_admission_chunk_id",
         ),
         CheckConstraint(
-            "attempt_number >= 0 AND attempts >= 0 AND generation >= 0",
+            "attempt_number >= 0 AND attempts >= 0 AND generation >= 0 "
+            "AND owner_fence_epoch >= 0",
             name="ck_workflow_upload_admission_counters",
         ),
         CheckConstraint(
@@ -423,6 +497,13 @@ class UploadAdmissionRequestRecord(Base):
             "ix_workflow_upload_admission_ingestion",
             "ingestion_id", "state",
         ),
+        Index(
+            "ix_workflow_upload_admission_owner",
+            "worker_id", "boot_id", "state",
+            postgresql_where=text(
+                "state IN ('RESERVED', 'RECONCILE_REQUIRED')"
+            ),
+        ),
     )
 
     id = Column(String(36), primary_key=True)
@@ -439,6 +520,8 @@ class UploadAdmissionRequestRecord(Base):
     deadline_at = Column(DateTime(timezone=True), nullable=True)
     worker_id = Column(String(255), nullable=True)
     boot_id = Column(String(64), nullable=True)
+    owner_fence_epoch = Column(Integer, nullable=False, default=0)
+    last_heartbeat_at = Column(DateTime(timezone=True), nullable=True)
     process_pid = Column(BigInteger, nullable=True)
     process_start_ticks = Column(BigInteger, nullable=True)
     pid_namespace_inode = Column(BigInteger, nullable=True)
