@@ -457,7 +457,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     ingestion_id,
                     job_id,
                     tenant,
-                    "{}-{}".format(tenant, index),
+                    str(uuid4()),
                     "s3://video-test/{}/process-{}".format(ingestion_id, index),
                     30,
                 )
