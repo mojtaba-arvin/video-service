@@ -299,6 +299,10 @@ class UploadAdmissionTenantCursorRecord(Base):
             "(tenant_id IS NOT NULL AND tenant_key = 'tenant:' || tenant_id)",
             name="ck_workflow_upload_admission_cursor_tenant_key",
         ),
+        UniqueConstraint(
+            "tenant_id",
+            name="uq_workflow_upload_admission_cursor_tenant",
+        ),
         Index(
             "ix_workflow_upload_admission_cursor_lru",
             "last_admitted_at",
@@ -307,7 +311,7 @@ class UploadAdmissionTenantCursorRecord(Base):
     )
 
     tenant_key = Column(String(264), primary_key=True)
-    tenant_id = Column(String(255), nullable=True, unique=True)
+    tenant_id = Column(String(255), nullable=True)
     last_admitted_at = Column(DateTime(timezone=True), nullable=True)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
@@ -340,6 +344,15 @@ class UploadAdmissionRequestRecord(Base):
         CheckConstraint(
             "tenant_id IS NULL OR length(tenant_id) > 0",
             name="ck_workflow_upload_admission_tenant",
+        ),
+        CheckConstraint(
+            "length(tenant_key) BETWEEN 1 AND 264",
+            name="ck_workflow_upload_admission_tenant_key_length",
+        ),
+        CheckConstraint(
+            "(tenant_id IS NULL AND tenant_key = 'system') OR "
+            "(tenant_id IS NOT NULL AND tenant_key = 'tenant:' || tenant_id)",
+            name="ck_workflow_upload_admission_tenant_key",
         ),
         CheckConstraint(
             "length(chunk_id) = 36",
@@ -385,7 +398,7 @@ class UploadAdmissionRequestRecord(Base):
         ),
         Index(
             "ix_workflow_upload_admission_tenant_head",
-            "tenant_id", "state", "available_at", "created_at", "id",
+            "tenant_key", "state", "available_at", "created_at", "id",
             postgresql_where=text("state = 'QUEUED'"),
         ),
         Index(
@@ -406,6 +419,7 @@ class UploadAdmissionRequestRecord(Base):
     ingestion_id = Column(String(36), nullable=False)
     job_id = Column(String(36), nullable=False)
     tenant_id = Column(String(255), nullable=True)
+    tenant_key = Column(String(264), nullable=False)
     chunk_id = Column(String(36), nullable=False)
     attempt_number = Column(Integer, nullable=False, default=0)
     idempotency_key_sha256 = Column(String(64), nullable=False)
