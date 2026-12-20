@@ -79,6 +79,8 @@ class UploadAdmissionCoordinator:
         for name, value in positive.items():
             if not isinstance(value, int) or value <= 0:
                 raise ValueError("{} must be a positive integer".format(name))
+        if max_concurrent_uploads_per_tenant > max_concurrent_uploads:
+            raise ValueError("per-tenant concurrency bound cannot exceed global concurrency bound")
         if max_queued_uploads_per_tenant > max_queued_uploads:
             raise ValueError("per-tenant queue bound cannot exceed global queue bound")
         if discovery_tenants > 512:
