@@ -120,6 +120,11 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
             "workflow_scratch_ownership",
             "ingestion-owned scratch records",
         ),
+        (
+            "0037_upload_admission_host_fencing.py",
+            "workflow_upload_admission_host_fences",
+            "host-fencing evidence remains",
+        ),
     )
 
     def test_scratch_upgrade_exposes_legacy_attempt_table_contract(self):
