@@ -242,12 +242,12 @@ class IncrementalIngestionBenchmarkTests(unittest.TestCase):
         sampler = PeakRssSampler(interval_seconds=0.01)
         with patch(
             "tools.benchmark_incremental_ingestion._current_rss_bytes",
-            side_effect=[1024, 4096, 2048],
+            side_effect=[1024, 4096, 2048, 3072],
         ):
             sampler._sample()
             sampler._sample()
             sampler._sample()
-        result = sampler.stop()
+            result = sampler.stop()
         self.assertEqual(result["peak_rss_bytes"], 4096)
         self.assertEqual(result["peak_rss_status"], "sampled")
         self.assertEqual(result["peak_rss_samples"], 4)
