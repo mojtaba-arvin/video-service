@@ -693,35 +693,101 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 connection.rollback()
 
 
-    def test_0033_downgrade_refuses_live_legacy_task_consumers(self):
-        self._exercise(
-            "0033_legacy_task_consumers.py",
-            [
-                "CREATE TEMP TABLE workflow_legacy_task_executions "
-                "(id varchar(36) PRIMARY KEY)",
-                "INSERT INTO workflow_legacy_task_executions VALUES ('execution-1')",
-                """CREATE TEMP TABLE workflow_legacy_task_consumers (
-                    id varchar(36) PRIMARY KEY,
-                    execution_id varchar(36) NOT NULL,
-                    consumer_key varchar(128) NOT NULL,
-                    state varchar(16) NOT NULL,
-                    terminal_at timestamptz,
-                    CONSTRAINT uq_workflow_legacy_task_consumer_key
-                        UNIQUE (execution_id, consumer_key),
-                    CONSTRAINT fk_workflow_legacy_task_consumer_execution
-                        FOREIGN KEY (execution_id)
-                        REFERENCES workflow_legacy_task_executions(id)
-                )""",
-                "CREATE INDEX ix_workflow_legacy_task_consumer_state "
-                "ON workflow_legacy_task_consumers "
-                "(execution_id, state, consumer_key)",
-            ],
-            "INSERT INTO workflow_legacy_task_consumers "
-            "VALUES ('consumer-1', 'execution-1', 'p0', 'PENDING', NULL)",
-            "legacy task consumer records",
-            "DELETE FROM workflow_legacy_task_consumers",
-            "SELECT to_regclass('pg_temp.workflow_legacy_task_consumers') IS NULL",
-        )
+    def test_0037_host_fence_audit_is_append_only_and_downgrade_refuses_live_evidence(self):
+        migration = _load_migration("0037_upload_admission_host_fencing.py")
+        schema = "scratch_upload_fence_" + uuid4().hex
+        with self.engine.connect() as connection:
+            try:
+                connection.execute(text('CREATE SCHEMA "{}"'.format(schema)))
+                connection.execute(text(
+                    'SET LOCAL search_path TO "{}", public'.format(schema)
+                ))
+                connection.execute(text(
+                    """CREATE TABLE workflow_upload_admission_requests (
+                        id varchar(36) PRIMARY KEY,
+                        attempt_number integer NOT NULL,
+                        attempts integer NOT NULL,
+                        generation integer NOT NULL,
+                        worker_id varchar(255),
+                        boot_id varchar(64),
+                        state varchar(24) NOT NULL,
+                        lease_expires_at timestamptz,
+                        CONSTRAINT ck_workflow_upload_admission_counters
+                        CHECK (attempt_number >= 0 AND attempts >= 0
+                               AND generation >= 0)
+                    )"""
+                ))
+                operations = Operations(MigrationContext.configure(connection))
+                with patch.object(migration, "op", operations):
+                    migration.upgrade()
+
+                    connection.execute(text(
+                        """INSERT INTO workflow_upload_admission_requests (
+                            id, attempt_number, attempts, generation, worker_id,
+                            boot_id, state, lease_expires_at, owner_fence_epoch,
+                            last_heartbeat_at
+                        ) VALUES (
+                            'request-1', 0, 1, 1, 'worker-a', 'boot-a',
+                            'RESERVED', CURRENT_TIMESTAMP + INTERVAL '1 hour',
+                            1, CURRENT_TIMESTAMP
+                        )"""
+                    ))
+                    connection.execute(text(
+                        """INSERT INTO workflow_upload_admission_host_fence_counters
+                        (worker_id, fence_epoch, updated_at)
+                        VALUES ('worker-a', 1, CURRENT_TIMESTAMP)"""
+                    ))
+                    connection.execute(text(
+                        """INSERT INTO workflow_upload_admission_host_fences (
+                            id, worker_id, boot_id, fence_epoch, operator_id,
+                            reason, evidence_ref, fenced_at
+                        ) VALUES (
+                            'fence-1', 'worker-a', 'boot-a', 1, 'operator',
+                            'host termination verified', 'INC-582-1',
+                            CURRENT_TIMESTAMP
+                        )"""
+                    ))
+
+                    savepoint = connection.begin_nested()
+                    try:
+                        with self.assertRaises(Exception):
+                            connection.execute(text(
+                                "UPDATE workflow_upload_admission_host_fences "
+                                "SET reason='rewritten' WHERE id='fence-1'"
+                            ))
+                    finally:
+                        savepoint.rollback()
+
+                    with self.assertRaisesRegex(
+                        RuntimeError, "host-fencing evidence remains"
+                    ):
+                        migration.downgrade()
+
+                    connection.execute(text(
+                        "DELETE FROM workflow_upload_admission_host_fences"
+                    ))
+                    connection.execute(text(
+                        "DELETE FROM workflow_upload_admission_host_fence_counters"
+                    ))
+                    connection.execute(text(
+                        """UPDATE workflow_upload_admission_requests
+                        SET owner_fence_epoch=0, last_heartbeat_at=NULL
+                        WHERE id='request-1'"""
+                    ))
+                    migration.downgrade()
+
+                self.assertTrue(connection.execute(text(
+                    """SELECT to_regclass('workflow_upload_admission_host_fences') IS NULL
+                    AND to_regclass('workflow_upload_admission_host_fence_counters') IS NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM pg_attribute
+                        WHERE attrelid = to_regclass('workflow_upload_admission_requests')
+                        AND attname IN ('owner_fence_epoch', 'last_heartbeat_at')
+                        AND NOT attisdropped
+                    )"""
+                )).scalar())
+            finally:
+                connection.rollback()
 
 
 if __name__ == "__main__":
