@@ -9,7 +9,12 @@ import sys
 import urllib.error
 import urllib.request
 
-from check_commit_identity import get_json, validate
+from check_commit_identity import (
+    get_json,
+    get_user_json,
+    hydrate_graphql_author_types,
+    validate,
+)
 
 
 def local_commit_shas(base_sha, head_sha, run=subprocess.run):
@@ -305,6 +310,12 @@ def main():
     commits = collect_commit_metadata(
         shas,
         lambda batch: fetch_commit_batch(args.repository, args.token, batch),
+    )
+    # REST commit metadata links author logins but omits authoritative account
+    # IDs and account types. Hydrate those fields before applying the narrow
+    # Gateway automation exception; fail closed if any lookup is incomplete.
+    hydrate_graphql_author_types(
+        commits, lambda login: get_user_json(login, args.token)
     )
     errors = validate(pr, commits)
     print(f"Checked {len(commits)} commits in {args.repository}#{args.pr_number}")
