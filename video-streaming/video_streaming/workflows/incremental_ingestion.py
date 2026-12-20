@@ -1032,9 +1032,9 @@ class IncrementalIngestionService:
             except Exception:
                 with self._sessions() as session:
                     committed = session.query(IngestionChunkRecord).filter_by(
-                        ingestion_id=ingestion_id, object_uri=stored["uri"]
+                        ingestion_id=ingestion_id, chunk_id=chunk_id
                     ).one_or_none()
-                if committed is not None:
+                if committed is not None and committed.object_uri == stored["uri"]:
                     ledger_committed = True
                     cleanup_succeeded = True
                 else:
