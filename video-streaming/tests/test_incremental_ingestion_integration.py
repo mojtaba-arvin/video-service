@@ -442,7 +442,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
     def test_saturated_tenant_head_does_not_block_another_tenant(self):
         job_a, ingestion_a = self._create_tenant_ingestion("tenant-saturated", "a")
         job_b, ingestion_b = self._create_tenant_ingestion("tenant-available", "b")
-        coordinator, acquired, released = self._upload_admission_coordinator(
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
             max_concurrent=2,
             max_per_tenant=1,
         )
@@ -450,24 +450,35 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             ingestion_a, job_a, "tenant-saturated", str(uuid4()),
             "s3://video-test/" + ingestion_a + "/chunk-a1", 5,
         )
+        reservation_a1 = coordinator.try_reserve(request_a1)
+        self.assertIsNotNone(reservation_a1)
+
         request_a2 = coordinator.enqueue(
             ingestion_a, job_a, "tenant-saturated", str(uuid4()),
             "s3://video-test/" + ingestion_a + "/chunk-a2", 5,
         )
-        request_b = coordinator.enqueue(
+        request_b1 = coordinator.enqueue(
             ingestion_b, job_b, "tenant-available", str(uuid4()),
-            "s3://video-test/" + ingestion_b + "/chunk-b", 5,
+            "s3://video-test/" + ingestion_b + "/chunk-b1", 5,
         )
-        reservation_a1 = coordinator.try_reserve(request_a1)
-        self.assertIsNotNone(reservation_a1)
+        reservation_b1 = coordinator.try_reserve(request_b1)
+        self.assertIsNotNone(reservation_b1)
+        coordinator.release_connection(reservation_b1)
+        coordinator.complete(reservation_b1, outcome="RELEASED")
+
+        request_b2 = coordinator.enqueue(
+            ingestion_b, job_b, "tenant-available", str(uuid4()),
+            "s3://video-test/" + ingestion_b + "/chunk-b2", 5,
+        )
         self.assertIsNone(coordinator.try_reserve(request_a2))
-        reservation_b = coordinator.try_reserve(request_b)
-        self.assertIsNotNone(reservation_b)
-        self.assertEqual(reservation_b["tenant_key"], "tenant:tenant-available")
+        reservation_b2 = coordinator.try_reserve(request_b2)
+        self.assertIsNotNone(reservation_b2)
+        self.assertEqual(reservation_b2["tenant_key"], "tenant:tenant-available")
+
         coordinator.release_connection(reservation_a1)
         coordinator.complete(reservation_a1, outcome="RELEASED")
-        coordinator.release_connection(reservation_b)
-        coordinator.complete(reservation_b, outcome="RELEASED")
+        coordinator.release_connection(reservation_b2)
+        coordinator.complete(reservation_b2, outcome="RELEASED")
         reservation_a2 = coordinator.try_reserve(request_a2)
         self.assertIsNotNone(reservation_a2)
         coordinator.release_connection(reservation_a2)
