@@ -152,7 +152,7 @@ def _reserve_upload_admission_in_process(
             request_id, timeout_seconds=30
         )
         if reservation is None:
-            result_queue.put(("error", request_id, "reservation timed out"))
+            result_queue.put(("error", request_id, "reservation timed out", os.getpid()))
             return
         result_queue.put((
             "acquired", request_id, reservation["tenant_id"], os.getpid()
@@ -160,13 +160,13 @@ def _reserve_upload_admission_in_process(
         time.sleep(0.05)
         coordinator.release_connection(reservation)
         if not coordinator.complete_with_retry(reservation):
-            result_queue.put(("error", request_id, "completion was not persisted"))
+            result_queue.put(("error", request_id, "completion was not persisted", os.getpid()))
             return
         result_queue.put((
             "done", request_id, reservation["tenant_id"], os.getpid()
         ))
     except Exception as exc:
-        result_queue.put(("error", request_id, repr(exc)))
+        result_queue.put(("error", request_id, repr(exc), os.getpid()))
     finally:
         engine.dispose()
 
