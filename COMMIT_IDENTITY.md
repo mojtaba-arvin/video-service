@@ -44,7 +44,7 @@ The `allow-automation-commits` label is necessary but never sufficient: it canno
 
 ## Enforcement
 
-`scripts/check_commit_identity.py` validates every PR commit returned by GitHub, checks Git author metadata against the linked GitHub author account, distinguishes the committer, rejects bot/agent trailers, and fails closed on incomplete commit coverage or unsafe API responses. Its fixtures cover maintainer identity, external human contributors, prohibited agent identities, bot trailers, Dependabot's narrow exception, and committer/author separation.
+`scripts/check_commit_identity.py` validates every PR commit returned by GitHub, checks Git author metadata against the linked GitHub author account and account ID, distinguishes the committer, rejects bot/agent trailers, and fails closed on incomplete commit or PR-label coverage and unsafe API responses. Its literal `AUTO_LOGINS` allowlist and `is_gateway_update_merge` predicate enforce the exact Gateway account, per-PR label, two-parent merge shape, and base-into-head subject. Its fixtures cover maintainer identity, external human contributors, prohibited agent identities, bot trailers, Dependabot's narrow exception, the Gateway exception and its negative cases, and committer/author separation.
 
 The `Commit identity` job in `.github/workflows/ci.yml` runs only for pull requests, using the unprivileged `pull_request` event and read-only permissions. Once the validator exists on the PR base, the job runs that trusted base-branch copy rather than executing the PR's modified validator. The initial introduction is necessarily a bootstrap run and must be reviewed as code before merge. Do not use `pull_request_target` or privileged secrets to run untrusted PR code.
 
