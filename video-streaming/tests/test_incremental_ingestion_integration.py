@@ -484,13 +484,22 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         coordinator.release_connection(reservation_a2)
         coordinator.complete(reservation_a2, outcome="RELEASED")
 
-    def test_upload_admission_reaper_requires_terminal_owner_after_upload_finished(self):
+    def test_upload_admission_reaper_claims_finished_upload_exclusively(self):
         job_id, ingestion_id = self._create_tenant_ingestion("tenant-reaper", "a")
         reconciled = []
+        holder = {"calls": 0}
+        coordinator = None
+
+        def reconcile(snapshot):
+            holder["calls"] += 1
+            self.assertEqual(coordinator.reap_terminal(), 0)
+            if holder["calls"] == 1:
+                raise RuntimeError("simulated transient reconciliation failure")
+            reconciled.append(snapshot["request_id"])
+            return "CLEANED"
+
         coordinator, acquired, released = self._upload_admission_coordinator(
-            reconcile_object=lambda snapshot: (
-                reconciled.append(snapshot["request_id"]) or "CLEANED"
-            ),
+            reconcile_object=reconcile,
         )
         request_id = coordinator.enqueue(
             ingestion_id, job_id, "tenant-reaper", str(uuid4()),
@@ -515,21 +524,22 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             outcome="RECONCILE_REQUIRED",
             error_code="object_cleanup_pending",
         )
-        # upload_finished_at alone is not a terminal-owner proof; the uploader
-        # remains the reconciliation owner until its process is actually gone.
+        # The finished upload is now eligible, but the reaper claims it before
+        # calling external cleanup; a nested reaper cannot acquire the same claim.
         self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(holder["calls"], 1)
         self.assertEqual(coordinator.get_state(request_id), "RECONCILE_REQUIRED")
-        self.assertEqual(reconciled, [])
 
-        # The prior bounded scan has wrapped; now simulate PID reuse/process death.
-        coordinator._process_identity_reader = lambda pid: {
-            "pid": pid,
-            "start_ticks": 54321,
-            "pid_namespace_inode": 67890,
-            "current_pid_namespace_inode": 67890,
-            "state": "S",
-        }
+        # A failed callback is no longer in flight. Its backoff expires before
+        # the same process can safely retry the row.
+        with self.sessions.begin() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).with_for_update().one()
+            row.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
         self.assertEqual(coordinator.reap_terminal(), 1)
+        self.assertEqual(holder["calls"], 2)
         self.assertEqual(reconciled, [request_id])
         self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
 
@@ -592,7 +602,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             self.assertIsNotNone(admission.upload_finished_at)
             self.assertIsNotNone(admission.released_at)
 
-    def test_failed_admission_completion_preserves_committed_object_for_recovery(self):
+    def test_failed_admission_completion_is_retried_without_owner_reclamation(self):
         job_id, ingestion_id = self._create_tenant_ingestion("tenant-completion", "a")
         coordinator = UploadAdmissionCoordinator(
             self.sessions,
@@ -624,17 +634,17 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         coordinator.complete = fail_completion
         payload = b"durable-commit-before-admission-complete"
         chunk_id = str(uuid4())
-        with self.assertRaisesRegex(RuntimeError, "completion write failure"):
-            self.service.accept_chunk(
-                ingestion_id,
-                chunk_id,
-                0,
-                0,
-                payload,
-                hashlib.sha256(payload).hexdigest(),
-            )
+        result = self.service.accept_chunk(
+            ingestion_id,
+            chunk_id,
+            0,
+            0,
+            payload,
+            hashlib.sha256(payload).hexdigest(),
+        )
+        self.assertTrue(result["accepted"])
 
-        with self.sessions.begin() as session:
+        with self.sessions() as session:
             admission = session.query(UploadAdmissionRequestRecord).filter_by(
                 ingestion_id=ingestion_id,
                 chunk_id=chunk_id,
@@ -643,28 +653,25 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 ingestion_id=ingestion_id,
                 chunk_id=chunk_id,
             ).one()
+            admission_id = admission.id
+            object_uri = admission.object_uri
             self.assertEqual(admission.state, "RESERVED")
+            self.assertIsNone(admission.upload_finished_at)
             self.assertEqual(admission.object_uri, chunk.object_uri)
-            admission.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        self.assertEqual(len(coordinator._pending_completion_obligations), 1)
 
-        # A failed completion write leaves the active reservation and committed
-        # object intact; recovery may proceed only after the recorded owner is terminal.
-        coordinator._process_identity_reader = lambda pid: {
-            "pid": pid,
-            "start_ticks": 54321,
-            "pid_namespace_inode": 67890,
-            "current_pid_namespace_inode": 67890,
-            "state": "S",
-        }
-        self.assertEqual(coordinator.reap_terminal(), 1)
-        self.assertEqual(coordinator.get_state(admission.id), "RELEASED")
+        # Once the database is writable again, the next on-demand recovery pass
+        # retries the known-finished completion before considering owner reaping.
+        coordinator.complete = original_complete
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(coordinator.get_state(admission_id), "RELEASED")
+        self.assertEqual(len(coordinator._pending_completion_obligations), 0)
         with self.sessions() as session:
             committed = session.query(IngestionChunkRecord).filter_by(
                 ingestion_id=ingestion_id,
                 chunk_id=chunk_id,
             ).one()
-            self.assertEqual(committed.object_uri, admission.object_uri)
-        coordinator.complete = original_complete
+            self.assertEqual(committed.object_uri, object_uri)
 
     def test_postgres_resume_s3_immutability_and_final_artifact_boundary(self):
         source = b"postgres-s3-incremental-source"
