@@ -54,8 +54,12 @@ class _TelemetryRepository:
             "queue_depth": 0,
             "active_reservations": 0,
             "oldest_queue_age_seconds": None,
-            "queue_wait_samples_seconds": [],
-            "admission_wait_samples_seconds": [],
+            "queue_wait_p50_seconds": None,
+            "queue_wait_p95_seconds": None,
+            "queue_wait_sample_count": 0,
+            "admission_wait_p50_seconds": None,
+            "admission_wait_p95_seconds": None,
+            "admission_wait_sample_count": 0,
             "rejections": {
                 "global_queue_full": 0,
                 "tenant_queue_full": 0,
@@ -207,8 +211,12 @@ class WorkflowOutboxTelemetryTests(unittest.TestCase):
             "queue_depth": 3,
             "active_reservations": 2,
             "oldest_queue_age_seconds": 12.5,
-            "queue_wait_samples_seconds": [0.01, 0.2, 1.5],
-            "admission_wait_samples_seconds": [0.02, 0.3, 2.0],
+            "queue_wait_p50_seconds": 0.2,
+            "queue_wait_p95_seconds": 1.5,
+            "queue_wait_sample_count": 3,
+            "admission_wait_p50_seconds": 0.3,
+            "admission_wait_p95_seconds": 2.0,
+            "admission_wait_sample_count": 3,
             "rejections": {
                 "global_queue_full": 2,
                 "tenant_queue_full": 1,
@@ -234,11 +242,15 @@ class WorkflowOutboxTelemetryTests(unittest.TestCase):
             body,
         )
         self.assertIn(
-            'video_workflow_upload_admission_queue_wait_seconds_bucket{le="+Inf"} 3',
+            "video_workflow_upload_admission_queue_wait_p95_seconds 1.5",
             body,
         )
         self.assertIn(
-            'video_workflow_upload_admission_wait_seconds_count 3',
+            "video_workflow_upload_admission_wait_p95_seconds 2",
+            body,
+        )
+        self.assertIn(
+            "video_workflow_upload_admission_queue_wait_sample_count 3",
             body,
         )
         self.assertNotIn("tenant_id", body)
@@ -257,7 +269,7 @@ class WorkflowOutboxTelemetryTests(unittest.TestCase):
         )
         self.assertNotIn(canary, body)
         self.assertNotIn("tenant_key", body)
-        admission["queue_wait_samples_seconds"] = [0.1] * 1001
+        admission["queue_wait_p95_seconds"] = float("nan")
         with self.assertRaises(ValueError):
             render_prometheus_metrics(
                 snapshot, upload_admission_snapshot=admission
