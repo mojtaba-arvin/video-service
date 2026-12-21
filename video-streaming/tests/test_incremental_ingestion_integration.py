@@ -21,6 +21,7 @@ from sqlalchemy import create_engine, event, inspect, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
+from video_streaming.scratch_paths import read_process_identity
 from video_streaming.workflows.artifact_store import ArtifactNotFound, S3ArtifactStore
 from video_streaming.workflows.incremental_ingestion import (
     IncrementalIngestionService,
@@ -36,7 +37,6 @@ from video_streaming.workflows.upload_admission import (
 )
 from video_streaming.workflows.domain import InvalidStateTransition
 from video_streaming.workflows.execution_plan import execution_plan_sha256
-from video_streaming.scratch_paths import read_process_identity
 from video_streaming.workflows.repository import (
     ArtifactRecord, JobRecord, OutboxRecord, StageRecord,
     WorkflowRecord, WorkflowRepository, WorkflowTenantDispatchCursorRecord,
@@ -155,7 +155,9 @@ def _reserve_upload_admission_in_process(
             request_id, timeout_seconds=30
         )
         if reservation is None:
-            result_queue.put(("error", request_id, "reservation timed out", os.getpid()))
+            result_queue.put((
+                "error", request_id, "reservation timed out", os.getpid()
+            ))
             return
         result_queue.put((
             "acquired", request_id, reservation["tenant_id"], os.getpid()
