@@ -8,9 +8,11 @@ import multiprocessing
 import os
 import tempfile
 import threading
+import time
 import unittest
-from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from queue import Empty
 from uuid import uuid4
 
 import boto3
@@ -123,15 +125,67 @@ def _accept_chunk_then_exit_process(
     and os.environ.get("WORKFLOW_TEST_S3_ENDPOINT"),
     "PostgreSQL + S3-compatible integration services are not configured",
 )
+def _reserve_upload_admission_in_process(
+        database_url, request_id, worker_id, boot_id, result_queue):
+    """Reserve and finish one admission request in an independent process."""
+    engine = create_engine(database_url, future=True, pool_pre_ping=True)
+    sessions = sessionmaker(bind=engine, future=True)
+
+    def acquire_slot(tenant_key, wait=False):
+        return {"tenant_key": tenant_key}
+
+    def release_slot(_slot):
+        return None
+
+    coordinator = UploadAdmissionCoordinator(
+        sessions,
+        acquire_slot,
+        release_slot,
+        worker_id=worker_id,
+        boot_id=boot_id,
+        max_concurrent_uploads=1,
+        max_concurrent_uploads_per_tenant=1,
+        max_queued_uploads=10,
+        max_queued_uploads_per_tenant=5,
+        lease_ttl_seconds=30,
+    )
+    try:
+        reservation = coordinator.wait_for_reservation(
+            request_id, timeout_seconds=30
+        )
+        if reservation is None:
+            result_queue.put(("error", request_id, "reservation timed out", os.getpid()))
+            return
+        result_queue.put((
+            "acquired", request_id, reservation["tenant_id"], os.getpid()
+        ))
+        time.sleep(0.05)
+        coordinator.release_connection(reservation)
+        if not coordinator.complete_with_retry(reservation):
+            result_queue.put(("error", request_id, "completion was not persisted", os.getpid()))
+            return
+        result_queue.put((
+            "done", request_id, reservation["tenant_id"], os.getpid()
+        ))
+    except Exception as exc:  # noqa: BLE001 - report any worker failure to the parent
+        result_queue.put(("error", request_id, repr(exc), os.getpid()))
+    finally:
+        engine.dispose()
+
+
 class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         database_url = os.environ.get("WORKFLOW_DATABASE_URL")
         endpoint = os.environ.get("WORKFLOW_TEST_S3_ENDPOINT")
         if not database_url or not database_url.startswith("postgresql"):
-            raise RuntimeError("WORKFLOW_DATABASE_URL must point to PostgreSQL")
+            raise unittest.SkipTest(
+                "PostgreSQL/S3 acceptance requires WORKFLOW_DATABASE_URL"
+            )
         if not endpoint:
-            raise RuntimeError("WORKFLOW_TEST_S3_ENDPOINT is required")
+            raise unittest.SkipTest(
+                "PostgreSQL/S3 acceptance requires WORKFLOW_TEST_S3_ENDPOINT"
+            )
         cls.database_url = database_url
         cls.endpoint = endpoint
 
@@ -352,6 +406,146 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             reconcile_object=reconcile_object,
         )
         return coordinator, acquired, released
+
+    def test_upload_admission_rejections_are_durable_and_queryable_by_tenant(self):
+        job_a, ingestion_a = self._create_tenant_ingestion("tenant-metrics-a", "a")
+        job_b, ingestion_b = self._create_tenant_ingestion("tenant-metrics-b", "b")
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            max_queued=1,
+            max_queued_per_tenant=1,
+        )
+        request_a = coordinator.enqueue(
+            ingestion_a, job_a, "tenant-metrics-a", str(uuid4()),
+            "s3://video-test/" + ingestion_a + "/metrics-a", 5,
+        )
+        with self.assertRaises(UploadAdmissionBackpressure):
+            coordinator.enqueue(
+                ingestion_b, job_b, "tenant-metrics-b", str(uuid4()),
+                "s3://video-test/" + ingestion_b + "/metrics-b", 5,
+            )
+
+        repository = WorkflowRepository(None, engine=self.engine)
+        snapshot = repository.get_upload_admission_telemetry()
+        self.assertEqual(snapshot["queue_depth"], 1)
+        self.assertEqual(snapshot["active_reservations"], 0)
+        self.assertEqual(snapshot["rejections"]["global_queue_full"], 1)
+        self.assertEqual(snapshot["outcomes"]["enqueued"], 2)
+        self.assertEqual(snapshot["outcomes"]["cancelled"], 1)
+
+        tenant_stats = repository.get_upload_admission_tenant_stats()
+        self.assertEqual(len(tenant_stats), 2)
+        rejected = next(
+            item for item in tenant_stats
+            if item["tenant_key"] == coordinator._tenant_key("tenant-metrics-b")
+        )
+        self.assertEqual(rejected["states"]["cancelled"], 1)
+        self.assertEqual(rejected["rejections"]["global_queue_full"], 1)
+        queued = next(
+            item for item in tenant_stats
+            if item["tenant_key"] == coordinator._tenant_key("tenant-metrics-a")
+        )
+        self.assertEqual(queued["states"]["queued"], 1)
+        self.assertEqual(coordinator.get_state(request_a), "QUEUED")
+
+    def test_upload_admission_fairness_and_capacity_across_independent_processes(self):
+        tenant_requests = {}
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            max_concurrent=1,
+            max_per_tenant=1,
+            max_queued=10,
+            max_queued_per_tenant=5,
+        )
+        for tenant in ("tenant-process-a", "tenant-process-b", "tenant-process-c"):
+            job_id, ingestion_id = self._create_tenant_ingestion(tenant, tenant[-1])
+            tenant_requests[tenant] = []
+            for index in range(2):
+                request_id = coordinator.enqueue(
+                    ingestion_id,
+                    job_id,
+                    tenant,
+                    str(uuid4()),
+                    "s3://video-test/{}/process-{}".format(ingestion_id, index),
+                    30,
+                )
+                tenant_requests[tenant].append(request_id)
+
+        request_ids = [
+            request_id
+            for requests in tenant_requests.values()
+            for request_id in requests
+        ]
+        context = multiprocessing.get_context("spawn")
+        result_queue = context.Queue()
+        database_url = self.engine.url.render_as_string(hide_password=False)
+        processes = [
+            context.Process(
+                target=_reserve_upload_admission_in_process,
+                args=(
+                    database_url,
+                    request_id,
+                    "integration-host",
+                    "integration-boot",
+                    result_queue,
+                ),
+            )
+            for request_id in request_ids
+        ]
+        for process in processes:
+            process.start()
+
+        completed = set()
+        acquired = set()
+        errors = []
+        while len(completed) < len(request_ids):
+            try:
+                message = result_queue.get(timeout=30)
+            except Empty:
+                errors.append("timed out waiting for independent admission workers")
+                break
+            kind, request_id, tenant_id, _pid = message
+            if kind == "acquired":
+                acquired.add(request_id)
+            elif kind == "error":
+                errors.append("{}: {}".format(request_id, tenant_id))
+                completed.add(request_id)
+            elif kind == "done":
+                completed.add(request_id)
+
+        for process in processes:
+            process.join(timeout=10)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+                errors.append("independent admission worker did not exit")
+            if process.exitcode not in (0, None):
+                errors.append("independent admission worker exited {}".format(
+                    process.exitcode
+                ))
+        self.assertEqual(errors, [])
+        self.assertEqual(acquired, set(request_ids))
+
+        with self.sessions() as session:
+            rows = (
+                session.query(UploadAdmissionRequestRecord)
+                .filter(UploadAdmissionRequestRecord.id.in_(request_ids))
+                .order_by(
+                    UploadAdmissionRequestRecord.reserved_at.asc(),
+                    UploadAdmissionRequestRecord.id.asc(),
+                )
+                .all()
+            )
+        self.assertEqual(len(rows), 6)
+        self.assertTrue(all(row.state == "RELEASED" for row in rows))
+        self.assertTrue(all(row.reserved_at is not None for row in rows))
+        self.assertTrue(all(row.released_at is not None for row in rows))
+
+        admitted_tenants = [row.tenant_id for row in rows]
+        self.assertEqual(len(set(admitted_tenants[:3])), 3)
+        self.assertEqual(len(set(admitted_tenants[3:])), 3)
+        for index in range(len(rows) - 1):
+            previous = rows[index]
+            following = rows[index + 1]
+            self.assertLessEqual(previous.released_at, following.reserved_at)
 
     def test_durable_upload_admission_rotates_tenant_heads_and_counts_reservations(self):
         job_a, ingestion_a = self._create_tenant_ingestion("tenant-a", "a")

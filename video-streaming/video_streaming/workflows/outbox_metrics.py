@@ -1,4 +1,4 @@
-"""Private, dependency-free Prometheus exporter for durable workflow outbox state."""
+"""Private, dependency-free Prometheus exporter for workflow and upload admission state."""
 
 import ipaddress
 import logging
@@ -15,6 +15,18 @@ OUTCOMES = (
     "publish", "retry", "dead_letter", "cancel", "lease_loss", "manual_replay",
 )
 TERMINATION_OUTCOMES = ("NATURAL_EXIT", "CGROUP_KILL", "SUPERVISOR_RESTART")
+UPLOAD_ADMISSION_STATES = (
+    "queued", "reserved", "reconcile_required", "released", "expired", "cancelled",
+)
+UPLOAD_ADMISSION_REJECTIONS = (
+    "global_queue_full",
+    "tenant_queue_full",
+    "queue_deadline_expired",
+    "admission_wait_deadline_expired",
+)
+UPLOAD_ADMISSION_OUTCOMES = (
+    "enqueued", "reserved", "released", "expired", "cancelled", "reconcile_required",
+)
 
 
 def _number(value):
@@ -75,7 +87,8 @@ def load_thresholds_from_env(config=None):
     return {"seconds": seconds, "totals": totals}
 
 
-def render_prometheus_metrics(snapshot, thresholds=None):
+def render_prometheus_metrics(
+        snapshot, thresholds=None, upload_admission_snapshot=None):
     """Render fixed names and fixed labels only; never interpolate identifiers."""
     if not isinstance(snapshot, dict):
         raise ValueError("telemetry snapshot must be an object")
@@ -154,6 +167,157 @@ def render_prometheus_metrics(snapshot, thresholds=None):
         "video_workflow_capacity_supervisor_reconciliations_total {}".format(reconciled),
     ])
 
+    if upload_admission_snapshot is not None:
+        admission = upload_admission_snapshot
+        if not isinstance(admission, dict):
+            raise ValueError("upload admission telemetry snapshot must be an object")
+        admission_states = admission.get("states")
+        admission_rejections = admission.get("rejections")
+        admission_outcomes = admission.get("outcomes")
+        if (
+            not isinstance(admission_states, dict)
+            or not isinstance(admission_rejections, dict)
+            or not isinstance(admission_outcomes, dict)
+        ):
+            raise ValueError("upload admission telemetry snapshot is incomplete")
+
+        lines.extend([
+            "# HELP video_workflow_upload_admission_requests Current durable admission requests by state.",
+            "# TYPE video_workflow_upload_admission_requests gauge",
+        ])
+        for state in UPLOAD_ADMISSION_STATES:
+            value = admission_states.get(state, 0)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError("upload admission state counts must be nonnegative integers")
+            lines.append(
+                'video_workflow_upload_admission_requests{{state="{0}"}} {1}'.format(
+                    state, value
+                )
+            )
+
+        for metric, help_text in (
+            (
+                "video_workflow_upload_admission_queue_depth",
+                "Current number of queued upload admission requests.",
+            ),
+            (
+                "video_workflow_upload_admission_active_reservations",
+                "Current number of active or reconciliation-required upload reservations.",
+            ),
+        ):
+            value = admission.get(
+                "queue_depth" if metric.endswith("queue_depth")
+                else "active_reservations"
+            )
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError("upload admission gauges must be nonnegative integers")
+            lines.extend([
+                "# HELP {} {}".format(metric, help_text),
+                "# TYPE {} gauge".format(metric),
+                "{} {}".format(metric, value),
+            ])
+
+        oldest_admission = admission.get("oldest_queue_age_seconds")
+        if oldest_admission is not None:
+            if (
+                isinstance(oldest_admission, bool)
+                or not isinstance(oldest_admission, (int, float))
+                or not math.isfinite(float(oldest_admission))
+                or oldest_admission < 0
+            ):
+                raise ValueError("oldest upload queue age must be finite and nonnegative")
+            lines.extend([
+                "# HELP video_workflow_upload_admission_oldest_queue_age_seconds Age of the oldest queued upload admission request.",
+                "# TYPE video_workflow_upload_admission_oldest_queue_age_seconds gauge",
+                "video_workflow_upload_admission_oldest_queue_age_seconds {}".format(
+                    _number(oldest_admission)
+                ),
+            ])
+
+        lines.extend([
+            "# HELP video_workflow_upload_admission_rejection_records Durable rejected admission attempts by fixed reason code.",
+            "# TYPE video_workflow_upload_admission_rejection_records gauge",
+        ])
+        for reason in UPLOAD_ADMISSION_REJECTIONS:
+            value = admission_rejections.get(reason, 0)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError("upload admission rejection counts must be nonnegative integers")
+            lines.append(
+                'video_workflow_upload_admission_rejection_records{{reason="{0}"}} {1}'.format(
+                    reason, value
+                )
+            )
+
+        lines.extend([
+            "# HELP video_workflow_upload_admission_outcome_records Durable admission request records by aggregate outcome.",
+            "# TYPE video_workflow_upload_admission_outcome_records gauge",
+        ])
+        for outcome in UPLOAD_ADMISSION_OUTCOMES:
+            value = admission_outcomes.get(outcome, 0)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError("upload admission outcome counts must be nonnegative integers")
+            lines.append(
+                'video_workflow_upload_admission_outcome_records{{outcome="{0}"}} {1}'.format(
+                    outcome, value
+                )
+            )
+
+        for metric_prefix, sample_prefix, help_text in (
+            (
+                "queue_wait",
+                "queue_wait",
+                "Sampled time from enqueue to durable reservation.",
+            ),
+            (
+                "wait",
+                "admission_wait",
+                "Sampled time from enqueue to upload start.",
+            ),
+        ):
+            for quantile in ("p50", "p95"):
+                metric_name = (
+                    "video_workflow_upload_admission_{}_{}_seconds".format(
+                        metric_prefix, quantile
+                    )
+                )
+                value = admission.get("{}_{}_seconds".format(
+                    sample_prefix, quantile
+                ))
+                if value is None:
+                    continue
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(float(value))
+                    or value < 0
+                ):
+                    raise ValueError("upload admission wait quantiles must be finite and nonnegative")
+                lines.extend([
+                    "# HELP {} {} {}".format(metric_name, quantile, help_text),
+                    "# TYPE {} gauge".format(metric_name),
+                    "{} {}".format(metric_name, _number(value)),
+                ])
+            sample_count = admission.get("{}_sample_count".format(sample_prefix))
+            if (
+                isinstance(sample_count, bool)
+                or not isinstance(sample_count, int)
+                or sample_count < 0
+            ):
+                raise ValueError("upload admission wait sample counts must be nonnegative integers")
+            sample_metric = (
+                "video_workflow_upload_admission_{}_sample_count".format(
+                    metric_prefix
+                )
+            )
+            lines.extend([
+                "# HELP {} Number of rows in the bounded recent wait sample.".format(
+                    sample_metric
+                ),
+                "# TYPE {} gauge".format(sample_metric),
+                "{} {}".format(sample_metric, sample_count),
+            ])
+
+
     last_success = snapshot.get("last_success_timestamp_seconds")
     if (
             isinstance(last_success, bool)
@@ -216,7 +380,7 @@ def create_metrics_handler(repository, thresholds=None, query_timeout_ms=2000):
         raise ValueError("query_timeout_ms must be between 1 and 30000")
 
     class MetricsHandler(BaseHTTPRequestHandler):
-        server_version = "VideoServiceOutboxMetrics/1.0"
+        server_version = "VideoServiceWorkflowMetrics/1.0"
         sys_version = ""
 
         def log_message(self, _format, *_args):
@@ -241,9 +405,20 @@ def create_metrics_handler(repository, thresholds=None, query_timeout_ms=2000):
                 snapshot = repository.get_outbox_telemetry(
                     statement_timeout_ms=query_timeout_ms
                 )
+                admission_snapshot = None
+                if path == "/metrics":
+                    admission_getter = getattr(
+                        repository, "get_upload_admission_telemetry", None
+                    )
+                    if admission_getter is not None:
+                        admission_snapshot = admission_getter(
+                            statement_timeout_ms=query_timeout_ms
+                        )
                 body = (
                     "ok\n" if path == "/healthz"
-                    else render_prometheus_metrics(snapshot, thresholds)
+                    else render_prometheus_metrics(
+                        snapshot, thresholds, admission_snapshot
+                    )
                 )
             except Exception:
                 logger.warning("workflow_outbox_metrics_observation_failed")

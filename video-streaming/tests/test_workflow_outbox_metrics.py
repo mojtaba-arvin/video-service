@@ -3,10 +3,9 @@
 import json
 import threading
 import unittest
-from pathlib import Path
 from datetime import timedelta
-from urllib.error import HTTPError
-from urllib.request import urlopen
+from http.client import HTTPConnection
+from pathlib import Path
 from uuid import uuid4
 
 from sqlalchemy import create_engine, select
@@ -23,8 +22,22 @@ from video_streaming.workflows.repository import (
 )
 
 
+def _local_http_get(server, path):
+    connection = HTTPConnection(
+        "127.0.0.1", server.server_address[1], timeout=2
+    )
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        return response.status, response.getheader("Content-Type"), response.read()
+    finally:
+        connection.close()
+
+
 class _TelemetryRepository:
-    def __init__(self, snapshot=None, error=None):
+    def __init__(
+        self, snapshot=None, error=None, admission_snapshot=None, admission_error=None
+    ):
         self.snapshot = snapshot or {
             "states": {
                 "pending": 0, "processing": 0, "published": 0,
@@ -44,11 +57,43 @@ class _TelemetryRepository:
             "last_success_timestamp_seconds": 1795866000.0,
         }
         self.error = error
+        self.admission_snapshot = admission_snapshot or {
+            "states": {
+                "queued": 0, "reserved": 0, "reconcile_required": 0,
+                "released": 0, "expired": 0, "cancelled": 0,
+            },
+            "queue_depth": 0,
+            "active_reservations": 0,
+            "oldest_queue_age_seconds": None,
+            "queue_wait_p50_seconds": None,
+            "queue_wait_p95_seconds": None,
+            "queue_wait_sample_count": 0,
+            "admission_wait_p50_seconds": None,
+            "admission_wait_p95_seconds": None,
+            "admission_wait_sample_count": 0,
+            "rejections": {
+                "global_queue_full": 0,
+                "tenant_queue_full": 0,
+                "queue_deadline_expired": 0,
+                "admission_wait_deadline_expired": 0,
+            },
+            "outcomes": {
+                "enqueued": 0, "reserved": 0, "released": 0,
+                "expired": 0, "cancelled": 0, "reconcile_required": 0,
+            },
+            "last_success_timestamp_seconds": 1795866000.0,
+        }
+        self.admission_error = admission_error
 
     def get_outbox_telemetry(self, statement_timeout_ms=2000):
         if self.error:
             raise self.error
         return self.snapshot
+
+    def get_upload_admission_telemetry(self, statement_timeout_ms=2000):
+        if self.admission_error:
+            raise self.admission_error
+        return self.admission_snapshot
 
 
 class WorkflowOutboxTelemetryTests(unittest.TestCase):
@@ -166,6 +211,81 @@ class WorkflowOutboxTelemetryTests(unittest.TestCase):
         self.assertNotIn("tenant", body)
         self.assertNotIn(str(uuid4()), body)
 
+    def test_prometheus_exports_admission_waits_rejections_and_fixed_outcomes(self):
+        snapshot = _TelemetryRepository().snapshot
+        admission = _TelemetryRepository().admission_snapshot
+        admission.update({
+            "states": {
+                "queued": 3, "reserved": 1, "reconcile_required": 1,
+                "released": 8, "expired": 2, "cancelled": 4,
+            },
+            "queue_depth": 3,
+            "active_reservations": 2,
+            "oldest_queue_age_seconds": 12.5,
+            "queue_wait_p50_seconds": 0.2,
+            "queue_wait_p95_seconds": 1.5,
+            "queue_wait_sample_count": 3,
+            "admission_wait_p50_seconds": 0.3,
+            "admission_wait_p95_seconds": 2.0,
+            "admission_wait_sample_count": 3,
+            "rejections": {
+                "global_queue_full": 2,
+                "tenant_queue_full": 1,
+                "queue_deadline_expired": 3,
+                "admission_wait_deadline_expired": 4,
+            },
+            "outcomes": {
+                "enqueued": 20, "reserved": 14, "released": 8,
+                "expired": 2, "cancelled": 4, "reconcile_required": 1,
+            },
+        })
+        body = render_prometheus_metrics(
+            snapshot, upload_admission_snapshot=admission
+        )
+        self.assertIn("video_workflow_upload_admission_queue_depth 3", body)
+        self.assertIn("video_workflow_upload_admission_active_reservations 2", body)
+        self.assertIn(
+            'video_workflow_upload_admission_rejection_records{reason="global_queue_full"} 2',
+            body,
+        )
+        self.assertIn(
+            'video_workflow_upload_admission_outcome_records{outcome="reserved"} 14',
+            body,
+        )
+        self.assertIn(
+            "video_workflow_upload_admission_queue_wait_p95_seconds 1.5",
+            body,
+        )
+        self.assertIn(
+            "video_workflow_upload_admission_wait_p95_seconds 2",
+            body,
+        )
+        self.assertIn(
+            "video_workflow_upload_admission_queue_wait_sample_count 3",
+            body,
+        )
+        self.assertNotIn("tenant_id", body)
+        self.assertNotIn("tenant_key", body)
+
+    def test_prometheus_rejects_unbounded_admission_labels_and_wait_samples(self):
+        snapshot = _TelemetryRepository().snapshot
+        admission = _TelemetryRepository().admission_snapshot
+        canary = "tenant-secret-" + uuid4().hex
+        admission["states"][canary] = 9
+        admission["rejections"][canary] = 9
+        admission["outcomes"][canary] = 9
+        admission["tenant_key"] = canary
+        body = render_prometheus_metrics(
+            snapshot, upload_admission_snapshot=admission
+        )
+        self.assertNotIn(canary, body)
+        self.assertNotIn("tenant_key", body)
+        admission["queue_wait_p95_seconds"] = float("nan")
+        with self.assertRaises(ValueError):
+            render_prometheus_metrics(
+                snapshot, upload_admission_snapshot=admission
+            )
+
     def test_prometheus_labels_reject_secret_canaries_and_untrusted_snapshot_fields(self):
         callback_canary = "callback-canary-" + uuid4().hex
         signing_canary = "signing-canary-" + uuid4().hex
@@ -225,18 +345,33 @@ class WorkflowOutboxTelemetryTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.daemon = True
         thread.start()
-        base = "http://127.0.0.1:{}".format(server.server_address[1])
         try:
-            with urlopen(base + "/metrics", timeout=2) as response:
-                self.assertEqual(response.status, 200)
-                self.assertIn("version=0.0.4", response.headers["Content-Type"])
-                body = response.read().decode("utf-8")
-                self.assertIn("video_workflow_outbox_events", body)
-            with urlopen(base + "/healthz", timeout=2) as response:
-                self.assertEqual(response.read(), b"ok\n")
-            with self.assertRaises(HTTPError) as error:
-                urlopen(base + "/admin", timeout=2)
-            self.assertEqual(error.exception.code, 404)
+            status, content_type, body = _local_http_get(server, "/metrics")
+            self.assertEqual(status, 200)
+            self.assertIn("version=0.0.4", content_type)
+            self.assertIn("video_workflow_outbox_events", body.decode("utf-8"))
+            status, _content_type, body = _local_http_get(server, "/healthz")
+            self.assertEqual(status, 200)
+            self.assertEqual(body, b"ok\n")
+            status, _content_type, _body = _local_http_get(server, "/admin")
+            self.assertEqual(status, 404)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_admission_database_failure_returns_503_without_zero_metrics(self):
+        repository = _TelemetryRepository(
+            admission_error=RuntimeError("admission database unavailable")
+        )
+        server = create_metrics_server(repository, host="127.0.0.1", port=0)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.daemon = True
+        thread.start()
+        try:
+            status, _content_type, body = _local_http_get(server, "/metrics")
+            self.assertEqual(status, 503)
+            self.assertEqual(body, b"telemetry unavailable\n")
         finally:
             server.shutdown()
             server.server_close()
@@ -248,12 +383,10 @@ class WorkflowOutboxTelemetryTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.daemon = True
         thread.start()
-        url = "http://127.0.0.1:{}/metrics".format(server.server_address[1])
         try:
-            with self.assertRaises(HTTPError) as error:
-                urlopen(url, timeout=2)
-            self.assertEqual(error.exception.code, 503)
-            self.assertEqual(error.exception.read(), b"telemetry unavailable\n")
+            status, _content_type, body = _local_http_get(server, "/metrics")
+            self.assertEqual(status, 503)
+            self.assertEqual(body, b"telemetry unavailable\n")
         finally:
             server.shutdown()
             server.server_close()

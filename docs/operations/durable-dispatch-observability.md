@@ -11,8 +11,9 @@ PostgreSQL is authoritative for outbox state and append-only workflow events. Ce
 The repository implements a dependency-free Prometheus text exporter served at `/metrics` and `/healthz`. The current `develop` baseline is `41b30f06ca6f716621dbe97c26bf0c2ce4451e4d` (PR #463); the deployment evidence ledger below remains NOT RUN:
 
 - Loopback bind (`127.0.0.1:9108`) by default. Non-loopback binding requires explicit `WORKFLOW_OUTBOX_METRICS_ALLOW_REMOTE=true` and must remain behind an internal network policy.
-- Fixed bounded labels only: outbox state and relay outcome. No Job, Workflow, Outbox, tenant, operator, URL, filename, plan fingerprint, task ID, or arbitrary exception labels.
-- State counts are read from PostgreSQL; oldest-pending age is omitted when the queue is empty, not coerced to zero.
+- Fixed bounded labels only: outbox state and relay outcome, plus upload-admission state, fixed rejection reason and aggregate outcome. No Job, Workflow, Outbox, tenant, operator, URL, filename, plan fingerprint, task ID, or arbitrary exception labels.
+- State counts are read from PostgreSQL; oldest-pending and oldest-upload-queue ages are omitted when their queues are empty, not coerced to zero.
+- Upload-admission queue-wait and enqueue-to-upload-start p50/p95 percentile gauges use a bounded recent sample (at most 1,000 rows). Durable request rows retain tenant-scoped state and fixed rejection reason codes; these are queryable through the restricted `admission-stats` CLI command, never exposed as Prometheus tenant labels.
 - Durable outcomes include publish, retry, dead-letter, cancellation, lease loss and manual replay.
 - PostgreSQL statement timeout is bounded. An observation failure returns HTTP 503 with no metric samples; it never emits fabricated zeroes.
 - Threshold gauges are omitted unless explicitly configured from an accepted measured staging baseline. No numeric SLO or alert threshold is invented.
@@ -26,7 +27,8 @@ The importable Grafana dashboard template is
 [`dashboards/durable-dispatch.json`](dashboards/durable-dispatch.json). It
 covers outbox state counts, oldest pending age, durable outcome rates, lease
 loss, retries/dead letters, telemetry freshness, cancellations, audited replay
-requests and current DEAD rows.
+requests, current DEAD rows, upload-admission queue depth, active reservations,
+queue/admission wait samples, durable rejection reasons and aggregate outcomes.
 
 The template has no embedded alert thresholds or staging datasource URL. Bind
 it to the private Prometheus scrape target only after deployment, then export
@@ -70,6 +72,7 @@ From `video-streaming/`:
 
 ```sh
 PYTHONPATH=. python -m video_streaming.workflows.outbox_admin stats
+PYTHONPATH=. python -m video_streaming.workflows.outbox_admin admission-stats --limit 100
 PYTHONPATH=. python -m video_streaming.workflows.outbox_admin metrics-server
 PYTHONPATH=. python -m video_streaming.workflows.outbox_admin dead --limit 100
 PYTHONPATH=. python -m video_streaming.workflows.outbox_admin inspect <outbox-id>
@@ -120,6 +123,18 @@ notification acknowledgement, baseline-derived thresholds or on-call route.
 The run below is historical repository evidence on its recorded SHA, not evidence for the current `develop` baseline or a deployed environment. The deployment-only evidence ledger above therefore remains NOT RUN; do not
 mark Issue #215 accepted from this artifact.
 
+## Upload admission observability
+
+The shared `/metrics` endpoint includes these bounded-cardinality upload-admission families:
+
+- `video_workflow_upload_admission_requests{state}` for current request rows by fixed state.
+- `video_workflow_upload_admission_queue_depth` and `video_workflow_upload_admission_active_reservations` for current queue/capacity gauges.
+- `video_workflow_upload_admission_queue_wait_p50_seconds`, `video_workflow_upload_admission_queue_wait_p95_seconds`, `video_workflow_upload_admission_wait_p50_seconds`, and `video_workflow_upload_admission_wait_p95_seconds` gauges from the bounded recent sample, with corresponding sample-count gauges.
+- `video_workflow_upload_admission_rejection_records{reason}` for the fixed `global_queue_full`, `tenant_queue_full`, `queue_deadline_expired`, and `admission_wait_deadline_expired` reason codes.
+- `video_workflow_upload_admission_outcome_records{outcome}` for aggregate durable request outcomes.
+
+Queue-capacity rejections are committed as `CANCELLED` request rows before backpressure is returned, so their reason codes remain queryable. Use `admission-stats` to inspect per-tenant keys and durable state/reason counts. Do not add tenant keys or tenant IDs to scrape labels. The bounded sample is an operational trend signal, not a latency SLO; derive thresholds only from an accepted staging baseline.
+
 ## Related
 
 - [Durable VOD release and rollback runbook](durable-vod-release-runbook.md)
@@ -150,3 +165,7 @@ ring: monitor the supervisor sweep's `disabled` or
 `invalid_key_configuration` result separately. Missing signing keys prevent
 new receipts but do not prevent an already-authenticated, persisted receipt
 from being re-applied after lease expiry.
+
+## Upload-admission telemetry rollout boundary
+
+The upload-admission metric families and dashboard panels are implemented by PR #581, but their presence in the exporter is not a production acceptance claim. Keep the durable upload-admission feature disabled until the independent-process fairness/starvation, worker-death/restart, lease-renewal, cross-host fencing, and approved workload evidence in #580, #582, and #301 is complete. Queue-wait p50/p95 values are bounded recent-sample trend signals, not contractual latency SLOs; set thresholds only from a reproducible staging baseline. Per-tenant diagnostics remain restricted to the administrative CLI and must never become Prometheus labels.

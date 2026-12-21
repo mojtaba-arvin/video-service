@@ -9,7 +9,12 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from video_streaming.workflows.repository import Base, JobRecord, utcnow
+from video_streaming.workflows.repository import (
+    Base,
+    JobRecord,
+    WorkflowRepository,
+    utcnow,
+)
 from video_streaming.workflows.incremental_ingestion import (
     IngestionSessionRecord,
     UploadAdmissionRequestRecord,
@@ -72,7 +77,7 @@ class UploadAdmissionHostFencingTests(unittest.TestCase):
         return job_id, ingestion_id
 
     def _request(self, worker_id="remote-worker", boot_id="remote-boot",
-                 lease_expires_at=None, state="RESERVED"):
+                 lease_expires_at=None, state="RESERVED", last_error=None):
         now = utcnow()
         request_id = str(uuid.uuid4())
         chunk_id = str(uuid.uuid4())
@@ -89,6 +94,7 @@ class UploadAdmissionHostFencingTests(unittest.TestCase):
                 (self.ingestion_id + chunk_id + "0").encode("utf-8")
             ).hexdigest(),
             "state": state,
+            "last_error": last_error,
             "attempts": 1 if state == "RESERVED" else 0,
             "available_at": now,
             "deadline_at": now + timedelta(minutes=5),
@@ -366,6 +372,25 @@ class UploadAdmissionHostFencingTests(unittest.TestCase):
             stored_remote = session.get(UploadAdmissionRequestRecord, remote["id"])
             self.assertEqual(stored_remote.state, "RESERVED")
             self.assertEqual(stored_remote.worker_id, "other-worker")
+
+
+    def test_admission_stats_limit_counts_all_groups_for_selected_tenant(self):
+        self._request(state="CANCELLED", last_error="global_queue_full")
+        self._request(state="CANCELLED", last_error="tenant_queue_full")
+        repository = WorkflowRepository(None, engine=self.engine)
+
+        stats = repository.get_upload_admission_tenant_stats(limit=1)
+
+        self.assertEqual(len(stats), 1)
+        self.assertEqual(stats[0]["tenant_key"], "system")
+        self.assertEqual(stats[0]["states"]["cancelled"], 2)
+        self.assertEqual(
+            stats[0]["rejections"],
+            {
+                "global_queue_full": 1,
+                "tenant_queue_full": 1,
+            },
+        )
 
 
 if __name__ == "__main__":

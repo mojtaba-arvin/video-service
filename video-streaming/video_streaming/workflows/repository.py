@@ -10361,6 +10361,262 @@ class WorkflowRepository:
             "last_success_timestamp_seconds": now.timestamp(),
         }
 
+    def get_upload_admission_telemetry(self, now=None, statement_timeout_ms=2000):
+        """Return bounded-cardinality upload admission metrics and recent waits."""
+        if (
+            isinstance(statement_timeout_ms, bool)
+            or not isinstance(statement_timeout_ms, int)
+            or not 1 <= statement_timeout_ms <= 30000
+        ):
+            raise ValueError("statement_timeout_ms must be between 1 and 30000")
+        now = now or utcnow()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+
+        # Import lazily to avoid the repository/ingestion service import cycle.
+        from video_streaming.workflows.incremental_ingestion import (
+            UploadAdmissionRequestRecord,
+        )
+
+        state_names = (
+            "QUEUED", "RESERVED", "RECONCILE_REQUIRED",
+            "RELEASED", "EXPIRED", "CANCELLED",
+        )
+        rejection_reasons = (
+            "global_queue_full",
+            "tenant_queue_full",
+            "queue_deadline_expired",
+            "admission_wait_deadline_expired",
+        )
+        with self._session.begin() as session:
+            if session.bind.dialect.name == "postgresql":
+                session.execute(
+                    text("SELECT set_config('statement_timeout', :timeout, true)"),
+                    {"timeout": "{}ms".format(statement_timeout_ms)},
+                )
+            state_rows = session.execute(
+                select(
+                    UploadAdmissionRequestRecord.state,
+                    func.count(UploadAdmissionRequestRecord.id),
+                ).group_by(UploadAdmissionRequestRecord.state)
+            ).all()
+            state_counts = {
+                state: int(count) for state, count in state_rows
+            }
+            oldest = session.execute(
+                select(func.min(UploadAdmissionRequestRecord.created_at)).where(
+                    UploadAdmissionRequestRecord.state == "QUEUED"
+                )
+            ).scalar_one_or_none()
+            if oldest is not None and (
+                oldest.tzinfo is None or oldest.utcoffset() is None
+            ):
+                oldest = oldest.replace(tzinfo=timezone.utc)
+
+            rejection_rows = session.execute(
+                select(
+                    UploadAdmissionRequestRecord.last_error,
+                    func.count(UploadAdmissionRequestRecord.id),
+                )
+                .where(
+                    UploadAdmissionRequestRecord.last_error.in_(rejection_reasons)
+                )
+                .group_by(UploadAdmissionRequestRecord.last_error)
+            ).all()
+            rejection_counts = {
+                reason: int(count) for reason, count in rejection_rows
+            }
+
+            total_requests = session.execute(
+                select(func.count(UploadAdmissionRequestRecord.id))
+            ).scalar_one()
+            reserved_requests = session.execute(
+                select(func.count(UploadAdmissionRequestRecord.id)).where(
+                    UploadAdmissionRequestRecord.reserved_at.isnot(None)
+                )
+            ).scalar_one()
+            outcome_rows = session.execute(
+                select(
+                    UploadAdmissionRequestRecord.state,
+                    func.count(UploadAdmissionRequestRecord.id),
+                )
+                .where(
+                    UploadAdmissionRequestRecord.state.in_(
+                        ("RELEASED", "EXPIRED", "CANCELLED", "RECONCILE_REQUIRED")
+                    )
+                )
+                .group_by(UploadAdmissionRequestRecord.state)
+            ).all()
+            outcome_counts = {
+                state: int(count) for state, count in outcome_rows
+            }
+
+            recent_rows = session.execute(
+                select(
+                    UploadAdmissionRequestRecord.created_at,
+                    UploadAdmissionRequestRecord.reserved_at,
+                    UploadAdmissionRequestRecord.upload_started_at,
+                )
+                .where(
+                    or_(
+                        UploadAdmissionRequestRecord.reserved_at.isnot(None),
+                        UploadAdmissionRequestRecord.upload_started_at.isnot(None),
+                    )
+                )
+                .order_by(UploadAdmissionRequestRecord.updated_at.desc())
+                .limit(1000)
+            ).all()
+
+        def _as_utc(value):
+            if value is not None and (
+                value.tzinfo is None or value.utcoffset() is None
+            ):
+                return value.replace(tzinfo=timezone.utc)
+            return value
+
+        queue_wait_samples = []
+        admission_wait_samples = []
+        for created_at, reserved_at, upload_started_at in recent_rows:
+            created_at = _as_utc(created_at)
+            reserved_at = _as_utc(reserved_at)
+            upload_started_at = _as_utc(upload_started_at)
+            if reserved_at is not None:
+                queue_wait_samples.append(
+                    max(0.0, (reserved_at - created_at).total_seconds())
+                )
+            if upload_started_at is not None:
+                admission_wait_samples.append(
+                    max(0.0, (upload_started_at - created_at).total_seconds())
+                )
+
+        def _sample_quantile(samples, quantile):
+            if not samples:
+                return None
+            ordered = sorted(samples)
+            index = max(0, min(len(ordered) - 1, int(
+                (len(ordered) * quantile) + 0.999999
+            ) - 1))
+            return ordered[index]
+
+        states = {
+            name.lower(): state_counts.get(name, 0)
+            for name in state_names
+        }
+        return {
+            "states": states,
+            "queue_depth": states["queued"],
+            "active_reservations": (
+                states["reserved"] + states["reconcile_required"]
+            ),
+            "oldest_queue_age_seconds": (
+                max(0.0, (now - oldest).total_seconds())
+                if oldest is not None else None
+            ),
+            "queue_wait_p50_seconds": _sample_quantile(queue_wait_samples, 0.50),
+            "queue_wait_p95_seconds": _sample_quantile(queue_wait_samples, 0.95),
+            "queue_wait_sample_count": len(queue_wait_samples),
+            "admission_wait_p50_seconds": _sample_quantile(admission_wait_samples, 0.50),
+            "admission_wait_p95_seconds": _sample_quantile(admission_wait_samples, 0.95),
+            "admission_wait_sample_count": len(admission_wait_samples),
+            "rejections": {
+                reason: rejection_counts.get(reason, 0)
+                for reason in rejection_reasons
+            },
+            "outcomes": {
+                "enqueued": int(total_requests or 0),
+                "reserved": int(reserved_requests or 0),
+                "released": outcome_counts.get("RELEASED", 0),
+                "expired": outcome_counts.get("EXPIRED", 0),
+                "cancelled": outcome_counts.get("CANCELLED", 0),
+                "reconcile_required": outcome_counts.get(
+                    "RECONCILE_REQUIRED", 0
+                ),
+            },
+            "last_success_timestamp_seconds": now.timestamp(),
+        }
+
+    def get_upload_admission_tenant_stats(
+        self, tenant_key=None, limit=100, statement_timeout_ms=2000
+    ):
+        """Return durable per-tenant state/reason counts; never used as metric labels."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be between 1 and 1000")
+        if (
+            isinstance(statement_timeout_ms, bool)
+            or not isinstance(statement_timeout_ms, int)
+            or not 1 <= statement_timeout_ms <= 30000
+        ):
+            raise ValueError("statement_timeout_ms must be between 1 and 30000")
+        if tenant_key is not None and (
+            not isinstance(tenant_key, str)
+            or not tenant_key.strip()
+            or len(tenant_key) > 264
+        ):
+            raise ValueError("tenant_key must be a non-empty bounded string")
+
+        from video_streaming.workflows.incremental_ingestion import (
+            UploadAdmissionRequestRecord,
+        )
+
+        query = select(
+            UploadAdmissionRequestRecord.tenant_key,
+            UploadAdmissionRequestRecord.state,
+            UploadAdmissionRequestRecord.last_error,
+            func.count(UploadAdmissionRequestRecord.id),
+        )
+        if tenant_key is not None:
+            selected_tenants = select(
+                UploadAdmissionRequestRecord.tenant_key
+            ).where(
+                UploadAdmissionRequestRecord.tenant_key == tenant_key
+            ).distinct()
+        else:
+            selected_tenants = (
+                select(UploadAdmissionRequestRecord.tenant_key)
+                .distinct()
+                .order_by(UploadAdmissionRequestRecord.tenant_key.asc())
+                .limit(limit)
+            )
+        query = (
+            query.where(
+                UploadAdmissionRequestRecord.tenant_key.in_(
+                    selected_tenants
+                )
+            )
+            .group_by(
+                UploadAdmissionRequestRecord.tenant_key,
+                UploadAdmissionRequestRecord.state,
+                UploadAdmissionRequestRecord.last_error,
+            )
+            .order_by(
+                UploadAdmissionRequestRecord.tenant_key.asc(),
+                UploadAdmissionRequestRecord.state.asc(),
+                UploadAdmissionRequestRecord.last_error.asc(),
+            )
+        )
+        with self._session.begin() as session:
+            if session.bind.dialect.name == "postgresql":
+                session.execute(
+                    text("SELECT set_config('statement_timeout', :timeout, true)"),
+                    {"timeout": "{}ms".format(statement_timeout_ms)},
+                )
+            rows = session.execute(query).all()
+
+        tenants = {}
+        for key, state, reason, count in rows:
+            item = tenants.setdefault(
+                key, {"tenant_key": key, "states": {}, "rejections": {}}
+            )
+            state_name = state.lower()
+            item["states"][state_name] = (
+                item["states"].get(state_name, 0) + int(count)
+            )
+            if reason:
+                item["rejections"][reason] = (
+                    item["rejections"].get(reason, 0) + int(count)
+                )
+        return list(tenants.values())
+
     def cancel_outbox_if_job_cancelled(self, outbox_id, lease_token, now=None):
         """Suppress dispatch when durable Job cancellation won before publish.
 
