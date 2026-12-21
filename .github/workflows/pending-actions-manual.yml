@@ -1,0 +1,55 @@
+name: Manually refresh pending work index
+run-name: Pending work index refresh ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Gateway correlation identifier for this refresh run
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    name: Rebuild current pending work
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: pending-actions-${{ github.repository }}
+      queue: single
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Check out trusted default-branch source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+
+      - name: Rebuild and publish the labeled Issue snapshot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: python scripts/github-repository-bootstrap/pending_actions.py
+
+      - name: Report snapshot publication
+        if: always()
+        run: |
+          {
+            printf '%s\n' '### Pending work index'
+            printf '%s\n' "- Storage: the open Issue labeled \`bootstrap:state\`"
+            printf '%s\n' "- Manual refresh request: $REQUEST_ID"
+            printf '%s\n' '- The state Issue is machine-maintained and is not an event trigger.'
+          } >> "$GITHUB_STEP_SUMMARY"

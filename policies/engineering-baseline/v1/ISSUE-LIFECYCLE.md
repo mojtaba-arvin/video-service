@@ -60,7 +60,9 @@ Rules:
 2. Execute repository-owned work that is possible now. Do not stop independent work because one external action is unavailable.
 3. Mocks and simulations prove only their stated local contract; never present them as live production, device, customer, or vendor evidence.
 4. Keep optional owner/third-party actions outside the active engineering backlog. Create a separate Issue only when the user explicitly requests tracking, target governance requires it, or an authoritative current requirement makes it mandatory and there is a concrete actor and evidence procedure.
-5. Do not keep an active agent-owned Issue when its only next action is an unavailable owner/third-party operation and no mandatory current-scope gate exists.
+5. When an owner-only or third-party action is a mandatory acceptance gate under an authoritative requirement or explicit user decision, it must remain visible as a tracking Issue with a concrete responsible actor, next action, and evidence procedure. Do not close a mandatory gate as not planned merely because the agent cannot perform it.
+6. Close an item as `not_planned` only after confirming that the underlying work is optional or deferred, no repository-owned work remains, and no explicit tracking requirement exists. This closure is a planning disposition, not evidence that the external action passed.
+7. Do not keep an active agent-owned Issue when its only next action is an unavailable owner/third-party operation and no mandatory current-scope gate exists.
 
 ## When an Issue is justified
 
