@@ -862,7 +862,9 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                         worker_id="integration-host-renew-fence-race",
                         boot_id="integration-boot-renew-fence-race",
                         operator_id="owner@example.test",
-                        reason="Controlled concurrent renew-versus-fence integration test.",
+                        reason=(
+                            "Controlled concurrent renew-versus-fence integration test."
+                        ),
                         evidence_ref="TEST-580-renew-fence-race",
                         expected_fence_epoch=0,
                     )
@@ -892,7 +894,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         self.assertEqual(coordinator.get_state(request_id), "RESERVED")
         coordinator.release_connection(reservation)
 
-    def test_upload_admission_keeps_capacity_after_session_loss_during_object_store_io(self):
+    def test_upload_admission_retains_capacity_after_session_loss_during_upload(self):
         job_id, ingestion_id = self._create_tenant_ingestion(
             "tenant-session-loss", "upload"
         )
