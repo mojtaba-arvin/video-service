@@ -3,9 +3,9 @@
 import json
 import threading
 import unittest
-from pathlib import Path
 from datetime import timedelta
 from http.client import HTTPConnection
+from pathlib import Path
 from uuid import uuid4
 
 from sqlalchemy import create_engine, select
@@ -23,7 +23,9 @@ from video_streaming.workflows.repository import (
 
 
 def _local_http_get(server, path):
-    connection = HTTPConnection("127.0.0.1", server.server_address[1], timeout=2)
+    connection = HTTPConnection(
+        "127.0.0.1", server.server_address[1], timeout=2
+    )
     try:
         connection.request("GET", path)
         response = connection.getresponse()
