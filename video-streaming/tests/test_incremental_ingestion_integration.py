@@ -205,6 +205,7 @@ def _reserve_upload_admission_stream_process(
         lease_ttl_seconds=30,
         process_identity_reader=read_process_identity,
     )
+    first_reservation = True
     try:
         while True:
             try:
@@ -228,7 +229,9 @@ def _reserve_upload_admission_stream_process(
                 result_queue.put((
                     "acquired", request_id, reservation["tenant_id"], os.getpid()
                 ))
-                time.sleep(hold_seconds)
+                hold_duration = hold_seconds if first_reservation else 0.05
+                first_reservation = False
+                time.sleep(hold_duration)
                 coordinator.release_connection(reservation)
                 if not coordinator.complete_with_retry(reservation):
                     result_queue.put((
@@ -673,59 +676,70 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                         raise
                     time.sleep(0.01)
 
-        # Queue one head per tenant, then wait until a worker owns the global
-        # reservation before adding the remaining arrivals. The workers hold
-        # that reservation for five seconds, making the overlap deterministic.
-        for tenant, values in tenants.items():
-            enqueue_for_tenant(tenant, values, 0)
-        acquired_message = None
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            try:
-                message = result_queue.get(timeout=1)
-            except Empty:
-                continue
-            if message[0] == "acquired":
-                acquired_message = message
-                break
-            if message[0] == "error":
-                raise AssertionError("worker failed before sustained arrivals: {}".format(message))
-        self.assertIsNotNone(acquired_message, "a worker must hold a reservation before later arrivals")
-
-        for round_index in range(1, 5):
-            for tenant, values in tenants.items():
-                enqueue_for_tenant(tenant, values, round_index)
-
-        for request_queue in request_queues.values():
-            request_queue.put(None)
-
-        completed = set()
         errors = []
-        while len(completed) < len(all_request_ids):
-            try:
-                kind, request_id, tenant_or_error, _pid = result_queue.get(
-                    timeout=60
-                )
-            except Empty:
-                errors.append("timed out waiting for sustained admission workers")
-                break
-            if kind == "error":
-                errors.append("{}: {}".format(request_id, tenant_or_error))
-                if request_id is not None:
-                    completed.add(request_id)
-            elif kind == "done":
-                completed.add(request_id)
+        completed = set()
+        try:
+            # Queue one head per tenant, then wait until a worker owns the
+            # global reservation before adding later arrivals. Only the first
+            # reservation is held for five seconds; subsequent holds are short
+            # enough to stay within each request's 30-second queue deadline.
+            for tenant, values in tenants.items():
+                enqueue_for_tenant(tenant, values, 0)
+            acquired_message = None
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                try:
+                    message = result_queue.get(timeout=1)
+                except Empty:
+                    continue
+                if message[0] == "acquired":
+                    acquired_message = message
+                    break
+                if message[0] == "error":
+                    raise AssertionError(
+                        "worker failed before sustained arrivals: {}".format(message)
+                    )
+            self.assertIsNotNone(
+                acquired_message,
+                "a worker must hold a reservation before later arrivals",
+            )
 
-        for process in processes:
-            process.join(timeout=10)
-            if process.is_alive():
-                process.terminate()
-                process.join(timeout=5)
-                errors.append("sustained admission worker did not exit")
-            if process.exitcode not in (0, None):
-                errors.append(
-                    "sustained admission worker exited {}".format(process.exitcode)
-                )
+            for round_index in range(1, 5):
+                for tenant, values in tenants.items():
+                    enqueue_for_tenant(tenant, values, round_index)
+
+            for request_queue in request_queues.values():
+                request_queue.put(None)
+
+            while len(completed) < len(all_request_ids):
+                try:
+                    kind, request_id, tenant_or_error, _pid = result_queue.get(
+                        timeout=60
+                    )
+                except Empty:
+                    errors.append(
+                        "timed out waiting for sustained admission workers"
+                    )
+                    break
+                if kind == "error":
+                    errors.append("{}: {}".format(request_id, tenant_or_error))
+                    if request_id is not None:
+                        completed.add(request_id)
+                elif kind == "done":
+                    completed.add(request_id)
+        finally:
+            for process in processes:
+                if process.is_alive():
+                    process.terminate()
+                process.join(timeout=10)
+                if process.is_alive():
+                    errors.append("sustained admission worker did not exit")
+                elif process.exitcode not in (0, None):
+                    errors.append(
+                        "sustained admission worker exited {}".format(
+                            process.exitcode
+                        )
+                    )
 
         self.assertEqual(errors, [])
         self.assertEqual(completed, all_request_ids)
@@ -929,10 +943,19 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         job_id, ingestion_id = self._create_tenant_ingestion(
             "tenant-session-loss", "upload"
         )
-        next_job_id, next_ingestion_id = self._create_tenant_ingestion(
+        _next_job_id, next_ingestion_id = self._create_tenant_ingestion(
             "tenant-session-loss-next", "next"
         )
         namespace_inode = os.stat("/proc/self/ns/pid").st_ino
+        def process_identity_reader(pid):
+            return {
+                "pid": pid,
+                "start_ticks": 12345,
+                "pid_namespace_inode": namespace_inode,
+                "current_pid_namespace_inode": namespace_inode,
+                "state": "S",
+            }
+
         coordinator = UploadAdmissionCoordinator(
             self.sessions,
             self.service._acquire_distributed_upload_slot,
@@ -945,13 +968,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             max_queued_uploads_per_tenant=5,
             lease_ttl_seconds=60,
             discovery_tenants=16,
-            process_identity_reader=lambda pid: {
-                "pid": pid,
-                "start_ticks": 12345,
-                "pid_namespace_inode": namespace_inode,
-                "current_pid_namespace_inode": namespace_inode,
-                "state": "S",
-            },
+            process_identity_reader=process_identity_reader,
             reconcile_object=self.service._reconcile_upload_admission_object,
         )
         self.service._upload_admission = coordinator
