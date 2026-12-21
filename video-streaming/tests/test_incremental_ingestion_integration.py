@@ -518,6 +518,8 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         reaper_batch_size=16,
         clear_existing=True,
         process_identity_reader=None,
+        worker_id="integration-host",
+        boot_id="integration-boot",
     ):
         # The integration class shares one PostgreSQL database across methods;
         # queue rows/cursors are global by design, so isolate each test explicitly.
@@ -557,8 +559,8 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             self.sessions,
             acquire_slot,
             release_slot,
-            worker_id="integration-host",
-            boot_id="integration-boot",
+            worker_id=worker_id,
+            boot_id=boot_id,
             max_concurrent_uploads=max_concurrent,
             max_concurrent_uploads_per_tenant=max_per_tenant,
             max_queued_uploads=max_queued,
@@ -855,8 +857,8 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 try:
                     return fence_worker(
                         self.sessions,
-                        worker_id="integration-host",
-                        boot_id="integration-boot",
+                        worker_id="integration-host-renew-fence-race",
+                        boot_id="integration-boot-renew-fence-race",
                         operator_id="owner@example.test",
                         reason="Controlled concurrent renew-versus-fence integration test.",
                         evidence_ref="TEST-580-renew-fence-race",
