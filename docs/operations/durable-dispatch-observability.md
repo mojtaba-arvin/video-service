@@ -13,7 +13,7 @@ The repository implements a dependency-free Prometheus text exporter served at `
 - Loopback bind (`127.0.0.1:9108`) by default. Non-loopback binding requires explicit `WORKFLOW_OUTBOX_METRICS_ALLOW_REMOTE=true` and must remain behind an internal network policy.
 - Fixed bounded labels only: outbox state and relay outcome, plus upload-admission state, fixed rejection reason and aggregate outcome. No Job, Workflow, Outbox, tenant, operator, URL, filename, plan fingerprint, task ID, or arbitrary exception labels.
 - State counts are read from PostgreSQL; oldest-pending and oldest-upload-queue ages are omitted when their queues are empty, not coerced to zero.
-- Upload-admission queue-wait and enqueue-to-upload-start histograms use a bounded recent sample (at most 1,000 rows). Durable request rows retain tenant-scoped state and fixed rejection reason codes; these are queryable through the restricted `admission-stats` CLI command, never exposed as Prometheus tenant labels.
+- Upload-admission queue-wait and enqueue-to-upload-start p50/p95 percentile gauges use a bounded recent sample (at most 1,000 rows). Durable request rows retain tenant-scoped state and fixed rejection reason codes; these are queryable through the restricted `admission-stats` CLI command, never exposed as Prometheus tenant labels.
 - Durable outcomes include publish, retry, dead-letter, cancellation, lease loss and manual replay.
 - PostgreSQL statement timeout is bounded. An observation failure returns HTTP 503 with no metric samples; it never emits fabricated zeroes.
 - Threshold gauges are omitted unless explicitly configured from an accepted measured staging baseline. No numeric SLO or alert threshold is invented.
