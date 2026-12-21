@@ -9,7 +9,12 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from video_streaming.workflows.repository import Base, JobRecord, WorkflowRepository, utcnow
+from video_streaming.workflows.repository import (
+    Base,
+    JobRecord,
+    WorkflowRepository,
+    utcnow,
+)
 from video_streaming.workflows.incremental_ingestion import (
     IngestionSessionRecord,
     UploadAdmissionRequestRecord,
@@ -379,10 +384,13 @@ class UploadAdmissionHostFencingTests(unittest.TestCase):
         self.assertEqual(len(stats), 1)
         self.assertEqual(stats[0]["tenant_key"], "system")
         self.assertEqual(stats[0]["states"]["cancelled"], 2)
-        self.assertEqual(stats[0]["rejections"], {
-            "global_queue_full": 1,
-            "tenant_queue_full": 1,
-        })
+        self.assertEqual(
+            stats[0]["rejections"],
+            {
+                "global_queue_full": 1,
+                "tenant_queue_full": 1,
+            },
+        )
 
 
 if __name__ == "__main__":
