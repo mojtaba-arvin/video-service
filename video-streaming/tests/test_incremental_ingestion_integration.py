@@ -826,6 +826,8 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         )
         coordinator, _acquired, _released = self._upload_admission_coordinator(
             process_identity_reader=read_process_identity,
+            worker_id="integration-host-renew-fence-race",
+            boot_id="integration-boot-renew-fence-race",
         )
         request_id = coordinator.enqueue(
             ingestion_id,
