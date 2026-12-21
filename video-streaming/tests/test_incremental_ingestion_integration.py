@@ -36,6 +36,7 @@ from video_streaming.workflows.upload_admission import (
 )
 from video_streaming.workflows.domain import InvalidStateTransition
 from video_streaming.workflows.execution_plan import execution_plan_sha256
+from video_streaming.scratch_paths import read_process_identity
 from video_streaming.workflows.repository import (
     ArtifactRecord, JobRecord, OutboxRecord, StageRecord,
     WorkflowRecord, WorkflowRepository, WorkflowTenantDispatchCursorRecord,
@@ -168,6 +169,117 @@ def _reserve_upload_admission_in_process(
             "done", request_id, reservation["tenant_id"], os.getpid()
         ))
     except Exception as exc:  # noqa: BLE001 - report any worker failure to the parent
+        result_queue.put(("error", request_id, repr(exc), os.getpid()))
+    finally:
+        engine.dispose()
+
+
+def _reserve_upload_admission_stream_process(
+        database_url, worker_id, boot_id, request_queue, result_queue,
+        hold_seconds):
+    """Process a tenant's request stream against the shared durable scheduler."""
+    engine = create_engine(database_url, future=True, pool_pre_ping=True)
+    sessions = sessionmaker(bind=engine, future=True)
+
+    def acquire_slot(tenant_key, wait=False):
+        return {"tenant_key": tenant_key}
+
+    def release_slot(_slot):
+        return None
+
+    coordinator = UploadAdmissionCoordinator(
+        sessions,
+        acquire_slot,
+        release_slot,
+        worker_id=worker_id,
+        boot_id=boot_id,
+        max_concurrent_uploads=1,
+        max_concurrent_uploads_per_tenant=1,
+        max_queued_uploads=20,
+        max_queued_uploads_per_tenant=10,
+        lease_ttl_seconds=30,
+        process_identity_reader=read_process_identity,
+    )
+    try:
+        while True:
+            try:
+                request_id = request_queue.get(timeout=30)
+            except Empty:
+                result_queue.put((
+                    "error", None, "request stream timed out", os.getpid()
+                ))
+                return
+            if request_id is None:
+                return
+            try:
+                reservation = coordinator.wait_for_reservation(
+                    request_id, timeout_seconds=30
+                )
+                if reservation is None:
+                    result_queue.put((
+                        "error", request_id, "reservation timed out", os.getpid()
+                    ))
+                    continue
+                result_queue.put((
+                    "acquired", request_id, reservation["tenant_id"], os.getpid()
+                ))
+                time.sleep(hold_seconds)
+                coordinator.release_connection(reservation)
+                if not coordinator.complete_with_retry(reservation):
+                    result_queue.put((
+                        "error", request_id,
+                        "completion was not persisted", os.getpid()
+                    ))
+                    continue
+                result_queue.put((
+                    "done", request_id, reservation["tenant_id"], os.getpid()
+                ))
+            except Exception as exc:  # noqa: BLE001 - report worker failures
+                result_queue.put((
+                    "error", request_id, repr(exc), os.getpid()
+                ))
+    finally:
+        engine.dispose()
+
+
+def _reserve_upload_admission_and_hold_process(
+        database_url, request_id, worker_id, boot_id, result_queue,
+        release_event):
+    """Hold a durable reservation until the parent simulates worker death."""
+    engine = create_engine(database_url, future=True, pool_pre_ping=True)
+    sessions = sessionmaker(bind=engine, future=True)
+
+    def acquire_slot(tenant_key, wait=False):
+        return {"tenant_key": tenant_key}
+
+    def release_slot(_slot):
+        return None
+
+    coordinator = UploadAdmissionCoordinator(
+        sessions,
+        acquire_slot,
+        release_slot,
+        worker_id=worker_id,
+        boot_id=boot_id,
+        max_concurrent_uploads=1,
+        max_concurrent_uploads_per_tenant=1,
+        max_queued_uploads=10,
+        max_queued_uploads_per_tenant=5,
+        lease_ttl_seconds=30,
+        process_identity_reader=read_process_identity,
+    )
+    try:
+        reservation = coordinator.wait_for_reservation(
+            request_id, timeout_seconds=30
+        )
+        if reservation is None:
+            result_queue.put(("error", request_id, "reservation timed out", os.getpid()))
+            return
+        result_queue.put(("reserved", request_id, os.getpid()))
+        if release_event.wait(timeout=60):
+            coordinator.release_connection(reservation)
+            coordinator.complete_with_retry(reservation)
+    except Exception as exc:  # noqa: BLE001 - report worker failures
         result_queue.put(("error", request_id, repr(exc), os.getpid()))
     finally:
         engine.dispose()
@@ -356,6 +468,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         discovery_tenants=16,
         reaper_batch_size=16,
         clear_existing=True,
+        process_identity_reader=None,
     ):
         # The integration class shares one PostgreSQL database across methods;
         # queue rows/cursors are global by design, so isolate each test explicitly.
@@ -383,6 +496,14 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             released.append(slot["tenant_id"])
 
         namespace_inode = os.stat("/proc/self/ns/pid").st_ino
+        if process_identity_reader is None:
+            process_identity_reader = lambda pid: {
+                "pid": pid,
+                "start_ticks": 12345,
+                "pid_namespace_inode": namespace_inode,
+                "current_pid_namespace_inode": namespace_inode,
+                "state": "S",
+            }
         coordinator = UploadAdmissionCoordinator(
             self.sessions,
             acquire_slot,
@@ -396,13 +517,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             lease_ttl_seconds=60,
             discovery_tenants=discovery_tenants,
             reaper_batch_size=reaper_batch_size,
-            process_identity_reader=lambda pid: {
-                "pid": pid,
-                "start_ticks": 12345,
-                "pid_namespace_inode": namespace_inode,
-                "current_pid_namespace_inode": namespace_inode,
-                "state": "S",
-            },
+            process_identity_reader=process_identity_reader,
             reconcile_object=reconcile_object,
         )
         return coordinator, acquired, released
@@ -446,6 +561,185 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         )
         self.assertEqual(queued["states"]["queued"], 1)
         self.assertEqual(coordinator.get_state(request_a), "QUEUED")
+
+    def test_upload_admission_bounds_starvation_during_sustained_mixed_arrivals(self):
+        tenants = {}
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            max_concurrent=1,
+            max_per_tenant=1,
+            max_queued=20,
+            max_queued_per_tenant=10,
+        )
+        context = multiprocessing.get_context("spawn")
+        result_queue = context.Queue()
+        request_queues = {}
+        processes = []
+        for suffix in ("a", "b", "c"):
+            tenant = "tenant-sustained-" + suffix
+            job_id, ingestion_id = self._create_tenant_ingestion(tenant, suffix)
+            tenants[tenant] = {
+                "job_id": job_id,
+                "ingestion_id": ingestion_id,
+                "request_ids": [],
+            }
+            request_queues[tenant] = context.Queue()
+            process = context.Process(
+                target=_reserve_upload_admission_stream_process,
+                args=(
+                    self.engine.url.render_as_string(hide_password=False),
+                    "integration-worker-" + suffix,
+                    "integration-boot",
+                    request_queues[tenant],
+                    result_queue,
+                    0.15,
+                ),
+            )
+            process.start()
+            processes.append(process)
+
+        all_request_ids = set()
+        for round_index in range(5):
+            for tenant, values in tenants.items():
+                request_id = coordinator.enqueue(
+                    values["ingestion_id"],
+                    values["job_id"],
+                    tenant,
+                    str(uuid4()),
+                    "s3://video-test/{}/sustained-{}".format(
+                        values["ingestion_id"], round_index
+                    ),
+                    30,
+                )
+                values["request_ids"].append(request_id)
+                all_request_ids.add(request_id)
+                request_queues[tenant].put(request_id)
+            # New tenant heads arrive while prior reservations are still held.
+            time.sleep(0.02)
+
+        for request_queue in request_queues.values():
+            request_queue.put(None)
+
+        completed = set()
+        errors = []
+        while len(completed) < len(all_request_ids):
+            try:
+                kind, request_id, tenant_or_error, _pid = result_queue.get(
+                    timeout=60
+                )
+            except Empty:
+                errors.append("timed out waiting for sustained admission workers")
+                break
+            if kind == "error":
+                errors.append("{}: {}".format(request_id, tenant_or_error))
+                if request_id is not None:
+                    completed.add(request_id)
+            elif kind == "done":
+                completed.add(request_id)
+
+        for process in processes:
+            process.join(timeout=10)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+                errors.append("sustained admission worker did not exit")
+            if process.exitcode not in (0, None):
+                errors.append(
+                    "sustained admission worker exited {}".format(process.exitcode)
+                )
+
+        self.assertEqual(errors, [])
+        self.assertEqual(completed, all_request_ids)
+        with self.sessions() as session:
+            rows = (
+                session.query(UploadAdmissionRequestRecord)
+                .filter(UploadAdmissionRequestRecord.id.in_(all_request_ids))
+                .order_by(
+                    UploadAdmissionRequestRecord.reserved_at.asc(),
+                    UploadAdmissionRequestRecord.id.asc(),
+                )
+                .all()
+            )
+        self.assertEqual(len(rows), len(all_request_ids))
+        self.assertTrue(all(row.state == "RELEASED" for row in rows))
+        self.assertTrue(all(row.reserved_at is not None for row in rows))
+        self.assertTrue(all(row.released_at is not None for row in rows))
+        tenant_order = [row.tenant_id for row in rows]
+        expected_tenants = set(tenants)
+        for start in range(len(tenant_order) - 2):
+            self.assertEqual(
+                set(tenant_order[start:start + 3]),
+                expected_tenants,
+                "a continuously backlogged tenant exceeded the two-admission gap",
+            )
+        for index in range(len(rows) - 1):
+            self.assertLessEqual(rows[index].released_at, rows[index + 1].reserved_at)
+
+    def test_upload_admission_reclaims_reservation_after_worker_process_death(self):
+        tenant = "tenant-worker-death"
+        job_id, ingestion_id = self._create_tenant_ingestion(tenant, "death")
+        reconciled = []
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            reconcile_object=lambda snapshot: (
+                reconciled.append(snapshot["request_id"]) or "CLEANED"
+            ),
+            process_identity_reader=read_process_identity,
+        )
+        request_id = coordinator.enqueue(
+            ingestion_id,
+            job_id,
+            tenant,
+            str(uuid4()),
+            "s3://video-test/{}/worker-death".format(ingestion_id),
+            30,
+        )
+        context = multiprocessing.get_context("spawn")
+        result_queue = context.Queue()
+        release_event = context.Event()
+        process = context.Process(
+            target=_reserve_upload_admission_and_hold_process,
+            args=(
+                self.engine.url.render_as_string(hide_password=False),
+                request_id,
+                "integration-host",
+                "integration-boot",
+                result_queue,
+                release_event,
+            ),
+        )
+        process.start()
+        try:
+            kind, reserved_id, worker_pid = result_queue.get(timeout=30)
+            self.assertEqual(kind, "reserved")
+            self.assertEqual(reserved_id, request_id)
+            with self.sessions.begin() as session:
+                row = session.get(UploadAdmissionRequestRecord, request_id)
+                self.assertEqual(row.process_pid, worker_pid)
+                row.lease_expires_at = (
+                    datetime.now(timezone.utc) - timedelta(seconds=1)
+                )
+
+            # Lease expiry alone must not reclaim a still-live local process.
+            self.assertEqual(coordinator.reap_terminal(), 0)
+            self.assertEqual(coordinator.get_state(request_id), "RESERVED")
+
+            process.terminate()
+            process.join(timeout=10)
+            self.assertFalse(process.is_alive())
+
+            # The exact owner PID is now terminal in the same host boot epoch.
+            self.assertEqual(coordinator.reap_terminal(), 1)
+            self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
+            self.assertEqual(reconciled, [request_id])
+            with self.sessions() as session:
+                row = session.get(UploadAdmissionRequestRecord, request_id)
+                self.assertIsNone(row.worker_id)
+                self.assertIsNone(row.boot_id)
+                self.assertEqual(row.reconciliation_result, "CLEANED")
+        finally:
+            release_event.set()
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
 
     def test_upload_admission_fairness_and_capacity_across_independent_processes(self):
         tenant_requests = {}
