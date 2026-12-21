@@ -733,9 +733,10 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         finally:
             initial_release_event.set()
             for process in processes:
+                process.join(timeout=10)
                 if process.is_alive():
                     process.terminate()
-                process.join(timeout=10)
+                    process.join(timeout=5)
                 if process.is_alive():
                     errors.append("sustained admission worker did not exit")
                 elif process.exitcode not in (0, None):
@@ -947,7 +948,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         job_id, ingestion_id = self._create_tenant_ingestion(
             "tenant-session-loss", "upload"
         )
-        _next_job_id, next_ingestion_id = self._create_tenant_ingestion(
+        next_job_id, next_ingestion_id = self._create_tenant_ingestion(
             "tenant-session-loss-next", "next"
         )
         namespace_inode = os.stat("/proc/self/ns/pid").st_ino
