@@ -160,8 +160,8 @@
       },
       ".agents/skills/github-operation-routing/SKILL.md": {
         "owner": "bootstrap-managed",
-        "sha256": "d2f4291d1948e16281a3e367f183d6ada14a7888cb0ede37e322f2f73a1140ae",
-        "source_path": ".agents/skills/github-operation-routing/SKILL.md"
+        "source_path": ".agents/skills/github-operation-routing/SKILL.md",
+        "sha256": "b9020bcc65ef73e1aef3a6835d8318337197d26cae59b3c558171be9a93b3ffc"
       },
       ".agents/skills/issue-creation-decision/SKILL.md": {
         "owner": "bootstrap-managed",
@@ -189,9 +189,7 @@
         "source_path": ".agents/skills/prebuilt-image-external-acceptance/ACCEPTANCE-PLAN-TEMPLATE.md"
       },
       ".agents/skills/prebuilt-image-external-acceptance/SKILL.md": {
-        "owner": "bootstrap-managed",
-        "sha256": "591bbda1ab117b879ab95b8102fe1cce0b4d8df16f673cf5b19fbaabf1d482ee",
-        "source_path": ".agents/skills/prebuilt-image-external-acceptance/SKILL.md"
+        "owner": "owner-managed"
       },
       ".agents/skills/prebuilt-image-external-acceptance/references/e-002-case-study.md": {
         "owner": "bootstrap-managed",
@@ -375,9 +373,7 @@
         "source_path": ".agents/skills/ci-optimization/references/learning-log.md"
       },
       ".agents/skills/ci-optimization/references/scenario-matrix.md": {
-        "owner": "bootstrap-managed",
-        "sha256": "3799dd5da1b6299d9949078a6b29966424c1f4321d7e2104af24571cfa91ba37",
-        "source_path": ".agents/skills/ci-optimization/references/scenario-matrix.md"
+        "owner": "owner-managed"
       },
       ".agents/skills/fast-code-review/SKILL.md": {
         "owner": "bootstrap-managed",
@@ -405,14 +401,10 @@
         "source_path": "docs/architecture/agent-skill-host-compatibility.md"
       },
       "docs/architecture/bootstrap-adoption-architecture.md": {
-        "owner": "bootstrap-managed",
-        "sha256": "79062260eab9bf7fc738ee91bf1a2fdb9ad816842c6fda36925a3f9f9ab65e84",
-        "source_path": "docs/architecture/bootstrap-adoption-architecture.md"
+        "owner": "owner-managed"
       },
       "docs/architecture/component-ownership.md": {
-        "owner": "bootstrap-managed",
-        "sha256": "20cf8b1a7f3d7ef620c21de31d457d81d269c113c49a221e8d91a485f49be711",
-        "source_path": "docs/architecture/component-ownership.md"
+        "owner": "owner-managed"
       },
       "docs/architecture/repository-engineering-lifecycle.md": {
         "owner": "bootstrap-managed",
