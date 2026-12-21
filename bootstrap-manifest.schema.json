@@ -1,0 +1,715 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mojtaba-arvin/github-repository-bootstrap/blob/main/bootstrap-manifest.schema.json",
+  "title": "Repository template manifest schema v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "repository",
+    "default_branch",
+    "profile",
+    "creation",
+    "bootstrap",
+    "gateway",
+    "identity",
+    "desired_state",
+    "observed_state",
+    "applied_state",
+    "migration_state",
+    "verification",
+    "template_provenance",
+    "template_distribution"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 2
+    },
+    "repository": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    },
+    "default_branch": {
+      "type": "string",
+      "minLength": 1
+    },
+    "profile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "creation": {
+      "type": "object"
+    },
+    "bootstrap": {
+      "type": "object"
+    },
+    "gateway": {
+      "type": "object"
+    },
+    "identity": {
+      "type": "object"
+    },
+    "desired_state": {
+      "$ref": "#/$defs/desired_state"
+    },
+    "observed_state": {
+      "$ref": "#/$defs/observed_state"
+    },
+    "applied_state": {
+      "$ref": "#/$defs/applied_state"
+    },
+    "migration_state": {
+      "$ref": "#/$defs/migration_state"
+    },
+    "verification": {
+      "type": "object"
+    },
+    "template_provenance": {
+      "type": "object"
+    },
+    "template_distribution": {
+      "type": "object"
+    },
+    "repository_administration": {
+      "$ref": "#/$defs/repository_administration"
+    }
+  },
+  "$defs": {
+    "component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "version",
+        "channel",
+        "commit",
+        "contracts"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$"
+        },
+        "channel": {
+          "type": "string",
+          "enum": [
+            "development",
+            "stable"
+          ]
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "contracts": {
+          "type": "object"
+        }
+      }
+    },
+    "managed_path": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "owner"
+      ],
+      "properties": {
+        "owner": {
+          "type": "string",
+          "enum": [
+            "bootstrap-managed",
+            "repository-owned",
+            "owner-managed",
+            "externally-managed"
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "source_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reconciliation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "migration_id",
+            "base_source_path",
+            "base_sha256"
+          ],
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "migration_id": {
+              "type": "string",
+              "enum": [
+                "legacy-agent-policy-v1",
+                "legacy-agent-workflow-v1",
+                "gateway-capabilities-v1",
+                "gateway-capabilities-v2"
+              ]
+            },
+            "base_source_path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "base_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        }
+      }
+    },
+    "desired_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "components",
+        "managed_paths"
+      ],
+      "properties": {
+        "profile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "components": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "github-repository-bootstrap",
+            "github-agent-gateway"
+          ],
+          "properties": {
+            "github-repository-bootstrap": {
+              "$ref": "#/$defs/component"
+            },
+            "github-agent-gateway": {
+              "$ref": "#/$defs/component"
+            }
+          }
+        },
+        "managed_paths": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/managed_path"
+          }
+        }
+      }
+    },
+    "observed_path": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "exists"
+      ],
+      "properties": {
+        "exists": {
+          "type": "boolean"
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "readable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "observed_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "observed_at",
+        "repository",
+        "managed_paths"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "NOT_OBSERVED",
+            "OBSERVED",
+            "PARTIAL"
+          ]
+        },
+        "observed_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repository": {
+          "type": "object"
+        },
+        "managed_paths": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/observed_path"
+          }
+        }
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "action",
+        "status",
+        "expected_sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "replace"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "proposed",
+            "applied",
+            "verified",
+            "failed"
+          ]
+        },
+        "expected_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "applied_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "operations"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "NOT_RECORDED",
+            "APPLIED",
+            "PARTIAL",
+            "BLOCKED"
+          ]
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/operation"
+          }
+        },
+        "source_repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "source_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "destination_base_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      }
+    },
+    "migration_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "from_version",
+        "to_version",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]+$"
+        },
+        "from_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "to_version": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "completed"
+          ]
+        }
+      }
+    },
+    "migration_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "history"
+      ],
+      "properties": {
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/migration_record"
+          }
+        }
+      }
+    },
+    "repository_administration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "desired",
+        "observed",
+        "reconciliation"
+      ],
+      "properties": {
+        "contract_version": {
+          "const": 1
+        },
+        "desired": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "allow_auto_merge",
+            "delete_branch_on_merge",
+            "merge_methods",
+            "rulesets"
+          ],
+          "properties": {
+            "allow_auto_merge": {
+              "const": true
+            },
+            "delete_branch_on_merge": {
+              "const": true
+            },
+            "merge_methods": {
+              "const": "PRESERVE_EXISTING"
+            },
+            "rulesets": {
+              "const": "PRESERVE_EXISTING"
+            }
+          }
+        },
+        "observed": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "observed_at",
+            "settings",
+            "rulesets"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "NOT_OBSERVED",
+                "OBSERVED",
+                "PARTIAL",
+                "FORBIDDEN",
+                "UNKNOWN",
+                "NOT_CONFIGURED"
+              ]
+            },
+            "observed_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "settings": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "allow_auto_merge",
+                "delete_branch_on_merge",
+                "allow_merge_commit",
+                "allow_rebase_merge",
+                "allow_squash_merge"
+              ],
+              "properties": {
+                "allow_auto_merge": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "delete_branch_on_merge": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "allow_merge_commit": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "allow_rebase_merge": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "allow_squash_merge": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "rulesets": {
+              "enum": [
+                "UNVERIFIED",
+                "PRESERVED",
+                "DRIFT",
+                "FORBIDDEN",
+                "UNKNOWN"
+              ]
+            },
+            "evidence": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source_merged_pr_number",
+                "source_merge_sha",
+                "audit_request_id",
+                "audit_idempotency_key",
+                "manifest_blob_sha",
+                "target_repository_id",
+                "gateway_sha",
+                "rulesets_sha256",
+                "branch_protection_state"
+              ],
+              "properties": {
+                "source_merged_pr_number": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1
+                },
+                "source_merge_sha": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[0-9a-f]{40}$"
+                },
+                "audit_request_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1
+                },
+                "audit_idempotency_key": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1
+                },
+                "manifest_blob_sha": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[0-9a-f]{40}$"
+                },
+                "target_repository_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1
+                },
+                "gateway_sha": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[0-9a-f]{40}$"
+                },
+                "rulesets_sha256": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "branch_protection_state": {
+                  "enum": [
+                    "CONFIGURED",
+                    "NOT_CONFIGURED",
+                    "FORBIDDEN",
+                    "UNKNOWN",
+                    null
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "reconciliation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "gateway_operation",
+            "request_id",
+            "readback"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "NOT_REQUESTED",
+                "NEEDS_UPDATE",
+                "AWAITING_ADMIN_AUTHORIZATION",
+                "APPLIED_VERIFIED",
+                "BLOCKED",
+                "UNKNOWN"
+              ]
+            },
+            "gateway_operation": {
+              "enum": [
+                "GH-024",
+                "NOT_APPLICABLE"
+              ]
+            },
+            "request_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
+            },
+            "readback": {
+              "enum": [
+                "NOT_ATTEMPTED",
+                "MATCH",
+                "MISMATCH",
+                "UNAVAILABLE"
+              ]
+            },
+            "terminal_evidence": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "request_id",
+                "issue_number",
+                "terminal_status",
+                "run_url",
+                "result_url",
+                "result_sha256",
+                "readback_value",
+                "readback_at",
+                "authorization_issue_number"
+              ],
+              "properties": {
+                "request_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1
+                },
+                "issue_number": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1
+                },
+                "terminal_status": {
+                  "enum": [
+                    "NOT_REQUESTED",
+                    "ok",
+                    "failed",
+                    "forbidden",
+                    "unknown",
+                    null
+                  ]
+                },
+                "run_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1
+                },
+                "result_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1
+                },
+                "result_sha256": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "readback_value": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "readback_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1
+                },
+                "authorization_issue_number": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

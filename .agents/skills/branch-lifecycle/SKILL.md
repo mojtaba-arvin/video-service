@@ -27,7 +27,7 @@ Do not load merely to rename a branch or inspect one known ref when no lifecycle
 ## Required inputs and inventory
 ## Atomic Issue work claims
 
-For new Issue-backed execution, use exactly `work/issue-N-execution`; this stable ref is derived only from the Issue number, not title, agent, or session. Check the exact ref and open PR head/base before creating anything. GitHub's create-ref operation is the atomic claim: only one concurrent create can succeed. If creation loses with an already-exists/conflict response, resolve the exact ref again and reuse it; never overwrite the ref or choose a different branch name. Before PR creation, query the exact head/base pair; on a conflict, read back and reuse one matching open PR, and stop if the result is missing, multiple, or ambiguous. Existing legacy `issue-N-` branches remain eligible for reuse, but multiple matching branches/PRs are ambiguous. A stale or orphaned record is not deletion authorization.
+For new Issue-backed execution, claim exactly one deterministic Issue-linked ref using the target repository's own branch-naming policy. Before choosing its name, inspect the target's `AGENTS.md`, branch-naming policy, contribution rules, and any executable branch-name validator. The target's explicit policy and executable validator are hard constraints and take precedence over every example or fallback in this Skill. `work/issue-N-execution` is canonical for this Bootstrap repository only, and for consumers only when they explicitly adopt that pattern; it is not a universal consumer branch name. If a target requires a pattern such as `<type>/issue-N-<slug>`, use the exact accepted form. Never weaken or bypass the target validator, create a second ref to evade a conflict, or guess a branch name. Check the exact ref and open PR head/base before creating anything. GitHub's create-ref operation is the atomic claim: only one concurrent create can succeed. If creation loses with an already-exists/conflict response, resolve the exact ref again and reuse it; never overwrite the ref or choose a different branch name. Before PR creation, query the exact head/base pair; on a conflict, read back and reuse one matching open PR, and stop if the result is missing, multiple, or ambiguous. Existing legacy `issue-N-` branches remain eligible for reuse, but multiple matching branches/PRs are ambiguous. A stale or orphaned record is not deletion authorization.
 
 
 1. Read repository metadata, visibility, relevant instructions, and the exact default-branch SHA.
@@ -183,13 +183,35 @@ Archiving is an exceptional preservation mechanism; it is not a default action a
 - Close or merge PRs only under explicit user intent and the target's merge procedure.
 - Close obsolete stacked child PRs before their parent; merge parent dependencies before reevaluating child PRs.
 - Delete a branch only when cleanup is explicitly authorized, the exact ref and expected SHA are verified, it is not the default/protected branch, no open PR or active workflow/checkpoint depends on it, and target policy permits deletion.
-- If unique tree content exists, do not use `DELETE`. After reviewing the exact paths, use `DISCARD` only when the content is explicitly unwanted and the exact-SHA GH-005 request includes `lifecycle_disposition=DISCARD`, `expected_sha`, `expected_default_branch_sha`, and `confirm_unique_content_discard=true`; verify the returned discarded paths and ref absence.
+- If unique tree content exists, do not use `DELETE` unless the complete branch-specific changed-path content is proven preserved by a separately merged replacement PR. In that case include numeric `replacement_pr_number` and name the exact `PR #N` in `lifecycle_evidence`; Gateway verifies the PR merged into the current default branch and exact type/mode/blob-SHA equality for every changed path. If no such proof exists, use `DISCARD` only when the content is explicitly unwanted and the exact-SHA GH-005 request includes `lifecycle_disposition=DISCARD`, `expected_sha`, `expected_default_branch_sha`, and `confirm_unique_content_discard=true`; verify the returned discarded paths and ref absence.
 - Archive only when the user explicitly requires preservation and ordinary durable records cannot retain the material; verify the minimal preservation target before deleting.
 - Re-read the ref immediately before deletion. If the SHA changed, stop and re-evaluate.
 - Never describe an expected-SHA guard as atomic unless the exact live operation contract proves atomic compare-and-delete. Gateway GH-005 explicitly documents a non-atomic preflight SHA comparison because GitHub's delete-ref endpoint has no atomic compare-and-delete. For a cleanup batch, create one closed Gateway authorization Issue using the versioned `gateway-authorization:v1` JSON contract in the [Gateway batch authorization guide](https://github.com/mojtaba-arvin/github-agent-gateway/blob/main/docs/security/gh005-batch-authorization.md). The record must bind the exact target repository, default-branch name/SHA, non-atomic acknowledgement, and complete unique set of `(ref, expected_sha, disposition)` tuples. Compute SHA-256 over the exact UTF-8 Issue body. Every per-ref GH-005 child request must carry `batch_authorization_issue_number`, `batch_authorization_sha256`, and `batch_authorization_default_branch`, plus that branch's exact `expected_sha`, reviewed `expected_default_branch_sha`, disposition/evidence, and required no-linked-work confirmation. Do not ask the user to repeat the same race acknowledgement for every branch. Gateway verifies that the record is closed, unchanged, authored by the same actor, and contains the exact child tuple before Apply dispatch; each branch still receives independent live checks for SHA, protection/rulesets, PRs, linked Issues, active workflows, and unique content. A changed SHA or failed precondition stops only that branch. Batch authorization never overrides a failed safety check, authorizes default/protected refs, or permits discarding unique content without the explicit `DISCARD` contract. If the exact live Gateway contract or per-branch expected SHA is unavailable, preserve the affected branch; never substitute raw REST/GraphQL/CLI deletion.
 - Re-read the exact ref after deletion and verify authoritative absence. A dispatch or preview is not proof of success.
 - Re-enumerate the full branch and open-PR inventories after cleanup and verify pagination completion.
 - Prefer GitHub's automatic deletion after a merged PR when configured; do not manually delete an unmerged or advanced branch.
+
+### Required GH-005 child evidence (non-optional)
+
+Before creating each per-ref `rest.refs.delete` Gateway request, write a self-contained, branch-specific `lifecycle_evidence` string. The string MUST contain, verbatim:
+
+- The complete target ref including the `heads/` prefix (for example, `heads/feature/example`).
+- The complete 40-character `expected_sha` for that exact ref.
+- The exact protected default-branch name and its complete 40-character `expected_default_branch_sha`.
+- The selected disposition (`DELETE` or `DISCARD`) and why this exact ref is terminal.
+- The completed branch/PR/linked-Issue/active-workflow checks and the evidence that no active dependency remains.
+- For `DISCARD`, the exact unique paths reviewed, why each is explicitly unwanted, and confirmation that no wanted change is being thrown away. A closed Issue or merged PR alone does not establish that unique content is unwanted.
+- When a different merged replacement PR is the preservation proof for this branch, include numeric `replacement_pr_number` in the request params and name the exact `PR #N` in this evidence string. Gateway independently verifies the merge commit is reachable from the exact default-branch SHA and every branch-specific changed path has identical type, mode, and blob SHA in that replacement merge tree; a PR reference alone is not proof.
+
+Generic statements such as "reviewed obsolete working ref", "no active work remains", or "exact SHA revalidated" are invalid on their own. They do not identify which ref or SHA the evidence concerns and Gateway request validation will reject them. Do not rely on sibling requests, the batch authorization Issue, or the request's other fields to supply identifiers missing from `lifecycle_evidence`.
+
+Use this shape, substituting actual observed values before submitting the request (never submit angle-bracket placeholders):
+
+```text
+Exact target ref heads/<branch> at expected SHA <40-character-expected_sha>. Protected default branch <default_branch> was revalidated at expected SHA <40-character-expected_default_branch_sha>. Disposition: <DELETE-or-DISCARD>. Branch and PR inventories are complete; exact PR, linked Issue, and active-workflow checks found no remaining dependency on this ref. <State the branch-specific reason it is terminal. For DISCARD, enumerate every reviewed unique path and state why it is explicitly unwanted.> The exact batch authorization record and per-ref tuple were verified. If applicable, also state `Replacement PR #<number> is merged into <default_branch> and its merge tree matches every branch-specific changed path exactly`; set the numeric `replacement_pr_number` request field to that same number. Omit the field when no separate replacement PR is being used.
+```
+
+The `<...>` tokens above are documentation placeholders only. The submitted string must contain the actual full ref and actual full SHAs. If any value or inventory evidence is unavailable, do not create the request; keep that branch UNRESOLVED.
 
 ## Execution routing
 
@@ -222,3 +244,22 @@ Check agent-customizations/skills/branch-lifecycle.md; if present, load it under
 ### Machine-maintained pending-work indexes
 
 Do not close or edit the Bootstrap pending-work index merely to unblock branch deletion. The pinned Gateway GH-005 executor ignores an open Issue only when it is authored by `github-actions[bot]` and carries the exact `bootstrap:state` or `gateway:state` label. The excluded count is recorded as sanitized preflight evidence. Human-authored Issues and bot Issues without those exact labels remain blockers and must be resolved normally. See the [Gateway GH-005 state-index policy](https://github.com/mojtaba-arvin/github-agent-gateway/blob/main/docs/security/gh005-batch-authorization.md#machine-maintained-state-indexes).
+
+
+## Owner standing authorization and no-prompt continuation
+
+For repositories covered by the configured Gateway `owner-branch-lifecycle-authorization:v1`, do not ask for per-branch delete approval, batch authorization, repeated non-atomic-risk acknowledgement, or confirmation to continue routine branch lifecycle work. Gateway creates any internal GH-005 authorization records and binds them to exact live refs/SHAs. The authorization is scoped by Gateway to the authenticated owner and exact target repository owner; Bootstrap adoption alone does not grant coverage.
+
+Continue autonomously: merge wanted work through reviewed PRs after required checks; repair conflicts and failing CI; close superseded PRs; and request guarded deletion for terminal refs with no active dependency. Port useful unique changes before cleanup. Never silently discard ambiguous content. A failed preflight blocks only that branch action; continue all independent branches, PRs, and roadmap tasks. Default/protected refs, required checks/reviews, privacy boundaries, exact-SHA revalidation, and repository-local stronger controls remain mandatory. The GH-005 race is acknowledged once at policy enrollment and remains non-atomic.
+
+If policy coverage is absent or revoked, continue non-destructive work and record the precise missing capability; do not prompt for an acknowledgement that should be centrally managed.
+
+## Gateway request immutability and replacement
+
+A Gateway request Issue is an immutable transport envelope once it has been admitted. A Preview run, queue marker, admission record, or any result that records the request digest means the request identity is fixed.
+
+- Before submission, validate the complete heads/... ref, exact branch name, full 40-character expected SHA, exact default-branch SHA, disposition, and disposition-specific lifecycle evidence. The lifecycle_evidence text must literally contain the branch name and expected SHA; generic statements are insufficient.
+- After admission, never edit the Issue body, request ID, target, or params and never reuse the Issue to replace a request. A changed body produces an identity/digest mismatch; /gateway retry is not a repair for an immutable admission mismatch.
+- To correct an admitted request, create a new Gateway Request Issue with a new unique request_id and corrected complete evidence. Link the replacement from the old Issue, then close the superseded Issue with the appropriate reason.
+- Correct an Issue in place only when Gateway evidence explicitly confirms that no immutable admission record was created and the request remains pre-admission. If uncertain, fail closed and create a replacement Issue.
+- Before resubmitting a deletion, resolve the exact target ref. If it is already absent, do not recreate it or dispatch another delete; record the read-back and close the stale request.

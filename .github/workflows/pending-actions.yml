@@ -1,0 +1,69 @@
+name: Refresh pending work index
+
+on:
+  issues:
+    types: [opened, edited, assigned, unassigned, closed, reopened, labeled, unlabeled, deleted]
+  create:
+  push:
+    paths:
+      - scripts/github-repository-bootstrap/pending_actions.py
+      - .github/workflows/pending-actions.yml
+  delete:
+  schedule:
+    - cron: "17,47 * * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    name: Rebuild current pending work
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'issues' && (!contains(github.event.issue.labels.*.name, 'bootstrap:state') || contains(fromJSON('["closed","deleted","edited","unlabeled"]'), github.event.action))) ||
+      (github.event_name == 'create' && github.event.ref_type == 'branch' && contains(github.event.ref, 'issue-')) ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && contains(github.event.ref, 'issue-')) ||
+      (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+      (github.event_name == 'delete' && github.event.ref_type == 'branch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: pending-actions-${{ github.repository }}
+      queue: single
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Check out trusted default-branch source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+
+      - name: Rebuild and publish the labeled Issue snapshot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ -f scripts/github-repository-bootstrap/pending_actions.py ]; then
+            python scripts/github-repository-bootstrap/pending_actions.py
+          else
+            echo 'Pending-work helper is not present on this default-branch revision; refresh will run after merge.'
+          fi
+
+      - name: Report snapshot publication
+        if: always()
+        run: |
+          {
+            printf '%s\n' '### Pending work index'
+            printf '%s\n' "- Storage: the open Issue labeled \`bootstrap:state\`"
+            printf '%s\n' '- Routine state-Issue events are excluded; close/delete/edit/unlabel events are admitted for recovery.'
+            printf '%s\n' '- This is an eventually consistent read model, not a real-time event ledger.'
+          } >> "$GITHUB_STEP_SUMMARY"
