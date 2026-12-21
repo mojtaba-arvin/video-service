@@ -548,13 +548,14 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
 
         namespace_inode = os.stat("/proc/self/ns/pid").st_ino
         if process_identity_reader is None:
-            process_identity_reader = lambda pid: {
-                "pid": pid,
-                "start_ticks": 12345,
-                "pid_namespace_inode": namespace_inode,
-                "current_pid_namespace_inode": namespace_inode,
-                "state": "S",
-            }
+            def process_identity_reader(pid):
+                return {
+                    "pid": pid,
+                    "start_ticks": 12345,
+                    "pid_namespace_inode": namespace_inode,
+                    "current_pid_namespace_inode": namespace_inode,
+                    "state": "S",
+                }
         coordinator = UploadAdmissionCoordinator(
             self.sessions,
             acquire_slot,
@@ -642,30 +643,58 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     "integration-boot",
                     request_queues[tenant],
                     result_queue,
-                    0.15,
+                    5.0,
                 ),
             )
             process.start()
             processes.append(process)
 
         all_request_ids = set()
-        for round_index in range(5):
+
+        def enqueue_for_tenant(tenant, values, round_index):
+            for attempt in range(50):
+                try:
+                    request_id = coordinator.enqueue(
+                        values["ingestion_id"],
+                        values["job_id"],
+                        tenant,
+                        str(uuid4()),
+                        "s3://video-test/{}/sustained-{}".format(
+                            values["ingestion_id"], round_index
+                        ),
+                        30,
+                    )
+                    values["request_ids"].append(request_id)
+                    all_request_ids.add(request_id)
+                    request_queues[tenant].put(request_id)
+                    return
+                except UploadAdmissionBackpressure as exc:
+                    if "scheduler is busy" not in str(exc) or attempt == 49:
+                        raise
+                    time.sleep(0.01)
+
+        # Queue one head per tenant, then wait until a worker owns the global
+        # reservation before adding the remaining arrivals. The workers hold
+        # that reservation for five seconds, making the overlap deterministic.
+        for tenant, values in tenants.items():
+            enqueue_for_tenant(tenant, values, 0)
+        acquired_message = None
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                message = result_queue.get(timeout=1)
+            except Empty:
+                continue
+            if message[0] == "acquired":
+                acquired_message = message
+                break
+            if message[0] == "error":
+                raise AssertionError("worker failed before sustained arrivals: {}".format(message))
+        self.assertIsNotNone(acquired_message, "a worker must hold a reservation before later arrivals")
+
+        for round_index in range(1, 5):
             for tenant, values in tenants.items():
-                request_id = coordinator.enqueue(
-                    values["ingestion_id"],
-                    values["job_id"],
-                    tenant,
-                    str(uuid4()),
-                    "s3://video-test/{}/sustained-{}".format(
-                        values["ingestion_id"], round_index
-                    ),
-                    30,
-                )
-                values["request_ids"].append(request_id)
-                all_request_ids.add(request_id)
-                request_queues[tenant].put(request_id)
-            # New tenant heads arrive while prior reservations are still held.
-            time.sleep(0.02)
+                enqueue_for_tenant(tenant, values, round_index)
 
         for request_queue in request_queues.values():
             request_queue.put(None)
@@ -824,10 +853,12 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         job_id, ingestion_id = self._create_tenant_ingestion(
             "tenant-renew-fence-race", "race"
         )
+        worker_id = "integration-host-renew-fence-race-" + uuid4().hex
+        boot_id = "integration-boot-renew-fence-race"
         coordinator, _acquired, _released = self._upload_admission_coordinator(
             process_identity_reader=read_process_identity,
-            worker_id="integration-host-renew-fence-race",
-            boot_id="integration-boot-renew-fence-race",
+            worker_id=worker_id,
+            boot_id=boot_id,
         )
         request_id = coordinator.enqueue(
             ingestion_id,
@@ -846,7 +877,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             for _attempt in range(50):
                 try:
                     coordinator.renew(reservation)
-                    return "renewed_before_fence"
+                    return "renewed_during_race"
                 except UploadAdmissionBackpressure:
                     time.sleep(0.01)
                 except UploadAdmissionConflict:
@@ -859,8 +890,8 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 try:
                     return fence_worker(
                         self.sessions,
-                        worker_id="integration-host-renew-fence-race",
-                        boot_id="integration-boot-renew-fence-race",
+                        worker_id=worker_id,
+                        boot_id=boot_id,
                         operator_id="owner@example.test",
                         reason=(
                             "Controlled concurrent renew-versus-fence integration test."
@@ -880,7 +911,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
 
         self.assertIn(
             renew_outcome,
-            ("renewed_before_fence", "rejected_after_fence"),
+            ("renewed_during_race", "rejected_after_fence"),
         )
         self.assertEqual(fence_result["fence_epoch"], 1)
         self.assertTrue(fence_result["created"])
@@ -943,7 +974,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
 
         self.store.put_bytes_for_ingestion = block_object_store_put
         coordinator.wait_for_reservation = capture_reservation
-        payload = b"durable-admission-session-loss"
+        payload = b"12345678"
         chunk_id = str(uuid4())
         try:
             with ThreadPoolExecutor(max_workers=1) as executor:
