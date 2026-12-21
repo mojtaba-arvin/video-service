@@ -231,9 +231,7 @@
         "owner": "repository-owned"
       },
       ".github/agent-capabilities.md": {
-        "owner": "externally-managed",
-        "sha256": "ced9cfd191f46a5f0937c87496039a823bf27dae7baefd8889efcffb82a2a413",
-        "source_path": "templates/agent-capabilities.md"
+        "owner": "owner-managed"
       },
       ".github/agent-gateway-skill.json": {
         "owner": "externally-managed",
