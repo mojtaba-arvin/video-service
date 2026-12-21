@@ -34,6 +34,7 @@ from video_streaming.workflows.upload_admission import (
     UploadAdmissionBackpressure,
     UploadAdmissionConflict,
     UploadAdmissionCoordinator,
+    fence_worker,
 )
 from video_streaming.workflows.domain import InvalidStateTransition
 from video_streaming.workflows.execution_plan import execution_plan_sha256
@@ -816,6 +817,76 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             if worker.is_alive():
                 worker.terminate()
                 worker.join(timeout=5)
+
+    def test_upload_admission_renewal_racing_with_fence_is_serialized(self):
+        job_id, ingestion_id = self._create_tenant_ingestion(
+            "tenant-renew-fence-race", "race"
+        )
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            process_identity_reader=read_process_identity,
+        )
+        request_id = coordinator.enqueue(
+            ingestion_id,
+            job_id,
+            "tenant-renew-fence-race",
+            str(uuid4()),
+            "s3://video-test/{}/renew-fence-race".format(ingestion_id),
+            30,
+        )
+        reservation = coordinator.try_reserve(request_id)
+        self.assertIsNotNone(reservation)
+        barrier = threading.Barrier(2)
+
+        def renew_during_fence():
+            barrier.wait(timeout=5)
+            for _attempt in range(50):
+                try:
+                    coordinator.renew(reservation)
+                    return "renewed_before_fence"
+                except UploadAdmissionBackpressure:
+                    time.sleep(0.01)
+                except UploadAdmissionConflict:
+                    return "rejected_after_fence"
+            raise AssertionError("renewal did not settle during fence race")
+
+        def fence_during_renewal():
+            barrier.wait(timeout=5)
+            for _attempt in range(50):
+                try:
+                    return fence_worker(
+                        self.sessions,
+                        worker_id="integration-host",
+                        boot_id="integration-boot",
+                        operator_id="owner@example.test",
+                        reason="Controlled concurrent renew-versus-fence integration test.",
+                        evidence_ref="TEST-580-renew-fence-race",
+                        expected_fence_epoch=0,
+                    )
+                except UploadAdmissionBackpressure:
+                    time.sleep(0.01)
+            raise AssertionError("fence did not settle during renewal race")
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            renew_future = executor.submit(renew_during_fence)
+            fence_future = executor.submit(fence_during_renewal)
+            renew_outcome = renew_future.result(timeout=15)
+            fence_result = fence_future.result(timeout=15)
+
+        self.assertIn(
+            renew_outcome,
+            ("renewed_before_fence", "rejected_after_fence"),
+        )
+        self.assertEqual(fence_result["fence_epoch"], 1)
+        self.assertTrue(fence_result["created"])
+
+        # Irrespective of which transaction won the initial race, no stale
+        # owner operation may renew or complete after the fence is committed.
+        with self.assertRaises(UploadAdmissionConflict):
+            coordinator.renew(reservation)
+        with self.assertRaises(UploadAdmissionConflict):
+            coordinator.complete(reservation, outcome="RELEASED")
+        self.assertEqual(coordinator.get_state(request_id), "RESERVED")
+        coordinator.release_connection(reservation)
 
     def test_upload_admission_keeps_capacity_after_session_loss_during_object_store_io(self):
         job_id, ingestion_id = self._create_tenant_ingestion(
