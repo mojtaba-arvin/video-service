@@ -165,7 +165,9 @@ def _reserve_upload_admission_in_process(
         time.sleep(0.05)
         coordinator.release_connection(reservation)
         if not coordinator.complete_with_retry(reservation):
-            result_queue.put(("error", request_id, "completion was not persisted", os.getpid()))
+            result_queue.put((
+                "error", request_id, "completion was not persisted", os.getpid()
+            ))
             return
         result_queue.put((
             "done", request_id, reservation["tenant_id"], os.getpid()
