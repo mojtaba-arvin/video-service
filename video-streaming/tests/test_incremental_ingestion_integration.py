@@ -181,7 +181,7 @@ def _reserve_upload_admission_in_process(
 
 def _reserve_upload_admission_stream_process(
         database_url, worker_id, boot_id, request_queue, result_queue,
-        hold_seconds):
+        initial_release_event):
     """Process a tenant's request stream against the shared durable scheduler."""
     engine = create_engine(database_url, future=True, pool_pre_ping=True)
     sessions = sessionmaker(bind=engine, future=True)
@@ -229,9 +229,11 @@ def _reserve_upload_admission_stream_process(
                 result_queue.put((
                     "acquired", request_id, reservation["tenant_id"], os.getpid()
                 ))
-                hold_duration = hold_seconds if first_reservation else 0.05
-                first_reservation = False
-                time.sleep(hold_duration)
+                if first_reservation:
+                    initial_release_event.wait(timeout=30)
+                    first_reservation = False
+                else:
+                    time.sleep(0.05)
                 coordinator.release_connection(reservation)
                 if not coordinator.complete_with_retry(reservation):
                     result_queue.put((
@@ -627,6 +629,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         )
         context = multiprocessing.get_context("spawn")
         result_queue = context.Queue()
+        initial_release_event = context.Event()
         request_queues = {}
         processes = []
         for suffix in ("a", "b", "c"):
@@ -646,7 +649,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     "integration-boot",
                     request_queues[tenant],
                     result_queue,
-                    5.0,
+                    initial_release_event,
                 ),
             )
             process.start()
@@ -708,6 +711,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 for tenant, values in tenants.items():
                     enqueue_for_tenant(tenant, values, round_index)
 
+            initial_release_event.set()
             for request_queue in request_queues.values():
                 request_queue.put(None)
 
@@ -728,6 +732,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 elif kind == "done":
                     completed.add(request_id)
         finally:
+            initial_release_event.set()
             for process in processes:
                 if process.is_alive():
                     process.terminate()
