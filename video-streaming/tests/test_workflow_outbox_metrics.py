@@ -5,8 +5,7 @@ import threading
 import unittest
 from pathlib import Path
 from datetime import timedelta
-from urllib.error import HTTPError
-from urllib.request import urlopen
+from http.client import HTTPConnection
 from uuid import uuid4
 
 from sqlalchemy import create_engine, select
@@ -21,6 +20,16 @@ from video_streaming.workflows.repository import (
     WorkflowRepository,
     utcnow,
 )
+
+
+def _local_http_get(server, path):
+    connection = HTTPConnection("127.0.0.1", server.server_address[1], timeout=2)
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        return response.status, response.getheader("Content-Type"), response.read()
+    finally:
+        connection.close()
 
 
 class _TelemetryRepository:
@@ -334,18 +343,16 @@ class WorkflowOutboxTelemetryTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.daemon = True
         thread.start()
-        base = "http://127.0.0.1:{}".format(server.server_address[1])
         try:
-            with urlopen(base + "/metrics", timeout=2) as response:
-                self.assertEqual(response.status, 200)
-                self.assertIn("version=0.0.4", response.headers["Content-Type"])
-                body = response.read().decode("utf-8")
-                self.assertIn("video_workflow_outbox_events", body)
-            with urlopen(base + "/healthz", timeout=2) as response:
-                self.assertEqual(response.read(), b"ok\n")
-            with self.assertRaises(HTTPError) as error:
-                urlopen(base + "/admin", timeout=2)
-            self.assertEqual(error.exception.code, 404)
+            status, content_type, body = _local_http_get(server, "/metrics")
+            self.assertEqual(status, 200)
+            self.assertIn("version=0.0.4", content_type)
+            self.assertIn("video_workflow_outbox_events", body.decode("utf-8"))
+            status, _content_type, body = _local_http_get(server, "/healthz")
+            self.assertEqual(status, 200)
+            self.assertEqual(body, b"ok\n")
+            status, _content_type, _body = _local_http_get(server, "/admin")
+            self.assertEqual(status, 404)
         finally:
             server.shutdown()
             server.server_close()
@@ -359,12 +366,10 @@ class WorkflowOutboxTelemetryTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.daemon = True
         thread.start()
-        url = "http://127.0.0.1:{}/metrics".format(server.server_address[1])
         try:
-            with self.assertRaises(HTTPError) as error:
-                urlopen(url, timeout=2)
-            self.assertEqual(error.exception.code, 503)
-            self.assertEqual(error.exception.read(), b"telemetry unavailable\n")
+            status, _content_type, body = _local_http_get(server, "/metrics")
+            self.assertEqual(status, 503)
+            self.assertEqual(body, b"telemetry unavailable\n")
         finally:
             server.shutdown()
             server.server_close()
@@ -376,12 +381,10 @@ class WorkflowOutboxTelemetryTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.daemon = True
         thread.start()
-        url = "http://127.0.0.1:{}/metrics".format(server.server_address[1])
         try:
-            with self.assertRaises(HTTPError) as error:
-                urlopen(url, timeout=2)
-            self.assertEqual(error.exception.code, 503)
-            self.assertEqual(error.exception.read(), b"telemetry unavailable\n")
+            status, _content_type, body = _local_http_get(server, "/metrics")
+            self.assertEqual(status, 503)
+            self.assertEqual(body, b"telemetry unavailable\n")
         finally:
             server.shutdown()
             server.server_close()
