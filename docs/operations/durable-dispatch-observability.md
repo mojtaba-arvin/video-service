@@ -172,7 +172,7 @@ The upload-admission metric families and dashboard panels are implemented by PR 
 
 ## Upload-admission fairness and worker-death test boundary
 
-The PostgreSQL/S3 integration suite now includes two independent-process acceptance tests:
+The PostgreSQL/S3 integration suite now includes several independent-process and failure-injection acceptance tests:
 
 - `test_upload_admission_bounds_starvation_during_sustained_mixed_arrivals` runs three tenant-specific worker processes, each with five queued requests, while additional tenant heads arrive during active reservations. With equal tenant weights and one global/per-tenant active slot, every rolling three-admission window must include all three continuously backlogged tenants. This demonstrates a maximum two-admission gap only for the stated fixture and scheduler assumptions; it is not a production latency SLO or a guarantee for weighted priorities or changing tenant populations.
 - `test_upload_admission_reclaims_reservation_after_worker_process_death` expires a reservation lease while its exact local PID is still alive and verifies that the reaper does not reclaim it. After that process is terminated, the same host/boot reaper reconciles the reservation using the exact PID/namespace identity.
@@ -180,4 +180,4 @@ The PostgreSQL/S3 integration suite now includes two independent-process accepta
 - `test_upload_admission_retains_capacity_after_session_loss_during_upload` invalidates the dedicated PostgreSQL advisory-lock connection while the object-store call is blocked. A second request remains QUEUED because the durable RESERVED row still consumes capacity; after the first upload commits and releases its row, the second request can reserve.
 - `test_upload_admission_renewal_racing_with_fence_is_serialized` starts renewal and an exact worker/boot fence concurrently, then verifies that renewal may only succeed before the fence and that neither renewal nor completion can succeed afterward.
 
-These tests do not yet cover worker death while still queued, database-session loss during an in-flight object-store call, lease-renewal races, or authoritative remote-host termination evidence. Keep rollout disabled until those gaps and the separate #582/#301/#262 gates are accepted.
+Remaining gaps are worker termination during the object-store call itself, renewal/expiry interleavings beyond the renew-versus-fence race, and authoritative remote-host termination evidence. The queued-worker death, reserved-worker death, and admission-session-loss cases above are covered by the current tests. Keep rollout disabled until the remaining gaps and the separate #582/#301/#262 gates are accepted.
