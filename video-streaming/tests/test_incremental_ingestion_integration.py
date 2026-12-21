@@ -275,7 +275,9 @@ def _reserve_upload_admission_and_hold_process(
             request_id, timeout_seconds=30
         )
         if reservation is None:
-            result_queue.put(("error", request_id, "reservation timed out", os.getpid()))
+            result_queue.put((
+                "error", request_id, "reservation timed out", os.getpid()
+            ))
             return
         result_queue.put(("reserved", request_id, os.getpid()))
         if release_event.wait(timeout=60):
