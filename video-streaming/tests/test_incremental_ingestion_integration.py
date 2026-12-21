@@ -7,11 +7,12 @@ import hashlib
 import multiprocessing
 import os
 import tempfile
-import time
 import threading
+import time
 import unittest
-from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from queue import Empty
 from uuid import uuid4
 
 import boto3
@@ -166,7 +167,7 @@ def _reserve_upload_admission_in_process(
         result_queue.put((
             "done", request_id, reservation["tenant_id"], os.getpid()
         ))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - report any worker failure to the parent
         result_queue.put(("error", request_id, repr(exc), os.getpid()))
     finally:
         engine.dispose()
@@ -498,10 +499,10 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         while len(completed) < len(request_ids):
             try:
                 message = result_queue.get(timeout=30)
-            except Exception:
+            except Empty:
                 errors.append("timed out waiting for independent admission workers")
                 break
-            kind, request_id, tenant_id, pid = message
+            kind, request_id, tenant_id, _pid = message
             if kind == "acquired":
                 acquired.add(request_id)
             elif kind == "error":
@@ -541,7 +542,9 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         admitted_tenants = [row.tenant_id for row in rows]
         self.assertEqual(len(set(admitted_tenants[:3])), 3)
         self.assertEqual(len(set(admitted_tenants[3:])), 3)
-        for previous, following in zip(rows, rows[1:]):
+        for index in range(len(rows) - 1):
+            previous = rows[index]
+            following = rows[index + 1]
             self.assertLessEqual(previous.released_at, following.reserved_at)
 
     def test_durable_upload_admission_rotates_tenant_heads_and_counts_reservations(self):
