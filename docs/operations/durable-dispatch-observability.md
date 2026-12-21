@@ -169,3 +169,12 @@ from being re-applied after lease expiry.
 ## Upload-admission telemetry rollout boundary
 
 The upload-admission metric families and dashboard panels are implemented by PR #581, but their presence in the exporter is not a production acceptance claim. Keep the durable upload-admission feature disabled until the independent-process fairness/starvation, worker-death/restart, lease-renewal, cross-host fencing, and approved workload evidence in #580, #582, and #301 is complete. Queue-wait p50/p95 values are bounded recent-sample trend signals, not contractual latency SLOs; set thresholds only from a reproducible staging baseline. Per-tenant diagnostics remain restricted to the administrative CLI and must never become Prometheus labels.
+
+## Upload-admission fairness and worker-death test boundary
+
+The PostgreSQL/S3 integration suite now includes two independent-process acceptance tests:
+
+- `test_upload_admission_bounds_starvation_during_sustained_mixed_arrivals` runs three tenant-specific worker processes, each with five queued requests, while additional tenant heads arrive during active reservations. With equal tenant weights and one global/per-tenant active slot, every rolling three-admission window must include all three continuously backlogged tenants. This demonstrates a maximum two-admission gap only for the stated fixture and scheduler assumptions; it is not a production latency SLO or a guarantee for weighted priorities or changing tenant populations.
+- `test_upload_admission_reclaims_reservation_after_worker_process_death` expires a reservation lease while its exact local PID is still alive and verifies that the reaper does not reclaim it. After that process is terminated, the same host/boot reaper reconciles the reservation using the exact PID/namespace identity.
+
+These tests do not yet cover worker death while still queued, database-session loss during an in-flight object-store call, lease-renewal races, or authoritative remote-host termination evidence. Keep rollout disabled until those gaps and the separate #582/#301/#262 gates are accepted.
