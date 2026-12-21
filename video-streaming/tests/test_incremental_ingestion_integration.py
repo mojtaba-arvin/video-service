@@ -682,10 +682,9 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         errors = []
         completed = set()
         try:
-            # Queue one head per tenant, then wait until a worker owns the
-            # global reservation before adding later arrivals. Only the first
-            # reservation is held for five seconds; subsequent holds are short
-            # enough to stay within each request's 30-second queue deadline.
+            # Queue one head per tenant, then hold the first acquired global
+            # reservation behind an event while later arrivals are enqueued.
+            # Subsequent reservations use short holds within the queue deadline.
             for tenant, values in tenants.items():
                 enqueue_for_tenant(tenant, values, 0)
             acquired_message = None
