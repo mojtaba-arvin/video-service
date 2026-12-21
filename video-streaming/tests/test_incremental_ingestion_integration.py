@@ -817,6 +817,108 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 worker.terminate()
                 worker.join(timeout=5)
 
+    def test_upload_admission_keeps_capacity_after_session_loss_during_object_store_io(self):
+        job_id, ingestion_id = self._create_tenant_ingestion(
+            "tenant-session-loss", "upload"
+        )
+        next_job_id, next_ingestion_id = self._create_tenant_ingestion(
+            "tenant-session-loss-next", "next"
+        )
+        namespace_inode = os.stat("/proc/self/ns/pid").st_ino
+        coordinator = UploadAdmissionCoordinator(
+            self.sessions,
+            self.service._acquire_distributed_upload_slot,
+            self.service._release_distributed_upload_slot,
+            worker_id="integration-host",
+            boot_id="integration-boot",
+            max_concurrent_uploads=1,
+            max_concurrent_uploads_per_tenant=1,
+            max_queued_uploads=10,
+            max_queued_uploads_per_tenant=5,
+            lease_ttl_seconds=60,
+            discovery_tenants=16,
+            process_identity_reader=lambda pid: {
+                "pid": pid,
+                "start_ticks": 12345,
+                "pid_namespace_inode": namespace_inode,
+                "current_pid_namespace_inode": namespace_inode,
+                "state": "S",
+            },
+            reconcile_object=self.service._reconcile_upload_admission_object,
+        )
+        self.service._upload_admission = coordinator
+        upload_started = threading.Event()
+        release_upload = threading.Event()
+        captured = {}
+        original_put = self.store.put_bytes_for_ingestion
+        original_wait = coordinator.wait_for_reservation
+
+        def block_object_store_put(payload, *args, **kwargs):
+            upload_started.set()
+            if not release_upload.wait(timeout=10):
+                raise RuntimeError("object-store test gate timed out")
+            return original_put(payload, *args, **kwargs)
+
+        def capture_reservation(request_id, timeout_seconds):
+            reservation = original_wait(request_id, timeout_seconds)
+            captured["reservation"] = reservation
+            return reservation
+
+        self.store.put_bytes_for_ingestion = block_object_store_put
+        coordinator.wait_for_reservation = capture_reservation
+        payload = b"durable-admission-session-loss"
+        chunk_id = str(uuid4())
+        try:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                upload = executor.submit(
+                    self.service.accept_chunk,
+                    ingestion_id,
+                    chunk_id,
+                    0,
+                    0,
+                    payload,
+                    hashlib.sha256(payload).hexdigest(),
+                )
+                self.assertTrue(upload_started.wait(timeout=10))
+                reservation = captured["reservation"]
+                self.assertIsNotNone(reservation)
+                self.assertIsNotNone(reservation["slot"])
+                request_id = reservation["request_id"]
+
+                # Simulate the advisory-lock database session disappearing while
+                # object-store I/O is still in flight.
+                reservation["slot"]["connection"].invalidate()
+                self.assertEqual(coordinator.get_state(request_id), "RESERVED")
+
+                queued_request = coordinator.enqueue(
+                    next_ingestion_id,
+                    next_job_id,
+                    "tenant-session-loss-next",
+                    str(uuid4()),
+                    "s3://video-test/{}/queued-during-session-loss".format(
+                        next_ingestion_id
+                    ),
+                    30,
+                )
+                self.assertIsNone(coordinator.try_reserve(queued_request))
+                self.assertEqual(coordinator.get_state(queued_request), "QUEUED")
+
+                release_upload.set()
+                result = upload.result(timeout=30)
+                self.assertTrue(result["accepted"])
+                self.assertEqual(coordinator.get_state(request_id), "RELEASED")
+
+                next_reservation = coordinator.try_reserve(queued_request)
+                self.assertIsNotNone(next_reservation)
+                coordinator.release_connection(next_reservation)
+                coordinator.complete(next_reservation)
+                self.assertEqual(
+                    coordinator.get_state(queued_request), "RELEASED"
+                )
+        finally:
+            release_upload.set()
+            self.store.put_bytes_for_ingestion = original_put
+
     def test_upload_admission_reclaims_reservation_after_worker_process_death(self):
         tenant = "tenant-worker-death"
         job_id, ingestion_id = self._create_tenant_ingestion(tenant, "death")
