@@ -1,6 +1,6 @@
 """Persist reconciliation callback results so finalization can be retried.
 
-Revision ID: 0037_upload_admission_reconciliation_results
+Revision ID: 0037_upload_admission_recon
 Revises: 0036_upload_admission_queue
 Create Date: 2026-12-20
 """

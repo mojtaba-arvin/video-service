@@ -2067,6 +2067,38 @@ class WorkflowRepository:
     def close(self):
         self.engine.dispose()
 
+    def fence_upload_admission_worker(
+        self,
+        worker_id,
+        boot_id,
+        operator_id,
+        reason,
+        evidence_ref,
+        expected_fence_epoch,
+    ):
+        """Record an explicit, audited fence for one exact worker boot epoch."""
+        from .upload_admission import fence_worker
+
+        return fence_worker(
+            self._session,
+            worker_id=worker_id,
+            boot_id=boot_id,
+            operator_id=operator_id,
+            reason=reason,
+            evidence_ref=evidence_ref,
+            expected_fence_epoch=expected_fence_epoch,
+        )
+
+    def get_upload_admission_worker_fence_state(self, worker_id, limit=100):
+        """Inspect fence epochs and last-heartbeat observations without inferring death."""
+        from .upload_admission import get_worker_fence_state
+
+        return get_worker_fence_state(
+            self._session,
+            worker_id=worker_id,
+            limit=limit,
+        )
+
     def provision_tenant_job_quota_policy(
             self, tenant_id, max_active_jobs, operator_principal, reason):
         """Atomically change a tenant quota and append its operator audit event.

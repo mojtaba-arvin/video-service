@@ -10,13 +10,15 @@ import os
 import secrets
 import time
 import threading
-from datetime import timedelta
+from datetime import timedelta, timezone
 
 from sqlalchemy import and_, case, func, or_, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from video_streaming.scratch_paths import read_process_identity
 from .incremental_ingestion import (
+    UploadAdmissionHostFenceCounterRecord,
+    UploadAdmissionHostFenceRecord,
     UploadAdmissionRequestRecord,
     UploadAdmissionTenantCursorRecord,
 )
@@ -27,6 +29,246 @@ from .scheduling import fair_upload_admission_order
 _SCHEDULER_LOCK_KEY = "video-service:workflow-upload-admission:scheduler"
 _ACTIVE_STATES = ("RESERVED", "RECONCILE_REQUIRED")
 _TERMINAL_STATES = ("RELEASED", "CANCELLED", "EXPIRED")
+
+
+def _lock_upload_admission_scheduler(session):
+    """Serialize queue, lease, and operator-fence mutations on PostgreSQL."""
+    bind = session.get_bind()
+    if bind.dialect.name != "postgresql":
+        return
+    acquired = session.execute(
+        text(
+            "SELECT pg_try_advisory_xact_lock("
+            "hashtextextended(:lock_key, 0))"
+        ),
+        {"lock_key": _SCHEDULER_LOCK_KEY},
+    ).scalar()
+    if not acquired:
+        raise UploadAdmissionBackpressure(
+            "upload admission scheduler is busy"
+        )
+
+
+def _fenced_owner_exists(session):
+    """Correlated predicate for a fence newer than the reservation's epoch."""
+    return (
+        session.query(UploadAdmissionHostFenceRecord.id)
+        .filter(
+            UploadAdmissionHostFenceRecord.worker_id
+            == UploadAdmissionRequestRecord.worker_id,
+            UploadAdmissionHostFenceRecord.boot_id
+            == UploadAdmissionRequestRecord.boot_id,
+            UploadAdmissionHostFenceRecord.fence_epoch
+            > UploadAdmissionRequestRecord.owner_fence_epoch,
+        )
+        .correlate(UploadAdmissionRequestRecord)
+        .exists()
+    )
+
+
+def _reservation_owner_is_fenced(session, row):
+    return session.query(UploadAdmissionHostFenceRecord.id).filter(
+        UploadAdmissionHostFenceRecord.worker_id == row.worker_id,
+        UploadAdmissionHostFenceRecord.boot_id == row.boot_id,
+        UploadAdmissionHostFenceRecord.fence_epoch > row.owner_fence_epoch,
+    ).first() is not None
+
+
+def _current_boot_is_fenced(session, worker_id, boot_id):
+    return session.query(UploadAdmissionHostFenceRecord.id).filter_by(
+        worker_id=worker_id,
+        boot_id=boot_id,
+    ).first() is not None
+
+
+def _current_fence_epoch(session, worker_id):
+    counter = session.get(UploadAdmissionHostFenceCounterRecord, worker_id)
+    recorded_epoch = (
+        session.query(func.max(UploadAdmissionHostFenceRecord.fence_epoch))
+        .filter_by(worker_id=worker_id)
+        .scalar()
+        or 0
+    )
+    counter_epoch = 0 if counter is None else counter.fence_epoch
+    return max(counter_epoch, recorded_epoch)
+
+
+def _bounded_audit_text(name, value, maximum):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("{} must be a non-empty string".format(name))
+    value = value.strip()
+    if len(value) > maximum:
+        raise ValueError("{} must contain at most {} characters".format(name, maximum))
+    return value
+
+
+def _fence_record_snapshot(record, created):
+    return {
+        "id": record.id,
+        "worker_id": record.worker_id,
+        "boot_id": record.boot_id,
+        "fence_epoch": record.fence_epoch,
+        "operator_id": record.operator_id,
+        "reason": record.reason,
+        "evidence_ref": record.evidence_ref,
+        "fenced_at": record.fenced_at.isoformat(),
+        "created": bool(created),
+    }
+
+
+def fence_worker(
+    sessions,
+    worker_id,
+    boot_id,
+    operator_id,
+    reason,
+    evidence_ref,
+    expected_fence_epoch,
+):
+    """Append an audited fence for one exact host boot epoch."""
+    worker_id = _bounded_audit_text("worker_id", worker_id, 255)
+    boot_id = _bounded_audit_text("boot_id", boot_id, 64)
+    operator_id = _bounded_audit_text("operator_id", operator_id, 255)
+    reason = _bounded_audit_text("reason", reason, 1000)
+    evidence_ref = _bounded_audit_text("evidence_ref", evidence_ref, 2048)
+    if worker_id.casefold() == "unknown":
+        raise ValueError("worker_id must identify a known host")
+    if boot_id.casefold() == "unknown":
+        raise ValueError("boot_id must identify a known host boot epoch")
+    if operator_id.casefold() == "unknown":
+        raise ValueError("operator_id must identify the responsible operator")
+    if (
+        isinstance(expected_fence_epoch, bool)
+        or not isinstance(expected_fence_epoch, int)
+        or expected_fence_epoch < 0
+        or expected_fence_epoch >= 2147483647
+    ):
+        raise ValueError(
+            "expected_fence_epoch must be a non-negative 32-bit integer below exhaustion"
+        )
+
+    now = utcnow()
+    with sessions.begin() as session:
+        _lock_upload_admission_scheduler(session)
+        existing = (
+            session.query(UploadAdmissionHostFenceRecord)
+            .filter_by(worker_id=worker_id, boot_id=boot_id)
+            .one_or_none()
+        )
+        if existing is not None:
+            same_audit = (
+                existing.operator_id == operator_id
+                and existing.reason == reason
+                and existing.evidence_ref == evidence_ref
+            )
+            if not same_audit:
+                raise UploadAdmissionConflict(
+                    "this worker boot epoch is already fenced with different audit evidence"
+                )
+            return _fence_record_snapshot(existing, created=False)
+
+        counter = (
+            session.query(UploadAdmissionHostFenceCounterRecord)
+            .filter_by(worker_id=worker_id)
+            .with_for_update()
+            .one_or_none()
+        )
+        recorded_epoch = (
+            session.query(func.max(UploadAdmissionHostFenceRecord.fence_epoch))
+            .filter_by(worker_id=worker_id)
+            .scalar()
+            or 0
+        )
+        if counter is None:
+            counter = UploadAdmissionHostFenceCounterRecord(
+                worker_id=worker_id,
+                fence_epoch=recorded_epoch,
+                updated_at=now,
+            )
+            session.add(counter)
+            session.flush()
+        elif counter.fence_epoch < recorded_epoch:
+            counter.fence_epoch = recorded_epoch
+            counter.updated_at = now
+        if counter.fence_epoch != expected_fence_epoch:
+            raise UploadAdmissionConflict(
+                "worker fence epoch changed: expected {}, current {}".format(
+                    expected_fence_epoch, counter.fence_epoch
+                )
+            )
+        if counter.fence_epoch >= 2147483647:
+            raise UploadAdmissionConflict("worker fence epoch is exhausted")
+        next_epoch = counter.fence_epoch + 1
+        counter.fence_epoch = next_epoch
+        counter.updated_at = now
+        record = UploadAdmissionHostFenceRecord(
+            id=os.urandom(16).hex(),
+            worker_id=worker_id,
+            boot_id=boot_id,
+            fence_epoch=next_epoch,
+            operator_id=operator_id,
+            reason=reason,
+            evidence_ref=evidence_ref,
+            fenced_at=now,
+        )
+        session.add(record)
+        session.flush()
+        return _fence_record_snapshot(record, created=True)
+
+
+def get_worker_fence_state(sessions, worker_id, limit=100):
+    """Read fence epochs and heartbeat observations without inferring host death."""
+    worker_id = _bounded_audit_text("worker_id", worker_id, 255)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+        raise ValueError("limit must be an integer between 1 and 500")
+    with sessions() as session:
+        counter = session.get(UploadAdmissionHostFenceCounterRecord, worker_id)
+        fences = (
+            session.query(UploadAdmissionHostFenceRecord)
+            .filter_by(worker_id=worker_id)
+            .order_by(UploadAdmissionHostFenceRecord.fence_epoch.desc())
+            .limit(limit)
+            .all()
+        )
+        reservations = (
+            session.query(UploadAdmissionRequestRecord)
+            .filter(
+                UploadAdmissionRequestRecord.worker_id == worker_id,
+                UploadAdmissionRequestRecord.state.in_(_ACTIVE_STATES),
+            )
+            .order_by(
+                UploadAdmissionRequestRecord.last_heartbeat_at.desc().nullslast(),
+                UploadAdmissionRequestRecord.id.asc(),
+            )
+            .limit(limit)
+            .all()
+        )
+        return {
+            "worker_id": worker_id,
+            "current_fence_epoch": max(
+                0 if counter is None else counter.fence_epoch,
+                max((record.fence_epoch for record in fences), default=0),
+            ),
+            "fenced_boot_epochs": [
+                _fence_record_snapshot(record, created=False) for record in fences
+            ],
+            "active_reservations": [{
+                "request_id": row.id,
+                "boot_id": row.boot_id,
+                "owner_fence_epoch": row.owner_fence_epoch,
+                "last_heartbeat_at": (
+                    row.last_heartbeat_at.isoformat()
+                    if row.last_heartbeat_at is not None else None
+                ),
+                "lease_expires_at": (
+                    row.lease_expires_at.isoformat()
+                    if row.lease_expires_at is not None else None
+                ),
+                "state": row.state,
+            } for row in reservations],
+            "heartbeat_absence_is_not_death_evidence": True,
+            "remote_reclaim_requires_exact_boot_fence": True,
+        }
 
 
 class UploadAdmissionError(RuntimeError):
@@ -120,17 +362,7 @@ class UploadAdmissionCoordinator:
 
     @staticmethod
     def _scheduler_lock(session):
-        acquired = session.execute(
-            text(
-                "SELECT pg_try_advisory_xact_lock("
-                "hashtextextended(:lock_key, 0))"
-            ),
-            {"lock_key": _SCHEDULER_LOCK_KEY},
-        ).scalar()
-        if not acquired:
-            raise UploadAdmissionBackpressure(
-                "upload admission scheduler is busy"
-            )
+        _lock_upload_admission_scheduler(session)
 
     @staticmethod
     def _scheduler_lock_blocking(session):
@@ -338,7 +570,7 @@ class UploadAdmissionCoordinator:
                 )
                 if request is None or request.state != "QUEUED":
                     return None
-                if request.deadline_at is None or request.deadline_at <= now:
+                if request.deadline_at is None or (request.deadline_at.replace(tzinfo=timezone.utc) if request.deadline_at.tzinfo is None else request.deadline_at.astimezone(timezone.utc)) <= now:
                     request.state = "CANCELLED"
                     request.last_error = "queue_deadline_expired"
                     request.updated_at = now
@@ -487,6 +719,15 @@ class UploadAdmissionCoordinator:
                 if first_eligible is None or first_eligible.id != request.id:
                     return None
 
+                if _current_boot_is_fenced(
+                    session, self._worker_id, self._boot_id
+                ):
+                    raise UploadAdmissionConflict(
+                        "this worker boot epoch has been fenced"
+                    )
+                owner_fence_epoch = _current_fence_epoch(
+                    session, self._worker_id
+                )
                 slot = self._acquire_slot(request.tenant_id, wait=False)
                 if slot is None:
                     return None
@@ -498,6 +739,8 @@ class UploadAdmissionCoordinator:
                 request.state = "RESERVED"
                 request.worker_id = self._worker_id
                 request.boot_id = self._boot_id
+                request.owner_fence_epoch = owner_fence_epoch
+                request.last_heartbeat_at = now
                 request.process_pid = identity["pid"]
                 request.process_start_ticks = identity["start_ticks"]
                 request.pid_namespace_inode = identity["pid_namespace_inode"]
@@ -522,6 +765,7 @@ class UploadAdmissionCoordinator:
                     "tenant_key": request.tenant_key,
                     "tenant_id": request.tenant_id,
                     "generation": request.generation,
+                    "owner_fence_epoch": request.owner_fence_epoch,
                     "lease_token": lease_token,
                     "lease_token_sha256": lease_hash,
                     "object_uri": request.object_uri,
@@ -556,9 +800,21 @@ class UploadAdmissionCoordinator:
                 != reservation["lease_token_sha256"]
             ):
                 raise UploadAdmissionConflict("upload admission lease was fenced")
+            if (
+                row.worker_id != self._worker_id
+                or row.boot_id != self._boot_id
+                or _current_boot_is_fenced(
+                    session, self._worker_id, self._boot_id
+                )
+                or _reservation_owner_is_fenced(session, row)
+            ):
+                raise UploadAdmissionConflict(
+                    "upload admission owner boot epoch has been fenced or transferred"
+                )
             row.lease_expires_at = now + timedelta(
                 seconds=self._lease_ttl_seconds
             )
+            row.last_heartbeat_at = now
             row.updated_at = now
             return row.lease_expires_at
 
@@ -583,8 +839,20 @@ class UploadAdmissionCoordinator:
                 != reservation["lease_token_sha256"]
             ):
                 raise UploadAdmissionConflict("upload admission lease was fenced")
+            if (
+                row.worker_id != self._worker_id
+                or row.boot_id != self._boot_id
+                or _current_boot_is_fenced(
+                    session, self._worker_id, self._boot_id
+                )
+                or _reservation_owner_is_fenced(session, row)
+            ):
+                raise UploadAdmissionConflict(
+                    "upload admission owner boot epoch has been fenced or transferred"
+                )
             row.state = outcome
             row.upload_finished_at = now
+            row.last_heartbeat_at = now
             row.last_error = error_code
             row.updated_at = now
             if outcome == "RECONCILE_REQUIRED":
@@ -772,6 +1040,15 @@ class UploadAdmissionCoordinator:
                 or row.generation != snapshot["generation"]
             ):
                 return False
+            if (
+                row.worker_id != self._worker_id
+                or row.boot_id != self._boot_id
+                or _current_boot_is_fenced(
+                    session, self._worker_id, self._boot_id
+                )
+                or _reservation_owner_is_fenced(session, row)
+            ):
+                return False
             row.last_error = error_code
             row.lease_expires_at = now + timedelta(
                 seconds=self._lease_ttl_seconds
@@ -793,6 +1070,15 @@ class UploadAdmissionCoordinator:
                 row is None
                 or row.state != "RECONCILE_REQUIRED"
                 or row.generation != snapshot["generation"]
+            ):
+                return False
+            if (
+                row.worker_id != self._worker_id
+                or row.boot_id != self._boot_id
+                or _current_boot_is_fenced(
+                    session, self._worker_id, self._boot_id
+                )
+                or _reservation_owner_is_fenced(session, row)
             ):
                 return False
             if row.reconciliation_result not in (None, outcome):
@@ -817,6 +1103,15 @@ class UploadAdmissionCoordinator:
                 row is None
                 or row.state != "RECONCILE_REQUIRED"
                 or row.generation != snapshot["generation"]
+            ):
+                return False
+            if (
+                row.worker_id != self._worker_id
+                or row.boot_id != self._boot_id
+                or _current_boot_is_fenced(
+                    session, self._worker_id, self._boot_id
+                )
+                or _reservation_owner_is_fenced(session, row)
             ):
                 return False
             if row.reconciliation_result != outcome:
@@ -904,8 +1199,9 @@ class UploadAdmissionCoordinator:
     def reap_terminal(self):
         """Retry durable completion work and reconcile with a fenced, single-row scan.
 
-        PID/boot identity is host-local. Rows owned by another host remain active;
-        an expired lease alone is never permission to reuse a capacity slot.
+        PID/boot identity is host-local. A remote reservation is eligible only
+        after an operator has fenced its exact worker/boot epoch. Missing heartbeats
+        and expired leases alone are never proof that a remote owner is dead.
         """
         if not self._reaper_lock.acquire(blocking=False):
             return 0
@@ -929,6 +1225,10 @@ class UploadAdmissionCoordinator:
                 try:
                     with self._sessions.begin() as session:
                         self._scheduler_lock(session)
+                        if _current_boot_is_fenced(
+                            session, self._worker_id, self._boot_id
+                        ):
+                            return recovered
                         if self._reaper_scan_boundary is None:
                             boundary_row = (
                                 session.query(
@@ -937,8 +1237,20 @@ class UploadAdmissionCoordinator:
                                 )
                                 .filter(
                                     UploadAdmissionRequestRecord.state.in_(_ACTIVE_STATES),
-                                    UploadAdmissionRequestRecord.worker_id == self._worker_id,
-                                    UploadAdmissionRequestRecord.lease_expires_at <= now,
+                                    or_(
+                                        and_(
+                                            UploadAdmissionRequestRecord.worker_id == self._worker_id,
+                                            UploadAdmissionRequestRecord.boot_id == self._boot_id,
+                                            UploadAdmissionRequestRecord.lease_expires_at <= now,
+                                        ),
+                                        and_(
+                                            _fenced_owner_exists(session),
+                                            or_(
+                                                UploadAdmissionRequestRecord.worker_id != self._worker_id,
+                                                UploadAdmissionRequestRecord.boot_id != self._boot_id,
+                                            ),
+                                        ),
+                                    ),
                                 )
                                 .order_by(
                                     UploadAdmissionRequestRecord.lease_expires_at.desc(),
@@ -958,8 +1270,20 @@ class UploadAdmissionCoordinator:
                         boundary_expires, boundary_id = self._reaper_scan_boundary
                         query = session.query(UploadAdmissionRequestRecord).filter(
                             UploadAdmissionRequestRecord.state.in_(_ACTIVE_STATES),
-                            UploadAdmissionRequestRecord.worker_id == self._worker_id,
-                            UploadAdmissionRequestRecord.lease_expires_at <= now,
+                            or_(
+                                and_(
+                                    UploadAdmissionRequestRecord.worker_id == self._worker_id,
+                                    UploadAdmissionRequestRecord.boot_id == self._boot_id,
+                                    UploadAdmissionRequestRecord.lease_expires_at <= now,
+                                ),
+                                and_(
+                                    _fenced_owner_exists(session),
+                                    or_(
+                                        UploadAdmissionRequestRecord.worker_id != self._worker_id,
+                                        UploadAdmissionRequestRecord.boot_id != self._boot_id,
+                                    ),
+                                ),
+                            ),
                             or_(
                                 UploadAdmissionRequestRecord.lease_expires_at < boundary_expires,
                                 and_(
@@ -996,7 +1320,13 @@ class UploadAdmissionCoordinator:
                         candidate_key = (row.lease_expires_at, row.id)
                         self._reaper_after = candidate_key
                         examined += 1
-                        if self._owner_process_is_terminal(row):
+                        owner_fenced = _reservation_owner_is_fenced(session, row)
+                        owner_terminal = owner_fenced or (
+                            row.worker_id == self._worker_id
+                            and row.boot_id == self._boot_id
+                            and self._owner_process_is_terminal(row)
+                        )
+                        if owner_terminal:
                             try:
                                 reaper_identity = self._process_identity()
                             except Exception:
@@ -1006,6 +1336,10 @@ class UploadAdmissionCoordinator:
                                 row.generation += 1
                                 row.worker_id = self._worker_id
                                 row.boot_id = self._boot_id
+                                row.owner_fence_epoch = _current_fence_epoch(
+                                    session, self._worker_id
+                                )
+                                row.last_heartbeat_at = now
                                 row.process_pid = reaper_identity["pid"]
                                 row.process_start_ticks = reaper_identity["start_ticks"]
                                 row.pid_namespace_inode = reaper_identity["pid_namespace_inode"]
