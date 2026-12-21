@@ -287,6 +287,48 @@ def _reserve_upload_admission_and_hold_process(
         engine.dispose()
 
 
+def _try_upload_admission_once_process(
+        database_url, request_id, worker_id, boot_id, result_queue,
+        release_event):
+    """Observe a queued request from an independent worker, then wait to be killed."""
+    engine = create_engine(database_url, future=True, pool_pre_ping=True)
+    sessions = sessionmaker(bind=engine, future=True)
+
+    def acquire_slot(tenant_key, wait=False):
+        return {"tenant_key": tenant_key}
+
+    def release_slot(_slot):
+        return None
+
+    coordinator = UploadAdmissionCoordinator(
+        sessions,
+        acquire_slot,
+        release_slot,
+        worker_id=worker_id,
+        boot_id=boot_id,
+        max_concurrent_uploads=1,
+        max_concurrent_uploads_per_tenant=1,
+        max_queued_uploads=10,
+        max_queued_uploads_per_tenant=5,
+        lease_ttl_seconds=30,
+        process_identity_reader=read_process_identity,
+    )
+    try:
+        try:
+            reservation = coordinator.try_reserve(request_id)
+        except UploadAdmissionBackpressure:
+            reservation = None
+        if reservation is None:
+            result_queue.put(("queued", request_id, os.getpid()))
+            release_event.wait(timeout=60)
+            return
+        result_queue.put(("unexpectedly_reserved", request_id, os.getpid()))
+    except Exception as exc:  # noqa: BLE001 - report worker failures
+        result_queue.put(("error", request_id, repr(exc)))
+    finally:
+        engine.dispose()
+
+
 class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -675,6 +717,101 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             )
         for index in range(len(rows) - 1):
             self.assertLessEqual(rows[index].released_at, rows[index + 1].reserved_at)
+
+    def test_upload_admission_keeps_queued_request_after_worker_process_death(self):
+        job_a, ingestion_a = self._create_tenant_ingestion(
+            "tenant-queued-holder", "holder"
+        )
+        job_b, ingestion_b = self._create_tenant_ingestion(
+            "tenant-queued-worker", "queued"
+        )
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            max_concurrent=1,
+            max_per_tenant=1,
+        )
+        holder_request = coordinator.enqueue(
+            ingestion_a,
+            job_a,
+            "tenant-queued-holder",
+            str(uuid4()),
+            "s3://video-test/{}/holder".format(ingestion_a),
+            30,
+        )
+        queued_request = coordinator.enqueue(
+            ingestion_b,
+            job_b,
+            "tenant-queued-worker",
+            str(uuid4()),
+            "s3://video-test/{}/queued".format(ingestion_b),
+            30,
+        )
+        holder_reservation = coordinator.try_reserve(holder_request)
+        self.assertIsNotNone(holder_reservation)
+
+        context = multiprocessing.get_context("spawn")
+        result_queue = context.Queue()
+        release_event = context.Event()
+        worker = context.Process(
+            target=_try_upload_admission_once_process,
+            args=(
+                self.engine.url.render_as_string(hide_password=False),
+                queued_request,
+                "integration-queued-worker",
+                "integration-boot",
+                result_queue,
+                release_event,
+            ),
+        )
+        worker.start()
+        try:
+            kind, request_id, _pid = result_queue.get(timeout=30)
+            self.assertEqual(kind, "queued")
+            self.assertEqual(request_id, queued_request)
+            with self.sessions() as session:
+                row = session.get(UploadAdmissionRequestRecord, queued_request)
+                self.assertEqual(row.state, "QUEUED")
+                self.assertEqual(row.attempts, 0)
+
+            worker.terminate()
+            worker.join(timeout=10)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(coordinator.get_state(queued_request), "QUEUED")
+
+            coordinator.release_connection(holder_reservation)
+            coordinator.complete(holder_reservation)
+
+            replacement_results = context.Queue()
+            replacement = context.Process(
+                target=_reserve_upload_admission_in_process,
+                args=(
+                    self.engine.url.render_as_string(hide_password=False),
+                    queued_request,
+                    "integration-replacement-worker",
+                    "integration-boot",
+                    replacement_results,
+                ),
+            )
+            replacement.start()
+            messages = [
+                replacement_results.get(timeout=30),
+                replacement_results.get(timeout=30),
+            ]
+            replacement.join(timeout=10)
+            if replacement.is_alive():
+                replacement.terminate()
+                replacement.join(timeout=5)
+            self.assertEqual(replacement.exitcode, 0)
+            self.assertEqual(
+                [message[0] for message in messages],
+                ["acquired", "done"],
+            )
+            self.assertTrue(all(message[1] == queued_request for message in messages))
+            self.assertEqual(coordinator.get_state(queued_request), "RELEASED")
+        finally:
+            release_event.set()
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(timeout=5)
 
     def test_upload_admission_reclaims_reservation_after_worker_process_death(self):
         tenant = "tenant-worker-death"
