@@ -10565,11 +10565,25 @@ class WorkflowRepository:
             func.count(UploadAdmissionRequestRecord.id),
         )
         if tenant_key is not None:
-            query = query.where(
+            selected_tenants = select(
+                UploadAdmissionRequestRecord.tenant_key
+            ).where(
                 UploadAdmissionRequestRecord.tenant_key == tenant_key
+            ).distinct()
+        else:
+            selected_tenants = (
+                select(UploadAdmissionRequestRecord.tenant_key)
+                .distinct()
+                .order_by(UploadAdmissionRequestRecord.tenant_key.asc())
+                .limit(limit)
             )
         query = (
-            query.group_by(
+            query.where(
+                UploadAdmissionRequestRecord.tenant_key.in_(
+                    selected_tenants
+                )
+            )
+            .group_by(
                 UploadAdmissionRequestRecord.tenant_key,
                 UploadAdmissionRequestRecord.state,
                 UploadAdmissionRequestRecord.last_error,
@@ -10579,7 +10593,6 @@ class WorkflowRepository:
                 UploadAdmissionRequestRecord.state.asc(),
                 UploadAdmissionRequestRecord.last_error.asc(),
             )
-            .limit(limit)
         )
         with self._session.begin() as session:
             if session.bind.dialect.name == "postgresql":
