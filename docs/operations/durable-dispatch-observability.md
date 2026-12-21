@@ -169,3 +169,15 @@ from being re-applied after lease expiry.
 ## Upload-admission telemetry rollout boundary
 
 The upload-admission metric families and dashboard panels are implemented by PR #581, but their presence in the exporter is not a production acceptance claim. Keep the durable upload-admission feature disabled until the independent-process fairness/starvation, worker-death/restart, lease-renewal, cross-host fencing, and approved workload evidence in #580, #582, and #301 is complete. Queue-wait p50/p95 values are bounded recent-sample trend signals, not contractual latency SLOs; set thresholds only from a reproducible staging baseline. Per-tenant diagnostics remain restricted to the administrative CLI and must never become Prometheus labels.
+
+## Upload-admission fairness and worker-death test boundary
+
+The PostgreSQL/S3 integration suite now includes several independent-process and failure-injection acceptance tests:
+
+- `test_upload_admission_bounds_starvation_during_sustained_mixed_arrivals` runs three tenant-specific worker processes, each with five queued requests, while additional tenant heads arrive during active reservations. With equal tenant weights and one global/per-tenant active slot, every rolling three-admission window must include all three continuously backlogged tenants. This demonstrates a maximum two-admission gap only for the stated fixture and scheduler assumptions; it is not a production latency SLO or a guarantee for weighted priorities or changing tenant populations.
+- `test_upload_admission_reclaims_reservation_after_worker_process_death` expires a reservation lease while its exact local PID is still alive and verifies that the reaper does not reclaim it. After that process is terminated, the same host/boot reaper reconciles the reservation using the exact PID/namespace identity.
+- `test_upload_admission_keeps_queued_request_after_worker_process_death` kills an independent worker after it observes a request remaining QUEUED behind a saturated global slot, then starts a replacement worker and verifies that the same durable request is admitted and released.
+- `test_upload_admission_retains_capacity_after_session_loss_during_upload` invalidates the dedicated PostgreSQL advisory-lock connection while the object-store call is blocked. A second request remains QUEUED because the durable RESERVED row still consumes capacity; after the first upload commits and releases its row, the second request can reserve.
+- `test_upload_admission_renewal_racing_with_fence_is_serialized` starts renewal and an exact worker/boot fence concurrently, then verifies that renewal may only succeed before the fence and that neither renewal nor completion can succeed afterward.
+
+Remaining gaps are worker termination during the object-store call itself, renewal/expiry interleavings beyond the renew-versus-fence race, and authoritative remote-host termination evidence. The queued-worker death, reserved-worker death, and admission-session-loss cases above are covered by the current tests. Keep rollout disabled until the remaining gaps and the separate #582/#301/#262 gates are accepted.
