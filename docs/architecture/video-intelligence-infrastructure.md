@@ -1,6 +1,5 @@
-> **Authoritative target architecture.** This is the maintainer-supplied Engineering Decision Document, preserved verbatim from the source provided on 2026-12-22. It is the binding design baseline for the greenfield Video Intelligence Analysis Engine. It is not a statement that these components are already implemented in this repository. For the existing `video-service` provider boundary, see ADR 0023. Existing implementation status is documented separately in [current state](current-state.md).
+> **Authoritative target architecture.** This is the maintainer-supplied Engineering Decision Document, preserved verbatim from the source provided on 2026-12-22. It is the binding design baseline for the greenfield Video Intelligence Analysis Engine. It is not a statement that these components are already implemented in this repository. For the existing `video-service` provider boundary, see [ADR 0023](../decisions/0023-greenfield-video-intelligence-analysis-engine.md). Existing implementation status is documented separately in [current state](current-state.md).
 
-```markdown
 # Engineering Decision Document
 ## Video Intelligence Infrastructure — Build-from-Scratch Architecture
 
@@ -415,4 +414,3 @@ This rule directly serves the “do not guess” requirement in Catalog Builder 
 **This architecture does not start with a migration. It starts with a vertical slice: Temporal scheduling → faster-whisper on RTX 4090 → cgroup v2 isolation → PostgreSQL Evidence → Qdrant EmbeddingGemma 2 retrieval → one cost record and three SLO alerts.** The polymorphic Artifact model, Child Workflow infrastructure, tiered-multitenancy Qdrant configuration, and single-embedding-space design are all in place **before** Phase 2 products connect, so Gaming HUD OCR, Industrial anomaly evidence, Fashion temporal tracking, and Kids safety classification are **incremental Activity additions — not migrations**.
 
 **No rebuild. No migration. No compatibility path.**
-```
