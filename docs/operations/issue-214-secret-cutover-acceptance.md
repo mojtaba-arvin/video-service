@@ -286,9 +286,7 @@ If key migration across KMS keys is required, the owner must first authorize
 and prioritize implementation of an explicit envelope rewrap lifecycle; it is
 not implemented by the current key-provider adapter.
 
-Until all gates have passing evidence and reviewer sign-off, mark Issue #214
-open, keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`, and do not claim staging
-or production acceptance.
+Until all gates have passing evidence and reviewer sign-off, keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` and do not claim staging or production acceptance. Issue #214 is already closed as non-repository acceptance; that closure is not a PASS.
 
 ## Repository regression progress (2026-12-03)
 
