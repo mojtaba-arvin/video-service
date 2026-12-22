@@ -17,7 +17,7 @@ Cancellation is a durable Job-level state transition. PostgreSQL workflow state 
 
 ## Implementation status (2026-12-15)
 
-The repository implementation was ported to the current `main` history and merged in [PR #316](https://github.com/mojtaba-arvin/video-service/pull/316). Follow-up correctness fixes for sibling output preservation and validation fencing after Job-lock waits were merged in [PR #334](https://github.com/mojtaba-arvin/video-service/pull/334) and [PR #335](https://github.com/mojtaba-arvin/video-service/pull/335). Parent Issue [#76](https://github.com/mojtaba-arvin/video-service/issues/76) is closed.
+The repository implementation first merged in [PR #316](https://github.com/mojtaba-arvin/video-service/pull/316) on the then-active `develop` branch and was later carried to current protected `main` during the default-branch migration. Follow-up correctness fixes for sibling output preservation and validation fencing after Job-lock waits were merged in [PR #334](https://github.com/mojtaba-arvin/video-service/pull/334) and [PR #335](https://github.com/mojtaba-arvin/video-service/pull/335). Parent Issue [#76](https://github.com/mojtaba-arvin/video-service/issues/76) is closed.
 
 The earlier status-service extraction proposal in [PR #198](https://github.com/mojtaba-arvin/video-service/pull/198) was not merged and is not the implementation source of truth. Use the merged code and tests on `main`.
 
