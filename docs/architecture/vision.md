@@ -1,5 +1,7 @@
 # Product vision: AI-native, cost-aware video orchestration
 
+> **System boundary (ADR 0023, 2026-12-23):** This document describes the existing `video-service` VOD processing/orchestration product. It does not specify or claim ownership of the separate greenfield Video Intelligence Analysis Engine, which performs evidence-backed ASR/OCR/visual/multimodal analysis. That Analysis Engine owns its Temporal workflows, CPU/GPU analysis queues, embedding/retrieval stack and polymorphic analysis artifacts. This repository remains a separately operated VOD/transcoding provider and may be called through its versioned Transcode Provider Adapter when preprocessing or packaging is required. Do not interpret the AI-native workflow objectives below as authorization to merge the Analysis Engine runtime into this service or replace its current Celery execution path. See [ADR 0023](../decisions/0023-greenfield-video-intelligence-analysis-engine.md).
+
 ## 1. Vision
 
 Evolve this repository into a **portable orchestration layer for video processing and delivery** that humans, applications, and AI agents can invoke through stable contracts.
