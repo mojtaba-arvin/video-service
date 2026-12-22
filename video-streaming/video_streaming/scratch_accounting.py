@@ -330,7 +330,20 @@ class ScratchUsageSampler:
             name="attempt-scratch-accounting",
             daemon=True,
         )
-        self._thread.start()
+        try:
+            self._thread.start()
+        except Exception:
+            self._active = False
+            self._stop.set()
+            try:
+                self.record(
+                    None,
+                    self.clock(),
+                    self.interval_ms,
+                    "sampler_start_failed",
+                )
+            except Exception:
+                pass
         return self
 
     def stop(self):
