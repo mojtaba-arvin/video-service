@@ -128,6 +128,7 @@ def allocated_bytes(
     except BaseException:
         os.close(root_fd)
         raise
+    seen_files = set()
     entry_count = 0
 
     def walk(directory_fd, depth=0):
