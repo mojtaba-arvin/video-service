@@ -1,5 +1,7 @@
 # Verified current-state architecture
 
+> **Scope clarification:** This is the factual inventory of the existing Transcode Provider implementation only. It is not the target architecture for the greenfield Analysis Engine. The latter is governed by [the authoritative Video Intelligence architecture](video-intelligence-infrastructure.md). Current Celery/Redis/PostgreSQL/FFmpeg facts must not be interpreted as a mandate or foundation for the Engine's Temporal/three-queue design.
+
 **Snapshot:** 2026-12-23  
 **Repository baseline reviewed:** `main` at `60a3621b3f8b489acc4db9b6aa48e91ee4d1a2f1` (after stable v0.2.0 publication and Gateway-correlated anonymous GHCR verification)  
 **Authority:** merged source and tests describe implementation; [roadmap](../roadmap/README.md) and [execution plan](../product/EXECUTION_PLAN.md) describe delivery state.
