@@ -132,6 +132,7 @@ class AttemptScratchTests(unittest.TestCase):
                             sampler.stop.side_effect = lambda: calls.append("sampler_stop")
                             with attempt_temporary_directory(context, "media") as path:
                                 self.assertTrue(os.path.isdir(path))
+                                scratch_identity = os.stat(path, follow_symlinks=False)
                             self.assertEqual(
                                 calls,
                                 [
@@ -143,6 +144,14 @@ class AttemptScratchTests(unittest.TestCase):
                             self.assertEqual(
                                 sampler_class.call_args.kwargs["interval_seconds"],
                                 0.5,
+                            )
+                            self.assertEqual(
+                                sampler_class.call_args.kwargs["expected_device"],
+                                scratch_identity.st_dev,
+                            )
+                            self.assertEqual(
+                                sampler_class.call_args.kwargs["expected_inode"],
+                                scratch_identity.st_ino,
                             )
                             recorder = sampler_class.call_args.args[1]
                             recorder(123, "sample-time", 500, None)
