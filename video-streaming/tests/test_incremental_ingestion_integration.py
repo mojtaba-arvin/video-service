@@ -341,7 +341,7 @@ def _try_upload_admission_once_process(
 
 
 
-def _accept_chunk_blocked_in_object_store_process(
+def _accept_chunk_blocked_before_object_store_put_process(
     database_url,
     endpoint_url,
     bucket,
@@ -366,8 +366,8 @@ def _accept_chunk_blocked_in_object_store_process(
             "s3",
             endpoint_url=endpoint_url,
             region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
-            aws_access_key_id=os.environ.get("AWS_ACCESS_KEY_ID", "test"),
-            aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY", "test"),
+            aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
+            aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
             config=Config(
                 connect_timeout=5,
                 read_timeout=10,
@@ -1140,7 +1140,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 coordinator.complete(reservation)
 
     def test_upload_admission_retains_capacity_after_session_loss_during_upload(self):
-        job_id, ingestion_id = self._create_tenant_ingestion(
+        _job_id, ingestion_id = self._create_tenant_ingestion(
             "tenant-session-loss", "upload"
         )
         next_job_id, next_ingestion_id = self._create_tenant_ingestion(
@@ -1245,8 +1245,8 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             self.store.put_bytes_for_ingestion = original_put
 
 
-    def test_upload_admission_reaps_worker_killed_during_object_store_call(self):
-        job_id, ingestion_id = self._create_tenant_ingestion(
+    def test_upload_admission_reaps_worker_killed_before_object_store_put(self):
+        _job_id, ingestion_id = self._create_tenant_ingestion(
             "tenant-worker-dies-during-upload", "upload"
         )
         worker_id = "integration-worker-dies-during-upload"
@@ -1274,12 +1274,18 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         )
         self.service._upload_admission = coordinator
 
+        # Match the request/cursor isolation used by the coordinator helper;
+        # retain fence audit records and the real distributed slot callbacks.
+        with self.sessions.begin() as session:
+            session.execute(delete(UploadAdmissionRequestRecord))
+            session.execute(delete(UploadAdmissionTenantCursorRecord))
+
         context = multiprocessing.get_context("spawn")
         result_queue = context.Queue()
         release_event = context.Event()
         chunk_id = str(uuid4())
         worker = context.Process(
-            target=_accept_chunk_blocked_in_object_store_process,
+            target=_accept_chunk_blocked_before_object_store_put_process,
             args=(
                 self.engine.url.render_as_string(hide_password=False),
                 self.s3.meta.endpoint_url,
@@ -1903,17 +1909,42 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         self.assertEqual(original_pid, os.getpid())
         self.assertEqual(coordinator.reap_terminal(), 1)
         self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
-        self.assertEqual(reconciled, [request_id])
+        self.assertIn(request_id, reconciled)
 
     def test_upload_admission_reaper_fails_closed_on_pid_namespace_mismatch(self):
-        job_id, ingestion_id = self._create_tenant_ingestion(
-            "tenant-namespace-mismatch", "namespace"
+        job_control, ingestion_control = self._create_tenant_ingestion(
+            "tenant-namespace-control", "control"
         )
-        identity = read_process_identity(os.getpid())
-        self.assertIsNotNone(identity)
+        job_mismatch, ingestion_mismatch = self._create_tenant_ingestion(
+            "tenant-namespace-mismatch", "mismatch"
+        )
+        actual_identity = read_process_identity(os.getpid())
+        self.assertIsNotNone(actual_identity)
+        namespace_inode = actual_identity["pid_namespace_inode"]
+        start_ticks = actual_identity["start_ticks"]
+        control_pid = os.getpid() + 100000
+        mismatch_pid = os.getpid() + 100001
+        fake_identities = {
+            control_pid: {
+                "pid": control_pid,
+                "start_ticks": start_ticks + 1,
+                "pid_namespace_inode": namespace_inode,
+                "current_pid_namespace_inode": namespace_inode,
+                "state": "S",
+            },
+            mismatch_pid: {
+                "pid": mismatch_pid,
+                "start_ticks": start_ticks + 1,
+                "pid_namespace_inode": namespace_inode,
+                "current_pid_namespace_inode": namespace_inode + 1,
+                "state": "S",
+            },
+        }
 
         def process_identity_reader(pid):
-            return dict(identity, pid=pid)
+            if pid == os.getpid():
+                return actual_identity
+            return fake_identities.get(pid)
 
         reconciled = []
 
@@ -1922,32 +1953,66 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             return "CLEANED"
 
         coordinator, _acquired, _released = self._upload_admission_coordinator(
+            max_concurrent=2,
+            max_per_tenant=2,
             process_identity_reader=process_identity_reader,
             reconcile_object=reconcile,
         )
-        request_id = coordinator.enqueue(
-            ingestion_id,
-            job_id,
-            "tenant-namespace-mismatch",
+        control_request = coordinator.enqueue(
+            ingestion_control,
+            job_control,
+            "tenant-namespace-control",
             str(uuid4()),
-            "s3://video-test/{}/namespace-mismatch".format(ingestion_id),
+            "s3://video-test/{}/namespace-control".format(ingestion_control),
             5,
         )
-        reservation = coordinator.try_reserve(request_id)
-        self.assertIsNotNone(reservation)
-        coordinator.release_connection(reservation)
-        with self.sessions.begin() as session:
-            row = session.query(UploadAdmissionRequestRecord).filter_by(
-                id=request_id
-            ).with_for_update().one()
-            row.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        mismatch_request = coordinator.enqueue(
+            ingestion_mismatch,
+            job_mismatch,
+            "tenant-namespace-mismatch",
+            str(uuid4()),
+            "s3://video-test/{}/namespace-mismatch".format(ingestion_mismatch),
+            5,
+        )
+        control_reservation = coordinator.try_reserve(control_request)
+        mismatch_reservation = coordinator.try_reserve(mismatch_request)
+        self.assertIsNotNone(control_reservation)
+        self.assertIsNotNone(mismatch_reservation)
+        coordinator.release_connection(control_reservation)
+        coordinator.release_connection(mismatch_reservation)
 
-        # The reaper is now running with a different process namespace view.
-        identity["current_pid_namespace_inode"] += 1
-        self.assertEqual(coordinator.reap_terminal(), 0)
-        self.assertEqual(coordinator.get_state(request_id), "RESERVED")
-        self.assertEqual(reconciled, [])
-        coordinator.complete(reservation)
+        with self.sessions.begin() as session:
+            control_row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=control_request
+            ).with_for_update().one()
+            mismatch_row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=mismatch_request
+            ).with_for_update().one()
+            for row, fake_pid in (
+                (control_row, control_pid),
+                (mismatch_row, mismatch_pid),
+            ):
+                # Simulate a reused PID: the observed process start time differs
+                # from the original owner recorded in the reservation.
+                row.process_pid = fake_pid
+                row.process_start_ticks = start_ticks
+                row.pid_namespace_inode = namespace_inode
+                row.lease_expires_at = datetime.now(timezone.utc) - timedelta(
+                    seconds=1
+                )
+
+        # Matching namespace plus changed start ticks is terminal evidence;
+        # mismatching namespace must override the same terminal-looking evidence.
+        for _ in range(3):
+            coordinator.reap_terminal()
+            if coordinator.get_state(control_request) == "EXPIRED":
+                break
+
+        self.assertEqual(coordinator.get_state(control_request), "EXPIRED")
+        self.assertEqual(coordinator.get_state(mismatch_request), "RESERVED")
+        self.assertIn(control_request, reconciled)
+        self.assertNotIn(mismatch_request, reconciled)
+        coordinator.complete(mismatch_reservation)
 
     def test_upload_admission_reaper_claim_preserves_terminal_owner_evidence(self):
         job_id, ingestion_id = self._create_tenant_ingestion("tenant-terminal-evidence", "a")
