@@ -1,9 +1,9 @@
 # ADR 0008: Job-scoped encrypted secret references for outbound delivery
 
-- **Status:** Accepted; core envelope persistence and worker resolution implemented; production activation gates remain open
+- **Status:** Accepted; core envelope persistence and worker resolution implemented; production activation gates remain external and unverified
 - **Date:** 2026-11-19
 - **Owners:** Video-service maintainers
-- **Related:** [ADR 0002 — durable workflow state](0002-durable-workflow-state-and-typed-operations.md), [ADR 0004 — transactional dispatch](0004-transactional-dispatch-outbox-and-idempotent-execution.md), [ADR 0006 — reliability and observability](0006-reliability-and-observability-as-cross-cutting-constraints.md), [ADR 0007 — immutable execution plans](0007-immutable-execution-plan-persistence.md), [Issue #71](https://github.com/mojtaba-arvin/video-service/issues/71), [Issue #73](https://github.com/mojtaba-arvin/video-service/issues/73)
+- **Related:** [ADR 0002 — durable workflow state](0002-durable-workflow-state-and-typed-operations.md), [ADR 0004 — transactional dispatch](0004-transactional-dispatch-outbox-and-idempotent-execution.md), [ADR 0006 — reliability and observability](0006-reliability-and-observability-as-cross-cutting-constraints.md), [ADR 0007 — immutable execution plans](0007-immutable-execution-plan-persistence.md), [Issue #71](https://github.com/mojtaba-arvin/video-service/issues/71), [former Issue #73](https://github.com/mojtaba-arvin/video-service/issues/73)
 
 ## Context
 
