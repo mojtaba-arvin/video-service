@@ -1460,37 +1460,51 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             )
             for request_id in request_ids
         ]
-        for process in processes:
-            process.start()
-
+        started_processes = []
         completed = set()
         acquired = set()
         errors = []
-        while len(completed) < len(request_ids):
-            try:
-                message = result_queue.get(timeout=30)
-            except Empty:
-                errors.append("timed out waiting for independent admission workers")
-                break
-            kind, request_id, tenant_id, _pid = message
-            if kind == "acquired":
-                acquired.add(request_id)
-            elif kind == "error":
-                errors.append("{}: {}".format(request_id, tenant_id))
-                completed.add(request_id)
-            elif kind == "done":
-                completed.add(request_id)
+        try:
+            for process in processes:
+                process.start()
+                started_processes.append(process)
 
-        for process in processes:
-            process.join(timeout=10)
-            if process.is_alive():
-                process.terminate()
-                process.join(timeout=5)
-                errors.append("independent admission worker did not exit")
-            if process.exitcode not in (0, None):
-                errors.append("independent admission worker exited {}".format(
-                    process.exitcode
-                ))
+            while len(completed) < len(request_ids):
+                try:
+                    message = result_queue.get(timeout=30)
+                except Empty:
+                    errors.append("timed out waiting for independent admission workers")
+                    break
+                kind, request_id, tenant_id, _pid = message
+                if kind == "acquired":
+                    acquired.add(request_id)
+                elif kind == "error":
+                    errors.append("{}: {}".format(request_id, tenant_id))
+                    completed.add(request_id)
+                elif kind == "done":
+                    completed.add(request_id)
+        finally:
+            # Join successful workers first; terminate and then kill only workers
+            # that fail to exit, so a failed assertion cannot leak child processes.
+            for process in started_processes:
+                process.join(timeout=10)
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=5)
+                if process.is_alive():
+                    process.kill()
+                    process.join(timeout=5)
+                if process.is_alive():
+                    errors.append("independent admission worker could not be stopped")
+                elif process.exitcode not in (0, None):
+                    errors.append(
+                        "independent admission worker exited {}".format(
+                            process.exitcode
+                        )
+                    )
+            result_queue.close()
+            result_queue.join_thread()
+
         self.assertEqual(errors, [])
         self.assertEqual(acquired, set(request_ids))
 
