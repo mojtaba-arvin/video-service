@@ -6,7 +6,7 @@
 
 ## Implementation status (2026-12-15)
 
-The implementation is merged in `main`; parent Issue [#306](https://github.com/mojtaba-arvin/video-service/issues/306) and follow-up Issue [#345](https://github.com/mojtaba-arvin/video-service/issues/345) are closed. The tenant-cursor discovery, bounded per-tenant head materialization, lock ordering, and regression coverage are repository implementation. PR #593 later added repository-level PostgreSQL/S3 integration coverage for sustained mixed arrivals, worker death, session loss and renewal/fence races; its exact-head and post-merge checks passed. This proves the tested fixture only, not a production latency SLO. Durable admission remains disabled pending separate deployment acceptance.
+The implementation was merged into the then-active `develop` branch at this 2026-12-15 checkpoint and was later carried to current protected `main` during the default-branch migration. Parent Issue [#306](https://github.com/mojtaba-arvin/video-service/issues/306) and follow-up Issue [#345](https://github.com/mojtaba-arvin/video-service/issues/345) are closed. The tenant-cursor discovery, bounded per-tenant head materialization, lock ordering, and regression coverage are repository implementation. PR #593 later added repository-level PostgreSQL/S3 integration coverage for sustained mixed arrivals, worker death, session loss and renewal/fence races; its exact-head and post-merge checks passed. This proves the tested fixture only, not a production latency SLO. Durable admission remains disabled pending separate deployment acceptance.
 
 ## Decision
 
