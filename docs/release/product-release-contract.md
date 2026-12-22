@@ -25,7 +25,7 @@ A tag, product version, source SHA, image digest, provenance statement and GitHu
 - Use prerelease identifiers (for example `-rc.1`) for candidates. Build metadata may identify a build but does not affect precedence.
 - `0.0.0-dev` means that no product release has been selected or published. It is not a deployable release version. Every stable version selection requires a reviewed change to `VERSION`.
 - A Git tag `vX.Y.Z` is created only for a release and must resolve to the exact source commit recorded in the release manifest.
-- Release notes summarize user-visible changes and compatibility/migration implications; they do not replace the version policy or source identity.
+- CHANGELOG.md is the cumulative, dated, versioned change history. The matching docs/release/vX.Y.Z.md file is the curated GitHub Release body; both must describe the same version and compatibility/migration implications.
 
 ## OCI image contract
 
@@ -61,7 +61,7 @@ The semantic validator rejects missing source identity or digest, provenance tha
 - Package owner: `mojtaba-arvin` (same owner as the source repository)
 - Desired package visibility: **public**, matching this public self-hosted product repository.
 - Release tags: the OCI-safe mapped `v<product-version>` and `sha-<full-source-sha>`; deployment identity remains the registry-returned digest.
-- Retention: retain all versioned release tags and their digests; do not apply automated deletion to released image versions. Unreferenced build cache is outside this package contract.
+- Retention: no automated deletion or expiry of published version tags/digests is configured. The retention period, legal-hold, and cleanup policy remain an explicit owner decision; until approved, preserve all published release versions. Unreferenced build cache is outside this package contract.
 
 GHCR is selected because the source, Actions identity, release notes, and provenance all live in the same GitHub owner boundary. This avoids introducing a second registry account or long-lived registry credential. The release workflow uses the repository-scoped `GITHUB_TOKEN` with `packages:write`.
 
