@@ -40,7 +40,7 @@ The reaper is **disabled by default**.
 
 The code-level path-safety/quarantine, source-reference contracts, default-off
 legacy fallback, and queued-message drain behavior are implemented and tested.
-The remaining Issue #469 gates are actual owning-host reaper acceptance; a live
+The former Issue [#469](https://github.com/mojtaba-arvin/video-service/issues/469) was closed during backlog reconciliation because its remaining gates require an actual owning-host operator and mixed-version deployment rehearsal, not further repository code. Those external gates remain unverified: actual owning-host reaper acceptance; a live
 mixed-version in-flight drain/rollback rehearsal; and final retirement of
 `TMP_DOWNLOADED_DIR`/`TMP_PROCESSED_DIR` plus their Compose mounts after every
 live call site has migrated. Keep both
