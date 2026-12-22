@@ -81,5 +81,6 @@ A PR, issue, implementation shortcut, or generated summary is not authority to c
 
 ## 7. Remaining work
 
-- [Issue #615](https://github.com/mojtaba-arvin/video-service/issues/615): establish and reconcile the canonical source baseline (this PR).
+- [Issue #615](https://github.com/mojtaba-arvin/video-service/issues/615) was completed by merged [PR #616](https://github.com/mojtaba-arvin/video-service/pull/616); the canonical source baseline is established.
 - [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613): qualify the existing provider's versioned gRPC Transcode Provider adapter contract. This is provider-side interoperability work, not Analysis Engine implementation.
+- [Issue #618](https://github.com/mojtaba-arvin/video-service/issues/618): reconcile implementation status, historical issue references, ADRs, and runbooks across the repository. This documentation audit does not change the canonical Analysis Engine source.
