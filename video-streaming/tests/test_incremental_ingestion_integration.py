@@ -254,8 +254,7 @@ def _reserve_upload_admission_stream_process(
 
 
 def _reserve_upload_admission_and_hold_process(
-        database_url, request_id, worker_id, boot_id, result_queue,
-        release_event):
+        database_url, request_id, worker_id, boot_id, result_queue):
     """Hold a durable reservation until the parent simulates worker death."""
     engine = create_engine(database_url, future=True, pool_pre_ping=True)
     sessions = sessionmaker(bind=engine, future=True)
@@ -289,9 +288,11 @@ def _reserve_upload_admission_and_hold_process(
             ))
             return
         result_queue.put(("reserved", request_id, os.getpid(), reservation))
-        if release_event.wait(timeout=60):
-            coordinator.release_connection(reservation)
-            coordinator.complete_with_retry(reservation)
+        # The parent deliberately terminates this worker while it owns the
+        # reservation. Use sleep rather than multiprocessing.Event.wait:
+        # killing a process while it holds the Event condition lock can make
+        # the parent's later Event.set() deadlock indefinitely.
+        time.sleep(60)
     except Exception as exc:  # noqa: BLE001 - report worker failures
         result_queue.put(("error", request_id, repr(exc), os.getpid()))
     finally:
@@ -299,8 +300,7 @@ def _reserve_upload_admission_and_hold_process(
 
 
 def _try_upload_admission_once_process(
-        database_url, request_id, worker_id, boot_id, result_queue,
-        release_event):
+        database_url, request_id, worker_id, boot_id, result_queue):
     """Observe a queued request from an independent worker, then wait to be killed."""
     engine = create_engine(database_url, future=True, pool_pre_ping=True)
     sessions = sessionmaker(bind=engine, future=True)
@@ -331,7 +331,9 @@ def _try_upload_admission_once_process(
             reservation = None
         if reservation is None:
             result_queue.put(("queued", request_id, os.getpid()))
-            release_event.wait(timeout=60)
+            # The parent terminates this queued worker. Avoid a shared Event
+            # lock that could be left locked when the process is killed.
+            time.sleep(60)
             return
         result_queue.put(("unexpectedly_reserved", request_id, os.getpid()))
     except Exception as exc:  # noqa: BLE001 - report worker failures
@@ -350,7 +352,6 @@ def _accept_chunk_blocked_upload_process(
     worker_id,
     boot_id,
     result_queue,
-    release_event,
     block_at="store_method",
 ):
     engine = create_engine(
@@ -406,8 +407,10 @@ def _accept_chunk_blocked_upload_process(
 
             def block_object_store_put(*args, **kwargs):
                 result_queue.put(("put_object_started", os.getpid()))
-                if not release_event.wait(timeout=60):
-                    raise RuntimeError("test S3 put_object gate timed out")
+                # Stay inside the S3 client API call until the parent kills
+                # this worker. Sleeping holds the boundary without a
+                # multiprocessing.Event lock that survives process death.
+                time.sleep(60)
                 return original_put(*args, **kwargs)
 
             client.put_object = block_object_store_put
@@ -416,8 +419,9 @@ def _accept_chunk_blocked_upload_process(
 
             def block_object_store_put(payload, *args, **kwargs):
                 result_queue.put(("upload_started", os.getpid()))
-                if not release_event.wait(timeout=60):
-                    raise RuntimeError("test object-store gate timed out")
+                # Stay inside the object-store API boundary until the parent
+                # kills this worker; do not block on a shared Event lock.
+                time.sleep(60)
                 return original_put(payload, *args, **kwargs)
 
             store.put_bytes_for_ingestion = block_object_store_put
@@ -937,7 +941,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
 
         context = multiprocessing.get_context("spawn")
         result_queue = context.Queue()
-        release_event = context.Event()
         worker = context.Process(
             target=_try_upload_admission_once_process,
             args=(
@@ -946,7 +949,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 "integration-queued-worker",
                 "integration-boot",
                 result_queue,
-                release_event,
             ),
         )
         replacement = None
@@ -1001,7 +1003,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             self.assertTrue(all(message[1] == queued_request for message in messages))
             self.assertEqual(coordinator.get_state(queued_request), "RELEASED")
         finally:
-            release_event.set()
             # A failed parent assertion must not leave the replacement worker
             # alive and keep the integration test process from exiting.
             if replacement_started:
@@ -1317,7 +1318,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
 
         context = multiprocessing.get_context("spawn")
         result_queue = context.Queue()
-        release_event = context.Event()
         chunk_id = str(uuid4())
         worker = context.Process(
             target=_accept_chunk_blocked_upload_process,
@@ -1330,7 +1330,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 worker_id,
                 boot_id,
                 result_queue,
-                release_event,
             ),
         )
         worker_started = False
@@ -1377,7 +1376,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 if worker.is_alive():
                     worker.kill()
                     worker.join(timeout=5)
-            release_event.set()
             if worker_started:
                 worker.join(timeout=5)
             result_queue.close()
@@ -1418,7 +1416,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
 
         context = multiprocessing.get_context("spawn")
         result_queue = context.Queue()
-        release_event = context.Event()
         chunk_id = str(uuid4())
         worker = context.Process(
             target=_accept_chunk_blocked_upload_process,
@@ -1431,7 +1428,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 worker_id,
                 boot_id,
                 result_queue,
-                release_event,
                 "client_put",
             ),
         )
@@ -1480,7 +1476,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 if worker.is_alive():
                     worker.kill()
                     worker.join(timeout=5)
-            release_event.set()
             if worker_started:
                 worker.join(timeout=5)
             result_queue.close()
@@ -1506,7 +1501,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         )
         context = multiprocessing.get_context("spawn")
         result_queue = context.Queue()
-        release_event = context.Event()
         process = context.Process(
             target=_reserve_upload_admission_and_hold_process,
             args=(
@@ -1515,7 +1509,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 "integration-host",
                 "integration-boot",
                 result_queue,
-                release_event,
             ),
         )
         process.start()
@@ -1552,7 +1545,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 self.assertIsNone(row.boot_id)
                 self.assertEqual(row.reconciliation_result, "CLEANED")
         finally:
-            release_event.set()
             if process.is_alive():
                 process.terminate()
                 process.join(timeout=5)
