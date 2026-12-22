@@ -1,5 +1,7 @@
 # Video Service
 
+> **Architecture authority:** The binding target design for the greenfield Video Intelligence Analysis Engine is [Video Intelligence Infrastructure — Build-from-Scratch Architecture](docs/architecture/video-intelligence-infrastructure.md). That Engine is a separate system. This repository is its external VOD/transcoding provider, not the Engine implementation. See [the architecture authority and contradiction audit](docs/architecture/architecture-authority-and-contradiction-audit.md).
+
 A self-hostable asynchronous video-on-demand (VOD) processing service. It accepts video work through gRPC, schedules processing with Celery, executes media operations with FFmpeg/FFprobe, and stores source and published artifacts in S3-compatible object storage.
 
 The product is evolving from its original VOD pipeline toward six roadmap outcomes: durable AI-native orchestration, cost intelligence, edge/cloud collaboration, a portable MCP interface, end-to-end observability and QoE, and isolated FFmpeg execution at scale. **Roadmap targets are not claims that those capabilities are production-ready.**
@@ -54,7 +56,9 @@ Do not infer production readiness from a green unit test, a container build, or 
 
 - [Documentation index](docs/README.md)
 - [Local development with Docker Compose](docs/local-development.md)
-- [Product vision](docs/architecture/vision.md)
+- [Authoritative Video Intelligence architecture](docs/architecture/video-intelligence-infrastructure.md)
+- [Architecture authority and contradiction audit](docs/architecture/architecture-authority-and-contradiction-audit.md)
+- [Transcode Provider vision](docs/architecture/vision.md)
 - [Verified current-state architecture](docs/architecture/current-state.md)
 - [Outcome roadmap](docs/roadmap/README.md)
 - [Product execution plan](docs/product/EXECUTION_PLAN.md)
