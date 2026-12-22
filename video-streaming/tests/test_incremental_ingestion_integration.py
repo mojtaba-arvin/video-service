@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import boto3
 from botocore.config import Config
-from sqlalchemy import create_engine, event, inspect, text, update
+from sqlalchemy import create_engine, delete, event, inspect, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
