@@ -124,7 +124,7 @@ Do not delay an independently useful capability just because another outcome lan
 The original umbrella [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54) is closed and is not the active engineering queue. The live repository backlog is intentionally narrow:
 
 - **Provider implementation:** [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613) — implement and test the versioned Transcode Provider adapter contract against the existing gRPC/domain services. This is the remaining provider-side implementation task; it must not pull Analysis Engine internals into this repository.
-- **Documentation reconciliation:** [Issue #618](https://github.com/mojtaba-arvin/video-service/issues/618), implemented by [PR #619](https://github.com/mojtaba-arvin/video-service/pull/619). This pass aligns authority, current status, ADR numbering and operational records.
+- **Documentation audit record:** [Issue #618](https://github.com/mojtaba-arvin/video-service/issues/618) / [PR #619](https://github.com/mojtaba-arvin/video-service/pull/619). This documentation-only pass aligns authority, current status, ADR numbering and operational records; it is not provider implementation backlog.
 - **Machine-maintained state:** [Issue #617](https://github.com/mojtaba-arvin/video-service/issues/617) carries the `bootstrap:state` label and is automatically maintained. It is not product work and must not be edited manually.
 
 All former implementation Issues listed in the historical portfolio below have been closed or superseded during backlog reconciliation. Their closure records the repository execution decision; it does not mean external acceptance passed. The following capabilities and gaps describe current provider state, not open Issues:
