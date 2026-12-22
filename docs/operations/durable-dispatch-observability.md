@@ -140,8 +140,8 @@ Queue-capacity rejections are committed as `CANCELLED` request rows before backp
 - [Durable VOD release and rollback runbook](durable-vod-release-runbook.md)
 - [Workflow outbox relay operations](workflow-outbox-relay.md)
 - [Reliability and observability standard](../engineering/reliability-observability-standard.md)
-- [Issue #215](https://github.com/mojtaba-arvin/video-service/issues/215)
-- [Umbrella readiness Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238)
+- [Former Issue #215](https://github.com/mojtaba-arvin/video-service/issues/215) (closed; external monitoring/rollback acceptance not implied)
+- [Former umbrella Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238) (closed; retained as historical tracking)
 
 ## Supervisor termination evidence metrics
 
