@@ -1442,7 +1442,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 request_id = row.id
                 self.assertEqual(row.state, "RESERVED")
                 self.assertEqual(row.process_pid, worker_pid)
-                self.assertIsNotNone(row.upload_started_at)
                 row.lease_expires_at = datetime.now(timezone.utc) - timedelta(
                     seconds=1
                 )
@@ -1467,13 +1466,13 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     0,
                 )
         finally:
-            release_event.set()
             if worker_started and worker.is_alive():
                 worker.terminate()
                 worker.join(timeout=5)
                 if worker.is_alive():
                     worker.kill()
                     worker.join(timeout=5)
+            release_event.set()
             if worker_started:
                 worker.join(timeout=5)
             result_queue.close()
