@@ -197,6 +197,16 @@ Every parallel PR must name its owning issue, affected contracts, files/migratio
 
 This sequence separates agent-executable repository work from owner, provider, corpus-rights, and owning-host acceptance. A missing external proof does not authorize a guessed backend, policy, production flag, or cost claim.
 
+
+## Historical portfolio snapshot — 2026-12-18
+
+Baseline on `main` as verified on 2026-12-18:
+
+- [PR #526](https://github.com/mojtaba-arvin/video-service/pull/526) merged normally at `c7bff4a857b1538f575423deb269c3e93c97353f`, preserving the full issue-505 execution ancestry. It completed worker-owned input/output consumer handoff, durable prepared results, backend-`SUCCESS`-ordered consumer completion, pending-proof retention, and late-ack/reject-on-worker-loss behavior.
+- [PR #528](https://github.com/mojtaba-arvin/video-service/pull/528) merged at `05b769344f9f227aafe885bafb2752c08fc93a6a`, reconciling the roadmap/current-state documents.
+- Exact-head PR CI [#50222770303](https://github.com/mojtaba-arvin/video-service/actions/runs/50222770303) and post-merge full main validation [#50223331155](https://github.com/mojtaba-arvin/video-service/actions/runs/50223331155) both succeeded. The post-merge run covered Python 3.9/3.12, PostgreSQL, Redis/Celery recovery, real OS-process worker kill/restart, S3/KMS, full VOD runtime, Docker Compose, container build, Linux cgroup v2, and required Quality gates.
+- Issues #505 and #506 are closed. The implementation slices #71, #74, #76, #79, #80, #81, #82, and #306 are also closed; their follow-up operational or legal gates are tracked separately below.
+- PR #528 merged the previous current-state reconciliation. This roadmap refresh is documentation-only and does not leave product implementation in an open PR. Five terminal refs remain only because the Gateway App installation lacks the permissions required by GH-005: three superseded issue-505 refs plus the closed PR #535 and #542 source branches, whose content was transferred to merged PRs #536 and #543. PR #540, #541, and #543 source branches were automatically deleted after merge. Issue #527 records exact refs, SHAs, verified permissions, and owner action; no PAT, force-push, or protection bypass is used.
 ## 7. Explicit no-go decisions for now
 
 - No "exactly once" delivery claim.
