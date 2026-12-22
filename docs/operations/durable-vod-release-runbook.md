@@ -3,7 +3,7 @@
 ## Status and safety boundary
 
 This runbook describes the release gates for the durable VOD implementation
-currently integrated on `develop`. The latest relevant merged baseline is
+merged on protected `main`. The historical PR #160 implementation baseline was
 `8811c9bee0629e8e765122ee01c4005bf9a40f5c` (PR #160); its PR CI run
 [45374558976](https://github.com/mojtaba-arvin/video-service/actions/runs/45374558976)
 passed the required `Quality gates`, Python 3.9/3.12 regression and full VOD
