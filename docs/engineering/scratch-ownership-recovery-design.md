@@ -1,6 +1,6 @@
 # Scratch ownership and orphan recovery design
 
-Status: implementation contract for Issue #72. Attempt reaping is implemented behind an opt-in; ingestion scratch registration and normal cleanup are implemented only when a non-empty explicit scratch root and known worker/boot identity are configured. Otherwise no `INGESTION` ownership row is registered. The separate Ingestion recovery/reaper implementation is merged but remains disabled pending owning-host acceptance; disk enforcement is not enabled.
+Status: implementation/evidence contract for former Issue [#72](https://github.com/mojtaba-arvin/video-service/issues/72), which is closed as completed in GitHub. Attempt reaping is implemented behind an opt-in; ingestion scratch registration and normal cleanup are implemented only when a non-empty explicit scratch root and known worker/boot identity are configured. Otherwise no `INGESTION` ownership row is registered. The separate Ingestion recovery/reaper implementation is merged but remains disabled pending owning-host acceptance; hard disk enforcement is not enabled. Issue closure is not evidence that filesystem-boundary quota enforcement or current/high-water byte accounting has been implemented or accepted.
 
 ## Ownership record
 
