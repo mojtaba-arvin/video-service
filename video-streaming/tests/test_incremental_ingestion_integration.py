@@ -3,6 +3,7 @@
 This suite is intentionally opt-in: CI supplies a migrated PostgreSQL database
 and a S3-compatible endpoint. The SQLite/unit fake remains a fast logic test only.
 """
+import faulthandler
 import hashlib
 import multiprocessing
 import os
@@ -354,6 +355,12 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             )
         cls.database_url = database_url
         cls.endpoint = endpoint
+        # Emit one all-thread stack dump if the PostgreSQL/S3 suite stalls.
+        faulthandler.dump_traceback_later(600, repeat=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        faulthandler.cancel_dump_traceback_later()
 
     def setUp(self):
         self.engine = create_engine(self.database_url, future=True, pool_pre_ping=True)
@@ -365,7 +372,15 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
             aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
             region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
-            config=Config(s3={"addressing_style": "path"}),
+            # Bound local Silo requests so a stalled endpoint fails fast instead
+            # of consuming the full 30-minute CI job timeout.
+            config=Config(
+                connect_timeout=5,
+                read_timeout=10,
+                retries={"mode": "standard", "max_attempts": 2},
+                tcp_keepalive=True,
+                s3={"addressing_style": "path"},
+            ),
         )
         self.s3.create_bucket(Bucket=self.bucket)
         self.store = S3ArtifactStore(self.s3, self.bucket)
