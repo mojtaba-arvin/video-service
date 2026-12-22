@@ -20,7 +20,7 @@ Introduce a narrow, provider-neutral **Job Secret Store** for sensitive delivery
 ### 1. Reference and persistence contract
 
 - Generate an unpredictable opaque reference (at least 128 bits of cryptographic randomness); the reference is an identifier, not a bearer credential.
-- Store a typed secret record with: secret ID, Job ID, tenant/owner scope once defined by Issue #73, purpose, ciphertext, nonce, authenticated-encryption algorithm/version, wrapped data-encryption key, key-provider/key-version reference, creation/expiry/deletion timestamps, and audit metadata.
+- Store a typed secret record with: secret ID, Job ID, tenant/owner scope once defined by the external identity/tenant provisioning prerequisite, purpose, ciphertext, nonce, authenticated-encryption algorithm/version, wrapped data-encryption key, key-provider/key-version reference, creation/expiry/deletion timestamps, and audit metadata.
 - The execution plan, Stage projection, workflow event, Redis task projection, Celery signature and outbox payload contain only the opaque reference. They never contain plaintext, ciphertext, wrapped keys, or key-provider credentials.
 - Enforce uniqueness and referential integrity for (Job, purpose, secret version). Secret lookup must validate the expected Job, tenant/owner scope, purpose, active state and retention window.
 - There is no public read/list endpoint for secret values. Only the internal delivery adapter may resolve a reference, and only immediately before use.
