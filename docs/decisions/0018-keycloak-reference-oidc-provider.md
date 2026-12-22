@@ -14,7 +14,7 @@ The repository's documented deployment foundation is portable Docker Compose wit
 
 The supported Docker Compose profile pins Keycloak `26.8.2`, enables Organizations in the local realm, and provisions the `local-tenant` Organization and sample-user membership through an idempotent bootstrap service. The built-in Organization Membership mapper is configured to include the immutable organization ID. The local verifier sets `OIDC_TENANT_CLAIM=organization`; token requests explicitly request `organization:local-tenant`. The generated local tenant-storage policy is keyed by the Organization ID, not by a caller-controlled alias or custom `tenant_id` attribute.
 
-This validates the local reference profile only. Production issuer, audience, JWKS, Organization provisioning, tenant quota policy, and secret/workload identity remain open under [Issue #73](https://github.com/mojtaba-arvin/video-service/issues/73).
+This validates the local reference profile only. Production issuer, audience, JWKS, Organization provisioning, tenant quota policy, and secret/workload identity remain unverified as external deployment acceptance. Former [Issue #73](https://github.com/mojtaba-arvin/video-service/issues/73) was closed during backlog reconciliation; closure is not acceptance evidence.
 
 ## Decision
 
@@ -50,7 +50,7 @@ Auth0 and ZITADEL remain valid alternatives if a managed identity service become
 - Do not add Keycloak secrets, signing keys, client secrets or exported production realm credentials to Git.
 - Do not create a GitHub Environment or GitHub Actions deployment workflow until the actual deployment target and runtime configuration mechanism are selected.
 - Do not invent issuer, audience, JWKS URI, realm, hostname, credentials or tenant IDs. Obtain exact values from the provisioned Keycloak instance and its discovery document.
-- Do not enable tenant quota enforcement or any security feature flag merely because an IdP is selected. Issue #73's operator, tenant inventory, receiver replay protection and release-evidence gates remain mandatory.
+- Do not enable tenant quota enforcement or any security feature flag merely because an IdP is selected. The operator, tenant inventory, receiver replay protection and release-evidence gates remain mandatory external prerequisites. Former Issue #73 was closed as non-repository acceptance.
 
 ## Acceptance gates before production
 
@@ -62,7 +62,7 @@ Auth0 and ZITADEL remain valid alternatives if a managed identity service become
 6. Verify role/scope grants and revocations for normal clients, tenant users, and named quota operators.
 7. Verify signing-key rotation and TLS certificate rotation.
 8. Store only the sanitized issuer, audience, JWKS URI, realm/client identifiers and test evidence in the release record; never store tokens or secrets.
-9. Enable production OIDC only through a separately reviewed deployment change after all Issue #73 gates are satisfied.
+9. Enable production OIDC only through a separately reviewed deployment change after all external identity, tenant-policy, receiver and release-evidence gates are satisfied.
 
 ## Consequences
 
