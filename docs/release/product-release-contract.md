@@ -1,7 +1,17 @@
 # Product and OCI release contract
 
-**Status:** GHCR release pipeline verified; `v0.1.0` is the published baseline; `0.2.0` is selected for the next stable release and awaits exact-main CI and publication  
-**Current product version:** `0.2.0` (release candidate selection; not published until the matching protected-main commit is tagged)
+## Current published release
+
+- GitHub Release: [v0.2.0](https://github.com/mojtaba-arvin/video-service/releases/tag/v0.2.0)
+- Source commit: `44af097dbdd0f719b5f054c9333557801bfff2e7`; exact-source CI [#51167680923](https://github.com/mojtaba-arvin/video-service/actions/runs/51167680923) passed Quality gates.
+- Immutable image: `ghcr.io/mojtaba-arvin/video-service@sha256:963d599e569097eff1b753265009b6179d3e2dc53b5bf8dcc85e948d9e00a307`.
+- Release workflow [#51170532223](https://github.com/mojtaba-arvin/video-service/actions/runs/51170532223) succeeded, including pre-push and post-push digest smoke tests, signed Sigstore provenance verification, and release-manifest validation/publication.
+- Anonymous public pull [#51172721882](https://github.com/mojtaba-arvin/video-service/actions/runs/51172721882) succeeded with credentials removed and verified the exact digest plus OCI version/source labels.
+- Package retention remains unresolved by owner decision in [Issue #430](https://github.com/mojtaba-arvin/video-service/issues/430); no automated expiry/deletion is configured.
+
+
+**Status:** stable `v0.2.0` published; immutable digest, signed provenance, release manifest and anonymous public pull verified  
+**Current product version:** `0.2.0` (published as `v0.2.0` from protected-main source `44af097dbdd0f719b5f054c9333557801bfff2e7`)
 
 ## Identity model
 
@@ -77,7 +87,7 @@ The package must be verified as public in GitHub Packages before calling the pro
 6. Generate and validate the release manifest, create a draft GitHub Release for the matching `v<product-version>` tag/commit, mark SemVer prereleases (for example `-rc.1`) as GitHub prereleases, attach the manifest, and publish the Release.
 7. Verify package visibility and the release/tag target. Deployment and rollback use only the immutable digest.
 
-The workflow is tag-triggered and refuses the unreleased `0.0.0-dev` sentinel. `VERSION=0.2.0` is the selected next stable version; the reviewed selection must merge to protected `main` before creating the matching `v0.2.0` tag. The workflow does not publish on pull requests, mutable branches, or an arbitrary workflow-dispatch input. Existing version/source aliases are checked before build and are never overwritten; a partial publication requires explicit reconciliation rather than blind replay. After the merge, require exact-main CI success for that exact commit before the tag-triggered publish. After publication, verify the release/tag target, immutable image digest, signed provenance, manifest, and GHCR package visibility before claiming public image availability.
+The workflow is tag-triggered and refuses the unreleased `0.0.0-dev` sentinel. `VERSION=0.2.0` has been published as `v0.2.0` from the exact protected-main commit recorded above. The workflow does not publish on pull requests, mutable branches, or an arbitrary workflow-dispatch input. Existing version/source aliases are checked before build and are never overwritten; a partial publication requires explicit reconciliation rather than blind replay. For every subsequent release, require exact-main CI success for that exact commit before creating its version tag. After publication, verify the release/tag target, immutable image digest, signed provenance, manifest, and anonymous GHCR pull before claiming public image availability.
 
 ## Rollback
 
