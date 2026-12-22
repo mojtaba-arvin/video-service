@@ -21,6 +21,7 @@ This is the canonical index of accepted and proposed architecture decisions for 
 | [0014](0014-atomic-workflow-capacity-reservations.md) | Atomic workflow capacity reservations | Implemented on main; production activation gated |
 | [0015](0015-provisional-input-contract-dispatch.md) | Versioned provisional-input gates for durable Stage dispatch | Implemented on main; no production performance acceptance is claimed |
 | [0016](0016-tenant-head-fair-dispatch.md) | Tenant-head discovery for bounded outbox fairness | Implemented on main; repository fairness tests are merged; production durable dispatch remains disabled pending deployment acceptance |
+| [0024](0024-fair-incremental-upload-admission.md) | Fair admission for incremental uploads | Implemented on main; rollout remains disabled pending external host/deployment acceptance |
 
 ## Identity, execution, and integration decisions
 
