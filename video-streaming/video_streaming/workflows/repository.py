@@ -2855,24 +2855,25 @@ class WorkflowRepository:
                 if record.accounting_status == "AVAILABLE":
                     record.current_allocated_bytes = 0
                     record.accounting_sampled_at = now
-            elif state in ("CLEANUP_PENDING", "QUARANTINED"):
-                if record.accounting_status == "AVAILABLE":
-                    record.current_allocated_bytes = None
-                    record.accounting_status = "UNAVAILABLE"
-                    record.accounting_error_code = re.sub(
-                        r"[^A-Za-z0-9_.-]", "_",
-                        str(reason or "scratch_cleanup_unverified")
-                    )[:128]
-                    record.accounting_sampled_at = now
-            if state == "CLEANUP_PENDING":
+            elif state == "CLEANUP_PENDING":
                 record.cleanup_attempts += 1
                 record.last_error_code = re.sub(
                     r"[^A-Za-z0-9_.-]", "_", str(reason or "cleanup_pending")
                 )[:128]
+                if record.accounting_interval_ms is not None:
+                    record.current_allocated_bytes = None
+                    record.accounting_status = "UNAVAILABLE"
+                    record.accounting_error_code = record.last_error_code
+                    record.accounting_sampled_at = now
             else:
                 record.last_error_code = re.sub(
                     r"[^A-Za-z0-9_.-]", "_", str(reason or "scratch_identity_unverified")
                 )[:128]
+                if record.accounting_interval_ms is not None:
+                    record.current_allocated_bytes = None
+                    record.accounting_status = "UNAVAILABLE"
+                    record.accounting_error_code = record.last_error_code
+                    record.accounting_sampled_at = now
             record.state = state
             record.claim_token_sha256 = None
             record.claim_expires_at = None
