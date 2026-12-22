@@ -1,6 +1,6 @@
 # ADR 0020: Durable Job cancellation and MCP operation boundary
 
-- **Status:** Accepted; durable cancellation and typed MCP operations are implemented in develop; production rollout gates remain open
+- **Status:** Accepted; durable cancellation and typed MCP operations are implemented in main; production rollout gates remain open
 - **Date:** 2026-11-28
 - **Related:** [Issue #76](https://github.com/mojtaba-arvin/video-service/issues/76) (closed), [Issue #73](https://github.com/mojtaba-arvin/video-service/issues/73) (open), [PR #316](https://github.com/mojtaba-arvin/video-service/pull/316), [PR #334](https://github.com/mojtaba-arvin/video-service/pull/334), [PR #335](https://github.com/mojtaba-arvin/video-service/pull/335), [ADR 0004](0004-transactional-dispatch-outbox-and-idempotent-execution.md), [ADR 0009](0009-provider-neutral-grpc-identity-and-resource-authorization.md), [ADR 0017](0017-celery-attempt-lease-worker-integration.md)
 
@@ -17,9 +17,9 @@ Cancellation is a durable Job-level state transition. PostgreSQL workflow state 
 
 ## Implementation status (2026-12-15)
 
-The repository implementation was ported to the current `develop` history and merged in [PR #316](https://github.com/mojtaba-arvin/video-service/pull/316). Follow-up correctness fixes for sibling output preservation and validation fencing after Job-lock waits were merged in [PR #334](https://github.com/mojtaba-arvin/video-service/pull/334) and [PR #335](https://github.com/mojtaba-arvin/video-service/pull/335). Parent Issue [#76](https://github.com/mojtaba-arvin/video-service/issues/76) is closed.
+The repository implementation was ported to the current `main` history and merged in [PR #316](https://github.com/mojtaba-arvin/video-service/pull/316). Follow-up correctness fixes for sibling output preservation and validation fencing after Job-lock waits were merged in [PR #334](https://github.com/mojtaba-arvin/video-service/pull/334) and [PR #335](https://github.com/mojtaba-arvin/video-service/pull/335). Parent Issue [#76](https://github.com/mojtaba-arvin/video-service/issues/76) is closed.
 
-The earlier status-service extraction proposal in [PR #198](https://github.com/mojtaba-arvin/video-service/pull/198) was not merged and is not the implementation source of truth. Use the merged code and tests on `develop`.
+The earlier status-service extraction proposal in [PR #198](https://github.com/mojtaba-arvin/video-service/pull/198) was not merged and is not the implementation source of truth. Use the merged code and tests on `main`.
 
 Production OIDC issuer/audience/JWKS provisioning and tenant quota-policy setup remain tracked by [#73](https://github.com/mojtaba-arvin/video-service/issues/73). Durable dispatch rollout remains separately gated by #212, #214, #215, and #238. This ADR does not authorize production activation.
 
