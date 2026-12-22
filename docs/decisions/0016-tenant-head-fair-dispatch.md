@@ -80,5 +80,5 @@ These are bounded-query and PostgreSQL correctness tests, not a production
 starvation or throughput benchmark. Production readiness still requires a
 sustained-load PostgreSQL run with concurrent relays, query plans, lock-wait
 histograms, backlog growth, and measured p95/p99 dispatch delay. Keep durable
-dispatch disabled until #212/#214/#215 and staging rollback gates pass.
+dispatch disabled until staging, identity/secret, monitoring and rollback gates pass. Former Issues #212/#214/#215 are closed because those requirements are external operator acceptance, not repository implementation.
 
