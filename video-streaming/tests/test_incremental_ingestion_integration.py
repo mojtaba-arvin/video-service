@@ -784,28 +784,28 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         errors = []
         completed = set()
         try:
-        for suffix in ("a", "b", "c"):
-            tenant = "tenant-sustained-" + suffix
-            job_id, ingestion_id = self._create_tenant_ingestion(tenant, suffix)
-            tenants[tenant] = {
-                "job_id": job_id,
-                "ingestion_id": ingestion_id,
-                "request_ids": [],
-            }
-            request_queues[tenant] = context.Queue()
-            process = context.Process(
-                target=_reserve_upload_admission_stream_process,
-                args=(
-                    self.engine.url.render_as_string(hide_password=False),
-                    "integration-worker-" + suffix,
-                    "integration-boot",
-                    request_queues[tenant],
-                    result_queue,
-                    initial_release_event,
-                ),
-            )
-            process.start()
-            processes.append(process)
+            for suffix in ("a", "b", "c"):
+                tenant = "tenant-sustained-" + suffix
+                job_id, ingestion_id = self._create_tenant_ingestion(tenant, suffix)
+                tenants[tenant] = {
+                    "job_id": job_id,
+                    "ingestion_id": ingestion_id,
+                    "request_ids": [],
+                }
+                request_queues[tenant] = context.Queue()
+                process = context.Process(
+                    target=_reserve_upload_admission_stream_process,
+                    args=(
+                        self.engine.url.render_as_string(hide_password=False),
+                        "integration-worker-" + suffix,
+                        "integration-boot",
+                        request_queues[tenant],
+                        result_queue,
+                        initial_release_event,
+                    ),
+                )
+                process.start()
+                processes.append(process)
 
             # Queue one head per tenant, then hold the first acquired global
             # reservation behind an event while later arrivals are enqueued.
