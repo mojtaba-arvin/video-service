@@ -33,6 +33,7 @@ This is the canonical index of accepted and proposed architecture decisions for 
 | [0020](0020-durable-job-cancellation-and-mcp-boundary.md) | Durable Job cancellation and MCP operation boundary | Implemented in develop; production rollout gates remain open |
 | [0021](0021-provider-neutral-cdn-delivery-event-contract.md) | Provider-neutral CDN delivery event contract | Normalized persistence/query path implemented; provider source integration deferred |
 | [0022](0022-legacy-celery-execution-scratch-ownership.md) | Durable ownership and portable handoff for legacy Celery scratch | Accepted constraints; implementation and migration tracked by #469; legacy roots remain active |
+| [0023](0023-greenfield-video-intelligence-analysis-engine.md) | Greenfield Video Intelligence Analysis Engine and Transcode Provider boundary | Accepted architecture/execution decision; provider adapter tracked by #613; Analysis Engine implementation is external to this repository |
 
 ## Status rules
 
