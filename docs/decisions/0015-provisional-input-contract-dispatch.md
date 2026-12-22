@@ -7,7 +7,7 @@
 
 ## Implementation status (2026-12-15)
 
-The implementation is merged in `main`; follow-up Issue [#344](https://github.com/mojtaba-arvin/video-service/issues/344) is closed. This is repository implementation evidence, not a measured rollout recommendation. The former Issue [#301](https://github.com/mojtaba-arvin/video-service/issues/301) is closed and is not active provider backlog. No representative progressive-ingestion performance or production rollout claim is made by this ADR.
+The implementation was merged into the then-active `develop` branch at this 2026-12-15 checkpoint; the branch was later retired during the default-branch migration, and the implementation is present on current protected `main`. Follow-up Issue [#344](https://github.com/mojtaba-arvin/video-service/issues/344) is closed. This is repository implementation evidence, not a measured rollout recommendation. The former Issue [#301](https://github.com/mojtaba-arvin/video-service/issues/301) is closed and is not active provider backlog. No representative progressive-ingestion performance or production rollout claim is made by this ADR.
 
 ## Context
 
