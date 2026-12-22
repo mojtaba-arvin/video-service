@@ -8,6 +8,7 @@ These are the canonical product documents:
 
 - [Product vision](vision.md) — intended product outcomes and logical target architecture.
 - [Verified current state](current-state.md) — merged code and remaining acceptance gaps.
+- [ADR 0023](../decisions/0023-greenfield-video-intelligence-analysis-engine.md) — separate greenfield Analysis Engine and this repository's Transcode Provider boundary.
 
 The [decision record index](../decisions/README.md) owns the accepted design-decision inventory. The [roadmap](../roadmap/README.md) owns outcome maturity and backlog status. The [execution plan](../product/EXECUTION_PLAN.md) owns delivery sequencing and release gates.
 
