@@ -152,7 +152,7 @@ The Attempt host-local reaper is implemented behind an explicit opt-in:
   registered. It records root and child device/inode, fences activation on the
   finalization lease and root identity, and records owner-fenced normal cleanup
   outcomes. The finalizer rejects symlinked roots.
-- PR #487 merged into `develop` at
+- PR #487 merged into `main` at
   `c608fa49c404e0b1173b5ebbaa9054cc5877a13f`. It persists finalizer PID,
   process start ticks, and PID-namespace identity separately from worker/boot
   identity; expired-lease takeover now requires proof that the previous process
