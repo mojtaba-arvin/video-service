@@ -2701,6 +2701,8 @@ class WorkflowRepository:
             raise ValueError("successful scratch accounting cannot include an error code")
 
         now = now or utcnow()
+        if now.tzinfo is None or now.utcoffset() is None:
+            now = now.replace(tzinfo=timezone.utc)
         with self._session.begin() as session:
             # Preserve the established Stage -> Attempt -> scratch lock order.
             stage_id = session.execute(
