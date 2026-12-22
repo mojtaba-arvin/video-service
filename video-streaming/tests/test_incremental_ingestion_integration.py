@@ -757,29 +757,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         initial_release_event = context.Event()
         request_queues = {}
         processes = []
-        for suffix in ("a", "b", "c"):
-            tenant = "tenant-sustained-" + suffix
-            job_id, ingestion_id = self._create_tenant_ingestion(tenant, suffix)
-            tenants[tenant] = {
-                "job_id": job_id,
-                "ingestion_id": ingestion_id,
-                "request_ids": [],
-            }
-            request_queues[tenant] = context.Queue()
-            process = context.Process(
-                target=_reserve_upload_admission_stream_process,
-                args=(
-                    self.engine.url.render_as_string(hide_password=False),
-                    "integration-worker-" + suffix,
-                    "integration-boot",
-                    request_queues[tenant],
-                    result_queue,
-                    initial_release_event,
-                ),
-            )
-            process.start()
-            processes.append(process)
-
         all_request_ids = set()
 
         def enqueue_for_tenant(tenant, values, round_index):
@@ -807,6 +784,29 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         errors = []
         completed = set()
         try:
+        for suffix in ("a", "b", "c"):
+            tenant = "tenant-sustained-" + suffix
+            job_id, ingestion_id = self._create_tenant_ingestion(tenant, suffix)
+            tenants[tenant] = {
+                "job_id": job_id,
+                "ingestion_id": ingestion_id,
+                "request_ids": [],
+            }
+            request_queues[tenant] = context.Queue()
+            process = context.Process(
+                target=_reserve_upload_admission_stream_process,
+                args=(
+                    self.engine.url.render_as_string(hide_password=False),
+                    "integration-worker-" + suffix,
+                    "integration-boot",
+                    request_queues[tenant],
+                    result_queue,
+                    initial_release_event,
+                ),
+            )
+            process.start()
+            processes.append(process)
+
             # Queue one head per tenant, then hold the first acquired global
             # reservation behind an event while later arrivals are enqueued.
             # Subsequent reservations use short holds within the queue deadline.
@@ -836,9 +836,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     enqueue_for_tenant(tenant, values, round_index)
 
             initial_release_event.set()
-            for request_queue in request_queues.values():
-                request_queue.put(None)
-
             while len(completed) < len(all_request_ids):
                 try:
                     kind, request_id, tenant_or_error, _pid = result_queue.get(
@@ -857,6 +854,10 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     completed.add(request_id)
         finally:
             initial_release_event.set()
+            # Always wake every started worker, including when fixture creation,
+            # process startup, enqueueing, or the readiness assertion fails.
+            for request_queue in request_queues.values():
+                request_queue.put(None)
             for process in processes:
                 process.join(timeout=10)
                 if process.is_alive():
@@ -1127,10 +1128,21 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             ).with_for_update().one()
             row.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
 
-        barrier = threading.Barrier(2)
+        expired_candidate_observed = threading.Event()
+        observed_request_ids = []
+        original_owner_process_is_terminal = coordinator._owner_process_is_terminal
+
+        def observe_expired_candidate(row):
+            observed_request_ids.append(row.id)
+            expired_candidate_observed.set()
+            return original_owner_process_is_terminal(row)
+
+        # Instrument the actual reaper decision point. The event is set only
+        # after the expired row has been selected, without pausing the reaper
+        # while it owns the scheduler lock needed by renewal.
+        coordinator._owner_process_is_terminal = observe_expired_candidate
 
         def renew_after_scheduler_contention():
-            barrier.wait(timeout=5)
             deadline = time.monotonic() + 5
             while True:
                 try:
@@ -1141,7 +1153,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     time.sleep(0.01)
 
         def reap_expired_owner():
-            barrier.wait(timeout=5)
             deadline = time.monotonic() + 5
             while True:
                 try:
@@ -1153,16 +1164,22 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
 
         try:
             with ThreadPoolExecutor(max_workers=2) as executor:
-                renewal = executor.submit(renew_after_scheduler_contention)
                 reaper = executor.submit(reap_expired_owner)
-                renewed_until = renewal.result(timeout=10)
+                self.assertTrue(
+                    expired_candidate_observed.wait(timeout=5),
+                    "reaper must observe the expired reservation before renewal starts",
+                )
+                renewal = executor.submit(renew_after_scheduler_contention)
                 reaped = reaper.result(timeout=10)
+                renewed_until = renewal.result(timeout=10)
 
+            self.assertIn(request_id, observed_request_ids)
             self.assertEqual(reaped, 0)
             self.assertGreater(renewed_until, datetime.now(timezone.utc))
             self.assertEqual(coordinator.get_state(request_id), "RESERVED")
             self.assertEqual(reconciled, [])
         finally:
+            coordinator._owner_process_is_terminal = original_owner_process_is_terminal
             coordinator.release_connection(reservation)
             if coordinator.get_state(request_id) == "RESERVED":
                 coordinator.complete(reservation)
