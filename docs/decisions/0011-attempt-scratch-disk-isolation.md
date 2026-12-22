@@ -70,6 +70,37 @@ filesystem-boundary backend passes the privileged host acceptance tests.
 
 No disk-quota feature flag is enabled by this ADR. Keep `ATTEMPT_CGROUP_V2_ENABLED=false` until the production delegated cgroup root/controllers are verified, and keep disk enforcement disabled until the worker filesystem backend passes the acceptance tests on the production-shaped host.
 
+The optional `WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_ENABLED` switch controls
+sampled allocation telemetry only. It is disabled by default and does not select
+a quota backend, configure a hard byte limit, or change enforcement behavior.
+
+## Persisted sampled Attempt scratch allocation observations (Issue #72; 2026-12-22)
+
+The repository now supports optional, lease-fenced allocation observations for
+durable Attempt-owned scratch directories:
+
+- Set `WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_ENABLED=true` to enable sampling;
+  the default remains `false`.
+- `WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_INTERVAL_SECONDS` defaults to 10 seconds
+  and is bounded to 0.1–300 seconds.
+- Each active Attempt scratch ownership row stores the latest allocated-byte
+  observation, the maximum successfully sampled value, sample timestamp and
+  interval, plus an explicit `AVAILABLE`/`UNAVAILABLE` status and safe error
+  code. Delayed samples cannot roll the current value or high-water backwards.
+- The walk is no-follow, same-device, race-aware and bounded to 10,000 entries
+  and 32 directory levels. An incomplete walk records an unknown current value;
+  it never writes zero as a fallback. Verified cleanup resets a previously
+  measured current value to zero while retaining the sampled high-water.
+  Unverified cleanup makes the current value unknown and retains the high-water.
+- The sampler is telemetry only. It may miss peaks between samples, does not
+  reserve bytes, and does not block a writer at the filesystem boundary.
+
+No quota backend or hard byte limit has been selected. Their values remain
+unknown until the owning worker's actual filesystem, mount options, container
+privileges and project-quota/bounded-volume capability are inspected. Keep disk
+enforcement disabled; sampled observations are not acceptance evidence for a
+hard quota.
+
 ## Host evidence collection
 
 The read-only diagnostic `scripts/inspect_attempt_scratch_mount.py` reports the
@@ -115,4 +146,10 @@ This does not persist the generated path in the database, recover/reap directori
 
 The repository now has `video_streaming.scratch_accounting.allocated_bytes(root)`, a read-only observation helper for a trusted scratch root. It sums filesystem-allocated blocks (`st_blocks * 512`) rather than logical file lengths, includes directory metadata, deduplicates hard-linked regular files, counts symlink entries without following their targets, refuses symlinked root paths and cross-device traversal, and fails closed if a directory cannot be opened without following links or an entry changes/becomes unreadable during the walk.
 
-This is a point-in-time measurement only. It is not a reservation, continuous high-water collector, persisted metric, filesystem quota, or race-free enforcement boundary. Concurrent writers can change usage immediately after the observation. It must not be used to enable disk enforcement or represented as a hard limit. Persisted Attempt/session identity, durable high-water history, filesystem-boundary quota enforcement and privileged backend acceptance remain separate work.
+The helper itself remains a point-in-time measurement, not a reservation,
+filesystem quota, or race-free enforcement boundary. Concurrent writers can
+change usage immediately after the observation. The optional Attempt sampler
+documented below persists repeated observations, but its sampled high-water can
+miss peaks between samples and must never be represented as a hard limit.
+Filesystem-boundary quota enforcement and privileged backend acceptance remain
+separate work.
