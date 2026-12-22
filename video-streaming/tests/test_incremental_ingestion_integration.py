@@ -1375,6 +1375,110 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             result_queue.close()
             result_queue.join_thread()
 
+    def test_upload_admission_reaps_worker_killed_inside_s3_put_object_call(self):
+        _job_id, ingestion_id = self._create_tenant_ingestion(
+            "tenant-worker-dies-inside-s3-put", "s3-put"
+        )
+        worker_id = "integration-worker-dies-inside-s3-put"
+        boot_id = "integration-boot-dies-inside-s3-put"
+        reconciled = []
+
+        def reconcile(snapshot):
+            reconciled.append(snapshot["request_id"])
+            return self.service._reconcile_upload_admission_object(snapshot)
+
+        coordinator = UploadAdmissionCoordinator(
+            self.sessions,
+            self.service._acquire_distributed_upload_slot,
+            self.service._release_distributed_upload_slot,
+            worker_id=worker_id,
+            boot_id=boot_id,
+            max_concurrent_uploads=1,
+            max_concurrent_uploads_per_tenant=1,
+            max_queued_uploads=10,
+            max_queued_uploads_per_tenant=5,
+            lease_ttl_seconds=60,
+            discovery_tenants=16,
+            process_identity_reader=read_process_identity,
+            reconcile_object=reconcile,
+        )
+        self.service._upload_admission = coordinator
+
+        with self.sessions.begin() as session:
+            session.execute(delete(UploadAdmissionRequestRecord))
+            session.execute(delete(UploadAdmissionTenantCursorRecord))
+
+        context = multiprocessing.get_context("spawn")
+        result_queue = context.Queue()
+        release_event = context.Event()
+        chunk_id = str(uuid4())
+        worker = context.Process(
+            target=_accept_chunk_blocked_before_object_store_put_process,
+            args=(
+                self.engine.url.render_as_string(hide_password=False),
+                self.s3.meta.endpoint_url,
+                self.bucket,
+                ingestion_id,
+                chunk_id,
+                worker_id,
+                boot_id,
+                result_queue,
+                release_event,
+                "client_put",
+            ),
+        )
+        worker_started = False
+        try:
+            worker.start()
+            worker_started = True
+            kind, worker_pid = result_queue.get(timeout=30)
+            self.assertEqual(kind, "put_object_started")
+            self.assertEqual(worker_pid, worker.pid)
+
+            with self.sessions.begin() as session:
+                row = session.query(UploadAdmissionRequestRecord).filter_by(
+                    ingestion_id=ingestion_id
+                ).with_for_update().one()
+                request_id = row.id
+                self.assertEqual(row.state, "RESERVED")
+                self.assertEqual(row.process_pid, worker_pid)
+                self.assertIsNotNone(row.upload_started_at)
+                row.lease_expires_at = datetime.now(timezone.utc) - timedelta(
+                    seconds=1
+                )
+
+            # The worker is inside the S3 client's put_object call. Expiry alone
+            # cannot release its slot while that exact process is still alive.
+            self.assertEqual(coordinator.reap_terminal(), 0)
+            self.assertEqual(coordinator.get_state(request_id), "RESERVED")
+
+            worker.terminate()
+            worker.join(timeout=10)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(coordinator.reap_terminal(), 1)
+            self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
+            self.assertIn(request_id, reconciled)
+
+            with self.sessions() as session:
+                self.assertEqual(
+                    session.query(IngestionChunkRecord)
+                    .filter_by(ingestion_id=ingestion_id)
+                    .count(),
+                    0,
+                )
+        finally:
+            release_event.set()
+            if worker_started and worker.is_alive():
+                worker.terminate()
+                worker.join(timeout=5)
+                if worker.is_alive():
+                    worker.kill()
+                    worker.join(timeout=5)
+            if worker_started:
+                worker.join(timeout=5)
+            result_queue.close()
+            result_queue.join_thread()
+
     def test_upload_admission_reclaims_reservation_after_worker_process_death(self):
         tenant = "tenant-worker-death"
         job_id, ingestion_id = self._create_tenant_ingestion(tenant, "death")
