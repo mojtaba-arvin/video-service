@@ -43,7 +43,7 @@ Do not persist raw lease tokens, customer media, object payloads, or high-cardin
 7. Release the reservation and its concurrency slots on every terminal path. If object cleanup or ledger outcome is uncertain, retain the active reservation as `RECONCILE_REQUIRED`; cancellation, upload failure, ledger failure, and success must be idempotent.
 8. Recover only after the synchronous upload is known finished or the owning process/boot is proven terminal in the matching PID namespace. A stale worker must be unable to renew, commit, or release a newer reservation. If the owner host is unreachable, retain the reservation rather than infer terminality from time alone.
 
-The precise interaction between the durable lease, PostgreSQL session lock, and in-flight object-store cancellation remains an implementation design gate. Do not ship a design that can release a global slot while an old worker continues an upload.
+The implementation must preserve the invariant that an admission slot is not released while an old worker may still be uploading. The merged repository implementation and tests exercise the local worker/session-loss cases; remote-host termination remains an external acceptance limitation.
 
 ## Locking and query constraints
 
