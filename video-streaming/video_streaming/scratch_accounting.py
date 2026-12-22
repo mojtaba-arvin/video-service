@@ -336,15 +336,23 @@ class ScratchUsageSampler:
             self._thread = None
             self._active = False
             self._stop.set()
+            sampled_at = self.clock()
             try:
                 self.record(
                     None,
-                    self.clock(),
+                    sampled_at,
                     self.interval_ms,
                     "sampler_start_failed",
                 )
             except Exception:
                 pass
+            self.last_observation = {
+                "current_allocated_bytes": None,
+                "sampled_at": sampled_at,
+                "accounting_interval_ms": self.interval_ms,
+                "accounting_status": "UNAVAILABLE",
+                "accounting_error_code": "sampler_start_failed",
+            }
         return self
 
     def stop(self):
