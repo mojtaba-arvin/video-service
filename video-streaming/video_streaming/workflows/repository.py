@@ -5648,6 +5648,21 @@ class WorkflowRepository:
                     record.next_retry_at = now + timedelta(
                         seconds=int(retry_delay_seconds)
                     )
+
+            if outcome in ("CLEANED", "MISSING"):
+                if record.accounting_status == "AVAILABLE":
+                    record.current_allocated_bytes = 0
+                    record.accounting_sampled_at = now
+            elif record.accounting_interval_ms is not None:
+                record.current_allocated_bytes = None
+                record.accounting_status = "UNAVAILABLE"
+                record.accounting_error_code = (
+                    "cleanup_retry_exhausted"
+                    if record.state == "QUARANTINED" and outcome == "RETRY"
+                    else safe_reason
+                )
+                record.accounting_sampled_at = now
+
             record.claim_token_sha256 = None
             record.claim_expires_at = None
             record.updated_at = now
