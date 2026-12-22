@@ -64,7 +64,7 @@ Repository-owned legacy task-path migration, source-reference resolution, path-s
 
 ### Security and external integration
 
-- Production OIDC issuer/audience/JWKS and tenant quota-policy provisioning remain part of [#73](https://github.com/mojtaba-arvin/video-service/issues/73).
+- Production OIDC issuer/audience/JWKS and tenant quota-policy provisioning remain external deployment prerequisites. Former Issue [#73](https://github.com/mojtaba-arvin/video-service/issues/73) was closed as non-repository acceptance; closure is not deployment evidence.
 - Sender-side webhook signing/retry does not prove receiver-side replay suppression. Atomic Delivery-ID deduplication belongs to the external receiver; former Issue [#315](https://github.com/mojtaba-arvin/video-service/issues/315) was closed as not planned for this provider repository.
 - Product/legal retention and deletion approval remains separate from code implementation ([#261](https://github.com/mojtaba-arvin/video-service/issues/261)).
 
