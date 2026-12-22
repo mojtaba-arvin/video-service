@@ -18,9 +18,9 @@ This is the canonical index of accepted and proposed architecture decisions for 
 | [0010](0010-atomic-tenant-admission-and-quota-reservations.md) | Atomic tenant admission and Job quota reservations | Implemented; enforcement default-off pending tenant provisioning and rollout evidence |
 | [0011](0011-attempt-scratch-disk-isolation.md) | Attempt-scoped scratch disk isolation | Accepted constraints; deployed cgroup and hard disk-quota acceptance pending |
 | [0012](0012-creative-project-continuity-and-provenance.md) | Tenant-owned creative project continuity and provenance | Accepted and implemented; customer/legal retention policy remains open |
-| [0014](0014-atomic-workflow-capacity-reservations.md) | Atomic workflow capacity reservations | Implemented in develop; production activation gated |
-| [0015](0015-provisional-input-contract-dispatch.md) | Versioned provisional-input gates for durable Stage dispatch | Implemented in develop; fixed-corpus performance acceptance remains open |
-| [0016](0016-tenant-head-fair-dispatch.md) | Tenant-head discovery for bounded outbox fairness | Implemented in develop; sustained-load starvation-bound acceptance remains open and production durable dispatch remains disabled |
+| [0014](0014-atomic-workflow-capacity-reservations.md) | Atomic workflow capacity reservations | Implemented on main; production activation gated |
+| [0015](0015-provisional-input-contract-dispatch.md) | Versioned provisional-input gates for durable Stage dispatch | Implemented on main; no production performance acceptance is claimed |
+| [0016](0016-tenant-head-fair-dispatch.md) | Tenant-head discovery for bounded outbox fairness | Implemented on main; repository fairness tests are merged; production durable dispatch remains disabled pending deployment acceptance |
 
 ## Identity, execution, and integration decisions
 
@@ -30,7 +30,7 @@ This is the canonical index of accepted and proposed architecture decisions for 
 | [0017](0017-celery-attempt-lease-worker-integration.md) | Celery worker integration for durable Attempt leases | Implemented and CI-verified; deployment/rollout pending |
 | [0018](0018-keycloak-reference-oidc-provider.md) | Keycloak as the reference OIDC provider | Accepted reference profile; production deployment not authorized |
 | [0019](0019-explainable-workload-scheduling.md) | Explainable workload admission and capacity selection | Accepted policy contract; runtime activation pending durable reservation and operational evidence |
-| [0020](0020-durable-job-cancellation-and-mcp-boundary.md) | Durable Job cancellation and MCP operation boundary | Implemented in develop; production rollout gates remain open |
+| [0020](0020-durable-job-cancellation-and-mcp-boundary.md) | Durable Job cancellation and MCP operation boundary | Implemented on main; production rollout gates remain open |
 | [0021](0021-provider-neutral-cdn-delivery-event-contract.md) | Provider-neutral CDN delivery event contract | Normalized persistence/query path implemented; provider source integration deferred |
 | [0022](0022-legacy-celery-execution-scratch-ownership.md) | Durable ownership and portable handoff for legacy Celery scratch | Accepted constraints; implementation and migration tracked by #469; legacy roots remain active |
 | [0023](0023-greenfield-video-intelligence-analysis-engine.md) | Greenfield Video Intelligence Analysis Engine and Transcode Provider boundary | Accepted architecture/execution decision; provider adapter tracked by #613; Analysis Engine implementation is external to this repository |
