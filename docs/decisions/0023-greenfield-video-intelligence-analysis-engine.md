@@ -4,7 +4,8 @@
 - **Date:** 2026-12-23
 - **Decision owner:** Project maintainer
 - **Scope:** Product boundary between the greenfield Video Intelligence Analysis Engine and this repository's existing VOD/transcoding service
-- **Source:** Maintainer-provided *Video Intelligence Infrastructure — Build-from-Scratch Architecture* (2026-12-22)
+- **Source of truth:** [Video Intelligence Infrastructure — Build-from-Scratch Architecture](../architecture/video-intelligence-infrastructure.md) (maintainer-supplied, 2026-12-22)
+- **Authority:** This ADR is subordinate to the complete source document. It records only the boundary between the greenfield Analysis Engine and this repository; it must not summarize away or modify the source document's seven commitments, 13-consumer target, five consumption patterns, mandatory data model, or P0–P5 sequence.
 
 ## 1. Decision
 
