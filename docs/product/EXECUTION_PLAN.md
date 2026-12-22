@@ -1,6 +1,22 @@
 # Product execution plan
 
-## Latest live reconciliation — 2026-12-22
+## Current published release — 2026-12-23
+
+- **Stable release:** [v0.2.0](https://github.com/mojtaba-arvin/video-service/releases/tag/v0.2.0), published from protected-main source commit `44af097dbdd0f719b5f054c9333557801bfff2e7`.
+- **Exact-source CI:** [run #51167680923](https://github.com/mojtaba-arvin/video-service/actions/runs/51167680923) passed Quality gates, including Python 3.9/3.12 gRPC/Celery/FFmpeg/storage, Redis/Celery worker recovery, PostgreSQL durable workflow/outbox, S3/KMS, cgroup-v2, and production container build/identity checks.
+- **Release pipeline:** [run #51170532223](https://github.com/mojtaba-arvin/video-service/actions/runs/51170532223) succeeded. The same image passed pre-push smoke testing, registry publication, immutable-digest pull/smoke testing, signed Sigstore provenance generation and independent verification, release-manifest validation, and GitHub Release publication.
+- **Published image:** `ghcr.io/mojtaba-arvin/video-service@sha256:963d599e569097eff1b753265009b6179d3e2dc53b5bf8dcc85e948d9e00a307`. The [release manifest](https://github.com/mojtaba-arvin/video-service/releases/download/v0.2.0/release-manifest.json) records the source, digest, and provenance identity.
+- **Public availability:** [anonymous GHCR pull run #51172721882](https://github.com/mojtaba-arvin/video-service/actions/runs/51172721882) succeeded after removing GHCR credentials; it pulled the exact digest and verified OCI version `0.2.0` and source revision `44af097dbdd0f719b5f054c9333557801bfff2e7`. Public pull is verified for this digest.
+- **Post-release workflow fix:** PR [#609](https://github.com/mojtaba-arvin/video-service/pull/609) added the Gateway request correlation input required by GH-001 and merged successfully. Its exact-head CI [#51171665337](https://github.com/mojtaba-arvin/video-service/actions/runs/51171665337) and Dependency Review [#51171665403](https://github.com/mojtaba-arvin/video-service/actions/runs/51171665403) passed. At the start of this reconciliation, protected `main` was `60a3621b3f8b489acc4db9b6aa48e91ee4d1a2f1`; the branch inventory contained only `main` and no PRs were open.
+- **Retention:** no automated expiry/deletion is configured. Issue [#430](https://github.com/mojtaba-arvin/video-service/issues/430) remains open solely for the package-retention owner decision; until approved, preserve published version tags and digests.
+- **Still independent of this release:** staging identity/KMS/monitoring/rollback, authoritative cross-host worker-death evidence, receiver-owned webhook deduplication, disk quotas/reaper activation, representative GPU/codec/corpus and edge hardware acceptance remain separate gates. The release does not enable disabled-by-default durable dispatch/admission/reapers or claim those deployments are accepted.
+
+## Current execution status — 2026-12-23
+
+Release publication is complete. The next execution decision may now be made against the immutable v0.2.0 baseline; keep disabled-by-default workflow/admission/reaper/disk-enforcement paths disabled until their separate acceptance gates are met. Issue #430 remains open for package-retention ownership only.
+
+
+## Historical live reconciliation — 2026-12-22
 
 This is the final verified repository snapshot after PR #593 and its post-merge `main` validation.
 
@@ -17,13 +33,13 @@ This is the final verified repository snapshot after PR #593 and its post-merge 
 > **Live repository governance (2026-12-22; runtime baseline before this documentation-only refresh):** protected `main` is at `ab58154b259852639ae03f4f805a082b1026de74`. The complete pre-refresh branch inventory contains exactly two refs: `main` and `test/issue-580-fairness-worker-death-recovery-mainline` at `24d7699a99e2fe7966db77f50474210e2fb31d43` (7 commits ahead / 5 behind `main`). The only pre-existing project PR is [#593](https://github.com/mojtaba-arvin/video-service/pull/593); this temporary documentation refresh uses `docs/issue-54-reconcile-live-execution-status` and references parent Issue [#54](https://github.com/mojtaba-arvin/video-service/issues/54). GitHub reports 23 open Issues, including the machine-maintained `bootstrap:state` index [#599](https://github.com/mojtaba-arvin/video-service/issues/599), which is not project work; 22 project Issues remain open. PR #593's exact-head workflow [#50817871030](https://github.com/mojtaba-arvin/video-service/actions/runs/50817871030) is on attempt 2: completed checks pass and its PostgreSQL/S3 acceptance step is running after attempt 1 reached the configured 30-minute job timeout. Do not merge until the head is synchronized non-destructively and exact-head required checks pass. The configured public Gateway is qualified for this target at immutable commit `3a4c433942f0f35d253efb3114a7ec351d3f075b` (Skill 0.2.0; App installation `189590100`; qualification [Gateway Issue #11838](https://github.com/mojtaba-arvin/github-agent-gateway/issues/11838)). GH-005 permissions are present (`contents:write`, `administration:read`, `pull_requests:read`, `issues:read`, `actions:read`); use Gateway for terminal branch deletion after content-preservation checks. GH-020 base synchronization requires `pull_requests:write` and the maintainer-only `allow-automation-commits` label; the installation currently has only `pull_requests:read`, and the label is absent on PR #593. Local policy prohibits per-PR Auto-merge.
 
 - **Status:** Active product plan
-- **Baseline:** `ab58154b259852639ae03f4f805a082b1026de74` (live `main` before this documentation-only refresh; product release `v0.1.0` remains pinned to its original source commit)
-- **Last reviewed:** 2026-12-22
+- **Baseline:** `60a3621b3f8b489acc4db9b6aa48e91ee4d1a2f1` (live `main` after stable `v0.2.0` publication and Gateway-correlated anonymous GHCR verification; release `v0.2.0` is pinned to source `44af097dbdd0f719b5f054c9333557801bfff2e7`)
+- **Last reviewed:** 2026-12-23
 - **Parent backlog:** [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54)
 - **Planning rule:** Sequence by dependency and risk; execute independent workstreams in parallel.
 - **Status precedence:** Sections 1–5 are strategic constraints. The latest dated execution-status section is authoritative; earlier dated checkpoints are retained as history and must not override later verified state. The [verified current-state document](../architecture/current-state.md) is the implementation inventory, and the [roadmap](../roadmap/README.md) is the outcome-status index.
 
-## Current execution status — 2026-12-22
+## Historical execution status — 2026-12-22
 
 - **Branch/PR baseline:** Before this documentation-only refresh, protected `main` was `ab58154b259852639ae03f4f805a082b1026de74`; the only non-default project ref was `test/issue-580-fairness-worker-death-recovery-mainline` (head `24d7699a99e2fe7966db77f50474210e2fb31d43`, 7 ahead / 5 behind). PR #593 is the only pre-existing project PR. The temporary documentation branch `docs/issue-54-reconcile-live-execution-status` references parent #54. The 23 open-Issue inventory includes machine-maintained `bootstrap:state` Issue #599; the actionable project backlog is 22 Issues.
 - **#569/#580 fair admission:** PRs #579 and #581 are merged; PR #588 supplies audited exact-host-boot fencing and PR #589 the narrow Gateway identity contract. PR #593 adds the remaining PostgreSQL/S3 integration coverage for sustained mixed-tenant fairness, queued/reserved worker death, session loss during object-store I/O, and renewal/fence serialization. Exact-head run [#50817871030](https://github.com/mojtaba-arvin/video-service/actions/runs/50817871030) is on attempt 2; attempt 1 reached the configured 30-minute PostgreSQL/S3 job timeout, while attempt 2 is currently running that step. Do not treat skipped lanes or the in-progress retry as passes. Keep admission disabled.
