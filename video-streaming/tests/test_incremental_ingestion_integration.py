@@ -340,6 +340,98 @@ def _try_upload_admission_once_process(
         engine.dispose()
 
 
+
+def _accept_chunk_blocked_in_object_store_process(
+    database_url,
+    endpoint_url,
+    bucket,
+    ingestion_id,
+    chunk_id,
+    worker_id,
+    boot_id,
+    result_queue,
+    release_event,
+):
+    engine = create_engine(
+        database_url,
+        future=True,
+        pool_pre_ping=True,
+        pool_size=1,
+        max_overflow=0,
+    )
+    client = None
+    service = None
+    try:
+        client = boto3.client(
+            "s3",
+            endpoint_url=endpoint_url,
+            region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
+            aws_access_key_id=os.environ.get("AWS_ACCESS_KEY_ID", "test"),
+            aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY", "test"),
+            config=Config(
+                connect_timeout=5,
+                read_timeout=10,
+                retries={"mode": "standard", "max_attempts": 2},
+                tcp_keepalive=True,
+                s3={"addressing_style": "path"},
+            ),
+        )
+        store = S3ArtifactStore(client, bucket)
+        service = IncrementalIngestionService(
+            artifact_store=store,
+            engine=engine,
+            max_chunk_size_bytes=1024,
+            max_concurrent_uploads=1,
+            upload_wait_seconds=5,
+        )
+        coordinator = UploadAdmissionCoordinator(
+            service._sessions,
+            service._acquire_distributed_upload_slot,
+            service._release_distributed_upload_slot,
+            worker_id=worker_id,
+            boot_id=boot_id,
+            max_concurrent_uploads=1,
+            max_concurrent_uploads_per_tenant=1,
+            max_queued_uploads=10,
+            max_queued_uploads_per_tenant=5,
+            lease_ttl_seconds=60,
+            discovery_tenants=16,
+            process_identity_reader=read_process_identity,
+            reconcile_object=service._reconcile_upload_admission_object,
+        )
+        service._upload_admission = coordinator
+        original_put = store.put_bytes_for_ingestion
+
+        def block_object_store_put(payload, *args, **kwargs):
+            result_queue.put(("upload_started", os.getpid()))
+            if not release_event.wait(timeout=60):
+                raise RuntimeError("test object-store gate timed out")
+            return original_put(payload, *args, **kwargs)
+
+        store.put_bytes_for_ingestion = block_object_store_put
+        payload = b"abcdefgh"
+        result = service.accept_chunk(
+            ingestion_id,
+            chunk_id,
+            0,
+            0,
+            payload,
+            hashlib.sha256(payload).hexdigest(),
+        )
+        result_queue.put(("completed", result))
+    except Exception as exc:
+        result_queue.put(("error", repr(exc)))
+        raise
+    finally:
+        if service is not None:
+            admission_engine = getattr(service, "_admission_engine", None)
+            if admission_engine is not None:
+                admission_engine.dispose()
+        if client is not None:
+            client.close()
+        engine.dispose()
+
+
 class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -976,6 +1068,70 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         self.assertEqual(coordinator.get_state(request_id), "RESERVED")
         coordinator.release_connection(reservation)
 
+
+    def test_upload_admission_renewal_racing_with_expiry_preserves_live_owner(self):
+        job_id, ingestion_id = self._create_tenant_ingestion(
+            "tenant-renew-expiry-race", "renew"
+        )
+        reconciled = []
+
+        def reconcile(snapshot):
+            reconciled.append(snapshot["request_id"])
+            return "CLEANED"
+
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            process_identity_reader=read_process_identity,
+            reconcile_object=reconcile,
+        )
+        request_id = coordinator.enqueue(
+            ingestion_id,
+            job_id,
+            "tenant-renew-expiry-race",
+            str(uuid4()),
+            "s3://video-test/{}/renew-expiry-race".format(ingestion_id),
+            5,
+        )
+        reservation = coordinator.try_reserve(request_id)
+        self.assertIsNotNone(reservation)
+        with self.sessions.begin() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).with_for_update().one()
+            row.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+        barrier = threading.Barrier(2)
+
+        def renew_after_scheduler_contention():
+            barrier.wait(timeout=5)
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    return coordinator.renew(reservation)
+                except UploadAdmissionBackpressure:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.01)
+
+        def reap_expired_owner():
+            barrier.wait(timeout=5)
+            return coordinator.reap_terminal()
+
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                renewal = executor.submit(renew_after_scheduler_contention)
+                reaper = executor.submit(reap_expired_owner)
+                renewed_until = renewal.result(timeout=10)
+                reaped = reaper.result(timeout=10)
+
+            self.assertEqual(reaped, 0)
+            self.assertGreater(renewed_until, datetime.now(timezone.utc))
+            self.assertEqual(coordinator.get_state(request_id), "RESERVED")
+            self.assertEqual(reconciled, [])
+        finally:
+            coordinator.release_connection(reservation)
+            if coordinator.get_state(request_id) == "RESERVED":
+                coordinator.complete(reservation)
+
     def test_upload_admission_retains_capacity_after_session_loss_during_upload(self):
         job_id, ingestion_id = self._create_tenant_ingestion(
             "tenant-session-loss", "upload"
@@ -1080,6 +1236,109 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         finally:
             release_upload.set()
             self.store.put_bytes_for_ingestion = original_put
+
+
+    def test_upload_admission_reaps_worker_killed_during_object_store_call(self):
+        job_id, ingestion_id = self._create_tenant_ingestion(
+            "tenant-worker-dies-during-upload", "upload"
+        )
+        worker_id = "integration-worker-dies-during-upload"
+        boot_id = "integration-boot-dies-during-upload"
+        reconciled = []
+
+        def reconcile(snapshot):
+            reconciled.append(snapshot["request_id"])
+            return self.service._reconcile_upload_admission_object(snapshot)
+
+        coordinator = UploadAdmissionCoordinator(
+            self.sessions,
+            self.service._acquire_distributed_upload_slot,
+            self.service._release_distributed_upload_slot,
+            worker_id=worker_id,
+            boot_id=boot_id,
+            max_concurrent_uploads=1,
+            max_concurrent_uploads_per_tenant=1,
+            max_queued_uploads=10,
+            max_queued_uploads_per_tenant=5,
+            lease_ttl_seconds=60,
+            discovery_tenants=16,
+            process_identity_reader=read_process_identity,
+            reconcile_object=reconcile,
+        )
+        self.service._upload_admission = coordinator
+
+        context = multiprocessing.get_context("spawn")
+        result_queue = context.Queue()
+        release_event = context.Event()
+        chunk_id = str(uuid4())
+        worker = context.Process(
+            target=_accept_chunk_blocked_in_object_store_process,
+            args=(
+                self.engine.url.render_as_string(hide_password=False),
+                self.s3.meta.endpoint_url,
+                self.bucket,
+                ingestion_id,
+                chunk_id,
+                worker_id,
+                boot_id,
+                result_queue,
+                release_event,
+            ),
+        )
+        worker_started = False
+        try:
+            worker.start()
+            worker_started = True
+            kind, worker_pid = result_queue.get(timeout=30)
+            self.assertEqual(kind, "upload_started")
+            self.assertEqual(worker_pid, worker.pid)
+
+            with self.sessions.begin() as session:
+                row = session.query(UploadAdmissionRequestRecord).filter_by(
+                    ingestion_id=ingestion_id
+                ).with_for_update().one()
+                request_id = row.id
+                self.assertEqual(row.state, "RESERVED")
+                self.assertEqual(row.process_pid, worker_pid)
+                row.lease_expires_at = datetime.now(timezone.utc) - timedelta(
+                    seconds=1
+                )
+
+            # Lease expiry alone must not reclaim a live process blocked in S3.
+            self.assertEqual(coordinator.reap_terminal(), 0)
+            self.assertEqual(coordinator.get_state(request_id), "RESERVED")
+
+            worker.terminate()
+            worker.join(timeout=10)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(coordinator.reap_terminal(), 1)
+            self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
+            self.assertEqual(reconciled, [request_id])
+
+            with self.sessions() as session:
+                self.assertEqual(
+                    session.query(IngestionChunkRecord)
+                    .filter_by(ingestion_id=ingestion_id)
+                    .count(),
+                    0,
+                )
+            objects = self.s3.list_objects_v2(
+                Bucket=self.bucket,
+                Prefix=ingestion_id + "/",
+            )
+            self.assertEqual(objects.get("KeyCount", 0), 0)
+        finally:
+            if worker_started and worker.is_alive():
+                worker.terminate()
+                worker.join(timeout=5)
+                if worker.is_alive():
+                    worker.kill()
+                    worker.join(timeout=5)
+            release_event.set()
+            if worker_started:
+                worker.join(timeout=5)
+            result_queue.close()
+            result_queue.join_thread()
 
     def test_upload_admission_reclaims_reservation_after_worker_process_death(self):
         tenant = "tenant-worker-death"
@@ -1601,6 +1860,92 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         self.assertEqual(coordinator.get_state(request_b), "RECONCILE_REQUIRED")
         self.assertEqual(holder["a_calls"], 1)
         self.assertEqual(holder["b_calls"], 1)
+
+
+    def test_upload_admission_reaper_treats_reused_pid_as_terminal_owner(self):
+        job_id, ingestion_id = self._create_tenant_ingestion(
+            "tenant-reused-pid", "reused"
+        )
+        reconciled = []
+
+        def reconcile(snapshot):
+            reconciled.append(snapshot["request_id"])
+            return "CLEANED"
+
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            reconcile_object=reconcile,
+        )
+        request_id = coordinator.enqueue(
+            ingestion_id,
+            job_id,
+            "tenant-reused-pid",
+            str(uuid4()),
+            "s3://video-test/{}/reused-pid".format(ingestion_id),
+            5,
+        )
+        reservation = coordinator.try_reserve(request_id)
+        self.assertIsNotNone(reservation)
+        coordinator.release_connection(reservation)
+
+        with self.sessions.begin() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).with_for_update().one()
+            original_pid = row.process_pid
+            original_start_ticks = row.process_start_ticks
+            row.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            # Same numeric PID, different start time: the original owner was
+            # replaced by a new process and must not retain the old lease.
+            row.process_start_ticks = original_start_ticks + 1
+
+        self.assertEqual(original_pid, os.getpid())
+        self.assertEqual(coordinator.reap_terminal(), 1)
+        self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
+        self.assertEqual(reconciled, [request_id])
+
+    def test_upload_admission_reaper_fails_closed_on_pid_namespace_mismatch(self):
+        job_id, ingestion_id = self._create_tenant_ingestion(
+            "tenant-namespace-mismatch", "namespace"
+        )
+        identity = read_process_identity(os.getpid())
+        self.assertIsNotNone(identity)
+
+        def process_identity_reader(pid):
+            return dict(identity, pid=pid)
+
+        reconciled = []
+
+        def reconcile(snapshot):
+            reconciled.append(snapshot["request_id"])
+            return "CLEANED"
+
+        coordinator, _acquired, _released = self._upload_admission_coordinator(
+            process_identity_reader=process_identity_reader,
+            reconcile_object=reconcile,
+        )
+        request_id = coordinator.enqueue(
+            ingestion_id,
+            job_id,
+            "tenant-namespace-mismatch",
+            str(uuid4()),
+            "s3://video-test/{}/namespace-mismatch".format(ingestion_id),
+            5,
+        )
+        reservation = coordinator.try_reserve(request_id)
+        self.assertIsNotNone(reservation)
+        coordinator.release_connection(reservation)
+        with self.sessions.begin() as session:
+            row = session.query(UploadAdmissionRequestRecord).filter_by(
+                id=request_id
+            ).with_for_update().one()
+            row.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+        # The reaper is now running with a different process namespace view.
+        identity["current_pid_namespace_inode"] += 1
+        self.assertEqual(coordinator.reap_terminal(), 0)
+        self.assertEqual(coordinator.get_state(request_id), "RESERVED")
+        self.assertEqual(reconciled, [])
+        coordinator.complete(reservation)
 
     def test_upload_admission_reaper_claim_preserves_terminal_owner_evidence(self):
         job_id, ingestion_id = self._create_tenant_ingestion("tenant-terminal-evidence", "a")
