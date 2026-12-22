@@ -13,7 +13,7 @@
 
 ## Current execution status — 2026-12-23
 
-Release publication is complete. The next execution decision may now be made against the immutable v0.2.0 baseline; keep disabled-by-default workflow/admission/reaper/disk-enforcement paths disabled until their separate acceptance gates are met. Issue #430 remains open for package-retention ownership only.
+Release publication is complete. The next execution decision may now be made against the immutable v0.2.0 baseline; keep disabled-by-default workflow/admission/reaper/disk-enforcement paths disabled until their separate acceptance gates are met. Issue #430 was closed by the repository owner on 2026-12-22. No time-based retention or legal-hold policy was approved; the conservative default remains no automated expiry/deletion and preservation of published version tags/digests. Any future time-based cleanup policy should be tracked in a new owner-approved issue.
 
 
 ## Historical live reconciliation — 2026-12-22
