@@ -5,7 +5,7 @@
 - **Parent issue:** #71
 - **Scope:** Reliable dispatch of durable VOD workflows from PostgreSQL to Celery or a future execution adapter
 
-## Implementation status (2026-12-15)
+## Implementation and current status — 2026-12-23
 
 The durable execution-plan/outbox path, lease-based relay, plan dispatcher, worker-side durable claims, bounded retry/dead-letter handling, cancellation suppression, and capacity reservation integration are merged in the current protected `main` and covered by PostgreSQL/CI acceptance. The implementation was originally integrated on the then-active `develop` branch before the later default-branch migration; historical merge context is preserved in the dated records below. Parent Issue [#71](https://github.com/mojtaba-arvin/video-service/issues/71) is closed.
 
