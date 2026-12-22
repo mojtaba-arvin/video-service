@@ -89,9 +89,10 @@ durable Attempt-owned scratch directories:
   code. Delayed samples cannot roll the current value or high-water backwards.
 - The walk is no-follow, same-device, race-aware and bounded to 10,000 entries
   and 32 directory levels. An incomplete walk records an unknown current value;
-  it never writes zero as a fallback. Verified cleanup resets a previously
-  measured current value to zero while retaining the sampled high-water.
-  Unverified cleanup makes the current value unknown and retains the high-water.
+  it never writes zero as a fallback. Verified cleanup records current usage as
+  zero when accounting is enabled, retaining any sampled high-water (which
+  remains unknown if no successful sample occurred). Unverified cleanup makes
+  current usage unknown and retains the sampled high-water.
 - The sampler is telemetry only. It may miss peaks between samples, does not
   reserve bytes, and does not block a writer at the filesystem boundary.
 
