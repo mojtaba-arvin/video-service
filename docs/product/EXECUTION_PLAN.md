@@ -1,3 +1,5 @@
+> **Authority and scope (2026-12-23):** This execution plan governs releases, implementation, and operational acceptance of the existing `video-service` Transcode Provider only. It is not the execution plan for the greenfield Video Intelligence Analysis Engine. The Engine's binding delivery sequence is P0–P5 in [Video Intelligence Infrastructure](../architecture/video-intelligence-infrastructure.md). Do not interpret the provider's Celery, PostgreSQL, Redis, FFmpeg, or existing release gates as Engine architecture or as a migration path to Temporal. Existing provider delivery history below is retained as implementation/audit evidence.
+
 # Product execution plan
 
 ## Current published release — 2026-12-23
