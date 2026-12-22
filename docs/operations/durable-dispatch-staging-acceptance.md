@@ -1,12 +1,12 @@
 # Durable dispatch staging acceptance record
 
-- **Issue:** [#212 — verify durable dispatch rollout in staging](https://github.com/mojtaba-arvin/video-service/issues/212)
+- **Historical Issue:** [#212 — verify durable dispatch rollout in staging](https://github.com/mojtaba-arvin/video-service/issues/212) (closed during backlog reconciliation because deployed staging acceptance is an external operator task; this record remains the evidence template, not an open implementation task)
 - **AWS-free harness implementation:** [#239 — complete AWS-free durable dispatch acceptance and local fault harness](https://github.com/mojtaba-arvin/video-service/issues/239)
 - **Parent:** [#71 — durable Job-to-Celery dispatch](https://github.com/mojtaba-arvin/video-service/issues/71)
 - **Initial implementation:** [PR #151](https://github.com/mojtaba-arvin/video-service/pull/151)
 - **Merged follow-up implementation:** durable cancellation and typed operations in [PR #316](https://github.com/mojtaba-arvin/video-service/pull/316), correctness fixes in [PR #334](https://github.com/mojtaba-arvin/video-service/pull/334) and [PR #335](https://github.com/mojtaba-arvin/video-service/pull/335), capacity/fair-dispatch implementation in [PR #339](https://github.com/mojtaba-arvin/video-service/pull/339), and authenticated Attempt termination receipts in [PR #422](https://github.com/mojtaba-arvin/video-service/pull/422).
-- **Status:** **BLOCKED — deployed staging acceptance NOT RUN**
-- **Preparation baseline:** `develop` at `41b30f06ca6f716621dbe97c26bf0c2ce4451e4d` ([latest merged PR #463](https://github.com/mojtaba-arvin/video-service/pull/463))
+- **Status:** **NOT RUN — no deployed staging acceptance evidence is recorded in this repository**
+- **Historical preparation baseline:** `develop` at `41b30f06ca6f716621dbe97c26bf0c2ce4451e4d` ([PR #463](https://github.com/mojtaba-arvin/video-service/pull/463)); the active integration branch is now protected `main`.
 - **Acceptance candidate SHA:** not supplied / not established
 - **Staging deployment and image digest:** not supplied / not established
 - **Operator identity and execution timestamps:** not supplied / not established
@@ -223,7 +223,7 @@ This is stronger repository integration evidence than a test-double-only run, bu
 
 No separately deployed staging endpoint, deployment/process control plane, external broker administration access, staging database, immutable deployment component image evidence, secret-manager access, or named staging operator evidence is available. Therefore no deployed-topology broker outage, relay/worker kill, multi-replica deployment rehearsal, poison replay on staging, or deployment rollback/forward rehearsal has been performed.
 
-No deployment/image SHA, staging timestamps, non-secret staging configuration, operator identity, or pass result has been invented. Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Do not enable production dispatch or close Issue #212 until all deployed-staging gates have immutable evidence and authorized operational approval.
+No deployment/image SHA, staging timestamps, non-secret staging configuration, operator identity, or pass result has been invented. Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Issue #212 is already closed as non-repository deployment acceptance; that closure is not a PASS and does not authorize activation. Do not enable production dispatch until all deployed-staging gates have immutable evidence and authorized operational approval.
 
 
-Umbrella readiness tracking: [Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238).
+Historical umbrella readiness tracking: [Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238) (closed during backlog reconciliation; closure does not satisfy deployed acceptance).
