@@ -17,6 +17,10 @@
 
 Release publication is complete. The next execution decision may now be made against the immutable v0.2.0 baseline; keep disabled-by-default workflow/admission/reaper/disk-enforcement paths disabled until their separate acceptance gates are met. Issue #430 was closed by the repository owner on 2026-12-22. No time-based retention or legal-hold policy was approved; the conservative default remains no automated expiry/deletion and preservation of published version tags/digests. Any future time-based cleanup policy should be tracked in a new owner-approved issue.
 
+**Live backlog and document-state reconciliation — 2026-12-23:** the provider's remaining executable implementation work is [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613), the versioned Transcode Provider adapter. [Issue #618](https://github.com/mojtaba-arvin/video-service/issues/618) tracks the present documentation-only reconciliation. The machine-maintained [#617 Bootstrap state record](https://github.com/mojtaba-arvin/video-service/issues/617) is not product work and must not be edited manually. Former Issues #73, #212, #214, #215, #238, #301, #315, #369, #469, #470, #569, #580, and #582 have been closed during backlog reconciliation; where their remaining requirements were deployment, operator, receiver, customer, or hardware evidence, closure means only that they are not agent-executable repository tasks. It does not mean those external acceptance gates passed. Keep the associated runtime flags disabled until the relevant owner-authorized evidence exists.
+
+All dated execution sections below this current-status block are retained as audit history. Their issue counts, branch inventories, PR states, and phrases such as `current develop` describe the snapshot date only; they do not override the live `main` branch or current issue state.
+
 
 ## Historical live reconciliation — 2026-12-22
 
