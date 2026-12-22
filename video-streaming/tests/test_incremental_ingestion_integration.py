@@ -845,6 +845,9 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     process.terminate()
                     process.join(timeout=5)
                 if process.is_alive():
+                    process.kill()
+                    process.join(timeout=5)
+                if process.is_alive():
                     errors.append("sustained admission worker did not exit")
                 elif process.exitcode not in (0, None):
                     errors.append(
@@ -852,6 +855,14 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                             process.exitcode
                         )
                     )
+            # These queues are created in the parent and receive request
+            # messages there. Close their feeder threads after all workers stop
+            # so pytest cannot hang during interpreter shutdown.
+            for request_queue in request_queues.values():
+                request_queue.close()
+                request_queue.join_thread()
+            result_queue.close()
+            result_queue.join_thread()
 
         self.assertEqual(errors, [])
         self.assertEqual(completed, all_request_ids)
