@@ -1,6 +1,6 @@
 # Workflow outbox relay operations
 
-**Current status (2026-12-15):** the relay, plan dispatcher, and consumer implementation are merged in `develop` (baseline `41b30f06ca6f716621dbe97c26bf0c2ce4451e4d`, PR #463). Production dispatch remains inactive while `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`; this runbook is not an activation authorization. Use the [staging acceptance record](durable-dispatch-staging-acceptance.md) for deployment gates.
+**Current status (2026-12-23):** the relay, plan dispatcher, and consumer implementation are merged on protected `main`. The dated PR #463 baseline below is historical implementation evidence, not the current branch baseline. Production dispatch remains inactive while `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`; this runbook is not an activation authorization. Use the [staging acceptance record](durable-dispatch-staging-acceptance.md) for deployment gates.
 
 ## Current delivery contract
 
@@ -100,7 +100,7 @@ broker redelivery semantics in the deployed topology.
 ## Rollout gate
 
 The relay, plan dispatcher, node consumer, complete 13-operation handler
-registry, and test coverage are implemented in `develop`. They are **not
+registry, and test coverage are implemented on `main`. They are **not
 active in production**. The durable feature gate defaults to false, Beat only
 schedules the relay when the gate is enabled, and gRPC CreateJob remains on
 `legacy_celery` without inserting a durable dispatch intent.
