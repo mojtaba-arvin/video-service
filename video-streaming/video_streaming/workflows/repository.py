@@ -1791,6 +1791,37 @@ class WorkflowScratchOwnershipRecord(Base):
             "length(claim_token_sha256) = 64 AND claim_expires_at IS NOT NULL)",
             name="ck_workflow_scratch_claim_identity",
         ),
+        CheckConstraint(
+            "(current_allocated_bytes IS NULL OR current_allocated_bytes >= 0) "
+            "AND (sampled_high_water_allocated_bytes IS NULL OR "
+            "sampled_high_water_allocated_bytes >= 0)",
+            name="ck_workflow_scratch_accounting_bytes",
+        ),
+        CheckConstraint(
+            "accounting_interval_ms IS NULL OR "
+            "accounting_interval_ms BETWEEN 100 AND 300000",
+            name="ck_workflow_scratch_accounting_interval",
+        ),
+        CheckConstraint(
+            "accounting_status IS NULL OR accounting_status IN "
+            "('AVAILABLE', 'UNAVAILABLE')",
+            name="ck_workflow_scratch_accounting_status",
+        ),
+        CheckConstraint(
+            "(accounting_status IS NULL AND current_allocated_bytes IS NULL "
+            "AND sampled_high_water_allocated_bytes IS NULL "
+            "AND accounting_sampled_at IS NULL AND accounting_interval_ms IS NULL "
+            "AND accounting_error_code IS NULL) OR "
+            "(accounting_status = 'AVAILABLE' AND current_allocated_bytes IS NOT NULL "
+            "AND accounting_sampled_at IS NOT NULL AND accounting_interval_ms IS NOT NULL "
+            "AND accounting_error_code IS NULL AND "
+            "(sampled_high_water_allocated_bytes IS NULL OR "
+            "current_allocated_bytes <= sampled_high_water_allocated_bytes)) OR "
+            "(accounting_status = 'UNAVAILABLE' AND current_allocated_bytes IS NULL "
+            "AND accounting_sampled_at IS NOT NULL AND accounting_interval_ms IS NOT NULL "
+            "AND accounting_error_code IS NOT NULL)",
+            name="ck_workflow_scratch_accounting_observation",
+        ),
         Index(
             "ix_workflow_scratch_reaper",
             "worker_id", "boot_id", "state", "next_retry_at",
@@ -1848,6 +1879,12 @@ class WorkflowScratchOwnershipRecord(Base):
     registered_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     cleanup_completed_at = Column(DateTime(timezone=True), nullable=True)
+    current_allocated_bytes = Column(BigInteger, nullable=True)
+    sampled_high_water_allocated_bytes = Column(BigInteger, nullable=True)
+    accounting_sampled_at = Column(DateTime(timezone=True), nullable=True)
+    accounting_interval_ms = Column(Integer, nullable=True)
+    accounting_status = Column(String(16), nullable=True)
+    accounting_error_code = Column(String(128), nullable=True)
 
 
 # Compatibility name for existing Attempt scratch call sites and tests.
