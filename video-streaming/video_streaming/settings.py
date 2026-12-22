@@ -238,6 +238,20 @@ WORKFLOW_ATTEMPT_SCRATCH_ROOT = env_config.get(
 ).strip()
 if WORKFLOW_ATTEMPT_SCRATCH_ROOT and not os.path.isabs(WORKFLOW_ATTEMPT_SCRATCH_ROOT):
     raise ValueError("WORKFLOW_ATTEMPT_SCRATCH_ROOT must be an absolute path")
+# Optional sampled allocation telemetry for durable Attempt-owned scratch.
+# This is best-effort observation only and never enforces a disk quota.
+WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_ENABLED = env_config.get(
+    "WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_ENABLED", default=False, cast=bool
+)
+WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_INTERVAL_SECONDS = env_config.get(
+    "WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_INTERVAL_SECONDS",
+    default=10.0,
+    cast=float,
+)
+if not 0.1 <= WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_INTERVAL_SECONDS <= 300:
+    raise ValueError(
+        "WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_INTERVAL_SECONDS must be between 0.1 and 300"
+    )
 
 # Optional dedicated root for session-owned incremental-ingestion assembly.
 # This is separate from Attempt scratch because ingestion sessions have no
