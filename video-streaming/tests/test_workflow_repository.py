@@ -10980,5 +10980,83 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
 
 
+    def test_attempt_scratch_usage_is_persisted_monotonically_and_lease_fenced(self):
+        job_id = self.create_job("scratch-accounting")
+        attempt_id, _number, lease_token, _expiry = self.repository.claim_attempt(
+            job_id,
+            "scratch-accounting",
+            lease_owner="scratch-accounting-worker",
+            lease_ttl_seconds=60,
+        )
+        stage = self.repository.get_stage_snapshot(job_id, "scratch-accounting")
+        record_id = str(uuid4())
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        now = utcnow()
+        with self.repository._session.begin() as session:
+            session.add(WorkflowScratchOwnershipRecord(
+                id=record_id,
+                owner_kind="ATTEMPT",
+                owner_id=attempt_id,
+                attempt_id=attempt_id,
+                stage_id=stage["id"],
+                ingestion_id=None,
+                legacy_task_execution_id=None,
+                purpose="media",
+                root_path=self.ingestion_scratch_root_path,
+                root_device=10,
+                root_inode=20,
+                child_name="attempt-{}-media-test".format(attempt_id),
+                child_device=10,
+                child_inode=21,
+                worker_id="scratch-accounting-worker",
+                boot_id="boot-scratch-accounting",
+                lease_identity_sha256=lease_hash,
+                state="ACTIVE",
+                cleanup_attempts=0,
+                registered_at=now,
+                updated_at=now,
+            ))
+
+        first_sample = now + timedelta(seconds=1)
+        self.assertTrue(self.repository.record_attempt_scratch_usage(
+            attempt_id, record_id, lease_hash, 4096, first_sample, 1000,
+        ))
+        second_sample = now + timedelta(seconds=2)
+        self.assertTrue(self.repository.record_attempt_scratch_usage(
+            attempt_id, record_id, lease_hash, 2048, second_sample, 1000,
+        ))
+        # A delayed sampler cannot roll the current value or high-water mark back.
+        self.assertTrue(self.repository.record_attempt_scratch_usage(
+            attempt_id, record_id, lease_hash, 8192,
+            first_sample + timedelta(milliseconds=500), 1000,
+        ))
+        with self.repository._session() as session:
+            record = session.get(WorkflowScratchOwnershipRecord, record_id)
+            self.assertEqual(record.current_allocated_bytes, 2048)
+            self.assertEqual(record.sampled_high_water_allocated_bytes, 4096)
+            self.assertEqual(record.accounting_status, "AVAILABLE")
+            self.assertEqual(record.accounting_interval_ms, 1000)
+            self.assertEqual(record.accounting_sampled_at, second_sample)
+            self.assertIsNone(record.accounting_error_code)
+
+        unavailable_sample = now + timedelta(seconds=3)
+        self.assertTrue(self.repository.record_attempt_scratch_usage(
+            attempt_id, record_id, lease_hash, None,
+            unavailable_sample, 1000, error_code="ScratchAccountingError",
+        ))
+        with self.repository._session() as session:
+            record = session.get(WorkflowScratchOwnershipRecord, record_id)
+            self.assertIsNone(record.current_allocated_bytes)
+            self.assertEqual(record.sampled_high_water_allocated_bytes, 4096)
+            self.assertEqual(record.accounting_status, "UNAVAILABLE")
+            self.assertEqual(record.accounting_error_code, "ScratchAccountingError")
+
+        with self.assertRaises(AttemptLeaseLost):
+            self.repository.record_attempt_scratch_usage(
+                attempt_id, record_id, "f" * 64, 1,
+                now + timedelta(seconds=4), 1000,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
