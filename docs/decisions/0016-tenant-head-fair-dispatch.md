@@ -1,6 +1,6 @@
 # Tenant-head discovery for bounded outbox fairness
 
-- Status: Implemented in main; sustained-load starvation-bound acceptance remains open
+- Status: Implemented on main; repository fairness and failure-injection tests are merged; no production starvation SLO or deployed acceptance is claimed
 - Parent: #306 / PR #339
 - Follow-up: #343
 
