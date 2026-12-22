@@ -4,7 +4,7 @@
 
 A self-hostable asynchronous video-on-demand (VOD) processing service. It accepts video work through gRPC, schedules processing with Celery, executes media operations with FFmpeg/FFprobe, and stores source and published artifacts in S3-compatible object storage.
 
-The product is evolving from its original VOD pipeline toward six roadmap outcomes: durable AI-native orchestration, cost intelligence, edge/cloud collaboration, a portable MCP interface, end-to-end observability and QoE, and isolated FFmpeg execution at scale. **Roadmap targets are not claims that those capabilities are production-ready.**
+The existing provider roadmap tracks provider-specific work such as durable VOD execution, cost visibility, edge preprocessing evaluation, MCP access, QoE/observability, and isolated FFmpeg execution. It does not define or replace the separate Analysis Engine architecture or its P0–P5 sequence. **Roadmap targets are not claims that those capabilities are production-ready.**
 
 ## Start locally
 
