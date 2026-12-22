@@ -157,7 +157,7 @@ Do not create a repository Issue for deployment, customer, receiver, hardware, c
 
 ## First end-to-end target
 
-The next milestone is a **failure-tested, cost-observable VOD vertical**. Immutable execution-plan persistence (PR #106), durable dispatch/outbox and per-node claims (PR #151), and the versioned creative-definition contract (PR #153) are merged. Remaining release gates include live KMS/STS/IAM configuration, legacy Job/callback reconciliation, deployed broker redelivery and staging acceptance. The target vertical is:
+The repository-owned failure-tested VOD vertical is implemented in merged code and tests, including immutable execution-plan persistence (PR #106), durable dispatch/outbox and per-node claims (PR #151), and the versioned creative-definition contract (PR #153). The sequence below documents the provider's existing supported request-to-artifact path; it is not an outstanding implementation checklist. Remaining release gates are external: live workload identity/secrets, legacy Job/callback disposition, deployed broker redelivery, monitoring and staging rollback acceptance. Former Issues #212/#214/#215/#238 are closed as non-repository acceptance, not passed gates.
 
 1. A caller submits a typed request with a stable idempotency key.
 2. PostgreSQL persists the Job, Workflow, immutable plan/version/fingerprint,
@@ -193,7 +193,7 @@ for this first reliability milestone, but remain independent product outcomes.
 - Preserve the working VOD path; avoid broad dependency upgrades combined with architecture rewrites.
 - Any claimed performance, cost, quality, or latency improvement needs a reproducible benchmark with source media, tool/runtime versions, hardware, parameters, repetitions, and raw results.
 - Track actual usage separately from provider-price estimates and reconciled billing.
-- Update [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54) when the chosen increment, acceptance criteria, or priority changes.
+- Update the relevant active Issue and the current-status sections when the chosen increment, acceptance criteria, or priority changes; do not treat closed umbrella Issue #54 as the live queue.
 - Keep docs aligned with the repository: proposed, experimental, and merged capabilities must be clearly distinguished.
 
 ## Explicitly deferred unless evidence changes
