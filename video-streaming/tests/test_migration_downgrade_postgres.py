@@ -792,5 +792,58 @@ class PostgresMigrationDowngradeTests(unittest.TestCase):
                 connection.rollback()
 
 
+    def test_0039_scratch_usage_observations_are_retained_on_downgrade(self):
+        migration = _load_migration("0039_attempt_scratch_usage_observations.py")
+        schema = "scratch_usage_migration_" + uuid4().hex
+        with self.engine.connect() as connection:
+            try:
+                connection.execute(text('CREATE SCHEMA "{}"'.format(schema)))
+                connection.execute(text(
+                    'SET LOCAL search_path TO "{}", public'.format(schema)
+                ))
+                connection.execute(text(
+                    "CREATE TABLE workflow_scratch_ownership (id varchar(36) PRIMARY KEY)"
+                ))
+                operations = Operations(MigrationContext.configure(connection))
+                with patch.object(migration, "op", operations):
+                    migration.upgrade()
+                    connection.execute(text(
+                        """INSERT INTO workflow_scratch_ownership (
+                            id, current_allocated_bytes,
+                            sampled_high_water_allocated_bytes,
+                            accounting_sampled_at, accounting_interval_ms,
+                            accounting_status, accounting_error_code
+                        ) VALUES (
+                            'scratch-1', 4096, 8192, CURRENT_TIMESTAMP,
+                            1000, 'AVAILABLE', NULL
+                        )"""
+                    ))
+                    with self.assertRaisesRegex(RuntimeError, "observations remain"):
+                        migration.downgrade()
+
+                    connection.execute(text(
+                        "DELETE FROM workflow_scratch_ownership WHERE id='scratch-1'"
+                    ))
+                    migration.downgrade()
+
+                self.assertTrue(connection.execute(text(
+                    """SELECT NOT EXISTS (
+                        SELECT 1 FROM pg_attribute
+                        WHERE attrelid = to_regclass(:table_name)
+                        AND attname IN (
+                            'current_allocated_bytes',
+                            'sampled_high_water_allocated_bytes',
+                            'accounting_sampled_at',
+                            'accounting_interval_ms',
+                            'accounting_status',
+                            'accounting_error_code'
+                        )
+                        AND NOT attisdropped
+                    )"""
+                ), {"table_name": schema + ".workflow_scratch_ownership"}).scalar())
+            finally:
+                connection.rollback()
+
+
 if __name__ == "__main__":
     unittest.main()

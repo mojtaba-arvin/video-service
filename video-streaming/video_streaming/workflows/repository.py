@@ -1791,6 +1791,42 @@ class WorkflowScratchOwnershipRecord(Base):
             "length(claim_token_sha256) = 64 AND claim_expires_at IS NOT NULL)",
             name="ck_workflow_scratch_claim_identity",
         ),
+        CheckConstraint(
+            "(current_allocated_bytes IS NULL OR current_allocated_bytes >= 0) "
+            "AND (sampled_high_water_allocated_bytes IS NULL OR "
+            "sampled_high_water_allocated_bytes >= 0)",
+            name="ck_workflow_scratch_accounting_bytes",
+        ),
+        CheckConstraint(
+            "accounting_interval_ms IS NULL OR "
+            "accounting_interval_ms BETWEEN 100 AND 300000",
+            name="ck_workflow_scratch_accounting_interval",
+        ),
+        CheckConstraint(
+            "accounting_status IS NULL OR accounting_status IN "
+            "('AVAILABLE', 'UNAVAILABLE')",
+            name="ck_workflow_scratch_accounting_status",
+        ),
+        CheckConstraint(
+            "accounting_error_code IS NULL OR "
+            "length(accounting_error_code) BETWEEN 1 AND 128",
+            name="ck_workflow_scratch_accounting_error_code",
+        ),
+        CheckConstraint(
+            "(accounting_status IS NULL AND current_allocated_bytes IS NULL "
+            "AND sampled_high_water_allocated_bytes IS NULL "
+            "AND accounting_sampled_at IS NULL AND accounting_interval_ms IS NULL "
+            "AND accounting_error_code IS NULL) OR "
+            "(accounting_status = 'AVAILABLE' AND current_allocated_bytes IS NOT NULL "
+            "AND accounting_sampled_at IS NOT NULL AND accounting_interval_ms IS NOT NULL "
+            "AND accounting_error_code IS NULL AND "
+            "(sampled_high_water_allocated_bytes IS NULL OR "
+            "current_allocated_bytes <= sampled_high_water_allocated_bytes)) OR "
+            "(accounting_status = 'UNAVAILABLE' AND current_allocated_bytes IS NULL "
+            "AND accounting_sampled_at IS NOT NULL AND accounting_interval_ms IS NOT NULL "
+            "AND accounting_error_code IS NOT NULL)",
+            name="ck_workflow_scratch_accounting_observation",
+        ),
         Index(
             "ix_workflow_scratch_reaper",
             "worker_id", "boot_id", "state", "next_retry_at",
@@ -1848,6 +1884,12 @@ class WorkflowScratchOwnershipRecord(Base):
     registered_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     cleanup_completed_at = Column(DateTime(timezone=True), nullable=True)
+    current_allocated_bytes = Column(BigInteger, nullable=True)
+    sampled_high_water_allocated_bytes = Column(BigInteger, nullable=True)
+    accounting_sampled_at = Column(DateTime(timezone=True), nullable=True)
+    accounting_interval_ms = Column(Integer, nullable=True)
+    accounting_status = Column(String(16), nullable=True)
+    accounting_error_code = Column(String(128), nullable=True)
 
 
 # Compatibility name for existing Attempt scratch call sites and tests.
@@ -2615,6 +2657,131 @@ class WorkflowRepository:
                 )
             return True
 
+    def record_attempt_scratch_usage(
+            self, attempt_id, record_id, lease_identity_sha256,
+            allocated_bytes, sampled_at, interval_ms, error_code=None,
+            now=None):
+        """Persist one lease-fenced sampled allocation observation.
+
+        This records best-effort telemetry only. It never enforces a disk limit.
+        """
+        if (
+            allocated_bytes is not None
+            and (
+                isinstance(allocated_bytes, bool)
+                or not isinstance(allocated_bytes, int)
+                or allocated_bytes < 0
+            )
+        ):
+            raise ValueError("scratch allocated bytes must be a nonnegative integer")
+        if (
+            isinstance(interval_ms, bool)
+            or not isinstance(interval_ms, int)
+            or not 100 <= interval_ms <= 300000
+        ):
+            raise ValueError("scratch accounting interval must be between 100 and 300000 ms")
+        if (
+            not isinstance(lease_identity_sha256, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", lease_identity_sha256)
+        ):
+            raise ValueError("Attempt scratch lease identity is invalid")
+        if (
+            not isinstance(sampled_at, datetime)
+            or sampled_at.tzinfo is None
+            or sampled_at.utcoffset() is None
+        ):
+            raise ValueError("scratch accounting sample time must be timezone-aware")
+        if allocated_bytes is None:
+            if (
+                not isinstance(error_code, str)
+                or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", error_code)
+            ):
+                raise ValueError("unavailable scratch accounting requires a safe error code")
+        elif error_code is not None:
+            raise ValueError("successful scratch accounting cannot include an error code")
+
+        now = now or utcnow()
+        if now.tzinfo is None or now.utcoffset() is None:
+            now = now.replace(tzinfo=timezone.utc)
+        with self._session.begin() as session:
+            # Preserve the established Stage -> Attempt -> scratch lock order.
+            stage_id = session.execute(
+                select(AttemptRecord.stage_id).where(
+                    AttemptRecord.id == attempt_id
+                )
+            ).scalar_one_or_none()
+            if stage_id is None:
+                return False
+            stage = session.execute(
+                select(StageRecord).where(
+                    StageRecord.id == stage_id
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if stage is None:
+                return False
+            attempt = session.execute(
+                select(AttemptRecord).where(
+                    AttemptRecord.id == attempt_id,
+                    AttemptRecord.stage_id == stage.id,
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if attempt is None:
+                return False
+            record = session.execute(
+                select(AttemptScratchOwnershipRecord).where(
+                    AttemptScratchOwnershipRecord.id == record_id,
+                    AttemptScratchOwnershipRecord.attempt_id == attempt_id,
+                ).with_for_update().execution_options(populate_existing=True)
+            ).scalar_one_or_none()
+            if record is None or record.state != "ACTIVE":
+                return False
+
+            expiry = attempt.lease_expires_at
+            if expiry is not None and (expiry.tzinfo is None or expiry.utcoffset() is None):
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if (
+                record.owner_kind != "ATTEMPT"
+                or not hmac.compare_digest(
+                    record.lease_identity_sha256, lease_identity_sha256
+                )
+                or attempt.state != AttemptState.RUNNING.value
+                or attempt.lease_owner != record.worker_id
+                or attempt.lease_token_hash is None
+                or not hmac.compare_digest(
+                    attempt.lease_token_hash, lease_identity_sha256
+                )
+                or expiry is None
+                or expiry <= now
+            ):
+                raise AttemptLeaseLost(
+                    "Attempt scratch accounting lease is fenced or expired"
+                )
+
+            previous_sample = record.accounting_sampled_at
+            if previous_sample is not None:
+                if previous_sample.tzinfo is None or previous_sample.utcoffset() is None:
+                    previous_sample = previous_sample.replace(tzinfo=timezone.utc)
+                if sampled_at < previous_sample:
+                    return True
+
+            if allocated_bytes is None:
+                record.current_allocated_bytes = None
+                record.accounting_status = "UNAVAILABLE"
+                record.accounting_error_code = error_code
+            else:
+                previous_high_water = record.sampled_high_water_allocated_bytes
+                record.current_allocated_bytes = allocated_bytes
+                record.sampled_high_water_allocated_bytes = max(
+                    allocated_bytes,
+                    previous_high_water if previous_high_water is not None else 0,
+                )
+                record.accounting_status = "AVAILABLE"
+                record.accounting_error_code = None
+            record.accounting_sampled_at = sampled_at
+            record.accounting_interval_ms = interval_ms
+            return True
+
+
     def mark_attempt_scratch_cleanup(
             self, attempt_id, record_id, lease_identity_sha256,
             state, reason=None, now=None):
@@ -2687,15 +2854,30 @@ class WorkflowRepository:
                     None if state == "CLEANED"
                     else re.sub(r"[^A-Za-z0-9_.-]", "_", str(reason or "scratch_missing"))[:128]
                 )
+                if record.accounting_interval_ms is not None:
+                    record.current_allocated_bytes = 0
+                    record.accounting_status = "AVAILABLE"
+                    record.accounting_error_code = None
+                    record.accounting_sampled_at = now
             elif state == "CLEANUP_PENDING":
                 record.cleanup_attempts += 1
                 record.last_error_code = re.sub(
                     r"[^A-Za-z0-9_.-]", "_", str(reason or "cleanup_pending")
                 )[:128]
+                if record.accounting_interval_ms is not None:
+                    record.current_allocated_bytes = None
+                    record.accounting_status = "UNAVAILABLE"
+                    record.accounting_error_code = record.last_error_code
+                    record.accounting_sampled_at = now
             else:
                 record.last_error_code = re.sub(
                     r"[^A-Za-z0-9_.-]", "_", str(reason or "scratch_identity_unverified")
                 )[:128]
+                if record.accounting_interval_ms is not None:
+                    record.current_allocated_bytes = None
+                    record.accounting_status = "UNAVAILABLE"
+                    record.accounting_error_code = record.last_error_code
+                    record.accounting_sampled_at = now
             record.state = state
             record.claim_token_sha256 = None
             record.claim_expires_at = None
@@ -5470,6 +5652,21 @@ class WorkflowRepository:
                     record.next_retry_at = now + timedelta(
                         seconds=int(retry_delay_seconds)
                     )
+
+            if outcome in ("CLEANED", "MISSING"):
+                if record.accounting_status == "AVAILABLE":
+                    record.current_allocated_bytes = 0
+                    record.accounting_sampled_at = now
+            elif record.accounting_interval_ms is not None:
+                record.current_allocated_bytes = None
+                record.accounting_status = "UNAVAILABLE"
+                record.accounting_error_code = (
+                    "cleanup_retry_exhausted"
+                    if record.state == "QUARANTINED" and outcome == "RETRY"
+                    else safe_reason
+                )
+                record.accounting_sampled_at = now
+
             record.claim_token_sha256 = None
             record.claim_expires_at = None
             record.updated_at = now
