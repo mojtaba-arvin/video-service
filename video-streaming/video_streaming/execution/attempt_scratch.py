@@ -169,6 +169,8 @@ def attempt_temporary_directory(context, purpose):
                 record_id, current, sampled_at, interval_ms, error_code
             ),
             interval_seconds=settings.WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_INTERVAL_SECONDS,
+            expected_device=child_info.st_dev,
+            expected_inode=child_info.st_ino,
         )
         sampler.start()
 
