@@ -60,7 +60,7 @@ ownership, encrypted Job secrets, Attempt lease state, Outbox rows, or workflow
 dependency edges. The initial dependency-edge implementation was introduced in
 PR #160. Migration `0016_outbox_cancelled_state` records durable cancellation;
 CDN delivery telemetry was added in `0018_cdn_delivery_telemetry`. The current
-Alembic head on `develop` is `0026_attempt_scratch_ownership`. The PostgreSQL CI
+Alembic head on `main` is `0039_attempt_scratch_usage`. The PostgreSQL CI
 lane creates a separate empty rehearsal database and executes the complete
 current Alembic chain: `upgrade head → downgrade base → upgrade head`. It
 verifies representative workflow, cancellation, and CDN telemetry tables are
