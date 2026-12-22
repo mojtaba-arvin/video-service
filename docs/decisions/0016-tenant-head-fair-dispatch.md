@@ -1,12 +1,12 @@
 # Tenant-head discovery for bounded outbox fairness
 
-- Status: Implemented in develop; sustained-load starvation-bound acceptance remains open
+- Status: Implemented in main; sustained-load starvation-bound acceptance remains open
 - Parent: #306 / PR #339
 - Follow-up: #343
 
 ## Implementation status (2026-12-15)
 
-The implementation is merged in `develop`; parent Issue [#306](https://github.com/mojtaba-arvin/video-service/issues/306) and follow-up Issue [#345](https://github.com/mojtaba-arvin/video-service/issues/345) are closed. The tenant-cursor discovery, bounded per-tenant head materialization, lock ordering, and regression coverage are repository implementation. PR #339 explicitly left sustained concurrent multi-tenant load and a documented starvation bound as acceptance work; do not mark that operational evidence complete.
+The implementation is merged in `main`; parent Issue [#306](https://github.com/mojtaba-arvin/video-service/issues/306) and follow-up Issue [#345](https://github.com/mojtaba-arvin/video-service/issues/345) are closed. The tenant-cursor discovery, bounded per-tenant head materialization, lock ordering, and regression coverage are repository implementation. PR #593 later added repository-level PostgreSQL/S3 integration coverage for sustained mixed arrivals, worker death, session loss and renewal/fence races; its exact-head and post-merge checks passed. This proves the tested fixture only, not a production latency SLO. Durable admission remains disabled pending separate deployment acceptance.
 
 ## Decision
 
