@@ -333,6 +333,7 @@ class ScratchUsageSampler:
         try:
             self._thread.start()
         except Exception:
+            self._thread = None
             self._active = False
             self._stop.set()
             try:
