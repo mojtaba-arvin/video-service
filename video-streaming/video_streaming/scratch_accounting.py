@@ -110,22 +110,24 @@ def allocated_bytes(
             "could not open the validated scratch root safely"
         ) from exc
 
-    seen_files = set()
-    root_info = os.fstat(root_fd)
-    if (
-        not stat.S_ISDIR(root_info.st_mode)
-        or (
-            expected_device is not None
-            and (
-                root_info.st_dev != expected_device
-                or root_info.st_ino != expected_inode
+    try:
+        root_info = os.fstat(root_fd)
+        if (
+            not stat.S_ISDIR(root_info.st_mode)
+            or (
+                expected_device is not None
+                and (
+                    root_info.st_dev != expected_device
+                    or root_info.st_ino != expected_inode
+                )
             )
-        )
-    ):
+        ):
+            raise ScratchAccountingError("scratch accounting root identity changed")
+        root_device = root_info.st_dev
+        total = _allocated_bytes(root_info)
+    except BaseException:
         os.close(root_fd)
-        raise ScratchAccountingError("scratch accounting root identity changed")
-    root_device = root_info.st_dev
-    total = _allocated_bytes(root_info)
+        raise
     entry_count = 0
 
     def walk(directory_fd, depth=0):
