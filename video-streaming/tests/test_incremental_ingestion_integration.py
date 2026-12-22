@@ -832,8 +832,13 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 release_event,
             ),
         )
-        worker.start()
+        replacement = None
+        replacement_results = None
+        worker_started = False
+        replacement_started = False
         try:
+            worker.start()
+            worker_started = True
             kind, request_id, _pid = result_queue.get(timeout=30)
             self.assertEqual(kind, "queued")
             self.assertEqual(request_id, queued_request)
@@ -862,6 +867,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                 ),
             )
             replacement.start()
+            replacement_started = True
             messages = [
                 replacement_results.get(timeout=30),
                 replacement_results.get(timeout=30),
@@ -879,9 +885,20 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             self.assertEqual(coordinator.get_state(queued_request), "RELEASED")
         finally:
             release_event.set()
-            if worker.is_alive():
-                worker.terminate()
+            # A failed parent assertion must not leave the replacement worker
+            # alive and keep the integration test process from exiting.
+            if replacement_started:
+                if replacement.is_alive():
+                    replacement.terminate()
+                replacement.join(timeout=5)
+            if worker_started:
+                if worker.is_alive():
+                    worker.terminate()
                 worker.join(timeout=5)
+            for result_channel in (result_queue, replacement_results):
+                if result_channel is not None:
+                    result_channel.close()
+                    result_channel.join_thread()
 
     def test_upload_admission_renewal_racing_with_fence_is_serialized(self):
         job_id, ingestion_id = self._create_tenant_ingestion(
