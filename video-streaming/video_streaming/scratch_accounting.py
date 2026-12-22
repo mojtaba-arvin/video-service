@@ -42,7 +42,9 @@ def _same_entry(left, right):
     )
 
 
-def allocated_bytes(root, max_entries=10000, max_depth=32):
+def allocated_bytes(
+        root, max_entries=10000, max_depth=32,
+        expected_device=None, expected_inode=None):
     """Return a point-in-time allocated-byte count beneath one trusted root.
 
     The walk never follows symlinks, pins regular-file identity with a
@@ -65,6 +67,17 @@ def allocated_bytes(root, max_entries=10000, max_depth=32):
         or max_depth < 0
     ):
         raise ValueError("scratch accounting max_depth must be a nonnegative integer")
+    if (expected_device is None) != (expected_inode is None):
+        raise ValueError("scratch accounting expected root identity must include device and inode")
+    if expected_device is not None and (
+        isinstance(expected_device, bool)
+        or not isinstance(expected_device, int)
+        or expected_device < 0
+        or isinstance(expected_inode, bool)
+        or not isinstance(expected_inode, int)
+        or expected_inode < 1
+    ):
+        raise ValueError("scratch accounting expected root identity is invalid")
     original = os.path.abspath(root)
     current = os.path.abspath(os.sep)
     for component in original.split(os.path.sep):
@@ -99,6 +112,18 @@ def allocated_bytes(root, max_entries=10000, max_depth=32):
 
     seen_files = set()
     root_info = os.fstat(root_fd)
+    if (
+        not stat.S_ISDIR(root_info.st_mode)
+        or (
+            expected_device is not None
+            and (
+                root_info.st_dev != expected_device
+                or root_info.st_ino != expected_inode
+            )
+        )
+    ):
+        os.close(root_fd)
+        raise ScratchAccountingError("scratch accounting root identity changed")
     root_device = root_info.st_dev
     total = _allocated_bytes(root_info)
     entry_count = 0
@@ -231,7 +256,8 @@ class ScratchUsageSampler:
 
     def __init__(
             self, root, record, interval_seconds=10.0,
-            max_entries=10000, max_depth=32, clock=None):
+            max_entries=10000, max_depth=32, expected_device=None,
+            expected_inode=None, clock=None):
         if not isinstance(root, str) or not os.path.isabs(root):
             raise ValueError("scratch usage sampler root must be absolute")
         if not callable(record):
@@ -258,8 +284,21 @@ class ScratchUsageSampler:
         self.record = record
         self.interval_seconds = float(interval_seconds)
         self.interval_ms = int(round(self.interval_seconds * 1000))
+        if (expected_device is None) != (expected_inode is None):
+            raise ValueError("scratch usage expected root identity must include device and inode")
+        if expected_device is not None and (
+            isinstance(expected_device, bool)
+            or not isinstance(expected_device, int)
+            or expected_device < 0
+            or isinstance(expected_inode, bool)
+            or not isinstance(expected_inode, int)
+            or expected_inode < 1
+        ):
+            raise ValueError("scratch usage expected root identity is invalid")
         self.max_entries = max_entries
         self.max_depth = max_depth
+        self.expected_device = expected_device
+        self.expected_inode = expected_inode
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self._stop = threading.Event()
         self._sample_lock = threading.Lock()
@@ -284,6 +323,8 @@ class ScratchUsageSampler:
                     self.root,
                     max_entries=self.max_entries,
                     max_depth=self.max_depth,
+                    expected_device=self.expected_device,
+                    expected_inode=self.expected_inode,
                 )
                 error_code = None
             except Exception as exc:
