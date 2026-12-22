@@ -25,7 +25,7 @@ A tag, product version, source SHA, image digest, provenance statement and GitHu
 - Use prerelease identifiers (for example `-rc.1`) for candidates. Build metadata may identify a build but does not affect precedence.
 - `0.0.0-dev` means that no product release has been selected or published. It is not a deployable release version. Every stable version selection requires a reviewed change to `VERSION`.
 - A Git tag `vX.Y.Z` is created only for a release and must resolve to the exact source commit recorded in the release manifest.
-- Release notes summarize user-visible changes and compatibility/migration implications; they do not replace the version policy or source identity.
+- CHANGELOG.md is the cumulative, dated, versioned change history. The matching docs/release/vX.Y.Z.md file is the curated GitHub Release body; both must describe the same version and compatibility/migration implications.
 
 ## OCI image contract
 
