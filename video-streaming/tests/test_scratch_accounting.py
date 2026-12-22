@@ -172,6 +172,46 @@ class ScratchAccountingTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertIsNone(sampler.last_observation)
 
+    def test_sampler_shutdown_is_bounded_when_filesystem_walk_blocks(self):
+        with tempfile.TemporaryDirectory() as root:
+            observations = []
+            calls = [0]
+            walk_entered = threading.Event()
+            release_walk = threading.Event()
+
+            def allocated_walk(*_args, **_kwargs):
+                calls[0] += 1
+                if calls[0] == 1:
+                    return 10
+                walk_entered.set()
+                release_walk.wait(timeout=2)
+                return 20
+
+            sampler = ScratchUsageSampler(
+                root,
+                lambda current, sampled_at, interval_ms, error_code: (
+                    observations.append(current) or True
+                ),
+                interval_seconds=0.1,
+                stop_timeout_seconds=0.1,
+            )
+            with patch(
+                "video_streaming.scratch_accounting.allocated_bytes",
+                side_effect=allocated_walk,
+            ):
+                sampler.start()
+                self.assertTrue(walk_entered.wait(timeout=2))
+                sampler.stop()
+                self.assertTrue(sampler._closed)
+                release_walk.set()
+                sampler._thread.join(timeout=1)
+
+            self.assertFalse(sampler._thread.is_alive())
+            self.assertEqual(observations, [10])
+            self.assertEqual(
+                sampler.last_observation["current_allocated_bytes"], 10
+            )
+
     def test_sampler_start_failure_is_recorded_without_blocking_cleanup(self):
         with tempfile.TemporaryDirectory() as root:
             observations = []
