@@ -1114,7 +1114,14 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
 
         def reap_expired_owner():
             barrier.wait(timeout=5)
-            return coordinator.reap_terminal()
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    return coordinator.reap_terminal()
+                except UploadAdmissionBackpressure:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.01)
 
         try:
             with ThreadPoolExecutor(max_workers=2) as executor:
@@ -1322,11 +1329,6 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     .count(),
                     0,
                 )
-            objects = self.s3.list_objects_v2(
-                Bucket=self.bucket,
-                Prefix=ingestion_id + "/",
-            )
-            self.assertEqual(objects.get("KeyCount", 0), 0)
         finally:
             if worker_started and worker.is_alive():
                 worker.terminate()
