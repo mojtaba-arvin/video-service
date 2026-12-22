@@ -160,6 +160,31 @@ class ScratchAccountingTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertIsNone(sampler.last_observation)
 
+    def test_sampler_start_failure_is_recorded_without_blocking_cleanup(self):
+        with tempfile.TemporaryDirectory() as root:
+            observations = []
+            sampler = ScratchUsageSampler(
+                root,
+                lambda current, sampled_at, interval_ms, error_code: (
+                    observations.append((current, error_code)) or True
+                ),
+            )
+            with patch(
+                "video_streaming.scratch_accounting.allocated_bytes",
+                return_value=123,
+            ):
+                with patch(
+                    "video_streaming.scratch_accounting.threading.Thread.start",
+                    side_effect=RuntimeError("thread unavailable"),
+                ):
+                    sampler.start()
+                    sampler.stop()
+            self.assertEqual(
+                observations,
+                [(123, None), (None, "sampler_start_failed")],
+            )
+            self.assertEqual(sampler.last_observation["accounting_status"], "UNAVAILABLE")
+
     def test_sampler_rejects_unbounded_intervals(self):
         with tempfile.TemporaryDirectory() as root:
             for interval in (0, 0.01, 301, float("nan")):
