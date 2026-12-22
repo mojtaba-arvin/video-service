@@ -34,28 +34,13 @@ The acceptance of the target architecture is not evidence that the Analysis Engi
 
 ## 3. Provider boundary
 
-The provider-side integration is limited to the following externally observable contract:
+The Analysis Engine interacts with this repository only through a versioned, provider-neutral public gRPC adapter. The adapter exposes explicitly declared provider capabilities and the stable job lifecycle/artifact references needed by a consumer; it does not expose internal implementation details.
 
-1. Expose a stable, versioned, provider-neutral gRPC contract for supported transcode and preprocessing capabilities.
-2. Advertise capabilities and constraints explicitly. Consumers must not infer supported codecs, profiles, formats, limits, cancellation behavior, or artifact semantics.
-3. Preserve provider-side authentication and tenant authorization, idempotent submission, durable Job identity, status, cancellation, retry/error semantics, validated artifact publication, and readback behavior.
-4. Return opaque artifact references and bounded provenance metadata. Do not expose internal database identifiers, Celery task IDs as public identity, storage credentials, raw provider secrets, or FFmpeg command lines.
-5. Attribute provider-side usage/cost where measurable and distinguish measured usage, estimated cost, and reconciled billing.
-6. Emit correlated, sanitized lifecycle and failure telemetry without leaking secrets or unbounded provider diagnostics.
-7. Keep this provider independently deployable and operable. Failure or unavailability of either system must be represented as an explicit dependency outcome and must not silently corrupt the other system's workloads.
-
-The implementation and qualification of this provider contract is tracked in [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613).
+Provider-specific authentication, tenant isolation, idempotency, retry/error mapping, cancellation, artifact validation/publication, provenance, and usage attribution remain governed by this repository's existing ADRs and the implementation contract in [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613). The canonical architecture document's provider-boundary section is authoritative for the consumer/provider obligations.
 
 ## 4. Explicit non-goals for this repository
 
-The following are Analysis Engine responsibilities and must not be implemented in `video-service` as part of this boundary:
-
-- Temporal workflows, a separate control/CPU/GPU queue topology, or migration of the existing Celery runtime;
-- ASR, OCR, VLM, detection, tracking, embedding, or other model workers;
-- EmbeddingGemma 2, Qdrant, vector indexing, or Analysis Engine retrieval;
-- AnalysisRun, Analysis Artifact, Evidence, or consumer-specific analysis schemas/storage;
-- Analysis Engine GPU fleet scheduling, model residency, or worker provisioning; and
-- implementation of the Engine's P0–P5 roadmap inside this provider repository.
+This repository must not absorb the Analysis Engine's orchestration, model/analysis execution, evidence/retrieval data model, or GPU scheduling, and must not migrate its existing Celery runtime to become that Engine. The detailed Engine responsibilities and target components are defined only in the [canonical architecture](../architecture/video-intelligence-infrastructure.md).
 
 Existing provider work—VOD execution, gRPC, FFmpeg, Celery, provider-side Job/Artifact state, security, tenant isolation, packaging, and publication—remains governed by its own implementation and operational records.
 
