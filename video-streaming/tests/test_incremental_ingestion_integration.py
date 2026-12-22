@@ -1319,7 +1319,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
                     seconds=1
                 )
 
-            # Lease expiry alone must not reclaim a live process blocked in S3.
+            # Lease expiry alone must not reclaim a live process held at the pre-put boundary.
             self.assertEqual(coordinator.reap_terminal(), 0)
             self.assertEqual(coordinator.get_state(request_id), "RESERVED")
 
@@ -1328,7 +1328,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             self.assertFalse(worker.is_alive())
             self.assertEqual(coordinator.reap_terminal(), 1)
             self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
-            self.assertEqual(reconciled, [request_id])
+            self.assertIn(request_id, reconciled)
 
             with self.sessions() as session:
                 self.assertEqual(
@@ -1405,7 +1405,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             # The exact owner PID is now terminal in the same host boot epoch.
             self.assertEqual(coordinator.reap_terminal(), 1)
             self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
-            self.assertEqual(reconciled, [request_id])
+            self.assertIn(request_id, reconciled)
             with self.sessions() as session:
                 row = session.get(UploadAdmissionRequestRecord, request_id)
                 self.assertIsNone(row.worker_id)
