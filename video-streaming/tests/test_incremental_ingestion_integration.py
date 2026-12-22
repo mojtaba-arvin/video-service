@@ -351,6 +351,7 @@ def _accept_chunk_blocked_before_object_store_put_process(
     boot_id,
     result_queue,
     release_event,
+    block_at="store_method",
 ):
     engine = create_engine(
         database_url,
@@ -400,15 +401,28 @@ def _accept_chunk_blocked_before_object_store_put_process(
             reconcile_object=service._reconcile_upload_admission_object,
         )
         service._upload_admission = coordinator
-        original_put = store.put_bytes_for_ingestion
+        if block_at == "client_put":
+            original_put = client.put_object
 
-        def block_object_store_put(payload, *args, **kwargs):
-            result_queue.put(("upload_started", os.getpid()))
-            if not release_event.wait(timeout=60):
-                raise RuntimeError("test object-store gate timed out")
-            return original_put(payload, *args, **kwargs)
+            def block_object_store_put(*args, **kwargs):
+                result_queue.put(("put_object_started", os.getpid()))
+                if not release_event.wait(timeout=60):
+                    raise RuntimeError("test S3 put_object gate timed out")
+                return original_put(*args, **kwargs)
 
-        store.put_bytes_for_ingestion = block_object_store_put
+            client.put_object = block_object_store_put
+        elif block_at == "store_method":
+            original_put = store.put_bytes_for_ingestion
+
+            def block_object_store_put(payload, *args, **kwargs):
+                result_queue.put(("upload_started", os.getpid()))
+                if not release_event.wait(timeout=60):
+                    raise RuntimeError("test object-store gate timed out")
+                return original_put(payload, *args, **kwargs)
+
+            store.put_bytes_for_ingestion = block_object_store_put
+        else:
+            raise ValueError("unsupported object-store block point")
         payload = b"abcdefgh"
         result = service.accept_chunk(
             ingestion_id,
