@@ -2,13 +2,13 @@
 
 ## Status and safety
 
-This document separates repository implementation from deployment acceptance for Issue #215 and is tracked under umbrella Issue #238. The durable dispatch flag remains `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Do not deploy the relay schedule, switch CreateJob routing, or enable durable dispatch until the staging gates in the durable VOD release runbook are evidenced and operationally authorized.
+This document separates merged repository implementation from deployment acceptance. Former Issues [#215](https://github.com/mojtaba-arvin/video-service/issues/215) and [#238](https://github.com/mojtaba-arvin/video-service/issues/238) were closed during backlog reconciliation because the remaining requirements were external operator acceptance; this document is retained as the operational reference. Their closure is not evidence that monitoring/rollback was accepted. The durable dispatch flag remains `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Do not deploy the relay schedule, switch CreateJob routing, or enable durable dispatch until the staging gates in the durable VOD release runbook are evidenced and operationally authorized.
 
 PostgreSQL is authoritative for outbox state and append-only workflow events. Celery/Redis are transport and projections. Delivery is at-least-once; consumers and side-effect adapters must remain idempotent.
 
 ## Repository implementation
 
-The repository implements a dependency-free Prometheus text exporter served at `/metrics` and `/healthz`. The current `develop` baseline is `41b30f06ca6f716621dbe97c26bf0c2ce4451e4d` (PR #463); the deployment evidence ledger below remains NOT RUN:
+The repository implements a dependency-free Prometheus text exporter served at `/metrics` and `/healthz`. The exporter and durable-dispatch telemetry implementation are merged on protected `main`; the PR #463 SHA below is a historical implementation baseline, not the current branch. The deployment evidence ledger below remains NOT RUN:
 
 - Loopback bind (`127.0.0.1:9108`) by default. Non-loopback binding requires explicit `WORKFLOW_OUTBOX_METRICS_ALLOW_REMOTE=true` and must remain behind an internal network policy.
 - Fixed bounded labels only: outbox state and relay outcome, plus upload-admission state, fixed rejection reason and aggregate outcome. No Job, Workflow, Outbox, tenant, operator, URL, filename, plan fingerprint, task ID, or arbitrary exception labels.
@@ -120,7 +120,7 @@ This verifies the exporter and its PostgreSQL observation path inside the
 ephemeral AWS-free integration topology. It does not establish a deployed
 Prometheus scrape target, live dashboard datasource, Alertmanager receiver,
 notification acknowledgement, baseline-derived thresholds or on-call route.
-The run below is historical repository evidence on its recorded SHA, not evidence for the current `develop` baseline or a deployed environment. The deployment-only evidence ledger above therefore remains NOT RUN; do not
+The run below is historical repository evidence on its recorded SHA, not evidence for the current `main` baseline or a deployed environment. The deployment-only evidence ledger above therefore remains NOT RUN; do not
 mark Issue #215 accepted from this artifact.
 
 ## Upload admission observability
@@ -140,8 +140,8 @@ Queue-capacity rejections are committed as `CANCELLED` request rows before backp
 - [Durable VOD release and rollback runbook](durable-vod-release-runbook.md)
 - [Workflow outbox relay operations](workflow-outbox-relay.md)
 - [Reliability and observability standard](../engineering/reliability-observability-standard.md)
-- [Issue #215](https://github.com/mojtaba-arvin/video-service/issues/215)
-- [Umbrella readiness Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238)
+- [Former Issue #215](https://github.com/mojtaba-arvin/video-service/issues/215) (closed; external monitoring/rollback acceptance not implied)
+- [Former umbrella Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238) (closed; retained as historical tracking)
 
 ## Supervisor termination evidence metrics
 
@@ -168,7 +168,7 @@ from being re-applied after lease expiry.
 
 ## Upload-admission telemetry rollout boundary
 
-The upload-admission metric families and dashboard panels are implemented by PR #581, but their presence in the exporter is not a production acceptance claim. Keep the durable upload-admission feature disabled until the independent-process fairness/starvation, worker-death/restart, lease-renewal, cross-host fencing, and approved workload evidence in #580, #582, and #301 is complete. Queue-wait p50/p95 values are bounded recent-sample trend signals, not contractual latency SLOs; set thresholds only from a reproducible staging baseline. Per-tenant diagnostics remain restricted to the administrative CLI and must never become Prometheus labels.
+The upload-admission metric families and dashboard panels are implemented by PR #581, and the repository-level fairness/worker-death integration coverage was subsequently merged in PR #593 with exact-head and post-merge checks recorded in the current-state inventory. Issues #580, #582 and #301 were later closed during backlog reconciliation; their closure is not external deployment acceptance. Keep durable upload admission disabled until a separately authorized deployment has authoritative cross-host termination/fencing evidence, approved workload baselines, and operator acceptance. The historical issue references below do not represent an active open backlog. Queue-wait p50/p95 values are bounded recent-sample trend signals, not contractual latency SLOs; set thresholds only from a reproducible staging baseline. Per-tenant diagnostics remain restricted to the administrative CLI and must never become Prometheus labels.
 
 ## Upload-admission fairness and worker-death test boundary
 
@@ -181,11 +181,11 @@ The PostgreSQL/S3 integration suite now includes several independent-process and
 - `test_upload_admission_retains_capacity_after_session_loss_during_upload` invalidates the dedicated PostgreSQL advisory-lock connection while the object-store call is blocked. A second request remains QUEUED because the durable RESERVED row still consumes capacity; after the first upload commits and releases its row, the second request can reserve.
 - `test_upload_admission_renewal_racing_with_fence_is_serialized` starts renewal and an exact worker/boot fence concurrently. The race outcome records whether renewal succeeded during the race or was rejected; it does not assert which transaction committed first. A separate post-fence assertion verifies that neither renewal nor completion can succeed after the fence is committed.
 
-The current #593 head adds the following focused cases; they remain pending exact-head CI:
+PR #593 added the following focused cases; these are merged repository tests and their exact-head CI passed:
 - `test_upload_admission_reaps_worker_killed_before_object_store_put` terminates a worker after admission and immediately before the store's `put_bytes_for_ingestion` implementation runs; it verifies an expired lease does not reclaim a live worker, then reconciles the dead owner's reservation without committing a chunk. This is a pre-put failure test, not proof of termination during an in-flight S3 request.
 - `test_upload_admission_reaps_worker_killed_inside_s3_put_object_call` terminates a worker after the S3 client's `put_object` method is entered and blocked at its API boundary. It verifies the reservation remains held while that exact process is alive and is reconciled after process death. The injected gate is before the underlying HTTP transport; it is not evidence for a remote response loss after object-store acceptance.
 - `test_upload_admission_reaper_treats_reused_pid_as_terminal_owner` simulates the same numeric PID with a changed process start time, so the old process identity cannot retain its lease.
 - `test_upload_admission_reaper_fails_closed_on_pid_namespace_mismatch` compares matching and mismatching namespace views with the same terminal-looking PID-reuse evidence: matching namespace permits reclamation, while a mismatched namespace fails closed.
 - `test_upload_admission_renewal_racing_with_expiry_preserves_live_owner` instruments the reaper's actual owner-check point, asserts that it has selected the expired row before renewal starts, and then overlaps renewal with the reaper's completion. The reaper must leave the still-live owner's reservation intact, and renewal must succeed after scheduler contention clears.
 
-The same-host pre-put and S3-client-API-boundary worker-death cases, PID-reuse and namespace-mismatch cases, deterministic reaper-first live-owner renewal/expiry ordering, and post-reaper late-renewal rejection are added to #593 but are not accepted until exact-head CI passes. Transport-level response loss after an object store accepts bytes and authoritative remote-host termination/isolation remain unproven; broader renewal/expiry permutations also remain open, as do the separate #582/#301/#262 gates. Keep rollout disabled until those gates are accepted.
+The same-host pre-put and S3-client-API-boundary worker-death cases, PID-reuse and namespace-mismatch cases, deterministic reaper-first live-owner renewal/expiry ordering, and post-reaper late-renewal rejection were merged in PR #593 and passed its exact-head CI. They establish the stated test scenarios only; transport-level response loss after object-store acceptance and authoritative remote-host termination/isolation are not established by these tests. Transport-level response loss after an object store accepts bytes and authoritative remote-host termination/isolation remain unproven; broader renewal/expiry permutations also remain open, as do the separate #582/#301/#262 gates. Keep rollout disabled until those gates are accepted.

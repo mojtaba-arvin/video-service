@@ -1,9 +1,9 @@
 # ADR 0008: Job-scoped encrypted secret references for outbound delivery
 
-- **Status:** Accepted; core envelope persistence and worker resolution implemented; production activation gates remain open
+- **Status:** Accepted; core envelope persistence and worker resolution implemented; production activation gates remain external and unverified
 - **Date:** 2026-11-19
 - **Owners:** Video-service maintainers
-- **Related:** [ADR 0002 — durable workflow state](0002-durable-workflow-state-and-typed-operations.md), [ADR 0004 — transactional dispatch](0004-transactional-dispatch-outbox-and-idempotent-execution.md), [ADR 0006 — reliability and observability](0006-reliability-and-observability-as-cross-cutting-constraints.md), [ADR 0007 — immutable execution plans](0007-immutable-execution-plan-persistence.md), [Issue #71](https://github.com/mojtaba-arvin/video-service/issues/71), [Issue #73](https://github.com/mojtaba-arvin/video-service/issues/73)
+- **Related:** [ADR 0002 — durable workflow state](0002-durable-workflow-state-and-typed-operations.md), [ADR 0004 — transactional dispatch](0004-transactional-dispatch-outbox-and-idempotent-execution.md), [ADR 0006 — reliability and observability](0006-reliability-and-observability-as-cross-cutting-constraints.md), [ADR 0007 — immutable execution plans](0007-immutable-execution-plan-persistence.md), [Issue #71](https://github.com/mojtaba-arvin/video-service/issues/71), [former Issue #73](https://github.com/mojtaba-arvin/video-service/issues/73)
 
 ## Context
 
@@ -20,7 +20,7 @@ Introduce a narrow, provider-neutral **Job Secret Store** for sensitive delivery
 ### 1. Reference and persistence contract
 
 - Generate an unpredictable opaque reference (at least 128 bits of cryptographic randomness); the reference is an identifier, not a bearer credential.
-- Store a typed secret record with: secret ID, Job ID, tenant/owner scope once defined by Issue #73, purpose, ciphertext, nonce, authenticated-encryption algorithm/version, wrapped data-encryption key, key-provider/key-version reference, creation/expiry/deletion timestamps, and audit metadata.
+- Store a typed secret record with: secret ID, Job ID, tenant/owner scope once defined by the external identity/tenant provisioning prerequisite, purpose, ciphertext, nonce, authenticated-encryption algorithm/version, wrapped data-encryption key, key-provider/key-version reference, creation/expiry/deletion timestamps, and audit metadata.
 - The execution plan, Stage projection, workflow event, Redis task projection, Celery signature and outbox payload contain only the opaque reference. They never contain plaintext, ciphertext, wrapped keys, or key-provider credentials.
 - Enforce uniqueness and referential integrity for (Job, purpose, secret version). Secret lookup must validate the expected Job, tenant/owner scope, purpose, active state and retention window.
 - There is no public read/list endpoint for secret values. Only the internal delivery adapter may resolve a reference, and only immediately before use.
@@ -41,7 +41,7 @@ Introduce a narrow, provider-neutral **Job Secret Store** for sensitive delivery
 
 - Resolve with an explicit internal context containing Job ID, tenant/owner identity, purpose and requesting adapter.
 - The store checks every scope field on every read; possession of an opaque reference alone is insufficient.
-- Tenant/owner identity and authorization semantics must be established by Issue #73 before production secret resolution is enabled. Until then, no claim of tenant isolation or public multi-tenant safety is permitted.
+- Tenant/owner identity and authorization semantics are a mandatory external deployment prerequisite before production secret resolution is enabled. Former Issue #73 was closed because the remaining provisioning and rollout evidence is not repository-executable. Until the external prerequisite is verified, no claim of production tenant isolation or public multi-tenant safety is permitted.
 - The delivery adapter receives the plaintext only in process memory for the shortest possible interval. Do not return it from service methods, persist it in task kwargs, attach it to exceptions, or log it.
 - The adapter must apply the separate webhook destination policy (scheme/host/IP validation, DNS-rebinding-resistant connect behavior, redirect rejection, bounded timeouts, and delivery audit). Encryption does not mitigate SSRF.
 
@@ -75,14 +75,14 @@ Introduce a narrow, provider-neutral **Job Secret Store** for sensitive delivery
 
 - Requires a supported AEAD implementation and a managed production KEK provider.
 - Adds a database migration, key-provider configuration, lifecycle operations and integration tests.
-- Requires the caller/tenant authorization model and SSRF controls from Issue #73 before production activation.
+- Requires the externally provisioned caller/tenant authorization model and SSRF controls before production activation; former Issue #73 is closed as non-repository acceptance.
 - Legacy in-flight callbacks need a bounded compatibility path during rollout.
 
 ## Implementation gates
 
 Do not activate secret-reference resolution in production until all gates pass:
 
-1. Issue #73 establishes authenticated caller identity, Job ownership/tenant scope, authorization and outbound webhook policy.
+1. The deployment owner must establish authenticated caller identity, Job ownership/tenant scope, authorization and outbound webhook policy before activation; former Issue #73 is closed and does not represent an active code task.
 2. A KMS-backed KEK provider and fail-closed configuration are available; local/test keys cannot be selected in production.
 3. PostgreSQL stores encrypted values and wrapped DEKs with Job/tenant/purpose constraints; Job + secret + plan reference commit atomically.
 4. Tests cover AEAD tampering, nonce uniqueness, wrong Job/tenant/purpose, unknown/retired key versions, rotation, expiry, deletion, rollback, denied access, and log/exception redaction.

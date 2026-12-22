@@ -5,11 +5,11 @@
 - **Parent issue:** #71
 - **Scope:** Reliable dispatch of durable VOD workflows from PostgreSQL to Celery or a future execution adapter
 
-## Implementation status (2026-12-15)
+## Implementation and current status — 2026-12-23
 
-The repository implementation is merged in `develop`. The durable execution-plan/outbox path, lease-based relay, plan dispatcher, worker-side durable claims, bounded retry/dead-letter handling, cancellation suppression, and capacity reservation integration are present in the repository and covered by PostgreSQL/CI acceptance. Parent Issue [#71](https://github.com/mojtaba-arvin/video-service/issues/71) is closed.
+The durable execution-plan/outbox path, lease-based relay, plan dispatcher, worker-side durable claims, bounded retry/dead-letter handling, cancellation suppression, and capacity reservation integration are merged in the current protected `main` and covered by PostgreSQL/CI acceptance. The implementation was originally integrated on the then-active `develop` branch before the later default-branch migration; historical merge context is preserved in the dated records below. Parent Issue [#71](https://github.com/mojtaba-arvin/video-service/issues/71) is closed.
 
-The production API deliberately remains on the legacy CreateJob dispatch path while `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. The durable path is an implemented but inactive rollout option. Staging topology, KMS/STS/IAM identity and secret cutover, measured monitoring/rollback, and the remaining AWS-free readiness evidence remain tracked by [#212](https://github.com/mojtaba-arvin/video-service/issues/212), [#214](https://github.com/mojtaba-arvin/video-service/issues/214), [#215](https://github.com/mojtaba-arvin/video-service/issues/215), and [#238](https://github.com/mojtaba-arvin/video-service/issues/238).
+The production API deliberately remains on the legacy CreateJob dispatch path while `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. The durable path is an implemented but inactive rollout option. Issues [#212](https://github.com/mojtaba-arvin/video-service/issues/212), [#214](https://github.com/mojtaba-arvin/video-service/issues/214), [#215](https://github.com/mojtaba-arvin/video-service/issues/215), and [#238](https://github.com/mojtaba-arvin/video-service/issues/238) were subsequently closed during backlog reconciliation because their remaining requirements were external deployment/operator acceptance, not repository-executable work. Their closure is not production acceptance: staging topology, workload identity/secrets, measured monitoring, and rollback evidence remain prerequisites before activation.
 
 Do not equate merged repository implementation with production activation. See the [verified current-state architecture](../architecture/current-state.md) and [durable dispatch staging acceptance](../operations/durable-dispatch-staging-acceptance.md).
 

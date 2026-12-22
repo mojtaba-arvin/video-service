@@ -1,6 +1,6 @@
 # ADR 0022: Durable ownership for legacy Celery task scratch
 
-- **Status:** Accepted implementation constraints; code migration tracked by [Issue #469](https://github.com/mojtaba-arvin/video-service/issues/469)
+- **Status:** Accepted implementation constraints; repository-owned code migration is merged on `main`. Former [Issue #469](https://github.com/mojtaba-arvin/video-service/issues/469) was closed because the remaining owning-host and mixed-version migration/rollback acceptance requires an external operator; this closure does not authorize retirement of legacy mounts.
 - **Date:** 2026-12-16
 - **Related:** [Issue #72](https://github.com/mojtaba-arvin/video-service/issues/72), [Issue #469](https://github.com/mojtaba-arvin/video-service/issues/469), [ADR 0011](0011-attempt-scratch-disk-isolation.md), [ADR 0017](0017-celery-attempt-lease-worker-integration.md)
 - **Non-goals:** retiring legacy mounts before migration, treating Redis/Celery state as durable ownership, changing public task arguments/results, or claiming hard filesystem quota enforcement.

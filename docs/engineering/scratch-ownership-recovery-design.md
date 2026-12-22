@@ -1,6 +1,6 @@
 # Scratch ownership and orphan recovery design
 
-Status: implementation contract for Issue #72. Attempt reaping is implemented behind an opt-in; ingestion scratch registration and normal cleanup are implemented only when a non-empty explicit scratch root and known worker/boot identity are configured. Otherwise no `INGESTION` ownership row is registered. The separate Ingestion recovery/reaper implementation is merged but remains disabled pending owning-host acceptance; disk enforcement is not enabled.
+Status: implementation/evidence contract for former Issue [#72](https://github.com/mojtaba-arvin/video-service/issues/72), which is closed as completed in GitHub. Attempt reaping is implemented behind an opt-in; ingestion scratch registration and normal cleanup are implemented only when a non-empty explicit scratch root and known worker/boot identity are configured. Otherwise no `INGESTION` ownership row is registered. The separate Ingestion recovery/reaper implementation is merged but remains disabled pending owning-host acceptance; hard disk enforcement is not enabled. Issue closure is not evidence that filesystem-boundary quota enforcement or current/high-water byte accounting has been implemented or accepted.
 
 ## Ownership record
 
@@ -152,8 +152,9 @@ The Attempt host-local reaper is implemented behind an explicit opt-in:
   registered. It records root and child device/inode, fences activation on the
   finalization lease and root identity, and records owner-fenced normal cleanup
   outcomes. The finalizer rejects symlinked roots.
-- PR #487 merged into `develop` at
-  `c608fa49c404e0b1173b5ebbaa9054cc5877a13f`. It persists finalizer PID,
+- PR #487 merged into the then-active `develop` branch at
+  `c608fa49c404e0b1173b5ebbaa9054cc5877a13f`; that implementation was later
+  carried to current protected `main` during the default-branch migration. It persists finalizer PID,
   process start ticks, and PID-namespace identity separately from worker/boot
   identity; expired-lease takeover now requires proof that the previous process
   is terminal. Cancellation arbitration is fenced, and an already-published

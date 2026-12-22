@@ -1,12 +1,12 @@
 # Tenant-head discovery for bounded outbox fairness
 
-- Status: Implemented in develop; sustained-load starvation-bound acceptance remains open
+- Status: Implemented on main; repository fairness and failure-injection tests are merged; no production starvation SLO or deployed acceptance is claimed
 - Parent: #306 / PR #339
 - Follow-up: #343
 
-## Implementation status (2026-12-15)
+## Implementation and verification status — 2026-12-23
 
-The implementation is merged in `develop`; parent Issue [#306](https://github.com/mojtaba-arvin/video-service/issues/306) and follow-up Issue [#345](https://github.com/mojtaba-arvin/video-service/issues/345) are closed. The tenant-cursor discovery, bounded per-tenant head materialization, lock ordering, and regression coverage are repository implementation. PR #339 explicitly left sustained concurrent multi-tenant load and a documented starvation bound as acceptance work; do not mark that operational evidence complete.
+The implementation was merged into the then-active `develop` branch at this 2026-12-15 checkpoint and was later carried to current protected `main` during the default-branch migration. Parent Issue [#306](https://github.com/mojtaba-arvin/video-service/issues/306) and follow-up Issue [#345](https://github.com/mojtaba-arvin/video-service/issues/345) are closed. The tenant-cursor discovery, bounded per-tenant head materialization, lock ordering, and regression coverage are repository implementation. PR #593 later added repository-level PostgreSQL/S3 integration coverage for sustained mixed arrivals, worker death, session loss and renewal/fence races; its exact-head and post-merge checks passed. This proves the tested fixture only, not a production latency SLO. Durable admission remains disabled pending separate deployment acceptance.
 
 ## Decision
 
@@ -80,5 +80,5 @@ These are bounded-query and PostgreSQL correctness tests, not a production
 starvation or throughput benchmark. Production readiness still requires a
 sustained-load PostgreSQL run with concurrent relays, query plans, lock-wait
 histograms, backlog growth, and measured p95/p99 dispatch delay. Keep durable
-dispatch disabled until #212/#214/#215 and staging rollback gates pass.
+dispatch disabled until staging, identity/secret, monitoring and rollback gates pass. Former Issues #212/#214/#215 are closed because those requirements are external operator acceptance, not repository implementation.
 

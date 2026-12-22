@@ -1,13 +1,15 @@
 # ADR 0015: Versioned provisional-input gates for durable Stage dispatch
 
-- Status: Implemented in develop; progressive-ingestion performance and deployed acceptance remain open
+- Status: Implemented on main; repository contract tests are present; representative progressive-ingestion performance and deployed acceptance are not claimed
 - Date: 2026-12-02
 - Scope: PostgreSQL-authoritative incremental-ingestion eligibility for durable workflow Stages
 - Non-goals: changing the whole-source default, exposing provisional chunks as final Artifacts, or claiming distributed upload quotas
 
-## Implementation status (2026-12-15)
+## Historical implementation checkpoint (2026-12-15)
 
-The implementation is merged in `develop`; follow-up Issue [#344](https://github.com/mojtaba-arvin/video-service/issues/344) is closed. This is repository implementation evidence, not a measured rollout recommendation. Fixed-corpus progressive-availability and multi-worker backpressure evidence remains tracked by open Issue [#301](https://github.com/mojtaba-arvin/video-service/issues/301).
+> This is a dated pre-merge checkpoint. Its pending-CI/review statements below describe that snapshot only; they are superseded by the current status at the top of this ADR and the merged implementation on protected `main`.
+
+The implementation was merged into the then-active `develop` branch at this 2026-12-15 checkpoint; the branch was later retired during the default-branch migration, and the implementation is present on current protected `main`. Follow-up Issue [#344](https://github.com/mojtaba-arvin/video-service/issues/344) is closed. This is repository implementation evidence, not a measured rollout recommendation. The former Issue [#301](https://github.com/mojtaba-arvin/video-service/issues/301) is closed and is not active provider backlog. No representative progressive-ingestion performance or production rollout claim is made by this ADR.
 
 ## Context
 
@@ -52,8 +54,8 @@ Existing whole-source Artifact workflows remain unchanged. Progressive eligibili
 - A new chunk, cancellation, or finalization racing with dispatch/claim cannot make an unsatisfied or cancelled contract eligible.
 - PostgreSQL tests exercise the real repository/outbox/Attempt path; SQLite is not evidence for row-lock correctness.
 - Provisional chunk objects never appear as final AVAILABLE Artifacts.
-- The feature remains default-off unless a Stage explicitly binds a progressive contract. Staging, monitoring, and secret cutover gates remain #212/#214/#215/#238.
+- The feature remains default-off unless a Stage explicitly binds a progressive contract. Staging, monitoring, and secret cutover remain external deployment gates. Former Issues #212/#214/#215/#238 are closed as non-repository acceptance; keep the feature default-off until owner-authorized evidence exists.
 
-## Evidence boundary
+## Historical evidence boundary — 2026-12-15
 
-The Draft implementation includes revision persistence, Stage contract projection from the execution plan, atomic eligibility/outbox evidence, tenant cursor registration, current-state ready-node filtering, and claim-time revalidation. The added PostgreSQL + S3 integration test covers below-threshold rejection, eligible dispatch evidence, cursor registration, and cancellation before stale claim. Exact-head PostgreSQL CI and independent review remain pending. A database-level immutable Stage-contract trigger, long-duration multi-worker upload backpressure, and production staging evidence are not claimed.
+The draft implementation at this checkpoint included revision persistence, Stage contract projection from the execution plan, atomic eligibility/outbox evidence, tenant cursor registration, current-state ready-node filtering, and claim-time revalidation. The added PostgreSQL + S3 integration test covers below-threshold rejection, eligible dispatch evidence, cursor registration, and cancellation before stale claim. Exact-head PostgreSQL CI and independent review remain pending. A database-level immutable Stage-contract trigger, long-duration multi-worker upload backpressure, and production staging evidence are not claimed.

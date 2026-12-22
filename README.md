@@ -48,7 +48,7 @@ Current high-level boundaries:
 
 - **Implemented foundations:** VOD processing, validated HLS/DASH publication, durable workflow persistence and recovery primitives, cancellation, incremental ingestion, and typed MCP operations.
 - **Not production-enabled:** durable dispatch activation, deployed workload identity/KMS cutover, production alert thresholds, deployed cgroup delegation, and disk-quota enforcement.
-- **Research/acceptance still open:** representative codec/GPU economics, real edge hardware/network economics, player/CDN QoE integration, and receiver-side webhook replay suppression.
+- **Not yet externally qualified:** representative codec/GPU economics, real edge hardware/network economics, player/CDN QoE integration, and receiver-side webhook replay suppression. Their former tracking Issues were closed where the remaining work requires external owners, customers, hardware, or another receiver system; closure is not acceptance evidence.
 
 Do not infer production readiness from a green unit test, a container build, or a skipped CI job. Each evidence source proves only the checks it actually executed.
 

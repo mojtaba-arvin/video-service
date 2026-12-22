@@ -83,7 +83,7 @@ The repository implementation of this decision is merged. The earlier PR #117 sn
 - Reconcile legacy-unowned Jobs under an explicit migration or privileged administrative policy; never infer ownership.
 - Complete approved secret-reference and legacy callback migration before enabling production secret resolution.
 - The receiver-owned atomic Delivery-ID deduplication contract remains external under Issue #315. Sender-side signature/timestamp verification is not exactly-once or replay prevention.
-- Keep production feature flags disabled until staging and deployment evidence is reviewed. Issue #73 remains open for these gates; repository implementation alone is not production acceptance.
+- Keep production feature flags disabled until staging and deployment evidence is reviewed. Former Issue [#73](https://github.com/mojtaba-arvin/video-service/issues/73) was closed during backlog reconciliation because its remaining requirements are deployment/operator acceptance. Repository implementation alone is not production acceptance.
 
 ## Required verification
 

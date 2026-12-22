@@ -3,7 +3,7 @@
 ## Status and safety boundary
 
 This runbook describes the release gates for the durable VOD implementation
-currently integrated on `develop`. The latest relevant merged baseline is
+merged on protected `main`. The historical PR #160 implementation baseline was
 `8811c9bee0629e8e765122ee01c4005bf9a40f5c` (PR #160); its PR CI run
 [45374558976](https://github.com/mojtaba-arvin/video-service/actions/runs/45374558976)
 passed the required `Quality gates`, Python 3.9/3.12 regression and full VOD
@@ -60,7 +60,7 @@ ownership, encrypted Job secrets, Attempt lease state, Outbox rows, or workflow
 dependency edges. The initial dependency-edge implementation was introduced in
 PR #160. Migration `0016_outbox_cancelled_state` records durable cancellation;
 CDN delivery telemetry was added in `0018_cdn_delivery_telemetry`. The current
-Alembic head on `develop` is `0026_attempt_scratch_ownership`. The PostgreSQL CI
+Alembic head on `main` is `0039_attempt_scratch_usage`. The PostgreSQL CI
 lane creates a separate empty rehearsal database and executes the complete
 current Alembic chain: `upgrade head → downgrade base → upgrade head`. It
 verifies representative workflow, cancellation, and CDN telemetry tables are

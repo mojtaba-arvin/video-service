@@ -1,6 +1,6 @@
 # ADR 0012: Tenant-owned creative project continuity and asset provenance
 
-- **Status:** Accepted; tenant-owned continuity, typed references, immutable provenance, Job revision pinning and authenticated APIs implemented; customer/legal retention policy remains open
+- **Status:** Accepted; tenant-owned continuity, typed references, immutable provenance, Job revision pinning and authenticated APIs implemented; customer/legal retention policy remains unapproved; no automated deletion is authorized
 - **Date:** 2026-11-25
 - **Related:** [Issue #79](https://github.com/mojtaba-arvin/video-service/issues/79), [ADR 0002](0002-durable-workflow-state-and-typed-operations.md), [ADR 0007](0007-immutable-execution-plan-persistence.md)
 
@@ -70,7 +70,7 @@ Provenance records are append-only. A retry may create a new physical artifact, 
 
 ## Implementation status (verified 2026-11-28)
 
-The core continuity and provenance scope is implemented on `develop`:
+At this historical verification checkpoint (2026-11-28), the core continuity and provenance scope was implemented on the then-active `develop` branch. The branch was later retired during the default-branch migration; the same merged implementation is present on current protected `main`:
 
 1. **PR #153:** provider-neutral, versioned creative workflow-definition contracts, canonical fingerprints, DAG validation and Job-specific plan instantiation.
 2. **PR #176:** tenant-owned Project roots and immutable, canonical ProjectRevision snapshots with SHA-256 identity and database-enforced immutability.

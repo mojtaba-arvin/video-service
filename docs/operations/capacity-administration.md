@@ -2,7 +2,7 @@
 
 ## Safety defaults
 
-- Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` until the staging acceptance gates in #212/#215 are signed off.
+- Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` until separately authorized staging acceptance is signed off. Former Issues #212/#215 were closed as external operator acceptance; their closure is not a PASS.
 - Configure CPU pools only. GPU and Spot pool activation is rejected by the repository.
 - Do not reduce or disable a pool below RESERVED or RECONCILE_REQUIRED CPU usage.
 - Keep quarantined reservations charged until exact-Attempt termination evidence has been verified and reconciled.

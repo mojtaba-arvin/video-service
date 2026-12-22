@@ -1,11 +1,11 @@
-# ADR 0023: Fair admission for incremental uploads
+# ADR 0024: Fair admission for incremental uploads
 
-- Status: Accepted for staged implementation; production rollout remains disabled
-- Parent: #301
-- Implementation: #569
+- Status: Accepted; repository implementation and tests are merged on `main`; production rollout remains disabled pending external acceptance
+- Historical parent: [#301](https://github.com/mojtaba-arvin/video-service/issues/301) (closed; not active backlog)
+- Implementation history: [#569](https://github.com/mojtaba-arvin/video-service/issues/569) (closed after repository implementation)
 - Dependencies: PR #574 (shared PostgreSQL upload ceilings), PR #577 (durable queue schema)
 - Runtime increment: PR #579 (merged at `b7ebc71deea2f2d8513f3c6f580d6308200126e7`)
-- Follow-up acceptance: #580 (telemetry/multiprocess recovery) and #582 (audited cross-host host fencing)
+- Historical follow-up Issues: #580 (telemetry/multiprocess recovery) and #582 (audited cross-host host fencing); both are closed, and closure is not external host acceptance
 - Date: 2026-12-20
 
 ## Context
@@ -43,7 +43,7 @@ Do not persist raw lease tokens, customer media, object payloads, or high-cardin
 7. Release the reservation and its concurrency slots on every terminal path. If object cleanup or ledger outcome is uncertain, retain the active reservation as `RECONCILE_REQUIRED`; cancellation, upload failure, ledger failure, and success must be idempotent.
 8. Recover only after the synchronous upload is known finished or the owning process/boot is proven terminal in the matching PID namespace. A stale worker must be unable to renew, commit, or release a newer reservation. If the owner host is unreachable, retain the reservation rather than infer terminality from time alone.
 
-The precise interaction between the durable lease, PostgreSQL session lock, and in-flight object-store cancellation remains an implementation design gate. Do not ship a design that can release a global slot while an old worker continues an upload.
+The implementation must preserve the invariant that an admission slot is not released while an old worker may still be uploading. The merged repository implementation and tests exercise the local worker/session-loss cases; remote-host termination remains an external acceptance limitation.
 
 ## Locking and query constraints
 
@@ -54,14 +54,14 @@ The precise interaction between the durable lease, PostgreSQL session lock, and 
 - Keep the scheduling transaction short and measure lock waits and query plans under PostgreSQL contention.
 
 
-## Implementation status — 2026-12-20
+## Implementation and verification status — 2026-12-23
 
 - **PR #574** merged shared PostgreSQL global/per-tenant hard ceilings, a dedicated `NullPool` admission connection, bounded connection timeout, and precise backpressure error mapping. It does not provide durable queue fairness or recovery after admission-session loss.
 - **PR #577** merged `UploadAdmissionRequestRecord` and independent `UploadAdmissionTenantCursorRecord`, bounded indexes, lease/process identity fields, and PostgreSQL tenant-owner validation. This was schema only.
 - **PR #579** merged to `main` at `b7ebc71deea2f2d8513f3c6f580d6308200126e7`. It provides bounded/idempotent enqueue, one head per tenant, equal-weight cursor rotation using `fair_queue_order`, active global/per-tenant counts, advisory-lock reinforcement, pre-upload deterministic object URI, token/generation/host/boot/PID/start-ticks/PID-namespace fencing, and owner-local object/ledger reconciliation. The admission connection is released before the ledger transaction. The feature remains disabled by default.
-- **PR #581** is the telemetry/multiprocess acceptance increment. Its exact head `45cfe83b28e535b3eee82197b17af15a29b4a5c7` passed Quality gates and Dependency Review, but its base update was rejected before mutation by Gateway GH-020 request [#10294](https://github.com/mojtaba-arvin/github-agent-gateway/issues/10294): the target commit-identity policy lacks the machine-readable Gateway bot allowlist and per-PR authorization label. Issue [#586](https://github.com/mojtaba-arvin/video-service/issues/586) tracks the narrow validator-enforced alignment. PR #581's head is unchanged; submit a fresh GH-020 request only after #586 merges and the label is applied, then rerun all required checks.
-- **#580** owns bounded-cardinality metrics, sustained independent-process/multi-replica fairness and starvation tests, worker-death failure injection, and safe handling of a permanently unreachable owner host. Remote-host reservations remain active when local process-terminal proof is unavailable.
-- **#582** owns durable host-fence records, monotonically increasing fence epochs, stale-generation rejection, and the audited operator reconciliation command. No deployment control plane or authoritative host-termination evidence source is identified yet. Lease/heartbeat expiry remains only a retry/backoff signal; it must never be treated as proof of owner death.
+- **PR #581** merged its bounded-cardinality telemetry and independent-process burst-fairness increment. The later [PR #593](https://github.com/mojtaba-arvin/video-service/pull/593) merged sustained mixed-arrival, queued/reserved worker-death, database-session-loss during object-store I/O, and renewal/fence race coverage. Exact-head and post-merge `main` checks passed; see the verified [current-state inventory](../architecture/current-state.md).
+- Former Issue [#580](https://github.com/mojtaba-arvin/video-service/issues/580) is closed. Repository-level telemetry and multiprocess failure-injection tests are merged; these tests establish only their explicit fixtures, not a production starvation-time SLO or cross-host termination guarantee.
+- Former Issue [#582](https://github.com/mojtaba-arvin/video-service/issues/582) is closed. Repository host-epoch fencing and stale-generation rejection are implemented, but no authoritative deployed-host termination/isolation source is established. Lease/heartbeat expiry remains only a retry/backoff signal; it must never be treated as proof of owner death.
 - Configuration defaults remain: `WORKFLOW_UPLOAD_ADMISSION_ENABLED=false`, `WORKFLOW_UPLOAD_ADMISSION_REAPER_ENABLED=false`, global queued bound 256, per-tenant queued bound 64, lease TTL 300 seconds, bounded tenant discovery 128, and reaper batch size 25. No deployment enables these flags.
 - No starvation-time, throughput, production-readiness, or cost-improvement claim is made. Whole-file VOD remains the correctness baseline.
 
@@ -82,5 +82,5 @@ Any starvation statement must be conditional on stated assumptions: bounded acti
 
 - Keep the feature disabled by default until the PostgreSQL failure matrix, telemetry, multi-worker acceptance, and owning-host staging checks pass.
 - PR #574 provides shared global/per-tenant hard ceilings; PR #577 provides durable request/cursor/fencing schema; PR #579 merged the first runtime increment at `b7ebc71`.
-- #301 remains responsible for the approved fixed corpus, burst/resource measurements, and provider-specific operational evidence. Synthetic tests do not satisfy that evidence gate.
+- Former Issue [#301](https://github.com/mojtaba-arvin/video-service/issues/301) is closed and is not active backlog. No approved representative corpus, production burst/resource measurement, or provider-billing evidence is established by synthetic tests. Any future measurement requires a new owner-approved scope.
 - No new broker, Redis dependency, microservice, or worker provider is introduced.
