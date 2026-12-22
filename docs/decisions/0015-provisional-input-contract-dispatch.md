@@ -1,6 +1,6 @@
 # ADR 0015: Versioned provisional-input gates for durable Stage dispatch
 
-- Status: Implemented in main; progressive-ingestion performance and deployed acceptance remain open
+- Status: Implemented on main; repository contract tests are present; representative progressive-ingestion performance and deployed acceptance are not claimed
 - Date: 2026-12-02
 - Scope: PostgreSQL-authoritative incremental-ingestion eligibility for durable workflow Stages
 - Non-goals: changing the whole-source default, exposing provisional chunks as final Artifacts, or claiming distributed upload quotas
