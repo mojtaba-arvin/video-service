@@ -86,6 +86,18 @@ class ScratchAccountingTests(unittest.TestCase):
                 allocated_bytes(link)
 
 
+    def test_rejects_replaced_root_identity(self):
+        with tempfile.TemporaryDirectory() as root:
+            info = os.stat(root, follow_symlinks=False)
+            with self.assertRaisesRegex(ScratchAccountingError, "root identity changed"):
+                allocated_bytes(
+                    root,
+                    expected_device=info.st_dev,
+                    expected_inode=info.st_ino + 1,
+                )
+            with self.assertRaisesRegex(ValueError, "must include device and inode"):
+                allocated_bytes(root, expected_device=info.st_dev)
+
     def test_rejects_entry_and_depth_budget_exhaustion(self):
         with tempfile.TemporaryDirectory() as root:
             os.mkdir(os.path.join(root, "nested"))
