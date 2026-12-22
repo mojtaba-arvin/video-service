@@ -1,6 +1,6 @@
 # ADR 0012: Tenant-owned creative project continuity and asset provenance
 
-- **Status:** Accepted; tenant-owned continuity, typed references, immutable provenance, Job revision pinning and authenticated APIs implemented; customer/legal retention policy remains open
+- **Status:** Accepted; tenant-owned continuity, typed references, immutable provenance, Job revision pinning and authenticated APIs implemented; customer/legal retention policy remains unapproved; no automated deletion is authorized
 - **Date:** 2026-11-25
 - **Related:** [Issue #79](https://github.com/mojtaba-arvin/video-service/issues/79), [ADR 0002](0002-durable-workflow-state-and-typed-operations.md), [ADR 0007](0007-immutable-execution-plan-persistence.md)
 
