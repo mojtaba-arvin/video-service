@@ -288,7 +288,7 @@ def _reserve_upload_admission_and_hold_process(
                 "error", request_id, "reservation timed out", os.getpid()
             ))
             return
-        result_queue.put(("reserved", request_id, os.getpid()))
+        result_queue.put(("reserved", request_id, os.getpid(), reservation))
         if release_event.wait(timeout=60):
             coordinator.release_connection(reservation)
             coordinator.complete_with_retry(reservation)
@@ -1513,7 +1513,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         )
         process.start()
         try:
-            kind, reserved_id, worker_pid = result_queue.get(timeout=30)
+            kind, reserved_id, worker_pid, reservation = result_queue.get(timeout=30)
             self.assertEqual(kind, "reserved")
             self.assertEqual(reserved_id, request_id)
             with self.sessions.begin() as session:
@@ -1535,6 +1535,10 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             self.assertEqual(coordinator.reap_terminal(), 1)
             self.assertEqual(coordinator.get_state(request_id), "EXPIRED")
             self.assertIn(request_id, reconciled)
+            # A late renewal carrying the former owner's token cannot revive
+            # a reservation after the reaper has terminalized it.
+            with self.assertRaises(UploadAdmissionConflict):
+                coordinator.renew(reservation)
             with self.sessions() as session:
                 row = session.get(UploadAdmissionRequestRecord, request_id)
                 self.assertIsNone(row.worker_id)
