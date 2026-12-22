@@ -1,5 +1,5 @@
 name: Verify anonymous GHCR pull
-run-name: Verify anonymous GHCR pull / ${{ inputs.product_version }}
+run-name: Verify anonymous GHCR pull / ${{ inputs.product_version }} / ${{ inputs.gateway_request_id }}
 
 on:
   workflow_dispatch:
@@ -14,6 +14,10 @@ on:
         type: string
       source_sha:
         description: Exact 40-character source commit SHA matching the OCI label
+        required: true
+        type: string
+      gateway_request_id:
+        description: Gateway-injected request ID for exact workflow-run correlation
         required: true
         type: string
 
@@ -32,6 +36,7 @@ jobs:
       IMAGE_REF: ghcr.io/mojtaba-arvin/video-service@${{ inputs.image_digest }}
       EXPECTED_VERSION: ${{ inputs.product_version }}
       EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+      GATEWAY_REQUEST_ID: ${{ inputs.gateway_request_id }}
     steps:
       - name: Validate immutable release identity inputs
         shell: bash
@@ -72,6 +77,7 @@ jobs:
             echo "- Image: $IMAGE_REF"
             echo "- Product version: $EXPECTED_VERSION"
             echo "- Source commit: $EXPECTED_SOURCE_SHA"
+            echo "- Gateway request: $GATEWAY_REQUEST_ID"
             echo "- Authentication: none; GHCR credentials were removed before pull."
             echo "- Scope: verifies anonymous pull and immutable image identity; does not establish retention policy."
           } >> "$GITHUB_STEP_SUMMARY"
