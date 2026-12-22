@@ -1,40 +1,55 @@
 name: Verify anonymous GHCR pull
-run-name: Verify anonymous GHCR pull / v0.1.0
+run-name: Verify anonymous GHCR pull / ${{ inputs.product_version }}
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/verify-anonymous-ghcr-pull.yml
   workflow_dispatch:
+    inputs:
+      image_digest:
+        description: Exact registry-returned sha256 digest (not a tag)
+        required: true
+        type: string
+      product_version:
+        description: Product SemVer matching the image OCI label
+        required: true
+        type: string
+      source_sha:
+        description: Exact 40-character source commit SHA matching the OCI label
+        required: true
+        type: string
 
 permissions: {}
 
 concurrency:
-  group: verify-anonymous-ghcr-pull-v0.1.0
+  group: verify-anonymous-ghcr-pull-${{ inputs.product_version || github.ref }}
   cancel-in-progress: false
 
 jobs:
   verify:
-    name: Pull published v0.1.0 digest without credentials
+    name: Pull and verify exact product digest anonymously
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      IMAGE_REF: ghcr.io/mojtaba-arvin/video-service@sha256:513b52dbe534985fc69408f4cd25b34767ef3b507dc8737c1a7edd731d5c129b
-      EXPECTED_VERSION: "0.1.0"
-      EXPECTED_SOURCE_SHA: d72cbc1b63df057fc55497ff0e35daa8bf451ad7
+      IMAGE_REF: ghcr.io/mojtaba-arvin/video-service@${{ inputs.image_digest }}
+      EXPECTED_VERSION: ${{ inputs.product_version }}
+      EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
     steps:
+      - name: Validate immutable release identity inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]
+          [[ "$EXPECTED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$IMAGE_REF" =~ @sha256:[0-9a-f]{64}$ ]]
+
       - name: Remove any pre-existing GHCR credentials
         shell: bash
         run: docker logout ghcr.io >/dev/null 2>&1 || true
 
       - name: Pull the exact release digest anonymously
-        id: anonymous-pull
         shell: bash
         run: |
           set -euo pipefail
           docker pull "$IMAGE_REF"
-          echo "result=PASS" >> "$GITHUB_OUTPUT"
 
       - name: Verify immutable digest and OCI identity labels
         shell: bash

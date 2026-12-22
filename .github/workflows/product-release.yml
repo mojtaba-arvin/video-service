@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/product-release.yml
       - docs/release/product-release-contract.md
+      - docs/release/**
       - scripts/check_product_version.py
       - scripts/check_release_manifest.py
       - scripts/test_release_contract.py
@@ -75,6 +76,8 @@ jobs:
           VERSION="$(cat VERSION)"
           test "$VERSION" != "0.0.0-dev"
           test "$RELEASE_TAG" = "v$VERSION"
+          NOTES_FILE="docs/release/${RELEASE_TAG}.md"
+          test -s "$NOTES_FILE"
           python3 scripts/check_product_version.py
           git fetch origin main
           git merge-base --is-ancestor "$SOURCE_SHA" origin/main
@@ -231,7 +234,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          release_args=(--draft --title "$RELEASE_TAG" --generate-notes --target "$SOURCE_SHA")
+          NOTES_FILE="docs/release/${RELEASE_TAG}.md"
+          release_args=(--draft --title "$RELEASE_TAG" --notes-file "$NOTES_FILE" --target "$SOURCE_SHA")
           precedence_version="${PRODUCT_VERSION%%+*}"
           if [[ "$precedence_version" == *-* ]]; then
             release_args+=(--prerelease)

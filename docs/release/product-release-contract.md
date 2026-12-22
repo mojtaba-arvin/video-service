@@ -1,7 +1,7 @@
 # Product and OCI release contract
 
-**Status:** GHCR selected; release workflow implemented; first SemVer `0.1.0` selected in this PR; first publication remains pending  
-**Current product version:** `0.1.0` (selected in this PR; not yet published)
+**Status:** GHCR release pipeline verified; `v0.1.0` is the published baseline; `0.2.0` is selected for the next stable release and awaits exact-main CI and publication  
+**Current product version:** `0.2.0` (release candidate selection; not published until the matching protected-main commit is tagged)
 
 ## Identity model
 
@@ -23,7 +23,7 @@ A tag, product version, source SHA, image digest, provenance statement and GitHu
 - `VERSION` is the single source of truth. Do not infer a product version from a Docker tag, Git tag, commit count, image digest or build timestamp.
 - Use Semantic Versioning 2.0.0. Increment MAJOR for incompatible public contract changes, MINOR for backward-compatible product capabilities, and PATCH for backward-compatible fixes.
 - Use prerelease identifiers (for example `-rc.1`) for candidates. Build metadata may identify a build but does not affect precedence.
-- `0.0.0-dev` means that no product release has been selected or published. It is not a deployable release version. The first release version requires an explicit maintainer decision and a reviewed change to `VERSION`.
+- `0.0.0-dev` means that no product release has been selected or published. It is not a deployable release version. Every stable version selection requires a reviewed change to `VERSION`.
 - A Git tag `vX.Y.Z` is created only for a release and must resolve to the exact source commit recorded in the release manifest.
 - Release notes summarize user-visible changes and compatibility/migration implications; they do not replace the version policy or source identity.
 
@@ -38,7 +38,7 @@ The product image is built from `.docker-compose/video-streaming/Dockerfile`. Th
 
 The CI runtime build supplies both arguments and inspects the final image labels. A local development build may omit release identity; it must not be published as a release candidate.
 
-The OCI version tag is derived by replacing SemVer build-metadata separator `+` with `_` (for example, `1.2.3+build.4` maps to `v1.2.3_build.4`). This mapping is injective for valid SemVer values and keeps the full SemVer unchanged in `product_version`. OCI tags must match `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`; values that exceed 128 characters after mapping are rejected. The OCI tag set for a release is the mapped version tag plus `sha-<full-source-commit>`. Both are lookup aliases. Deployment, staging evidence and rollback use only the immutable manifest digest returned by the registry. The first release workflow currently targets `linux/amd64`; it makes no ARM64 or multi-platform support claim.
+The OCI version tag is derived by replacing SemVer build-metadata separator `+` with `_` (for example, `1.2.3+build.4` maps to `v1.2.3_build.4`). This mapping is injective for valid SemVer values and keeps the full SemVer unchanged in `product_version`. OCI tags must match `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`; values that exceed 128 characters after mapping are rejected. The OCI tag set for a release is the mapped version tag plus `sha-<full-source-commit>`. Both are lookup aliases. Deployment, staging evidence and rollback use only the immutable manifest digest returned by the registry. The release workflow currently targets `linux/amd64`; it makes no ARM64 or multi-platform support claim.
 
 ## Release manifest
 
@@ -65,11 +65,11 @@ The semantic validator rejects missing source identity or digest, provenance tha
 
 GHCR is selected because the source, Actions identity, release notes, and provenance all live in the same GitHub owner boundary. This avoids introducing a second registry account or long-lived registry credential. The release workflow uses the repository-scoped `GITHUB_TOKEN` with `packages:write`.
 
-The first package publication may be created with GitHub's default package visibility. The package must be verified as public in GitHub Packages before calling the product image publicly consumable; the workflow does not claim that a public source repository automatically makes the container package public. The maintainer must complete the one-time package visibility setting in GitHub Packages if GitHub creates it as private.
+The package must be verified as public in GitHub Packages before calling the product image publicly consumable; the workflow does not claim that a public source repository automatically makes the container package public. Package visibility and retention are read-back/owner-policy concerns and must not be inferred from a successful image push.
 
 ## Publication sequence
 
-1. The selected registry/package is `ghcr.io/mojtaba-arvin/video-service`; verify the package owner, linked source repository and public visibility after its first publication.
+1. The selected registry/package is `ghcr.io/mojtaba-arvin/video-service`; verify the package owner, linked source repository and public visibility after publication.
 2. Build once from a version tag that points to a commit reachable from protected `main`, after that exact commit's main CI run succeeds.
 3. Smoke-test the exact locally built image before pushing. Push the same tested image under the mapped product-version and full-source-SHA tags.
 4. Read the registry-returned immutable manifest digest, pull and smoke-test the exact image by digest.
@@ -77,7 +77,7 @@ The first package publication may be created with GitHub's default package visib
 6. Generate and validate the release manifest, create a draft GitHub Release for the matching `v<product-version>` tag/commit, mark SemVer prereleases (for example `-rc.1`) as GitHub prereleases, attach the manifest, and publish the Release.
 7. Verify package visibility and the release/tag target. Deployment and rollback use only the immutable digest.
 
-The workflow is tag-triggered and refuses the unreleased `0.0.0-dev` sentinel. This PR selects `VERSION=0.1.0`; that selection must merge to protected `main` before creating the matching `v0.1.0` tag. The workflow does not publish on pull requests, mutable branches, or an arbitrary workflow-dispatch input. Existing version/source aliases are checked before build and are never overwritten; a partial publication requires explicit reconciliation rather than blind replay. After the merge, require exact-main CI success before the tag-triggered publish. After first publication, verify and, if necessary, set the GHCR package visibility to public before claiming public image availability.
+The workflow is tag-triggered and refuses the unreleased `0.0.0-dev` sentinel. `VERSION=0.2.0` is the selected next stable version; the reviewed selection must merge to protected `main` before creating the matching `v0.2.0` tag. The workflow does not publish on pull requests, mutable branches, or an arbitrary workflow-dispatch input. Existing version/source aliases are checked before build and are never overwritten; a partial publication requires explicit reconciliation rather than blind replay. After the merge, require exact-main CI success for that exact commit before the tag-triggered publish. After publication, verify the release/tag target, immutable image digest, signed provenance, manifest, and GHCR package visibility before claiming public image availability.
 
 ## Rollback
 
