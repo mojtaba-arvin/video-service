@@ -1,6 +1,6 @@
 # Durable Job cancellation and MCP interface
 
-- **Status:** Implemented on `main`; PR #316 merged at `9a6a53e9733d822a4416b77b279a6cfaa926b18c`, with the post-lock lease-fencing fix in PR #335 at `a5a13c517f97f5c503576a2c9d8ad7204421b47f`. Per-output revoke isolation is in PR #334 at `90d41d1cff83030a9610511de7e224e08b9d9d72`.
+- **Status:** Implemented on current protected `main`; PR #316 originally merged to the then-active `develop` branch at `9a6a53e9733d822a4416b77b279a6cfaa926b18c` and was later carried over during the default-branch migration, with the post-lock lease-fencing fix in PR #335 at `a5a13c517f97f5c503576a2c9d8ad7204421b47f`. Per-output revoke isolation is in PR #334 at `90d41d1cff83030a9610511de7e224e08b9d9d72`.
 - **Scope:** Durable Job cancellation and a typed, authenticated MCP adapter
 - **Depends on:** Attempt leases, transactional outbox, shared submit/status/cancel application services, OIDC/JWKS authentication and tenant quota/storage policy.
 - **Deployment boundary:** Repository implementation and CI acceptance are complete. The former repository Issues #212, #214, #215 and #238 are closed because their remaining requirements were external deployment/operator acceptance. Their closure does not satisfy those gates. Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false` until a separately authorized staging acceptance demonstrates identity/secrets, broker/worker behavior, monitoring and rollback.
@@ -33,7 +33,7 @@ The MCP adapter uses the official Python SDK over **Streamable HTTP only**. It d
 
 Configure:
 
-- `MCP_RESOURCE_URL`: exact externally visible HTTPS URL ending in `/mcp` (HTTP is allowed only on loopback for local mainment)
+- `MCP_RESOURCE_URL`: exact externally visible HTTPS URL ending in `/mcp` (HTTP is allowed only on loopback for local development)
 - `MCP_OIDC_AUDIENCE`: JWT audience for this MCP resource; defaults to `MCP_RESOURCE_URL`
 - `MCP_HOST`, `MCP_PORT`: bind address and port
 - `MCP_ALLOWED_HOSTS`: comma-separated exact Host values, including ports
