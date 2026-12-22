@@ -259,7 +259,7 @@ class ScratchUsageSampler:
     def __init__(
             self, root, record, interval_seconds=10.0,
             max_entries=10000, max_depth=32, expected_device=None,
-            expected_inode=None, clock=None):
+            expected_inode=None, clock=None, stop_timeout_seconds=5.0):
         if not isinstance(root, str) or not os.path.isabs(root):
             raise ValueError("scratch usage sampler root must be absolute")
         if not callable(record):
@@ -297,10 +297,17 @@ class ScratchUsageSampler:
             or expected_inode < 1
         ):
             raise ValueError("scratch usage expected root identity is invalid")
+        if (
+            isinstance(stop_timeout_seconds, bool)
+            or not isinstance(stop_timeout_seconds, (int, float))
+            or not 0.1 <= stop_timeout_seconds <= 60
+        ):
+            raise ValueError("scratch usage sampler stop timeout must be between 0.1 and 60 seconds")
         self.max_entries = max_entries
         self.max_depth = max_depth
         self.expected_device = expected_device
         self.expected_inode = expected_inode
+        self.stop_timeout_seconds = float(stop_timeout_seconds)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self._stop = threading.Event()
         self._sample_lock = threading.Lock()
@@ -332,6 +339,12 @@ class ScratchUsageSampler:
             except Exception as exc:
                 current = None
                 error_code = self._error_code(exc)
+
+            # A stop timeout closes the sampler while a filesystem walk may
+            # still be blocked. Never persist that late observation after the
+            # owning context has moved into cleanup.
+            if self._closed:
+                return False
 
             try:
                 accepted = self.record(
@@ -403,7 +416,11 @@ class ScratchUsageSampler:
             return self.last_observation
         self._stop.set()
         if self._thread is not None:
-            self._thread.join()
+            self._thread.join(timeout=self.stop_timeout_seconds)
+            if self._thread.is_alive():
+                self._closed = True
+                self._active = False
+                return self.last_observation
         if self._active:
             self.sample_once()
         self._closed = True
