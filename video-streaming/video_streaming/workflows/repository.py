@@ -2852,8 +2852,10 @@ class WorkflowRepository:
                     None if state == "CLEANED"
                     else re.sub(r"[^A-Za-z0-9_.-]", "_", str(reason or "scratch_missing"))[:128]
                 )
-                if record.accounting_status == "AVAILABLE":
+                if record.accounting_interval_ms is not None:
                     record.current_allocated_bytes = 0
+                    record.accounting_status = "AVAILABLE"
+                    record.accounting_error_code = None
                     record.accounting_sampled_at = now
             elif state == "CLEANUP_PENDING":
                 record.cleanup_attempts += 1
