@@ -55,7 +55,7 @@ Repository-side process supervision and CI cgroup-v2 CPU/memory/PID tests are im
 The following operational limitations remain, but are not open repository implementation Issues:
 
 - deployed worker delegated-cgroup acceptance (the former [#369](https://github.com/mojtaba-arvin/video-service/issues/369) was closed as non-repository acceptance);
-- filesystem-boundary byte quota enforcement and current/high-water allocated-byte accounting ([#72](https://github.com/mojtaba-arvin/video-service/issues/72));
+- filesystem-boundary byte quota enforcement and current/high-water allocated-byte accounting. Former Issue [#72](https://github.com/mojtaba-arvin/video-service/issues/72) is closed as completed in GitHub, but this inventory does not claim hard quota enforcement; its closure is not evidence that the filesystem quota gap was implemented or accepted;
 - actual owning-host acceptance for Attempt and Ingestion reapers and a live mixed-version legacy Celery drain/rollback rehearsal, followed by shared-root/Compose-mount retirement (the former [#469](https://github.com/mojtaba-arvin/video-service/issues/469) and [#470](https://github.com/mojtaba-arvin/video-service/issues/470) were closed because those remaining gates require deployed hosts/operators).
 
 Repository-owned legacy task-path migration, source-reference resolution, path-safety and queue-drain compatibility are merged; they are not outstanding code-delivery items.
