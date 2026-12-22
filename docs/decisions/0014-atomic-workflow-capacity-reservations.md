@@ -1,6 +1,6 @@
 # ADR 0014: Atomic workflow capacity reservations
 
-- Status: Implemented in develop; production activation and external capacity-pool provisioning remain gated
+- Status: Implemented in main; production activation and external capacity-pool provisioning remain gated
 - Date: 2026-12-01
 - Scope: PostgreSQL-authoritative durable workflow dispatch
 - Non-goals: enabling GPU/Spot adapters, changing production worker providers, or treating Redis/Celery counters as authoritative
