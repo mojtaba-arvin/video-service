@@ -11058,5 +11058,59 @@ class WorkflowRepositoryTests(unittest.TestCase):
             )
 
 
+    def test_attempt_scratch_cleanup_zeroes_current_and_preserves_sampled_high_water(self):
+        job_id = self.create_job("scratch-cleanup-accounting")
+        attempt_id, _number, lease_token, _expiry = self.repository.claim_attempt(
+            job_id,
+            "scratch-cleanup-accounting",
+            lease_owner="scratch-cleanup-worker",
+            lease_ttl_seconds=60,
+        )
+        stage = self.repository.get_stage_snapshot(
+            job_id, "scratch-cleanup-accounting"
+        )
+        record_id = str(uuid4())
+        lease_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        now = utcnow()
+        with self.repository._session.begin() as session:
+            session.add(WorkflowScratchOwnershipRecord(
+                id=record_id,
+                owner_kind="ATTEMPT",
+                owner_id=attempt_id,
+                attempt_id=attempt_id,
+                stage_id=stage["id"],
+                ingestion_id=None,
+                legacy_task_execution_id=None,
+                purpose="media",
+                root_path=self.ingestion_scratch_root_path,
+                root_device=10,
+                root_inode=20,
+                child_name="attempt-{}-media-cleanup".format(attempt_id),
+                child_device=10,
+                child_inode=22,
+                worker_id="scratch-cleanup-worker",
+                boot_id="boot-scratch-cleanup",
+                lease_identity_sha256=lease_hash,
+                state="ACTIVE",
+                cleanup_attempts=0,
+                registered_at=now,
+                updated_at=now,
+            ))
+
+        self.repository.record_attempt_scratch_usage(
+            attempt_id, record_id, lease_hash, 8192,
+            now + timedelta(seconds=1), 1000,
+        )
+        self.assertTrue(self.repository.mark_attempt_scratch_cleanup(
+            attempt_id, record_id, lease_hash, "CLEANED"
+        ))
+        with self.repository._session() as session:
+            record = session.get(WorkflowScratchOwnershipRecord, record_id)
+            self.assertEqual(record.state, "CLEANED")
+            self.assertEqual(record.current_allocated_bytes, 0)
+            self.assertEqual(record.sampled_high_water_allocated_bytes, 8192)
+            self.assertEqual(record.accounting_status, "AVAILABLE")
+
+
 if __name__ == "__main__":
     unittest.main()
