@@ -41,7 +41,7 @@ Introduce a narrow, provider-neutral **Job Secret Store** for sensitive delivery
 
 - Resolve with an explicit internal context containing Job ID, tenant/owner identity, purpose and requesting adapter.
 - The store checks every scope field on every read; possession of an opaque reference alone is insufficient.
-- Tenant/owner identity and authorization semantics must be established by Issue #73 before production secret resolution is enabled. Until then, no claim of tenant isolation or public multi-tenant safety is permitted.
+- Tenant/owner identity and authorization semantics are a mandatory external deployment prerequisite before production secret resolution is enabled. Former Issue #73 was closed because the remaining provisioning and rollout evidence is not repository-executable. Until the external prerequisite is verified, no claim of production tenant isolation or public multi-tenant safety is permitted.
 - The delivery adapter receives the plaintext only in process memory for the shortest possible interval. Do not return it from service methods, persist it in task kwargs, attach it to exceptions, or log it.
 - The adapter must apply the separate webhook destination policy (scheme/host/IP validation, DNS-rebinding-resistant connect behavior, redirect rejection, bounded timeouts, and delivery audit). Encryption does not mitigate SSRF.
 
@@ -75,14 +75,14 @@ Introduce a narrow, provider-neutral **Job Secret Store** for sensitive delivery
 
 - Requires a supported AEAD implementation and a managed production KEK provider.
 - Adds a database migration, key-provider configuration, lifecycle operations and integration tests.
-- Requires the caller/tenant authorization model and SSRF controls from Issue #73 before production activation.
+- Requires the externally provisioned caller/tenant authorization model and SSRF controls before production activation; former Issue #73 is closed as non-repository acceptance.
 - Legacy in-flight callbacks need a bounded compatibility path during rollout.
 
 ## Implementation gates
 
 Do not activate secret-reference resolution in production until all gates pass:
 
-1. Issue #73 establishes authenticated caller identity, Job ownership/tenant scope, authorization and outbound webhook policy.
+1. The deployment owner must establish authenticated caller identity, Job ownership/tenant scope, authorization and outbound webhook policy before activation; former Issue #73 is closed and does not represent an active code task.
 2. A KMS-backed KEK provider and fail-closed configuration are available; local/test keys cannot be selected in production.
 3. PostgreSQL stores encrypted values and wrapped DEKs with Job/tenant/purpose constraints; Job + secret + plan reference commit atomically.
 4. Tests cover AEAD tampering, nonce uniqueness, wrong Job/tenant/purpose, unknown/retired key versions, rotation, expiry, deletion, rollback, denied access, and log/exception redaction.
