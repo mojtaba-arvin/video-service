@@ -52,7 +52,7 @@ Existing whole-source Artifact workflows remain unchanged. Progressive eligibili
 - A new chunk, cancellation, or finalization racing with dispatch/claim cannot make an unsatisfied or cancelled contract eligible.
 - PostgreSQL tests exercise the real repository/outbox/Attempt path; SQLite is not evidence for row-lock correctness.
 - Provisional chunk objects never appear as final AVAILABLE Artifacts.
-- The feature remains default-off unless a Stage explicitly binds a progressive contract. Staging, monitoring, and secret cutover gates remain #212/#214/#215/#238.
+- The feature remains default-off unless a Stage explicitly binds a progressive contract. Staging, monitoring, and secret cutover remain external deployment gates. Former Issues #212/#214/#215/#238 are closed as non-repository acceptance; keep the feature default-off until owner-authorized evidence exists.
 
 ## Evidence boundary
 
