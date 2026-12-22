@@ -1,10 +1,8 @@
-# Issue #214 — secret cutover acceptance and operator evidence
+# Durable dispatch secret cutover acceptance — historical operator evidence
 
 ## Status
 
-This document prepares the deployment acceptance for
-[Issue #214](https://github.com/mojtaba-arvin/video-service/issues/214).
-It is an operator procedure, not evidence that a deployment was inspected.
+This document was prepared for [Issue #214](https://github.com/mojtaba-arvin/video-service/issues/214), which is now closed because its remaining criteria require external deployment/operator work. This remains an operator procedure, not evidence that a deployment was inspected or accepted.
 No production AWS account, deployment shell, broker, Redis, PostgreSQL, or
 object-store credentials are available to this repository workflow.
 
@@ -307,4 +305,4 @@ The current provider adapter supports data-key generation and decryption for the
 
 Cross-key migration is not implemented or claimed. If a concrete migration requirement is established, create a separately authorized implementation covering bounded/resumable rewrap, authenticated context preservation, source/destination least privilege, atomic envelope replacement, idempotent retry, rollback readability and audit evidence. Do not silently infer that cross-key migration is required.
 
-Umbrella readiness tracking: [Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238). Repository-side synthetic tests and this procedure do not replace deployed AWS workload-identity, key-policy, S3 permissions, legacy Job drain, or operator evidence.
+Historical umbrella readiness tracking: [Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238), now closed during backlog reconciliation. Repository-side synthetic tests and this procedure do not replace deployed AWS workload-identity, key-policy, S3 permissions, legacy Job drain, or operator evidence.
