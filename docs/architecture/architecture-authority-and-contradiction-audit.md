@@ -79,8 +79,8 @@ Any proposal to alter one of the seven commitments, the required Engine data mod
 
 A PR, issue, implementation shortcut, or generated summary is not authority to change the architecture.
 
-## 7. Remaining work
+## 7. Remaining work and audit records
 
 - [Issue #615](https://github.com/mojtaba-arvin/video-service/issues/615) was completed by merged [PR #616](https://github.com/mojtaba-arvin/video-service/pull/616); the canonical source baseline is established.
 - [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613): qualify the existing provider's versioned gRPC Transcode Provider adapter contract. This is provider-side interoperability work, not Analysis Engine implementation.
-- [Issue #618](https://github.com/mojtaba-arvin/video-service/issues/618): reconcile implementation status, historical issue references, ADRs, and runbooks across the repository. This documentation audit does not change the canonical Analysis Engine source.
+- [Issue #618](https://github.com/mojtaba-arvin/video-service/issues/618) / [PR #619](https://github.com/mojtaba-arvin/video-service/pull/619) records the repository-wide documentation consistency audit. It does not change the canonical Analysis Engine source or add Analysis Engine implementation work.
