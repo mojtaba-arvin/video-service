@@ -1,13 +1,13 @@
 # ADR 0015: Versioned provisional-input gates for durable Stage dispatch
 
-- Status: Implemented in develop; progressive-ingestion performance and deployed acceptance remain open
+- Status: Implemented in main; progressive-ingestion performance and deployed acceptance remain open
 - Date: 2026-12-02
 - Scope: PostgreSQL-authoritative incremental-ingestion eligibility for durable workflow Stages
 - Non-goals: changing the whole-source default, exposing provisional chunks as final Artifacts, or claiming distributed upload quotas
 
 ## Implementation status (2026-12-15)
 
-The implementation is merged in `develop`; follow-up Issue [#344](https://github.com/mojtaba-arvin/video-service/issues/344) is closed. This is repository implementation evidence, not a measured rollout recommendation. Fixed-corpus progressive-availability and multi-worker backpressure evidence remains tracked by open Issue [#301](https://github.com/mojtaba-arvin/video-service/issues/301).
+The implementation is merged in `main`; follow-up Issue [#344](https://github.com/mojtaba-arvin/video-service/issues/344) is closed. This is repository implementation evidence, not a measured rollout recommendation. The former Issue [#301](https://github.com/mojtaba-arvin/video-service/issues/301) is closed and is not active provider backlog. No representative progressive-ingestion performance or production rollout claim is made by this ADR.
 
 ## Context
 
