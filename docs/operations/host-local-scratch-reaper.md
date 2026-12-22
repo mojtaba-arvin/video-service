@@ -115,5 +115,4 @@ configuration, one-shot invocation and rollback procedure.
 
 The LegacyTask reaper does not share the Attempt or Ingestion reaper flags and
 must run on the same host, mount and PID namespace as the owning Celery worker.
-It remains disabled until Issue #469's task-chain integration and owning-host
-acceptance pass.
+The task-chain integration is merged and repository-tested. Former Issue [#469](https://github.com/mojtaba-arvin/video-service/issues/469) was closed because the remaining owning-host and mixed-version acceptance requires an external operator; closure is not a PASS. The reaper remains disabled until that host acceptance is independently completed.
