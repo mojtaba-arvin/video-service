@@ -1,6 +1,6 @@
 # Incremental-ingestion benchmark runner
 
-This runner prepares a reproducible comparison for Issue #301. It compares the
+This runner was originally prepared for Issue [#301](https://github.com/mojtaba-arvin/video-service/issues/301), which is now closed and is not active provider backlog. The runner remains an optional measurement tool; no approved representative corpus or production performance claim is implied. It compares the
 whole-file `S3ArtifactStore.put_file` path with the durable
 `IncrementalIngestionService` path using the same pre-acquired
 source, PostgreSQL database and S3 bucket.
@@ -149,6 +149,6 @@ Synthetic fixtures may test the manifest validator, summary math and retry
 accounting only. They are not corpus evidence. Do not substitute the codec
 Sintel pilot for an ingestion corpus, infer ingestion performance from codec
 measurements, change production defaults, or enable durable dispatch from this
-runner. Keep Issue #301 open until a separately approved representative corpus
+runner. The former Issue #301 is closed; any future benchmark run requires a separately approved representative corpus
 and the remaining multi-process, fairness, interruption/resume, cancellation,
 degradation and provider-specific evidence are recorded.
