@@ -2,15 +2,19 @@
 
 This directory contains two different kinds of material. They must not be confused.
 
-## Video-service product architecture
+## Authoritative target architecture
 
-These are the canonical product documents:
+- [Video Intelligence Infrastructure — Build-from-Scratch Architecture](video-intelligence-infrastructure.md) is the sole, maintainer-approved target architecture for the greenfield Analysis Engine. Preserve its seven commitments, 13-consumer target, five consumption patterns, mandatory data/evidence/cost model, and P0–P5 sequence.
+- [Architecture authority and contradiction audit](architecture-authority-and-contradiction-audit.md) records the precedence rules and reconciles older documentation.
+- [ADR 0023](../decisions/0023-greenfield-video-intelligence-analysis-engine.md) records the boundary between the separate Analysis Engine and this repository; it is subordinate to the full source document.
 
-- [Product vision](vision.md) — intended product outcomes and logical target architecture.
-- [Verified current state](current-state.md) — merged code and remaining acceptance gaps.
-- [ADR 0023](../decisions/0023-greenfield-video-intelligence-analysis-engine.md) — separate greenfield Analysis Engine and this repository's Transcode Provider boundary.
+## This repository: external Transcode Provider
 
-The [decision record index](../decisions/README.md) owns the accepted design-decision inventory. The [roadmap](../roadmap/README.md) owns outcome maturity and backlog status. The [execution plan](../product/EXECUTION_PLAN.md) owns delivery sequencing and release gates.
+- [Transcode Provider vision](vision.md) describes this repository's provider responsibilities only.
+- [Verified current state](current-state.md) inventories what is actually implemented in this repository. It is not the Analysis Engine target architecture.
+- [Roadmap](../roadmap/README.md) and [execution plan](../product/EXECUTION_PLAN.md) track this provider's existing implementation and operational work only. They do not replace or redefine the Analysis Engine's P0–P5 build sequence.
+
+The existing provider's Celery, Redis, PostgreSQL, FFmpeg and gRPC implementation is not to be silently migrated into the Analysis Engine. Conversely, the Analysis Engine's Temporal, three-queue, GPU, EmbeddingGemma 2 and Qdrant decisions must not be misrepresented as already implemented by this repository.
 
 ## Repository-engineering and Bootstrap policy material
 
@@ -28,3 +32,4 @@ Some files in this directory describe reusable repository governance, template a
 These files are retained because they are part of the repository's Bootstrap-managed engineering baseline and are referenced by shared agent Skills or provenance records. They are **not** service runtime architecture, deployment instructions, or product roadmap requirements. Do not use them to infer how the video service is deployed.
 
 The historical Repository Engineering Lifecycle proposal is explicitly superseded; its file is only a compatibility pointer. Product documentation should link to the product architecture documents above, not to unrelated repository-governance material.
+

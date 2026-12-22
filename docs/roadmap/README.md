@@ -1,3 +1,5 @@
+> **Authority and scope (2026-12-23):** This roadmap tracks the existing `video-service` Transcode Provider only. It is not the roadmap for the greenfield Video Intelligence Analysis Engine. The Engine's binding architecture and build sequence are in [Video Intelligence Infrastructure](../architecture/video-intelligence-infrastructure.md), including P0–P5 and the 13-consumer target. Do not use the historical six provider outcomes below to replace, reorder, or reinterpret that sequence. Provider implementation facts remain valid only for this repository.
+
 # Outcome backlog and delivery strategy
 
 ## Current published release — 2026-12-23

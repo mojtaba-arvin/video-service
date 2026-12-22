@@ -1,6 +1,8 @@
 # Product documentation
 
-This index is the entry point for the **video-service product**. It separates the supported developer workflow, verified implementation, target architecture, delivery plan, accepted decisions, and operational acceptance.
+> **Authority hierarchy:** [Video Intelligence Infrastructure — Build-from-Scratch Architecture](architecture/video-intelligence-infrastructure.md) is the sole target-architecture source for the greenfield Analysis Engine. [Architecture authority and contradiction audit](architecture/architecture-authority-and-contradiction-audit.md) defines how conflicting material is interpreted. This repository is the separate Transcode Provider; its current implementation and provider roadmap must not be mistaken for the Analysis Engine architecture.
+
+This index separates the authoritative greenfield target, the existing provider's verified implementation, provider-specific delivery work, accepted boundary decisions, and operational acceptance.
 
 ## Start here
 
@@ -8,15 +10,17 @@ This index is the entry point for the **video-service product**. It separates th
 2. [Verified current state](architecture/current-state.md) — what is implemented, what remains disabled, and what still requires external acceptance.
 3. [Outcome roadmap](roadmap/README.md) — six product outcomes, maturity, and remaining evidence.
 4. [Product execution plan](product/EXECUTION_PLAN.md) — sequencing, dependencies, release gates, and go/no-go decisions.
-5. [Product vision](architecture/vision.md) — product boundaries and target architecture.
-6. [Product release contract](release/product-release-contract.md) — version, image, provenance, and release identity.
+5. [Authoritative Analysis Engine architecture](architecture/video-intelligence-infrastructure.md) — binding target design and P0–P5 build sequence.
+6. [Transcode Provider vision](architecture/vision.md) — scope of this repository only.
+7. [Product release contract](release/product-release-contract.md) — version, image, provenance, and release identity.
 
 ## Architecture and decisions
 
 - [Current-state architecture](architecture/current-state.md) is the factual description of the merged implementation.
-- [Product vision](architecture/vision.md) is the target-state description; it is not an implementation inventory.
+- [Video Intelligence architecture](architecture/video-intelligence-infrastructure.md) is the authoritative target-state design for the separate Analysis Engine. It outranks summaries and roadmaps when describing that Engine.
+- [Transcode Provider vision](architecture/vision.md) describes this repository's provider role only; it is not the Analysis Engine target architecture.
 - [Architecture index](architecture/README.md) explains the distinction between product architecture and repository-engineering policy material.
-- Accepted ADRs are indexed in the [decision record index](decisions/README.md). They preserve the reasoning and constraints behind durable state, publication, security, scheduling, cancellation, scratch ownership, and related decisions. [ADR 0023](decisions/0023-greenfield-video-intelligence-analysis-engine.md) records the separate greenfield Analysis Engine direction and this repository's Transcode Provider boundary. An ADR may describe a historical decision; check its status and supersession section before treating it as current implementation.
+- Accepted ADRs are indexed in the [decision record index](decisions/README.md). They preserve the reasoning and constraints behind durable state, publication, security, scheduling, cancellation, scratch ownership, and related decisions. [ADR 0023](decisions/0023-greenfield-video-intelligence-analysis-engine.md) records only the repository boundary and defers to the full authoritative architecture document. An ADR may describe a historical decision; check its status and supersession section before treating it as current implementation.
 
 ## Operations and acceptance
 
