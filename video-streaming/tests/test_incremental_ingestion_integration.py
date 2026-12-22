@@ -341,7 +341,7 @@ def _try_upload_admission_once_process(
 
 
 
-def _accept_chunk_blocked_before_object_store_put_process(
+def _accept_chunk_blocked_upload_process(
     database_url,
     endpoint_url,
     bucket,
@@ -1312,7 +1312,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         release_event = context.Event()
         chunk_id = str(uuid4())
         worker = context.Process(
-            target=_accept_chunk_blocked_before_object_store_put_process,
+            target=_accept_chunk_blocked_upload_process,
             args=(
                 self.engine.url.render_as_string(hide_password=False),
                 self.s3.meta.endpoint_url,
@@ -1413,7 +1413,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         release_event = context.Event()
         chunk_id = str(uuid4())
         worker = context.Process(
-            target=_accept_chunk_blocked_before_object_store_put_process,
+            target=_accept_chunk_blocked_upload_process,
             args=(
                 self.engine.url.render_as_string(hide_password=False),
                 self.s3.meta.endpoint_url,
