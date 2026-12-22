@@ -15,7 +15,7 @@ Cancellation is a durable Job-level state transition. PostgreSQL workflow state 
 - Keep status and cancellation authorization in shared application services. Authorize the complete requested resource set before returning any status so batch responses cannot disclose cross-tenant existence.
 - Keep MCP as a typed adapter over the same application services used by gRPC. Expose bounded operations and durable Job identifiers; never accept arbitrary FFmpeg command lines or bypass tenant/resource authorization.
 
-## Implementation status (2026-12-15)
+## Implementation and current status — 2026-12-23
 
 The repository implementation first merged in [PR #316](https://github.com/mojtaba-arvin/video-service/pull/316) on the then-active `develop` branch and was later carried to current protected `main` during the default-branch migration. Follow-up correctness fixes for sibling output preservation and validation fencing after Job-lock waits were merged in [PR #334](https://github.com/mojtaba-arvin/video-service/pull/334) and [PR #335](https://github.com/mojtaba-arvin/video-service/pull/335). Parent Issue [#76](https://github.com/mojtaba-arvin/video-service/issues/76) is closed.
 
