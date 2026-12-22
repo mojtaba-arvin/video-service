@@ -1080,6 +1080,8 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             return "CLEANED"
 
         coordinator, _acquired, _released = self._upload_admission_coordinator(
+            worker_id="integration-renew-expiry-worker",
+            boot_id="integration-renew-expiry-boot",
             process_identity_reader=read_process_identity,
             reconcile_object=reconcile,
         )
@@ -1881,6 +1883,8 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             return "CLEANED"
 
         coordinator, _acquired, _released = self._upload_admission_coordinator(
+            worker_id="integration-reused-pid-worker",
+            boot_id="integration-reused-pid-boot",
             reconcile_object=reconcile,
         )
         request_id = coordinator.enqueue(
@@ -1953,6 +1957,8 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             return "CLEANED"
 
         coordinator, _acquired, _released = self._upload_admission_coordinator(
+            worker_id="integration-namespace-worker",
+            boot_id="integration-namespace-boot",
             max_concurrent=2,
             max_per_tenant=2,
             process_identity_reader=process_identity_reader,
