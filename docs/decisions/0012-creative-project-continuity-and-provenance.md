@@ -70,7 +70,7 @@ Provenance records are append-only. A retry may create a new physical artifact, 
 
 ## Implementation status (verified 2026-11-28)
 
-The core continuity and provenance scope is implemented on `develop`:
+The core continuity and provenance scope is implemented on `main`:
 
 1. **PR #153:** provider-neutral, versioned creative workflow-definition contracts, canonical fingerprints, DAG validation and Job-specific plan instantiation.
 2. **PR #176:** tenant-owned Project roots and immutable, canonical ProjectRevision snapshots with SHA-256 identity and database-enforced immutability.
