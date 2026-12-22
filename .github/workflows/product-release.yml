@@ -8,6 +8,7 @@ on:
       - .github/workflows/product-release.yml
       - docs/release/product-release-contract.md
       - docs/release/**
+      - CHANGELOG.md
       - scripts/check_product_version.py
       - scripts/check_release_manifest.py
       - scripts/test_release_contract.py
@@ -78,6 +79,7 @@ jobs:
           test "$RELEASE_TAG" = "v$VERSION"
           NOTES_FILE="docs/release/${RELEASE_TAG}.md"
           test -s "$NOTES_FILE"
+          grep -Fq "## [$VERSION] - " CHANGELOG.md
           python3 scripts/check_product_version.py
           git fetch origin main
           git merge-base --is-ancestor "$SOURCE_SHA" origin/main
