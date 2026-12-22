@@ -21,6 +21,7 @@ from video_streaming.scratch_paths import (
     remove_private_scratch_directory,
 )
 from video_streaming.execution.errors import ProcessTreeTerminationError
+from video_streaming.scratch_accounting import ScratchUsageSampler
 from video_streaming.workflows.domain import AttemptLeaseLost
 
 
@@ -88,6 +89,14 @@ def attempt_temporary_directory(context, purpose):
         callable(callback) for callback in (register, activate, finish)
     ):
         raise ValueError("Attempt scratch persistence callbacks are incomplete")
+    record_usage = getattr(context, "record_scratch_usage", None)
+    accounting_enabled = (
+        persistent and settings.WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_ENABLED
+    )
+    if accounting_enabled and not callable(record_usage):
+        raise ValueError(
+            "Attempt scratch accounting is enabled but its persistence callback is missing"
+        )
 
     prefix = "attempt-{}-{}-".format(attempt_id, purpose)
     child_name = prefix + secrets.token_hex(16)
@@ -152,13 +161,34 @@ def attempt_temporary_directory(context, purpose):
             root_info.st_ino,
         )
 
+    sampler = None
+    if accounting_enabled:
+        sampler = ScratchUsageSampler(
+            directory,
+            lambda current, sampled_at, interval_ms, error_code: record_usage(
+                record_id, current, sampled_at, interval_ms, error_code
+            ),
+            interval_seconds=settings.WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_INTERVAL_SECONDS,
+        )
+        sampler.start()
+
     defer_cleanup = False
+    sampler_stopped = False
+
+    def stop_sampler():
+        nonlocal sampler_stopped
+        if sampler is not None and not sampler_stopped:
+            sampler.stop()
+            sampler_stopped = True
+
     try:
         try:
             yield directory
         except ProcessTreeTerminationError:
-            # Do not unlink while a child process may still be writing.
+            # Stop observation before marking usage unknown while a child may
+            # still be writing. Do not unlink until process termination is verified.
             defer_cleanup = True
+            stop_sampler()
             if persistent:
                 finish(
                     record_id,
@@ -167,6 +197,7 @@ def attempt_temporary_directory(context, purpose):
                 )
             raise
     finally:
+        stop_sampler()
         if not defer_cleanup and child_info is not None:
             try:
                 remove_private_scratch_directory(
