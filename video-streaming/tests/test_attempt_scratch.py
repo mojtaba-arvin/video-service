@@ -171,7 +171,7 @@ class AttemptScratchTests(unittest.TestCase):
                 with patch.object(
                     settings, "WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_ENABLED", True
                 ):
-                    with self.assertRaisesRegex(ValueError, "usage callback is missing"):
+                    with self.assertRaisesRegex(ValueError, "persistence callback is missing"):
                         with attempt_temporary_directory(context, "media"):
                             pass
             self.assertEqual(os.listdir(root), [])
