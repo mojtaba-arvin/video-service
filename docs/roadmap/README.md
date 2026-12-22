@@ -13,7 +13,7 @@
 
 ## Current execution status — 2026-12-23
 
-The v0.2.0 release is complete and publicly pull-verified by immutable digest. The current implementation/architecture gates below remain independent of release publication; do not activate optional runtime paths based on a successful release alone. Issue #430 remains open for its retention-owner decision.
+The v0.2.0 release is complete and publicly pull-verified by immutable digest. The current implementation/architecture gates below remain independent of release publication; do not activate optional runtime paths based on a successful release alone. Issue #430 was closed by the repository owner on 2026-12-22. No time-based retention or legal-hold policy was approved; the conservative default remains no automated expiry/deletion and preservation of published version tags/digests. Any future time-based cleanup policy should be tracked in a new owner-approved issue.
 
 
 ## Historical live reconciliation — 2026-12-22
