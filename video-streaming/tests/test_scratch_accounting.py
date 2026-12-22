@@ -1,11 +1,13 @@
 """Tests for no-follow filesystem-allocated scratch accounting."""
 import os
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
 from video_streaming.scratch_accounting import (
     ScratchAccountingError,
+    ScratchUsageSampler,
     allocated_bytes,
 )
 
@@ -83,6 +85,87 @@ class ScratchAccountingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 allocated_bytes(link)
 
+
+    def test_rejects_entry_and_depth_budget_exhaustion(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.mkdir(os.path.join(root, "nested"))
+            with open(os.path.join(root, "first.bin"), "wb") as stream:
+                stream.write(b"one")
+            with open(os.path.join(root, "nested", "second.bin"), "wb") as stream:
+                stream.write(b"two")
+            with self.assertRaisesRegex(ScratchAccountingError, "entry count"):
+                allocated_bytes(root, max_entries=1)
+            with self.assertRaisesRegex(ScratchAccountingError, "directory depth"):
+                allocated_bytes(root, max_depth=0)
+
+    def test_sampler_persists_initial_periodic_and_final_observations(self):
+        with tempfile.TemporaryDirectory() as root:
+            observations = []
+            second_sample = threading.Event()
+
+            def record(current, sampled_at, interval_ms, error_code):
+                observations.append((current, sampled_at, interval_ms, error_code))
+                if len(observations) >= 2:
+                    second_sample.set()
+                return True
+
+            sampler = ScratchUsageSampler(root, record, interval_seconds=0.5)
+            with patch(
+                "video_streaming.scratch_accounting.allocated_bytes",
+                side_effect=[10, 20, 5],
+            ):
+                sampler.start()
+                self.assertTrue(second_sample.wait(timeout=3))
+                last = sampler.stop()
+
+            self.assertEqual([item[0] for item in observations], [10, 20, 5])
+            self.assertTrue(all(item[1].tzinfo is not None for item in observations))
+            self.assertTrue(all(item[2] == 500 for item in observations))
+            self.assertTrue(all(item[3] is None for item in observations))
+            self.assertEqual(last["current_allocated_bytes"], 5)
+            self.assertEqual(last["accounting_status"], "AVAILABLE")
+
+    def test_sampler_records_unavailable_measurements_without_zero_fallback(self):
+        with tempfile.TemporaryDirectory() as root:
+            observations = []
+            sampler = ScratchUsageSampler(
+                root,
+                lambda current, sampled_at, interval_ms, error_code: (
+                    observations.append((current, error_code)) or True
+                ),
+            )
+            with patch(
+                "video_streaming.scratch_accounting.allocated_bytes",
+                side_effect=ScratchAccountingError("incomplete walk"),
+            ):
+                self.assertTrue(sampler.sample_once())
+            self.assertEqual(
+                observations,
+                [(None, "ScratchAccountingError")],
+            )
+
+    def test_sampler_stops_when_lease_fenced_recorder_rejects_sample(self):
+        with tempfile.TemporaryDirectory() as root:
+            calls = []
+            sampler = ScratchUsageSampler(
+                root,
+                lambda *args: calls.append(args) or False,
+            )
+            with patch(
+                "video_streaming.scratch_accounting.allocated_bytes",
+                return_value=123,
+            ):
+                sampler.start()
+                sampler.stop()
+            self.assertEqual(len(calls), 1)
+            self.assertIsNone(sampler.last_observation)
+
+    def test_sampler_rejects_unbounded_intervals(self):
+        with tempfile.TemporaryDirectory() as root:
+            for interval in (0, 0.01, 301, float("nan")):
+                with self.subTest(interval=interval):
+                    with self.assertRaises(ValueError):
+                        ScratchUsageSampler(root, lambda *_args: True, interval)
 
 if __name__ == "__main__":
     unittest.main()
