@@ -49,6 +49,7 @@ class NodeExecutionContext:
     register_scratch: object = None
     activate_scratch: object = None
     finish_scratch: object = None
+    record_scratch_usage: object = None
 
 
 class OperationContractVersionMismatch(RuntimeError):
@@ -323,11 +324,25 @@ class WorkflowNodeExecutor:
                     reason=reason,
                 )
 
+            def record_scratch_usage(
+                    record_id, allocated_bytes, sampled_at, interval_ms,
+                    error_code=None):
+                return self.repository.record_attempt_scratch_usage(
+                    attempt_id,
+                    record_id,
+                    receipt_context["lease_identity_sha256"],
+                    allocated_bytes,
+                    sampled_at,
+                    interval_ms,
+                    error_code=error_code,
+                )
+
             context = replace(
                 context,
                 register_scratch=register_scratch,
                 activate_scratch=activate_scratch,
                 finish_scratch=finish_scratch,
+                record_scratch_usage=record_scratch_usage,
             )
             def register_scope(identity):
                 return self.repository.register_attempt_scope(

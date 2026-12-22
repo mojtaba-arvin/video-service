@@ -104,6 +104,78 @@ class AttemptScratchTests(unittest.TestCase):
                 "register", "activate", "CLEANED",
             ])
 
+    def test_persistent_attempt_usage_sampler_is_started_and_stopped_before_cleanup(self):
+        with tempfile.TemporaryDirectory() as root:
+            calls = []
+            context = _Context("attempt-a")
+            context.register_scratch = lambda *args: calls.append("register") or "record-1"
+            context.activate_scratch = lambda *args: calls.append("activate") or True
+            context.finish_scratch = lambda *args, **kwargs: calls.append("finish") or True
+            context.record_scratch_usage = lambda *args: calls.append(
+                ("usage", args)
+            ) or True
+
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with patch.object(
+                    settings, "WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_ENABLED", True
+                ):
+                    with patch.object(
+                        settings,
+                        "WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_INTERVAL_SECONDS",
+                        0.5,
+                    ):
+                        with patch(
+                            "video_streaming.execution.attempt_scratch.ScratchUsageSampler"
+                        ) as sampler_class:
+                            sampler = sampler_class.return_value
+                            sampler.start.side_effect = lambda: calls.append("sampler_start")
+                            sampler.stop.side_effect = lambda: calls.append("sampler_stop")
+                            with attempt_temporary_directory(context, "media") as path:
+                                self.assertTrue(os.path.isdir(path))
+                                scratch_identity = os.stat(path, follow_symlinks=False)
+                            self.assertEqual(
+                                calls,
+                                [
+                                    "register", "activate", "sampler_start",
+                                    "sampler_stop", "finish",
+                                ],
+                            )
+                            sampler_class.assert_called_once()
+                            self.assertEqual(
+                                sampler_class.call_args.kwargs["interval_seconds"],
+                                0.5,
+                            )
+                            self.assertEqual(
+                                sampler_class.call_args.kwargs["expected_device"],
+                                scratch_identity.st_dev,
+                            )
+                            self.assertEqual(
+                                sampler_class.call_args.kwargs["expected_inode"],
+                                scratch_identity.st_ino,
+                            )
+                            recorder = sampler_class.call_args.args[1]
+                            recorder(123, "sample-time", 500, None)
+                            self.assertEqual(calls[-1][0], "usage")
+                            self.assertEqual(
+                                calls[-1][1],
+                                ("record-1", 123, "sample-time", 500, None),
+                            )
+
+    def test_enabled_attempt_accounting_requires_persistent_usage_callback(self):
+        with tempfile.TemporaryDirectory() as root:
+            context = _Context("attempt-a")
+            context.register_scratch = lambda *args: "record-1"
+            context.activate_scratch = lambda *args: True
+            context.finish_scratch = lambda *args, **kwargs: True
+            with patch.object(settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", root):
+                with patch.object(
+                    settings, "WORKFLOW_ATTEMPT_SCRATCH_ACCOUNTING_ENABLED", True
+                ):
+                    with self.assertRaisesRegex(ValueError, "persistence callback is missing"):
+                        with attempt_temporary_directory(context, "media"):
+                            pass
+            self.assertEqual(os.listdir(root), [])
+
     def test_persistent_cleanup_is_deferred_when_process_tree_is_unverified(self):
         with tempfile.TemporaryDirectory() as root:
             calls = []

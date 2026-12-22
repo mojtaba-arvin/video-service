@@ -1,0 +1,45 @@
+name: Cancel validation for closed pull requests
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+  pull-requests: read
+
+jobs:
+  cancel-closed-pr-runs:
+    name: Cancel obsolete PR validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Cancel queued and running workflows for this closed PR
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+        with:
+          script: |
+            const pullNumber = context.issue.number;
+            const active = new Set(["queued", "in_progress", "waiting", "pending"]);
+            const runs = await github.paginate(
+              github.rest.actions.listWorkflowRunsForRepo,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                event: "pull_request",
+                per_page: 100,
+              },
+            );
+            const obsolete = runs.filter((run) =>
+              run.id !== context.runId &&
+              active.has(run.status) &&
+              (run.pull_requests || []).some((pull) => pull.number === pullNumber)
+            );
+            for (const run of obsolete) {
+              await github.rest.actions.cancelWorkflowRun({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: run.id,
+              });
+              core.info(`Cancelled run ${run.id} (${run.name}) for closed PR #${pullNumber}`);
+            }
+            core.notice(`Cancelled ${obsolete.length} active validation run(s) for closed PR #${pullNumber}`);

@@ -62,6 +62,13 @@ Do not comment on:
 
 If none of the three questions reveals a material risk, leave no comments. Do not manufacture feedback to appear thorough. Finish the review and move to the next PR.
 
+### Review title and summary
+
+- Never use the skill name, its filename, or a generic label such as “Fast Code Review” as the title of a review, review summary, or review artifact.
+- If the review surface requires a title, make it specific to the pull request and the actual outcome (for example, “No material risks found” or a concise description of the blocking risk).
+- If the review surface has no title field, do not invent one; use the platform's native review action and put only the evidence-backed review content in its body.
+- Keep the skill name as internal invocation metadata only, not user-facing review content.
+
 ## Review workflow
 
 1. Confirm the specified repository and PR; record the exact head SHA and inspect existing reviews for that SHA to avoid duplication.
