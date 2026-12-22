@@ -1173,6 +1173,14 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         next_job_id, next_ingestion_id = self._create_tenant_ingestion(
             "tenant-session-loss-next", "next"
         )
+        # This test uses a one-slot coordinator against a database shared by
+        # the full integration class. Remove only stale scheduler request/cursor
+        # rows so a previous test cannot consume the slot; keep fence audit
+        # records and the real distributed slot callbacks intact.
+        with self.sessions.begin() as session:
+            session.execute(delete(UploadAdmissionRequestRecord))
+            session.execute(delete(UploadAdmissionTenantCursorRecord))
+
         namespace_inode = os.stat("/proc/self/ns/pid").st_ino
         def process_identity_reader(pid):
             return {
