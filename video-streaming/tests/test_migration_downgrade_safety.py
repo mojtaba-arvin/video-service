@@ -132,6 +132,10 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
         ),
     )
 
+    def test_migration_revision_ids_fit_alembic_version_column(self):
+        migration = _load_migration("0040_tenant_submission_rate_limits.py")
+        self.assertLessEqual(len(migration.revision), 32)
+
     def test_scratch_upgrade_exposes_legacy_attempt_table_contract(self):
         migration = _load_migration("0027_host_local_scratch_reaper.py")
         operations = _Operations(count=0)
