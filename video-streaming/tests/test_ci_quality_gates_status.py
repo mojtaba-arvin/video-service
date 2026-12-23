@@ -51,7 +51,7 @@ class QualityGatesCommitStatusTests(unittest.TestCase):
             reproducibility,
         )
         self.assertNotIn("--push", reproducibility)
-        self.assertIn("Upload FFmpeg runtime reproducibility evidence", reproducibility)
+        self.assertIn("Upload FFmpeg runtime qualification evidence", reproducibility)
 
         aggregate = workflow.split("  quality-gates:", 1)[1]
         self.assertIn("      - ffmpeg-runtime-reproducibility", aggregate)
