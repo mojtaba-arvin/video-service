@@ -521,20 +521,22 @@ def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
             yield None
             return
         context = None
-    if isinstance(headers, dict):
-        carrier = {
-            key: value for key, value in headers.items()
-            if key == "traceparent" and isinstance(value, str)
-        }
-        if carrier:
-            context = _PROPAGATOR.extract(carrier)
-            if kind == SpanKind.INTERNAL:
-                kind = SpanKind.CONSUMER
-    safe_name = (
-        name if isinstance(name, str) and name in _ALLOWED_SPAN_NAMES
-        else "workflow.operation"
-    )
-    tracer = _provider().get_tracer("video_streaming.durable_workflows", "1.0")
+        if isinstance(headers, dict):
+            carrier = {
+                key: value for key, value in headers.items()
+                if key == "traceparent" and isinstance(value, str)
+            }
+            if carrier:
+                context = _PROPAGATOR.extract(carrier)
+                if kind == SpanKind.INTERNAL:
+                    kind = SpanKind.CONSUMER
+        safe_name = (
+            name if isinstance(name, str) and name in _ALLOWED_SPAN_NAMES
+            else "workflow.operation"
+        )
+        tracer = _provider().get_tracer(
+            "video_streaming.durable_workflows", "1.0"
+        )
         with tracer.start_as_current_span(
             safe_name,
             context=context,
@@ -566,7 +568,6 @@ def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
         if trace_token is not None:
             _ACTIVE_TRACEPARENT.reset(trace_token)
         _ACTIVE_JOB_ID.reset(job_token)
-
 
 def _redact_task_exception(exception):
     """Remove exception messages/chains before Celery can log or serialize them.
