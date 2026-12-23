@@ -453,7 +453,11 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                     },
                 },
             }
+            self.assertEqual(len(accepted_at), 9)
             self.assertEqual(completed_jobs, 6)
+            self.assertGreater(
+                report["results"]["throughput_jobs_per_second"], 0
+            )
             self.assertEqual(idempotent_replays, 3)
             self.assertEqual(active_quota_rejections, 3)
             self.assertEqual(rate_limit_rejections, 3)
