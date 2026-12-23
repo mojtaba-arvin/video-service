@@ -8,7 +8,42 @@
 
 This document is an implementation inventory. It is not the target architecture and does not claim production deployment acceptance.
 
-> **Issue-state interpretation (2026-12-23):** Dated historical sections below preserve the Issue/PR state at the time they were written. They are audit history, not a live backlog. The repository's current executable provider work is [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613), which implements the mandatory provider contract required by Decision Document v2; the current v2 boundary reconciliation is [Issue #620](https://github.com/mojtaba-arvin/video-service/issues/620) / [PR #621](https://github.com/mojtaba-arvin/video-service/pull/621). The earlier repository documentation audit was [Issue #618](https://github.com/mojtaba-arvin/video-service/issues/618) / [PR #619](https://github.com/mojtaba-arvin/video-service/pull/619). The machine-maintained [#617 Bootstrap state record](https://github.com/mojtaba-arvin/video-service/issues/617) is not product work and must not be edited manually. Former deployment/host/receiver-only Issues are closed as not planned or completed; that closure does not convert missing external acceptance into a PASS.
+> **Issue-state interpretation (2026-12-23):** Dated historical sections below preserve the Issue/PR state at the time they were written. They are audit history, not a live backlog. #613 is the mandatory provider-contract implementation, not the only remaining provider production-readiness work. The current provider backlog is #622–#634 across proposed M5–M7, with #635 as the explicit T1.7 cross-repository smoke-test gate. Native milestone creation/assignment is still pending; see #636. The current v2 boundary reconciliation is [Issue #620](https://github.com/mojtaba-arvin/video-service/issues/620) / [PR #621](https://github.com/mojtaba-arvin/video-service/pull/621). The earlier repository documentation audit was [Issue #618](https://github.com/mojtaba-arvin/video-service/issues/618) / [PR #619](https://github.com/mojtaba-arvin/video-service/pull/619). The machine-maintained [#617 Bootstrap state record](https://github.com/mojtaba-arvin/video-service/issues/617) is not product work and must not be edited manually. Former deployment/host/receiver-only Issues are closed as not planned or completed; that closure does not convert missing external acceptance into a PASS.
+
+
+## Active provider production-readiness backlog — 2026-12-23
+
+The v2 boundary decision makes #613 mandatory provider-contract work; it does not mean that #613 is the only remaining provider production-readiness work. The following independent provider-owned work is now tracked:
+
+### M5 — Provider Runtime Performance & Cost Baseline
+- [#622](https://github.com/mojtaba-arvin/video-service/issues/622): qualify and pin the FFmpeg/runtime capability baseline.
+- [#623](https://github.com/mojtaba-arvin/video-service/issues/623): probe and publish only verified encoder/hardware capabilities; feed #613 discovery.
+- [#624](https://github.com/mojtaba-arvin/video-service/issues/624): expose measured per-output CPU/GPU/resource usage.
+- [#625](https://github.com/mojtaba-arvin/video-service/issues/625): measure codec economics on a representative, rights-approved corpus and qualified hardware.
+- [#626](https://github.com/mojtaba-arvin/video-service/issues/626): publish verified artifact byte accounting and advisory lifecycle metadata.
+
+### M6 — Provider Production Reliability
+- [#627](https://github.com/mojtaba-arvin/video-service/issues/627): staging durable-dispatch, identity, redelivery, reconciliation and rollback acceptance.
+- [#628](https://github.com/mojtaba-arvin/video-service/issues/628): deployed worker-host cgroup-v2 delegation acceptance.
+- [#629](https://github.com/mojtaba-arvin/video-service/issues/629): select and enforce a hard per-Attempt filesystem byte quota after host inspection.
+- [#630](https://github.com/mojtaba-arvin/video-service/issues/630): deterministic crash/restart, cancellation, timeout and redelivery chaos coverage.
+- [#631](https://github.com/mojtaba-arvin/video-service/issues/631): tenant-isolation, quota and rate-limit load evidence.
+- [#632](https://github.com/mojtaba-arvin/video-service/issues/632): bounded backpressure and graceful degradation under saturation.
+
+### M7 — Provider Observability & Alerting
+- [#633](https://github.com/mojtaba-arvin/video-service/issues/633): measured provider SLOs and an exercised staging alert receiver.
+- [#634](https://github.com/mojtaba-arvin/video-service/issues/634): verify correlation propagation across gRPC, durable events, Celery, FFmpeg, S3 and callbacks.
+
+### M2 contract completion
+- [#613](https://github.com/mojtaba-arvin/video-service/issues/613) remains the parent provider adapter contract implementation.
+- [#635](https://github.com/mojtaba-arvin/video-service/issues/635) is the explicit T1.7 cross-repository smoke-test gate; M2 cannot close until it passes.
+
+### Evidence and safety rules
+- Distinguish repository implementation, CI evidence, and deployed staging/worker-host acceptance. None substitutes for another.
+- Historical closed Issues are not reopened merely to represent external acceptance. Their remaining requirements are tracked by the replacement gates above.
+- Existing Prometheus, OpenTelemetry, dashboard, runbook, QoE and codec-pilot foundations are extended rather than duplicated.
+- Keep durable dispatch, cgroup-v2 enforcement, reapers, disk enforcement and production codec-default changes disabled until their individual acceptance evidence and owner approval exist.
+- The Analysis Engine owns orchestration, ASR/OCR/VLM, embeddings, Qdrant, Evidence and Engine cost/SLO decisions. This provider backlog must not absorb those responsibilities.
 
 ## 1. Runtime composition
 
