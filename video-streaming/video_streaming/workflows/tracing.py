@@ -110,6 +110,9 @@ _ALLOWED_SPAN_NAMES = frozenset({
     "workflow.execute_node",
     "workflow.relay_outbox",
     "workflow.reconcile_capacity_deferred_stages",
+    "workflow.webhook.deliver",
+    "workflow.webhook.secret.resolve",
+    "workflow.webhook.signing_secret.resolve",
 })
 
 
