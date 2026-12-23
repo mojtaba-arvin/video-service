@@ -28,6 +28,7 @@ def config(path):
     return SimpleNamespace(
         FFMPEG_CAPABILITY_REGISTRY_PATH=str(path),
         VIDEO_SERVICE_IMAGE_IDENTITY=IMAGE,
+        FFMPEG_BIN_PATH="ffmpeg",
         FFMPEG_CAPABILITY_SMOKE_TIMEOUT_SECONDS=5.0,
         FFMPEG_CAPABILITY_EVIDENCE_MAX_AGE_SECONDS=3600.0,
         FFMPEG_CAPABILITY_HEARTBEAT_MAX_AGE_SECONDS=120.0,
@@ -57,6 +58,17 @@ def verified_document(now=1000):
 
 
 class WorkerCapabilityRegistryTests(unittest.TestCase):
+    def test_configured_ffmpeg_must_match_the_probe_executable(self):
+        cfg = SimpleNamespace(FFMPEG_BIN_PATH="/opt/ffmpeg")
+        def resolve(path):
+            return {
+                "/opt/ffmpeg": "/opt/ffmpeg",
+                "ffmpeg": "/usr/bin/ffmpeg",
+            }.get(path)
+        with patch.object(registry.shutil, "which", side_effect=resolve):
+            with self.assertRaisesRegex(RuntimeError, "does not resolve"):
+                registry._configured_ffmpeg_executable(cfg)
+
     @patch("video_streaming.workflows.worker_capability_registry.probe_capabilities", return_value={
         "status": "candidate_inventory", "records": [], "devices": []
     })
