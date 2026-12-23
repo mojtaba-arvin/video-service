@@ -19,7 +19,9 @@ def run(*command: str) -> str:
         encoding="utf-8",
         errors="replace",
     )
-    return completed.stdout.strip()
+    # FFmpeg's informational inventories may be emitted on stderr depending
+    # on the build/logging configuration; retain both streams for evidence.
+    return (completed.stdout + "\\n" + completed.stderr).strip()
 
 
 def listed_capabilities(output: str) -> list[str]:
