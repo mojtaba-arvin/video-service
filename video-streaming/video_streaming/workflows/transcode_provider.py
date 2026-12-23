@@ -872,6 +872,7 @@ class TranscodeProviderApplicationService:
             raise TranscodeProviderError(
                 "RESOURCE_EXCEEDED",
                 "The tenant's active-job quota has been reached.",
+                retryable=True,
             ) from None
         except TenantQuotaPolicyMissing:
             raise TranscodeProviderError(
