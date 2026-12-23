@@ -15,7 +15,7 @@
 
 ## Milestone alignment — 2026-12-23
 
-The milestone lifecycle follows [Engineering Decision Document v2](../architecture/video-intelligence-infrastructure-v2.md). The only active provider milestone is M2; the other milestones below are closed and are not reopened by the separate Analysis Engine roadmap.
+The milestone lifecycle follows [Engineering Decision Document v2](../architecture/video-intelligence-infrastructure-v2.md). M2 remains active for the mandatory provider contract. M5–M7 are newly proposed active provider production-readiness tracks, independent of the Analysis Engine roadmap. Their native GitHub milestone records and issue assignments are an outstanding administrative step; do not infer milestone creation from this documentation.
 
 | Milestone | Status | Scope and current disposition |
 |---|---|---|
@@ -23,12 +23,49 @@ The milestone lifecycle follows [Engineering Decision Document v2](../architectu
 | M2 — Transcode Provider Adapter Contract | **Active** | Mandatory provider-side versioned gRPC contract and adapter. [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613) is the implementation task; [Issue #620](https://github.com/mojtaba-arvin/video-service/issues/620) tracks the boundary/documentation correction. |
 | M3 — Cost & QoE Evidence | Closed | Historical research/evidence remains preserved; it is not the active provider implementation queue. |
 | M4 — Delivery Extensions | Closed | Edge/JIT delivery extensions remain research/optional scope, not active execution work. |
+| M5 — Provider Runtime Performance & Cost Baseline | Proposed / awaiting native milestone creation | #622–#626; runtime qualification, verified capabilities, resource measurement, representative codec economics and artifact accounting. |
+| M6 — Provider Production Reliability | Proposed / awaiting native milestone creation | #627–#632; staging dispatch, deployed isolation, hard disk quotas, chaos, tenant load and saturation behavior. |
+| M7 — Provider Observability & Alerting | Proposed / awaiting native milestone creation | #633–#634; measured SLO/alert acceptance and end-to-end correlation. |
 
-The Analysis Engine P0–P5 sequence is a separate roadmap and does not change these provider milestone states. Do not mark M2 complete until #613's acceptance criteria, including the T1.7 cross-repository smoke test, are satisfied.
+The Analysis Engine P0–P5 sequence is a separate roadmap and does not change these provider milestone states. Do not mark M2 complete until #613 and the explicit T1.7 smoke test #635 pass.
 
 ## Current execution status — 2026-12-23
 
-The v0.2.0 release is complete and publicly pull-verified by immutable digest. It does not deliver the separate Engine or the mandatory provider adapter contract in #613. Keep #613 active in M2 until its own acceptance criteria pass. The current implementation/architecture gates below remain independent of release publication; do not activate optional runtime paths based on a successful release alone. Issue #430 was closed by the repository owner on 2026-12-22. No time-based retention or legal-hold policy was approved; the conservative default remains no automated expiry/deletion and preservation of published version tags/digests. Any future time-based cleanup policy should be tracked in a new owner-approved issue.
+## Active provider production-readiness backlog — 2026-12-23
+
+The v2 boundary decision makes #613 mandatory provider-contract work; it does not mean that #613 is the only remaining provider production-readiness work. The following independent provider-owned work is now tracked:
+
+### M5 — Provider Runtime Performance & Cost Baseline
+- [#622](https://github.com/mojtaba-arvin/video-service/issues/622): qualify and pin the FFmpeg/runtime capability baseline.
+- [#623](https://github.com/mojtaba-arvin/video-service/issues/623): probe and publish only verified encoder/hardware capabilities; feed #613 discovery.
+- [#624](https://github.com/mojtaba-arvin/video-service/issues/624): expose measured per-output CPU/GPU/resource usage.
+- [#625](https://github.com/mojtaba-arvin/video-service/issues/625): measure codec economics on a representative, rights-approved corpus and qualified hardware.
+- [#626](https://github.com/mojtaba-arvin/video-service/issues/626): publish verified artifact byte accounting and advisory lifecycle metadata.
+
+### M6 — Provider Production Reliability
+- [#627](https://github.com/mojtaba-arvin/video-service/issues/627): staging durable-dispatch, identity, redelivery, reconciliation and rollback acceptance.
+- [#628](https://github.com/mojtaba-arvin/video-service/issues/628): deployed worker-host cgroup-v2 delegation acceptance.
+- [#629](https://github.com/mojtaba-arvin/video-service/issues/629): select and enforce a hard per-Attempt filesystem byte quota after host inspection.
+- [#630](https://github.com/mojtaba-arvin/video-service/issues/630): deterministic crash/restart, cancellation, timeout and redelivery chaos coverage.
+- [#631](https://github.com/mojtaba-arvin/video-service/issues/631): tenant-isolation, quota and rate-limit load evidence.
+- [#632](https://github.com/mojtaba-arvin/video-service/issues/632): bounded backpressure and graceful degradation under saturation.
+
+### M7 — Provider Observability & Alerting
+- [#633](https://github.com/mojtaba-arvin/video-service/issues/633): measured provider SLOs and an exercised staging alert receiver.
+- [#634](https://github.com/mojtaba-arvin/video-service/issues/634): verify correlation propagation across gRPC, durable events, Celery, FFmpeg, S3 and callbacks.
+
+### M2 contract completion
+- [#613](https://github.com/mojtaba-arvin/video-service/issues/613) remains the parent provider adapter contract implementation.
+- [#635](https://github.com/mojtaba-arvin/video-service/issues/635) is the explicit T1.7 cross-repository smoke-test gate; M2 cannot close until it passes.
+
+### Evidence and safety rules
+- Distinguish repository implementation, CI evidence, and deployed staging/worker-host acceptance. None substitutes for another.
+- Historical closed Issues are not reopened merely to represent external acceptance. Their remaining requirements are tracked by the replacement gates above.
+- Existing Prometheus, OpenTelemetry, dashboard, runbook, QoE and codec-pilot foundations are extended rather than duplicated.
+- Keep durable dispatch, cgroup-v2 enforcement, reapers, disk enforcement and production codec-default changes disabled until their individual acceptance evidence and owner approval exist.
+- The Analysis Engine owns orchestration, ASR/OCR/VLM, embeddings, Qdrant, Evidence and Engine cost/SLO decisions. This provider backlog must not absorb those responsibilities.
+
+The v0.2.0 release is complete and publicly pull-verified by immutable digest. It does not deliver the separate Engine or the mandatory provider adapter contract in #613. Keep #613 and #635 active in M2 until their acceptance criteria pass. The additional provider production-readiness backlog is #622–#634, grouped under M5–M7. #636 coordinates documentation and milestone administration. These tracks are independent of release publication; do not activate optional runtime paths based on a successful release alone. Issue #430 was closed by the repository owner on 2026-12-22. No time-based retention or legal-hold policy was approved; the conservative default remains no automated expiry/deletion and preservation of published version tags/digests. Any future time-based cleanup policy should be tracked in a new owner-approved issue.
 
 
 ## Historical live reconciliation — 2026-12-22
