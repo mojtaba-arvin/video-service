@@ -4,7 +4,7 @@
 
 The production image uses Python 3.12.11 on Alpine 3.22, pinned to the OCI base manifest `python:3.12.11-alpine3.22@sha256:efcdfa6a6b2fd2afb9c7dfa9a5b288a6f68338b5cfdebe6b637d986067d85757`. CI verifies that the versioned tag still resolves to this digest, and the release workflow passes the digest explicitly. The FFmpeg package is pinned to Alpine's `ffmpeg=6.1.2-r2` package for the current baseline. The package is installed from the matching Alpine 3.22 repositories; the build fails closed if that exact package version is no longer available.
 
-The package pin is intentionally separate from the FFmpeg source version reported by `ffmpeg -version`. Qualification evidence records both, plus FFprobe, Python, Alpine, architecture, build configuration, encoder/decoder inventory, image size, and image build duration.
+The package pin is intentionally separate from the FFmpeg source version reported by `ffmpeg -version`. Qualification evidence records both, plus FFprobe, Python, Alpine, architecture, build configuration, encoder/decoder inventory, image size, and image build duration. The before/after comparison records full 40-character source commit SHAs: the pre-pin baseline must differ from the candidate, and the cached candidate build and no-cache rebuild must use the same SHA.
 
 ## Hardware capability boundary
 
