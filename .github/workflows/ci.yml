@@ -1159,8 +1159,23 @@ jobs:
           git archive "$BASELINE_SHA" .docker-compose/video-streaming | tar -x -C "$baseline_root"
           baseline_context="$baseline_root/.docker-compose/video-streaming"
           base_image_ref="python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}"
-          sed -i "s|^FROM python:3.12.11-alpine3.22$|ARG PYTHON_BASE_IMAGE=$base_image_ref\\
-          FROM \${PYTHON_BASE_IMAGE}|" "$baseline_context/Dockerfile"
+          python3 - "$baseline_context/Dockerfile" "$base_image_ref" <<'PY'
+          import sys
+          from pathlib import Path
+          dockerfile = Path(sys.argv[1])
+          source = dockerfile.read_text(encoding="utf-8")
+          original = "FROM python:3.12.11-alpine3.22"
+          if source.count(original) != 1:
+              raise SystemExit("baseline Dockerfile base image declaration is ambiguous")
+          dockerfile.write_text(
+              source.replace(
+                  original,
+                  "ARG PYTHON_BASE_IMAGE={}\\nFROM ${{PYTHON_BASE_IMAGE}}".format(sys.argv[2]),
+                  1,
+              ),
+              encoding="utf-8",
+          )
+          PY
           started_at=$(date +%s)
           docker buildx build \
             --no-cache \
@@ -1202,7 +1217,7 @@ jobs:
                   "base_image_digest": os.environ["BASE_IMAGE_DIGEST"],
                   "source_revision": os.environ["BASELINE_SHA"],
               }, handle, indent=2)
-              handle.write("\\n")
+              handle.write("\n")
           PY
 
       - name: Rebuild the pinned runtime without cache for reproducibility
@@ -1254,7 +1269,7 @@ jobs:
                   "base_image_digest": os.environ["BASE_IMAGE_DIGEST"],
                   "source_revision": os.environ["SOURCE_REVISION"],
               }, handle, indent=2)
-              handle.write("\\n")
+              handle.write("\n")
           PY
           python3 scripts/compare_ffmpeg_runtime_qualification.py \
             --baseline-runtime "$RUNNER_TEMP/ffmpeg-runtime-qualification/baseline/ffmpeg-runtime-qualification.json" \
