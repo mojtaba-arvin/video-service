@@ -12,6 +12,7 @@ import logging
 import os
 import platform
 import re
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -92,8 +93,28 @@ def _default_profiles(profile_ids: set):
     return selected
 
 
-def _current_ffmpeg_version(timeout: float = 3.0) -> str:
-    return_code, output = _run(["ffmpeg", "-version"], timeout)
+def _configured_ffmpeg_executable(config) -> str:
+    """Reject capability qualification when packaging uses another binary."""
+    configured = getattr(config, "FFMPEG_BIN_PATH", "ffmpeg")
+    if not isinstance(configured, str) or not configured.strip():
+        raise RuntimeError("FFMPEG_BIN_PATH is not configured")
+    configured_path = shutil.which(configured.strip())
+    path_path = shutil.which("ffmpeg")
+    if (
+        not configured_path
+        or not path_path
+        or os.path.realpath(configured_path) != os.path.realpath(path_path)
+    ):
+        raise RuntimeError(
+            "FFMPEG_BIN_PATH does not resolve to the capability-probe FFmpeg executable"
+        )
+    return configured_path
+
+
+def _current_ffmpeg_version(config=None, timeout: float = 3.0) -> str:
+    config = _settings(config)
+    executable = _configured_ffmpeg_executable(config)
+    return_code, output = _run([executable, "-version"], timeout)
     if return_code != 0 or not output:
         raise RuntimeError("FFmpeg version command failed")
     return output.splitlines()[0]
@@ -131,7 +152,7 @@ def register_worker_capabilities(
         return {"status": "unavailable", "reason": "no configured profiles match the provider catalog"}
 
     try:
-        ffmpeg_version = _current_ffmpeg_version()
+        ffmpeg_version = _current_ffmpeg_version(config=config)
         architecture = platform.machine()
         generated = now_unix
         inventory = probe_capabilities(image_identity)
