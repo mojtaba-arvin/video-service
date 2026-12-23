@@ -26,6 +26,12 @@ class FakeContext:
     def abort(self, code, details):
         raise AbortCall(code, details)
 
+    def set_code(self, code):
+        self.code = code
+
+    def set_details(self, details):
+        self.details = details
+
 
 class FakeRepository:
     def __init__(self):
@@ -398,18 +404,27 @@ class OperationsAdminRpcTests(unittest.TestCase):
         self.assertTrue(current.max_submissions_per_minute_available)
         self.assertEqual(current.reason, "Rate policy update")
 
-    def test_submission_rate_limit_has_a_distinct_grpc_error(self):
+    def test_submission_rate_limit_sets_resource_exhausted_on_the_wire(self):
+        context = FakeContext()
         with self.assertRaises(
             exceptions.TenantSubmissionRateExceededException
         ) as caught:
-            Streaming._exception_handler(TenantSubmissionRateExceeded())
+            Streaming._exception_handler(TenantSubmissionRateExceeded(), context)
         self.assertEqual(
             caught.exception.status_code, grpc.StatusCode.RESOURCE_EXHAUSTED
         )
+        self.assertEqual(context.code, grpc.StatusCode.RESOURCE_EXHAUSTED)
         self.assertEqual(
-            caught.exception.message,
+            context.details,
             "Tenant submission rate limit has been reached",
         )
+
+    def test_active_job_quota_sets_resource_exhausted_on_the_wire(self):
+        from video_streaming.workflows.domain import TenantQuotaExceeded
+        context = FakeContext()
+        with self.assertRaises(exceptions.TenantJobQuotaExceededException):
+            Streaming._exception_handler(TenantQuotaExceeded(), context)
+        self.assertEqual(context.code, grpc.StatusCode.RESOURCE_EXHAUSTED)
 
     @patch(
         "video_streaming.grpc.servicers.mixins.operations_admin.get_workflow_repository"
