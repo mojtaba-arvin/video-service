@@ -537,6 +537,9 @@ class TranscodeProviderApplicationService:
                 "PERMISSION_DENIED",
                 "tenant_id does not match the authenticated tenant.",
             )
+        # Keep the durable-dispatch, tenant-policy and output-namespace
+        # readiness gate for both new admissions and accepted replays.
+        self._require_provider_ready(principal)
         idempotency_key = _validate_idempotency_key(idempotency_key)
         reference_id = _validate_reference_id(client_reference_id)
         if resource_budget is not None:
@@ -641,7 +644,6 @@ class TranscodeProviderApplicationService:
         if existing_job_id is not None:
             return SubmitJobResult(job_id=existing_job_id, created=False)
 
-        self._require_provider_ready(principal)
         try:
             authorize_tenant_storage_reference(
                 principal, input_bucket, input_key, "input"
