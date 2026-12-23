@@ -1,0 +1,246 @@
+"""Tests for the external Transcode Provider application adapter."""
+
+import re
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from video_streaming.security import AuthorizationError
+from video_streaming.workflows.transcode_provider import (
+    TranscodeProviderApplicationService,
+    TranscodeProviderError,
+    get_supported_output_profiles,
+    parse_s3_uri,
+    resolve_output_profile,
+)
+
+
+class TranscodeProviderApplicationTests(unittest.TestCase):
+    def setUp(self):
+        self.principal = SimpleNamespace(
+            tenant_id="tenant-a",
+            issuer="https://issuer.example.test/",
+            subject="provider-test",
+        )
+        self.repository = Mock()
+        self.config = SimpleNamespace(
+            WORKFLOW_DURABLE_DISPATCH_ENABLED=True,
+            TENANT_JOB_QUOTA_ENFORCEMENT_ENABLED=True,
+            WEBHOOK_ALLOW_LOOPBACK_CALLBACKS=False,
+        )
+        self.service = TranscodeProviderApplicationService(
+            repository=self.repository,
+            config=self.config,
+            secret_key_provider_factory=lambda: object(),
+        )
+        self.profile = next(
+            profile for profile in get_supported_output_profiles()
+            if profile.codec == "h264"
+            and profile.packaging == "hls"
+            and profile.quality_name == "720p"
+        )
+        self.profile_request = {
+            "codec": self.profile.codec,
+            "packaging": self.profile.packaging,
+            "width": self.profile.width,
+            "height": self.profile.height,
+            "video_bitrate_bps": self.profile.video_bitrate_bps,
+            "audio_bitrate_bps": self.profile.audio_bitrate_bps,
+        }
+
+    def provider_patches(self):
+        return (
+            patch(
+                "video_streaming.workflows.transcode_provider._tenant_storage_entries",
+                return_value=[{
+                    "bucket": "deliverables",
+                    "prefix": "tenant-a/",
+                }],
+            ),
+            patch(
+                "video_streaming.workflows.transcode_provider.authorize_tenant_storage_reference"
+            ),
+        )
+
+    def test_s3_uri_parser_accepts_only_object_references(self):
+        self.assertEqual(
+            parse_s3_uri("s3://source/incoming/video%20one.mp4"),
+            ("source", "incoming/video one.mp4"),
+        )
+        for invalid in (
+            "",
+            "https://source/incoming/video.mp4",
+            "s3://source",
+            "s3://source/",
+            "s3://user@source/key",
+            "s3://source/key?versionId=1",
+            "s3://source/key#fragment",
+            "s3://source//key",
+        ):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(TranscodeProviderError) as raised:
+                    parse_s3_uri(invalid)
+                self.assertEqual(raised.exception.code, "INVALID_INPUT")
+
+    def test_profile_registry_is_source_backed_and_rejects_av1_and_cmaf(self):
+        profiles = get_supported_output_profiles()
+        self.assertTrue(profiles)
+        self.assertTrue(any(
+            item.codec == "h264" and item.packaging == "hls"
+            for item in profiles
+        ))
+        self.assertTrue(any(
+            item.codec == "hevc" and item.packaging == "dash"
+            for item in profiles
+        ))
+        with self.assertRaises(TranscodeProviderError) as codec_error:
+            resolve_output_profile("av1", "hls", 1280, 720, 1_000_000)
+        self.assertEqual(codec_error.exception.code, "INVALID_INPUT")
+        with self.assertRaises(TranscodeProviderError) as packaging_error:
+            resolve_output_profile("h264", "cmaf", 1280, 720, 1_000_000)
+        self.assertEqual(packaging_error.exception.code, "INVALID_INPUT")
+
+    @patch("video_streaming.workflows.transcode_provider.build_vod_execution_plan")
+    @patch("video_streaming.workflows.transcode_provider.SubmitJobService")
+    def test_submit_uses_durable_plan_tenant_storage_and_idempotency(
+        self, submit_service_class, build_plan
+    ):
+        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        submit_service_class.return_value.execute.return_value = SimpleNamespace(
+            job_id="job-accepted", created=True
+        )
+        storage_entries, storage_authorization = self.provider_patches()
+        with storage_entries, storage_authorization as authorize:
+            result = self.service.submit(
+                principal=self.principal,
+                tenant_id="tenant-a",
+                input_uri="s3://source/incoming/video.mp4",
+                output_profile=self.profile_request,
+                idempotency_key="client-key-001",
+                client_reference_id="catalog-ingest-42",
+            )
+
+        self.assertEqual(result.job_id, "job-accepted")
+        self.assertTrue(result.created)
+        command = submit_service_class.return_value.execute.call_args.args[0]
+        self.assertEqual(command.execution_backend, "durable_vod_v1")
+        self.assertTrue(command.enqueue_dispatch)
+        self.assertEqual(command.idempotency_key, "client-key-001")
+        self.assertEqual(command.reference_id, "catalog-ingest-42")
+        self.assertEqual(command.secret_envelopes, ())
+        self.assertEqual(
+            command.metadata["provider_contract_version"], "v1"
+        )
+        self.assertEqual(
+            command.metadata["result_details"]["no_watermarked_playlists_ids"],
+            ["p0"],
+        )
+        self.assertEqual(command.execution_plan, build_plan.return_value)
+        self.assertRegex(command.request_hash, re.compile(r"^[0-9a-f]{64}$"))
+        self.assertTrue(command.outbox_dedupe_key.startswith("workflow.dispatch:"))
+        self.assertEqual(authorize.call_count, 2)
+        output_reference = authorize.call_args_list[1].args
+        self.assertEqual(output_reference[1], "deliverables")
+        self.assertIn("tenant-a/transcode-provider/v1/", output_reference[2])
+        self.assertTrue(output_reference[2].endswith("/master.m3u8"))
+
+    @patch("video_streaming.workflows.transcode_provider.build_vod_execution_plan")
+    @patch("video_streaming.workflows.transcode_provider.prepare_secret")
+    @patch("video_streaming.workflows.transcode_provider.resolve_webhook_target")
+    @patch("video_streaming.workflows.transcode_provider.SubmitJobService")
+    def test_callback_url_and_signing_secret_are_encrypted_and_referenced(
+        self, submit_service_class, resolve_target, prepare, build_plan
+    ):
+        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        submit_service_class.return_value.execute.return_value = SimpleNamespace(
+            job_id="job-callback", created=True
+        )
+        prepare.side_effect = [
+            SimpleNamespace(secret_id="callback-secret-ref"),
+            SimpleNamespace(secret_id="signing-secret-ref"),
+        ]
+        storage_entries, storage_authorization = self.provider_patches()
+        with storage_entries, storage_authorization:
+            self.service.submit(
+                principal=self.principal,
+                tenant_id="tenant-a",
+                input_uri="s3://source/incoming/video.mp4",
+                output_profile=self.profile_request,
+                idempotency_key="client-key-callback",
+                callback_url="https://callback.example.test/transcode",
+                callback_signing_secret="s" * 32,
+            )
+
+        self.assertEqual(prepare.call_count, 2)
+        plan_kwargs = build_plan.call_args.kwargs
+        self.assertEqual(
+            plan_kwargs["webhook_secret_ref"], "callback-secret-ref"
+        )
+        self.assertEqual(
+            plan_kwargs["webhook_signing_secret_ref"], "signing-secret-ref"
+        )
+        command = submit_service_class.return_value.execute.call_args.args[0]
+        self.assertEqual(len(command.secret_envelopes), 2)
+        self.assertNotIn(
+            "https://callback.example.test/transcode",
+            repr(command.metadata),
+        )
+        self.assertNotIn("s" * 32, repr(command.metadata))
+
+    def test_resource_budget_is_rejected_instead_of_silently_ignored(self):
+        storage_entries, _storage_authorization = self.provider_patches()
+        with storage_entries:
+            with self.assertRaises(TranscodeProviderError) as raised:
+                self.service.submit(
+                    principal=self.principal,
+                    tenant_id="tenant-a",
+                    input_uri="s3://source/incoming/video.mp4",
+                    output_profile=self.profile_request,
+                    idempotency_key="client-key-budget",
+                    resource_budget={
+                        "max_cpu_seconds": 300,
+                        "max_memory_bytes": 2 * 1024 * 1024 * 1024,
+                    },
+                )
+        self.assertEqual(raised.exception.code, "RESOURCE_EXCEEDED")
+
+    def test_signing_secret_requires_callback_url(self):
+        storage_entries, _storage_authorization = self.provider_patches()
+        with storage_entries:
+            with self.assertRaises(TranscodeProviderError) as raised:
+                self.service.submit(
+                    principal=self.principal,
+                    tenant_id="tenant-a",
+                    input_uri="s3://source/incoming/video.mp4",
+                    output_profile=self.profile_request,
+                    idempotency_key="client-key-signing",
+                    callback_signing_secret="s" * 32,
+                )
+        self.assertEqual(raised.exception.code, "INVALID_INPUT")
+
+    def test_capabilities_report_provider_and_callback_readiness(self):
+        storage_entries, _storage_authorization = self.provider_patches()
+        with storage_entries:
+            capabilities = self.service.capabilities(
+                self.principal, "tenant-a"
+            )
+        self.assertTrue(capabilities["provider_ready"])
+        self.assertTrue(capabilities["durable_jobs_supported"])
+        self.assertTrue(capabilities["callback_supported"])
+        self.assertTrue(capabilities["callback_signing_supported"])
+
+    @patch("video_streaming.workflows.transcode_provider.GetJobStatusService")
+    def test_cross_tenant_status_lookup_is_not_found(self, status_service):
+        status_service.return_value.execute.side_effect = AuthorizationError(
+            "resource not found or access denied"
+        )
+        with self.assertRaises(TranscodeProviderError) as raised:
+            self.service.get_status(
+                "11111111-1111-4111-8111-111111111111",
+                self.principal,
+            )
+        self.assertEqual(raised.exception.code, "NOT_FOUND")
+
+
+if __name__ == "__main__":
+    unittest.main()
