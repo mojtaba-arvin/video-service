@@ -101,7 +101,13 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
         ])
         self.assertEqual(message["queue"], "workflow-control")
         self.assertEqual(message["task_id"], "workflow-plan-{}".format(self.outbox_id))
-        self.assertEqual(set(message), {"args", "task_id", "queue"})
+        self.assertEqual(
+            set(message), {"args", "task_id", "queue", "headers"}
+        )
+        self.assertEqual(message["headers"]["job_id"], self.job_id)
+        self.assertTrue(
+            set(message["headers"]).issubset({"job_id", "traceparent"})
+        )
         self.assertNotIn("plan", message)
         self.assertEqual(
             self.repository.get_outbox_snapshot(self.outbox_id)["state"],
@@ -162,7 +168,13 @@ class WorkflowOutboxRelayTests(unittest.TestCase):
                 execution_plan_sha256(plan),
             ],
         )
-        self.assertEqual(set(message), {"args", "task_id", "queue"})
+        self.assertEqual(
+            set(message), {"args", "task_id", "queue", "headers"}
+        )
+        self.assertEqual(message["headers"]["job_id"], job_id)
+        self.assertTrue(
+            set(message["headers"]).issubset({"job_id", "traceparent"})
+        )
         serialized_message = repr(message)
         assert_canary_absent(
             self, "opaque-callback-reference", serialized_message,
