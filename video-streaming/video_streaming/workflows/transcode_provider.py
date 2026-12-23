@@ -33,6 +33,7 @@ from video_streaming.workflows.application import (
     SubmitJobResult,
     SubmitJobService,
     _tenant_storage_entries,
+    _safe_storage_prefix,
     authorize_tenant_storage_reference,
 )
 from video_streaming.workflows.domain import (
@@ -53,6 +54,21 @@ CONTRACT_VERSION = "v1"
 COMPATIBILITY_WINDOW_DAYS = 365
 DEPRECATION_NOTICE_DAYS = 90
 OUTPUT_ID = CacheKeysTemplates.PLAYLIST_OUTPUT_ID.format(number=0)
+
+
+def _is_valid_output_namespace(entry):
+    """Match the storage destination constraints used by authorization."""
+    if not isinstance(entry, dict):
+        return False
+    bucket = entry.get("bucket")
+    prefix = entry.get("prefix")
+    return (
+        isinstance(bucket, str)
+        and bool(bucket.strip())
+        and len(bucket) <= 255
+        and not any(ord(char) < 32 for char in bucket)
+        and _safe_storage_prefix(prefix)
+    )
 
 RESOURCE_BUDGET_POLICY = (
     "Caller-specific CPU and memory ceilings are not enforceable in provider "
@@ -503,10 +519,7 @@ class TranscodeProviderApplicationService:
         except (AuthorizationError, RuntimeError):
             entries = []
         if not any(
-            isinstance(entry, dict)
-            and isinstance(entry.get("bucket"), str)
-            and isinstance(entry.get("prefix"), str)
-            and entry.get("prefix", "").endswith("/")
+            _is_valid_output_namespace(entry)
             for entry in entries
         ):
             raise TranscodeProviderError(
@@ -546,10 +559,7 @@ class TranscodeProviderApplicationService:
         try:
             entries = _tenant_storage_entries(principal, "output")
             output_namespace_available = any(
-                isinstance(entry, dict)
-                and isinstance(entry.get("bucket"), str)
-                and isinstance(entry.get("prefix"), str)
-                and entry.get("prefix", "").endswith("/")
+                _is_valid_output_namespace(entry)
                 for entry in entries
             )
         except Exception:
