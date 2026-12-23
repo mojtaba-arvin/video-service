@@ -429,6 +429,7 @@ jobs:
       - name: Run regression suite
         env:
           PYTHONPATH: video-streaming
+          VIDEO_STREAMING_REQUIRE_GRPC_TESTS: "1"
         run: python -m unittest discover -s video-streaming/tests -v
 
   vod-e2e:
