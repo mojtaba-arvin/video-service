@@ -13,7 +13,7 @@ This index separates the authoritative greenfield target, the existing provider'
 5. [Engineering Decision Document v2](architecture/video-intelligence-infrastructure-v2.md) — mandatory #613 provider work, contract and cross-repository execution order.
 6. [Analysis Engine technical architecture](architecture/video-intelligence-infrastructure.md) — binding Engine design and P0–P5 technical sequence.
 7. [Transcode Provider vision](architecture/vision.md) — scope of this repository only.
-7. [Product release contract](release/product-release-contract.md) — version, image, provenance, and release identity.
+8. [Product release contract](release/product-release-contract.md) — version, image, provenance, and release identity.
 
 ## Architecture and decisions
 
