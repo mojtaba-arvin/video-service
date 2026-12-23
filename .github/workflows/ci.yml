@@ -1068,18 +1068,25 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      - name: Expose GitHub runtime for BuildKit cache
+        uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+
       - name: Build the production runtime image with a persistent layer cache
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: ./.docker-compose/video-streaming
-          load: true
-          pull: true
-          tags: video-service-runtime-ci
-          build-args: |
-            PRODUCT_VERSION=${{ steps.release-identity.outputs.product_version }}
-            VCS_REF=${{ github.sha }}
-          cache-from: type=gha,scope=video-service-runtime
-          cache-to: type=gha,scope=video-service-runtime,mode=max
+        id: build-runtime
+        run: |
+          started_at=$(date +%s)
+          docker buildx build \
+            --pull \
+            --load \
+            --tag video-service-runtime-ci \
+            --build-arg "PRODUCT_VERSION=${{ steps.release-identity.outputs.product_version }}" \
+            --build-arg "VCS_REF=${{ github.sha }}" \
+            --build-arg "FFMPEG_PACKAGE_VERSION=6.1.2-r2" \
+            --cache-from type=gha,scope=video-service-runtime \
+            --cache-to type=gha,scope=video-service-runtime,mode=max \
+            --file .docker-compose/video-streaming/Dockerfile \
+            .docker-compose/video-streaming
+          echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
 
       - name: Verify OCI source identity labels
         env:
@@ -1098,6 +1105,40 @@ jobs:
             ffprobe -version
             circusd --version
           '
+
+      - name: Qualify FFmpeg runtime and capture encoder inventory
+        env:
+          FFMPEG_PACKAGE_VERSION: 6.1.2-r2
+          IMAGE_BUILD_DURATION_SECONDS: ${{ steps.build-runtime.outputs.duration_seconds }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ffmpeg-runtime-qualification"
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_runtime.py:/tmp/qualify_ffmpeg_runtime.py:ro" \
+            --volume "$RUNNER_TEMP/ffmpeg-runtime-qualification:/out" \
+            --entrypoint python video-service-runtime-ci \
+            /tmp/qualify_ffmpeg_runtime.py \
+            --expected-package-version "$FFMPEG_PACKAGE_VERSION" \
+            --output /out/ffmpeg-runtime-qualification.json
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          image = subprocess.check_output(
+              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-ci"],
+              text=True,
+          ).strip()
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "ffmpeg-runtime-qualification", "image-metrics.json"), "w", encoding="utf-8") as handle:
+              json.dump({"image_size_bytes": int(image), "build_duration_seconds": int(os.environ["IMAGE_BUILD_DURATION_SECONDS"])}, handle, indent=2)
+              handle.write("\n")
+          PY
+
+      - name: Upload FFmpeg runtime qualification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ffmpeg-runtime-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ffmpeg-runtime-qualification/
+          if-no-files-found: warn
 
       - name: Import the mounted application under the production runtime
         run: |

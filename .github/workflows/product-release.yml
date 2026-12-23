@@ -124,6 +124,7 @@ jobs:
             --platform linux/amd64 \
             --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
             --build-arg "VCS_REF=$SOURCE_SHA" \
+            --build-arg "FFMPEG_PACKAGE_VERSION=6.1.2-r2" \
             --tag "$IMAGE:${{ steps.identity.outputs.version_tag }}" \
             --tag "$IMAGE:${{ steps.identity.outputs.source_tag }}" \
             --file .docker-compose/video-streaming/Dockerfile \
