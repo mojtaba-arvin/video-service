@@ -1065,10 +1065,250 @@ jobs:
             -p 'test_capacity_reservations_schema.py' \
             -v
 
+  ffmpeg-runtime-reproducibility:
+    name: FFmpeg runtime reproducibility (Python 3.12)
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.runtime_qualification == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Read canonical product version
+        id: release-identity
+        run: python3 scripts/check_product_version.py --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Capture the Python Alpine base manifest digest
+        id: base-image
+        run: |
+          digest="$(docker buildx imagetools inspect python:3.12.11-alpine3.22 | awk '/^Digest:/ {print $2; exit}')"
+          test "$digest" != "sha256:"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Expose GitHub runtime for BuildKit cache
+        uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+
+      - name: Build the current candidate runtime with a persistent layer cache
+        id: build-runtime
+        run: |
+          started_at=$(date +%s)
+          docker buildx build \
+            --pull \
+            --load \
+            --tag video-service-runtime-current-qualification \
+            --build-arg "PRODUCT_VERSION=${{ steps.release-identity.outputs.product_version }}" \
+            --build-arg "VCS_REF=${{ github.event.pull_request.head.sha || github.sha }}" \
+            --build-arg "FFMPEG_PACKAGE_VERSION=6.1.2-r2" \
+            --build-arg "PYTHON_BASE_IMAGE=python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}" \
+            --cache-from type=gha,scope=video-service-runtime-reproducibility \
+            --cache-to type=gha,scope=video-service-runtime-reproducibility,mode=max \
+            --file .docker-compose/video-streaming/Dockerfile \
+            .docker-compose/video-streaming
+          echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
+
+      - name: Verify OCI source identity labels
+        env:
+          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
+          VCS_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' video-service-runtime-ci)" = "$PRODUCT_VERSION"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' video-service-runtime-ci)" = "$VCS_REF"
+
+      - name: Smoke-test current runtime and media tools
+        run: |
+          docker run --rm --entrypoint /bin/sh video-service-runtime-ci -ec '
+            python --version
+            python -c "import asgiref, boto3, celery, circus, cryptography, gevent, grpc, psutil, psycopg2, sqlalchemy, zmq"
+            ffmpeg -version
+            ffprobe -version
+            circusd --version
+          '
+
+      - name: Qualify FFmpeg runtime and capture encoder inventory
+        env:
+          FFMPEG_PACKAGE_VERSION: 6.1.2-r2
+          IMAGE_BUILD_DURATION_SECONDS: ${{ steps.build-runtime.outputs.duration_seconds }}
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_IMAGE_DIGEST: ${{ steps.base-image.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ffmpeg-runtime-reproducibility"
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_runtime.py:/tmp/qualify_ffmpeg_runtime.py:ro" \
+            --volume "$RUNNER_TEMP/ffmpeg-runtime-reproducibility:/out" \
+            --entrypoint python video-service-runtime-ci \
+            /tmp/qualify_ffmpeg_runtime.py \
+            --expected-package-version "$FFMPEG_PACKAGE_VERSION" \
+            --output /out/ffmpeg-runtime-reproducibility.json
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          image = subprocess.check_output(
+              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-ci"],
+              text=True,
+          ).strip()
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "ffmpeg-runtime-reproducibility", "image-metrics.json"), "w", encoding="utf-8") as handle:
+              json.dump({
+                  "image_size_bytes": int(image),
+                  "build_duration_seconds": int(os.environ["IMAGE_BUILD_DURATION_SECONDS"]),
+                  "base_image_digest": os.environ["BASE_IMAGE_DIGEST"],
+                  "source_revision": os.environ["SOURCE_REVISION"],
+              }, handle, indent=2)
+              handle.write("\n")
+          PY
+
+      - name: Build the pre-pin FFmpeg baseline image without cache
+        id: build-baseline
+        env:
+          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
+          BASELINE_SHA: 1d1c5c44aca41eda8e97451bf6d6c02bed2b1a81
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASELINE_SHA"
+          baseline_root="$RUNNER_TEMP/ffmpeg-baseline-context"
+          mkdir -p "$baseline_root"
+          git archive "$BASELINE_SHA" .docker-compose/video-streaming | tar -x -C "$baseline_root"
+          baseline_context="$baseline_root/.docker-compose/video-streaming"
+          base_image_ref="python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}"
+          python3 - "$baseline_context/Dockerfile" "$base_image_ref" <<'PY'
+          import sys
+          from pathlib import Path
+          dockerfile = Path(sys.argv[1])
+          source = dockerfile.read_text(encoding="utf-8")
+          original = "FROM python:3.12.11-alpine3.22"
+          if source.count(original) != 1:
+              raise SystemExit("baseline Dockerfile base image declaration is ambiguous")
+          dockerfile.write_text(
+              source.replace(
+                  original,
+                  "FROM {}".format(sys.argv[2]),
+                  1,
+              ),
+              encoding="utf-8",
+          )
+          PY
+          started_at=$(date +%s)
+          docker buildx build \
+            --no-cache \
+            --load \
+            --tag video-service-runtime-baseline-qualification \
+            --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
+            --build-arg "VCS_REF=$BASELINE_SHA" \
+            --file "$baseline_context/Dockerfile" \
+            "$baseline_context"
+          echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
+          echo "context=$baseline_context" >> "$GITHUB_OUTPUT"
+
+      - name: Qualify pre-pin baseline image and capture before metrics
+        env:
+          BASELINE_SHA: 1d1c5c44aca41eda8e97451bf6d6c02bed2b1a81
+          IMAGE_BUILD_DURATION_SECONDS: ${{ steps.build-baseline.outputs.duration_seconds }}
+          BASE_IMAGE_DIGEST: ${{ steps.base-image.outputs.digest }}
+        run: |
+          output_dir="$RUNNER_TEMP/ffmpeg-runtime-reproducibility/baseline"
+          mkdir -p "$output_dir"
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_runtime.py:/tmp/qualify_ffmpeg_runtime.py:ro" \
+            --volume "$output_dir:/out" \
+            --entrypoint python video-service-runtime-baseline \
+            /tmp/qualify_ffmpeg_runtime.py --output /out/ffmpeg-runtime-reproducibility.json
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          image = subprocess.check_output(
+              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-baseline"],
+              text=True,
+          ).strip()
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "ffmpeg-runtime-reproducibility", "baseline", "image-metrics.json"), "w", encoding="utf-8") as handle:
+              json.dump({
+                  "image_size_bytes": int(image),
+                  "build_duration_seconds": int(os.environ["IMAGE_BUILD_DURATION_SECONDS"]),
+                  "base_image_digest": os.environ["BASE_IMAGE_DIGEST"],
+                  "source_revision": os.environ["BASELINE_SHA"],
+              }, handle, indent=2)
+              handle.write("\n")
+          PY
+
+      - name: Rebuild the pinned runtime without cache for reproducibility
+        id: build-runtime-repro
+        env:
+          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
+          VCS_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          started_at=$(date +%s)
+          docker buildx build \
+            --no-cache \
+            --load \
+            --tag video-service-runtime-rebuild-qualification \
+            --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
+            --build-arg "VCS_REF=$VCS_REF" \
+            --build-arg "FFMPEG_PACKAGE_VERSION=6.1.2-r2" \
+            --build-arg "PYTHON_BASE_IMAGE=python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}" \
+            --file .docker-compose/video-streaming/Dockerfile \
+            .docker-compose/video-streaming
+          echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
+
+      - name: Qualify no-cache rebuild and compare runtime evidence
+        env:
+          IMAGE_BUILD_DURATION_SECONDS: ${{ steps.build-runtime-repro.outputs.duration_seconds }}
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_IMAGE_DIGEST: ${{ steps.base-image.outputs.digest }}
+        run: |
+          output_dir="$RUNNER_TEMP/ffmpeg-runtime-reproducibility/rebuild"
+          mkdir -p "$output_dir"
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_runtime.py:/tmp/qualify_ffmpeg_runtime.py:ro" \
+            --volume "$output_dir:/out" \
+            --entrypoint python video-service-runtime-repro \
+            /tmp/qualify_ffmpeg_runtime.py \
+            --expected-package-version 6.1.2-r2 \
+            --output /out/ffmpeg-runtime-reproducibility.json
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          image = subprocess.check_output(
+              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-repro"],
+              text=True,
+          ).strip()
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "ffmpeg-runtime-reproducibility", "rebuild", "image-metrics.json"), "w", encoding="utf-8") as handle:
+              json.dump({
+                  "image_size_bytes": int(image),
+                  "build_duration_seconds": int(os.environ["IMAGE_BUILD_DURATION_SECONDS"]),
+                  "base_image_digest": os.environ["BASE_IMAGE_DIGEST"],
+                  "source_revision": os.environ["SOURCE_REVISION"],
+              }, handle, indent=2)
+              handle.write("\n")
+          PY
+          python3 scripts/compare_ffmpeg_runtime_qualification.py \
+            --baseline-runtime "$RUNNER_TEMP/ffmpeg-runtime-reproducibility/baseline/ffmpeg-runtime-reproducibility.json" \
+            --baseline-metrics "$RUNNER_TEMP/ffmpeg-runtime-reproducibility/baseline/image-metrics.json" \
+            --current-runtime "$RUNNER_TEMP/ffmpeg-runtime-reproducibility/ffmpeg-runtime-reproducibility.json" \
+            --current-metrics "$RUNNER_TEMP/ffmpeg-runtime-reproducibility/image-metrics.json" \
+            --rebuild-runtime "$output_dir/ffmpeg-runtime-reproducibility.json" \
+            --rebuild-metrics "$output_dir/image-metrics.json" \
+            --output "$RUNNER_TEMP/ffmpeg-runtime-reproducibility/reproducibility-comparison.json"
+
+      - name: Upload FFmpeg runtime qualification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ffmpeg-runtime-reproducibility-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ffmpeg-runtime-reproducibility/
+          if-no-files-found: warn
+
+
   container-runtime:
     name: Container runtime build (Python 3.12)
     needs: [detect-changes]
-    if: needs.detect-changes.outputs.runtime == 'true' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.runtime_qualification == 'true')
+    if: needs.detect-changes.outputs.runtime == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1164,145 +1404,14 @@ jobs:
               handle.write("\n")
           PY
 
-      - name: Build the pre-pin FFmpeg baseline image without cache
-        id: build-baseline
-        env:
-          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
-          BASELINE_SHA: 1d1c5c44aca41eda8e97451bf6d6c02bed2b1a81
-        run: |
-          git fetch --no-tags --depth=1 origin "$BASELINE_SHA"
-          baseline_root="$RUNNER_TEMP/ffmpeg-baseline-context"
-          mkdir -p "$baseline_root"
-          git archive "$BASELINE_SHA" .docker-compose/video-streaming | tar -x -C "$baseline_root"
-          baseline_context="$baseline_root/.docker-compose/video-streaming"
-          base_image_ref="python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}"
-          python3 - "$baseline_context/Dockerfile" "$base_image_ref" <<'PY'
-          import sys
-          from pathlib import Path
-          dockerfile = Path(sys.argv[1])
-          source = dockerfile.read_text(encoding="utf-8")
-          original = "FROM python:3.12.11-alpine3.22"
-          if source.count(original) != 1:
-              raise SystemExit("baseline Dockerfile base image declaration is ambiguous")
-          dockerfile.write_text(
-              source.replace(
-                  original,
-                  "FROM {}".format(sys.argv[2]),
-                  1,
-              ),
-              encoding="utf-8",
-          )
-          PY
-          started_at=$(date +%s)
-          docker buildx build \
-            --no-cache \
-            --load \
-            --tag video-service-runtime-baseline \
-            --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
-            --build-arg "VCS_REF=$BASELINE_SHA" \
-            --file "$baseline_context/Dockerfile" \
-            "$baseline_context"
-          echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
-          echo "context=$baseline_context" >> "$GITHUB_OUTPUT"
-
-      - name: Qualify pre-pin baseline image and capture before metrics
-        env:
-          BASELINE_SHA: 1d1c5c44aca41eda8e97451bf6d6c02bed2b1a81
-          IMAGE_BUILD_DURATION_SECONDS: ${{ steps.build-baseline.outputs.duration_seconds }}
-          BASE_IMAGE_DIGEST: ${{ steps.base-image.outputs.digest }}
-        run: |
-          output_dir="$RUNNER_TEMP/ffmpeg-runtime-qualification/baseline"
-          mkdir -p "$output_dir"
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_runtime.py:/tmp/qualify_ffmpeg_runtime.py:ro" \
-            --volume "$output_dir:/out" \
-            --entrypoint python video-service-runtime-baseline \
-            /tmp/qualify_ffmpeg_runtime.py --output /out/ffmpeg-runtime-qualification.json
-          python3 - <<'PY'
-          import json
-          import os
-          import subprocess
-          image = subprocess.check_output(
-              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-baseline"],
-              text=True,
-          ).strip()
-          with open(os.path.join(os.environ["RUNNER_TEMP"], "ffmpeg-runtime-qualification", "baseline", "image-metrics.json"), "w", encoding="utf-8") as handle:
-              json.dump({
-                  "image_size_bytes": int(image),
-                  "build_duration_seconds": int(os.environ["IMAGE_BUILD_DURATION_SECONDS"]),
-                  "base_image_digest": os.environ["BASE_IMAGE_DIGEST"],
-                  "source_revision": os.environ["BASELINE_SHA"],
-              }, handle, indent=2)
-              handle.write("\n")
-          PY
-
-      - name: Rebuild the pinned runtime without cache for reproducibility
-        id: build-runtime-repro
-        env:
-          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
-          VCS_REF: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          started_at=$(date +%s)
-          docker buildx build \
-            --no-cache \
-            --load \
-            --tag video-service-runtime-repro \
-            --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
-            --build-arg "VCS_REF=$VCS_REF" \
-            --build-arg "FFMPEG_PACKAGE_VERSION=6.1.2-r2" \
-            --build-arg "PYTHON_BASE_IMAGE=python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}" \
-            --file .docker-compose/video-streaming/Dockerfile \
-            .docker-compose/video-streaming
-          echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
-
-      - name: Qualify no-cache rebuild and compare runtime evidence
-        env:
-          IMAGE_BUILD_DURATION_SECONDS: ${{ steps.build-runtime-repro.outputs.duration_seconds }}
-          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
-          BASE_IMAGE_DIGEST: ${{ steps.base-image.outputs.digest }}
-        run: |
-          output_dir="$RUNNER_TEMP/ffmpeg-runtime-qualification/rebuild"
-          mkdir -p "$output_dir"
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_runtime.py:/tmp/qualify_ffmpeg_runtime.py:ro" \
-            --volume "$output_dir:/out" \
-            --entrypoint python video-service-runtime-repro \
-            /tmp/qualify_ffmpeg_runtime.py \
-            --expected-package-version 6.1.2-r2 \
-            --output /out/ffmpeg-runtime-qualification.json
-          python3 - <<'PY'
-          import json
-          import os
-          import subprocess
-          image = subprocess.check_output(
-              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-repro"],
-              text=True,
-          ).strip()
-          with open(os.path.join(os.environ["RUNNER_TEMP"], "ffmpeg-runtime-qualification", "rebuild", "image-metrics.json"), "w", encoding="utf-8") as handle:
-              json.dump({
-                  "image_size_bytes": int(image),
-                  "build_duration_seconds": int(os.environ["IMAGE_BUILD_DURATION_SECONDS"]),
-                  "base_image_digest": os.environ["BASE_IMAGE_DIGEST"],
-                  "source_revision": os.environ["SOURCE_REVISION"],
-              }, handle, indent=2)
-              handle.write("\n")
-          PY
-          python3 scripts/compare_ffmpeg_runtime_qualification.py \
-            --baseline-runtime "$RUNNER_TEMP/ffmpeg-runtime-qualification/baseline/ffmpeg-runtime-qualification.json" \
-            --baseline-metrics "$RUNNER_TEMP/ffmpeg-runtime-qualification/baseline/image-metrics.json" \
-            --current-runtime "$RUNNER_TEMP/ffmpeg-runtime-qualification/ffmpeg-runtime-qualification.json" \
-            --current-metrics "$RUNNER_TEMP/ffmpeg-runtime-qualification/image-metrics.json" \
-            --rebuild-runtime "$output_dir/ffmpeg-runtime-qualification.json" \
-            --rebuild-metrics "$output_dir/image-metrics.json" \
-            --output "$RUNNER_TEMP/ffmpeg-runtime-qualification/reproducibility-comparison.json"
-
-      - name: Upload FFmpeg runtime qualification evidence
+      - name: Upload production runtime qualification evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ffmpeg-runtime-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ffmpeg-runtime-production-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ffmpeg-runtime-qualification/
           if-no-files-found: warn
+
 
       - name: Import the mounted application under the production runtime
         run: |
@@ -1573,6 +1682,7 @@ jobs:
       - durable-workflow-state
       - durable-dispatch-integration
       - jit-cmaf-benchmark
+      - ffmpeg-runtime-reproducibility
       - container-runtime
       - local-compose
       - cgroup-v2-linux-acceptance
@@ -1600,6 +1710,7 @@ jobs:
       DURABLE_DISPATCH_RESULT: ${{ needs.durable-dispatch-integration.result }}
       JIT_CMAF_CHANGED: ${{ needs.detect-changes.outputs.jit_cmaf }}
       JIT_CMAF_RESULT: ${{ needs.jit-cmaf-benchmark.result }}
+      REPRODUCIBILITY_RESULT: ${{ needs.ffmpeg-runtime-reproducibility.result }}
       CONTAINER_RESULT: ${{ needs.container-runtime.result }}
       LOCAL_COMPOSE_RESULT: ${{ needs.local-compose.result }}
       CGROUP_RESULT: ${{ needs.cgroup-v2-linux-acceptance.result }}
@@ -1643,7 +1754,7 @@ jobs:
 
           if [[ "$RUNTIME_CHANGED" == "true" ]]; then
             if [[ "$RUNTIME_QUALIFICATION_CHANGED" == "true" ]]; then
-              [[ "$CONTAINER_RESULT" == "success" ]] || fail "Exact-head production runtime qualification and reproducibility evidence did not pass."
+              [[ "$REPRODUCIBILITY_RESULT" == "success" ]] || fail "FFmpeg runtime reproducibility comparison did not pass."
             fi
             [[ "$PY39_RESULT" == "success" ]] || fail "Python 3.9 regression suite did not pass."
             [[ "$PY312_RESULT" == "success" ]] || fail "Python 3.12 regression suite did not pass."
