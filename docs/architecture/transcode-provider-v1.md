@@ -38,17 +38,13 @@ All RPCs require OIDC authentication. The `tenant_id` must match the authenticat
 
 ### Output profile
 
-V1 accepts exactly one output profile per job. A request must exactly match an entry returned by `GetCapabilities.supported_profiles`.
+V1 accepts exactly one output profile per job. A request must exactly match an entry returned by `GetCapabilities.supported_profiles`; the response is a live projection of the worker capability registry, not a static codec promise.
 
-| Codec | Packaging | Resolution presets |
-|---|---|---|
-| H.264 | HLS, DASH | 144p, 240p, 360p, 480p, 720p, 1080p, 2k, 4k |
-| HEVC | HLS, DASH | 144p, 240p, 360p, 480p, 720p, 1080p, 2k, 4k |
+A profile is advertised only when a Celery worker has completed the bounded synthetic encode and packaging smoke test for the exact codec, encoder, resolution, pixel format and packaging combination. The record must match the current immutable OCI image digest, FFmpeg version and worker architecture, and its worker heartbeat and evidence must be fresh. Missing, stale, mismatched or unverified records are excluded. If no verified records are available, the provider reports `provider_ready=false`, advertises no profiles and fails new submissions closed.
 
+The default worker qualification allowlist contains the six 144p software candidates for H.264, HEVC and VP9 across HLS and DASH. Other resolutions are candidates only until explicitly allowlisted and independently smoke-tested. Hardware paths remain unprobed until a hardware-specific execution adapter exists. AV1 and standalone CMAF are not in the v1 candidate catalog. Consumers must use the exact dimensions and bitrates returned by `GetCapabilities`, not hardcode a bitrate table. An `audio_bitrate_bps` value of zero selects the advertised default for the selected profile.
 
-The exact dimensions and bitrates are sourced from the provider's `Resolutions.QUALITIES` registry and returned in `GetCapabilities`. Consumers must use those returned values rather than hardcoding a bitrate table. An `audio_bitrate_bps` value of zero selects the advertised default for the selected resolution.
-
-**Not advertised in v1:** AV1, VP9, and standalone CMAF packaging. VP9 remains unavailable until runtime/packaging qualification is recorded under #623. Requests for them fail with `INVALID_INPUT`; the provider does not silently substitute another codec or packaging format.
+The provider never silently substitutes another codec or packaging format. A request that does not match a currently verified profile fails with `INVALID_INPUT`.
 
 The provider chooses a deterministic manifest key under the tenant output prefix using the tenant and idempotency key. A completed job returns provider-owned manifest URI(s), currently `s3://` references. The provider does not expose internal staging paths.
 
