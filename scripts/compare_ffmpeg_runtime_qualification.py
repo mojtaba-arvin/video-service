@@ -46,6 +46,7 @@ def compare(
         raise ValueError("current and no-cache rebuild runtime manifests differ")
 
     base_ids = {
+        baseline_metrics.get("base_image_id"),
         current_metrics.get("base_image_id"),
         rebuild_metrics.get("base_image_id"),
     }
@@ -60,7 +61,7 @@ def compare(
     if min(baseline_size, after_size, current_size, baseline_duration, after_duration) <= 0:
         raise ValueError("image sizes and build durations must be positive")
 
-    size_delta = current_size - baseline_size
+    size_delta = after_size - baseline_size
     size_delta_percent = (size_delta / baseline_size) * 100.0
     reproducibility_size_delta_percent = (
         abs(current_size - after_size) / max(current_size, after_size)
