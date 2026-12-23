@@ -56,7 +56,7 @@ class TestCapabilityProbe(unittest.TestCase):
     def test_missing_encoder_inventory_has_no_candidates(self, run):
         run.side_effect = [
             (0, "ffmpeg version 6.1.2"),
-            (0, "Encoders:\\n V..... = Video"),
+            (0, "Encoders:\n V..... = Video"),
         ]
         result = capability_probe.probe_capabilities("image@sha")
         self.assertEqual(result["records"], [])
