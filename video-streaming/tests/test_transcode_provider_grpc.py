@@ -617,6 +617,46 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
             channel.close()
             server.stop(grace=0).wait(timeout=3)
 
+    def test_tenant_scoped_status_hides_cross_tenant_artifact_references(self):
+        self.application.get_status.side_effect = TranscodeProviderError(
+            "NOT_FOUND", "No transcode job exists for this tenant."
+        )
+        response = self.servicer.GetTranscodeStatus(
+            transcode_provider_pb2.GetTranscodeStatusRequest(
+                tenant_id="tenant-a",
+                job_id="11111111-1111-4111-8111-111111111111",
+            ),
+            self.context,
+        )
+        self.assertEqual(
+            response.error.code,
+            transcode_provider_pb2.TRANSCODE_ERROR_CODE_NOT_FOUND,
+        )
+        self.assertEqual(response.job_id, "")
+        self.assertEqual(response.reference_id, "")
+        self.assertEqual(len(response.outputs), 0)
+
+    def test_tenant_scoped_cancel_hides_cross_tenant_job_existence(self):
+        self.application.cancel.side_effect = TranscodeProviderError(
+            "NOT_FOUND", "No transcode job exists for this tenant."
+        )
+        response = self.servicer.CancelTranscode(
+            transcode_provider_pb2.CancelTranscodeRequest(
+                tenant_id="tenant-a",
+                job_id="11111111-1111-4111-8111-111111111111",
+            ),
+            self.context,
+        )
+        self.assertEqual(
+            response.error.code,
+            transcode_provider_pb2.TRANSCODE_ERROR_CODE_NOT_FOUND,
+        )
+        self.assertEqual(response.job_id, "")
+        self.assertEqual(
+            response.state,
+            transcode_provider_pb2.TRANSCODE_STATE_UNSPECIFIED,
+        )
+
     def test_cross_tenant_status_is_hidden_as_not_found(self):
         response = self.servicer.GetTranscodeStatus(
             transcode_provider_pb2.GetTranscodeStatusRequest(
