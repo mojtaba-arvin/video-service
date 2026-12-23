@@ -509,6 +509,9 @@ def process_correlation_metadata():
     traceparent = environment.get("TRACEPARENT")
     if job_id:
         metadata["job_id"] = job_id
+    attempt_id = environment.get("VIDEO_SERVICE_ATTEMPT_ID")
+    if attempt_id:
+        metadata["attempt_id"] = attempt_id
     if traceparent:
         metadata["trace_id"] = traceparent.split("-")[1]
     return metadata
