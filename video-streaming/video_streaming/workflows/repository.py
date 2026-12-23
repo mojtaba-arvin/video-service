@@ -9628,7 +9628,10 @@ class WorkflowRepository:
                         from video_streaming.workflows.domain import (
                             TenantQuotaExceeded,
                         )
-                        raise TenantQuotaExceeded(
+                        from video_streaming.workflows.domain import (
+                            TenantSubmissionRateExceeded,
+                        )
+                        raise TenantSubmissionRateExceeded(
                             "Tenant submission rate limit has been reached"
                         )
 
