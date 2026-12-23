@@ -120,27 +120,144 @@ def _event_timestamps(snapshot):
     return min(values), max(values)
 
 
-def _output_artifacts(snapshot):
-    seen = set()
+def _latest_output_artifact_records(snapshot):
+    selected = []
+    provenance_complete = True
+    selected_by_uri = {}
     for stage in snapshot.get("stages") or []:
         if not isinstance(stage, dict):
             continue
-        for artifact in stage.get("artifacts") or []:
-            if not isinstance(artifact, dict):
+        operation = str(stage.get("operation") or "")
+        if (
+            operation.startswith("video.input.")
+            or operation.startswith("video.inputs.")
+        ):
+            continue
+        attempts = [
+            item for item in (stage.get("attempts") or [])
+            if isinstance(item, dict)
+            and isinstance(item.get("id"), str)
+            and item.get("id")
+        ]
+        attempt_by_id = {item["id"]: item for item in attempts}
+        output_artifacts = [
+            item for item in (stage.get("artifacts") or [])
+            if isinstance(item, dict)
+            and item.get("type") in (
+                "media_file", "streaming_manifest", "package_manifest"
+            )
+            and str(item.get("status") or "").upper()
+            in ("AVAILABLE", "PUBLISHED")
+        ]
+        if any(
+            not isinstance(item.get("uri"), str)
+            or not item.get("uri", "").startswith("s3://")
+            for item in output_artifacts
+        ):
+            provenance_complete = False
+        output_artifacts = [
+            item for item in output_artifacts
+            if isinstance(item.get("uri"), str)
+            and item.get("uri", "").startswith("s3://")
+        ]
+        finalized_artifacts = []
+        for artifact in output_artifacts:
+            attempt_id = artifact.get("attempt_id")
+            if not isinstance(attempt_id, str) or attempt_id not in attempt_by_id:
+                provenance_complete = False
                 continue
-            artifact_type = artifact.get("type")
+            attempt_status = str(
+                attempt_by_id[attempt_id].get("status") or ""
+            ).upper()
+            if attempt_status in ("FAILED", "CANCELLED", "CANCELED", "RUNNING"):
+                continue
+            if attempt_status not in ("SUCCEEDED", "SUCCESS", "COMPLETED"):
+                provenance_complete = False
+                continue
+            finalized_artifacts.append(artifact)
+        output_artifacts = finalized_artifacts
+        if not output_artifacts:
+            continue
+        latest_attempt_id = max(
+            {item["attempt_id"] for item in output_artifacts},
+            key=lambda attempt_id: int(
+                attempt_by_id[attempt_id].get("number") or 0
+            ),
+        )
+        for artifact in output_artifacts:
+            if artifact.get("attempt_id") != latest_attempt_id:
+                continue
             uri = artifact.get("uri")
-            status = str(artifact.get("status") or "").upper()
-            if (
-                artifact_type not in ("streaming_manifest", "package_manifest")
-                or not isinstance(uri, str)
-                or not uri.startswith("s3://")
-                or status not in ("AVAILABLE", "PUBLISHED")
-                or uri in seen
-            ):
+            artifact_id = artifact.get("id")
+            if not isinstance(uri, str) or not uri.startswith("s3://"):
+                provenance_complete = False
                 continue
-            seen.add(uri)
-            yield uri, artifact_type
+            if not isinstance(artifact_id, str) or not artifact_id:
+                provenance_complete = False
+                selected_by_uri.pop(uri, None)
+                continue
+            # A later publish stage may register the same immutable object
+            # again. Keep one authoritative record per object URI.
+            selected_by_uri[uri] = artifact
+    selected = list(selected_by_uri.values())
+    return selected, provenance_complete
+
+
+def _output_artifacts(snapshot):
+    metadata = snapshot.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        metadata = {}
+    lifecycle_hint = metadata.get("lifecycle_hint")
+    lifecycle_hint_source = metadata.get("lifecycle_hint_source")
+    hint_values = {
+        "HOT": transcode_provider_pb2.ARTIFACT_LIFECYCLE_HINT_HOT,
+        "WARM": transcode_provider_pb2.ARTIFACT_LIFECYCLE_HINT_WARM,
+        "COLD": transcode_provider_pb2.ARTIFACT_LIFECYCLE_HINT_COLD,
+    }
+    source_values = {
+        "CALLER": transcode_provider_pb2.ARTIFACT_LIFECYCLE_HINT_SOURCE_CALLER,
+        "PROVIDER_POLICY": (
+            transcode_provider_pb2.ARTIFACT_LIFECYCLE_HINT_SOURCE_PROVIDER_POLICY
+        ),
+    }
+    artifacts, _ = _latest_output_artifact_records(snapshot)
+    for artifact in artifacts:
+        uri = artifact.get("uri")
+        if not isinstance(uri, str) or not uri.startswith("s3://"):
+            continue
+        output = transcode_provider_pb2.OutputArtifact(
+            uri=uri,
+            artifact_type=str(artifact.get("type") or ""),
+            artifact_id=str(artifact.get("id") or ""),
+            attempt_id=str(artifact.get("attempt_id") or ""),
+        )
+        artifact_metadata = artifact.get("metadata") or {}
+        if not isinstance(artifact_metadata, dict):
+            artifact_metadata = {}
+        readback_verified = artifact_metadata.get("readback_verified")
+        if isinstance(readback_verified, bool):
+            output.readback_verified = readback_verified
+        if readback_verified is True:
+            size = artifact.get("size_bytes")
+            if isinstance(size, int) and not isinstance(size, bool) and size > 0:
+                output.size_bytes = size
+            checksum = artifact.get("checksum_sha256")
+            if isinstance(checksum, str) and checksum:
+                output.checksum_sha256 = checksum
+            measurement_source = artifact_metadata.get(
+                "measurement_source", "object_store_head_object"
+            )
+            if isinstance(measurement_source, str) and measurement_source:
+                output.measurement_source = measurement_source
+        if isinstance(lifecycle_hint, str) and lifecycle_hint in hint_values:
+            output.lifecycle_hint = hint_values[lifecycle_hint]
+            source = (
+                source_values.get(lifecycle_hint_source)
+                if isinstance(lifecycle_hint_source, str) else None
+            )
+            if source is not None:
+                output.lifecycle_hint_source = source
+        yield output
 
 
 def _measurement_number(value, *, positive=False):
@@ -178,10 +295,24 @@ def _output_resource_usage(snapshot):
     peak_values = []
     gpu_values = []
     input_duration = None
-    output_artifact_ids = []
-    seen_output_artifact_ids = set()
+    output_artifacts, output_measurement_complete = (
+        _latest_output_artifact_records(snapshot)
+    )
+    output_artifact_ids = [item["id"] for item in output_artifacts]
     output_sizes = []
-    output_measurement_complete = True
+    for artifact in output_artifacts:
+        artifact_metadata = artifact.get("metadata") or {}
+        size = artifact.get("size_bytes")
+        if (
+            not isinstance(artifact_metadata, dict)
+            or artifact_metadata.get("readback_verified") is not True
+            or isinstance(size, bool)
+            or not isinstance(size, int)
+            or size <= 0
+        ):
+            output_measurement_complete = False
+            continue
+        output_sizes.append(size)
 
     for stage in stages:
         if not isinstance(stage, dict):
@@ -191,11 +322,9 @@ def _output_resource_usage(snapshot):
             item for item in (stage.get("attempts") or [])
             if isinstance(item, dict)
         ]
-        attempt_by_id = {}
         for attempt in stage_attempts:
             attempt_id = attempt.get("id")
             if isinstance(attempt_id, str) and attempt_id:
-                attempt_by_id[attempt_id] = attempt
                 attempts.append(attempt_id)
             cpu = _measurement_number(attempt.get("cpu_seconds"))
             if cpu is not None:
@@ -216,67 +345,6 @@ def _output_resource_usage(snapshot):
                     )
                     if duration is not None:
                         input_duration = duration
-
-        if (
-            operation.startswith("video.input.")
-            or operation.startswith("video.inputs.")
-        ):
-            continue
-
-        output_artifacts = [
-            item for item in (stage.get("artifacts") or [])
-            if isinstance(item, dict)
-            and item.get("type") in (
-                "media_file", "streaming_manifest", "package_manifest"
-            )
-            and str(item.get("status") or "").upper()
-            in ("AVAILABLE", "PUBLISHED")
-        ]
-        if any(
-            not isinstance(item.get("attempt_id"), str)
-            or item.get("attempt_id") not in attempt_by_id
-            for item in output_artifacts
-        ):
-            output_measurement_complete = False
-        available_artifacts = [
-            item for item in output_artifacts
-            if isinstance(item.get("attempt_id"), str)
-            and item.get("attempt_id") in attempt_by_id
-        ]
-        if not available_artifacts:
-            continue
-
-        latest_attempt_id = max(
-            {item["attempt_id"] for item in available_artifacts},
-            key=lambda attempt_id: int(
-                attempt_by_id[attempt_id].get("number") or 0
-            ),
-        )
-        latest_artifacts = [
-            item for item in available_artifacts
-            if item.get("attempt_id") == latest_attempt_id
-        ]
-        for artifact in latest_artifacts:
-            artifact_id = artifact.get("id")
-            if not isinstance(artifact_id, str) or not artifact_id:
-                output_measurement_complete = False
-                continue
-            if artifact_id in seen_output_artifact_ids:
-                continue
-            seen_output_artifact_ids.add(artifact_id)
-            output_artifact_ids.append(artifact_id)
-            artifact_metadata = artifact.get("metadata") or {}
-            size = artifact.get("size_bytes")
-            if (
-                not isinstance(artifact_metadata, dict)
-                or artifact_metadata.get("readback_verified") is not True
-                or isinstance(size, bool)
-                or not isinstance(size, int)
-                or size <= 0
-            ):
-                output_measurement_complete = False
-                continue
-            output_sizes.append(size)
 
     unique_attempt_ids = list(dict.fromkeys(attempts))
     usage.attempt_ids.extend(unique_attempt_ids)
@@ -386,8 +454,8 @@ def _status_response(job_id, snapshot):
             transcode_provider_pb2.TRANSCODE_STATE_CANCELLED,
         ),
     )
-    for uri, artifact_type in _output_artifacts(snapshot):
-        response.outputs.add(uri=uri, artifact_type=artifact_type)
+    for artifact in _output_artifacts(snapshot):
+        response.outputs.add().CopyFrom(artifact)
     response.resource_usage.CopyFrom(_output_resource_usage(snapshot))
     if state == transcode_provider_pb2.TRANSCODE_STATE_FAILED:
         response.error.CopyFrom(_failed_job_error(snapshot))
@@ -496,6 +564,8 @@ class TranscodeProvider(
             watch_supported=False,
             resource_budget_supported=False,
             resource_usage_supported=True,
+            artifact_accounting_supported=True,
+            artifact_lifecycle_hints_supported=True,
             resource_budget_policy=RESOURCE_BUDGET_POLICY,
             callback_delivery_policy=CALLBACK_DELIVERY_POLICY,
             max_output_profiles_per_job=1,
@@ -575,6 +645,18 @@ class TranscodeProvider(
                     "INVALID_INPUT", "output_profile is required."
                 )
             profile = self._profile_request(request.output_profile)
+            lifecycle_hint = None
+            if request.HasField("lifecycle_hint"):
+                lifecycle_hint = {
+                    transcode_provider_pb2.ARTIFACT_LIFECYCLE_HINT_HOT: "HOT",
+                    transcode_provider_pb2.ARTIFACT_LIFECYCLE_HINT_WARM: "WARM",
+                    transcode_provider_pb2.ARTIFACT_LIFECYCLE_HINT_COLD: "COLD",
+                }.get(request.lifecycle_hint)
+                if lifecycle_hint is None:
+                    raise TranscodeProviderError(
+                        "INVALID_INPUT",
+                        "lifecycle_hint must be HOT, WARM, or COLD.",
+                    )
             resource_budget = (
                 {
                     "max_cpu_seconds": request.resource_budget.max_cpu_seconds,
@@ -593,6 +675,7 @@ class TranscodeProvider(
                 callback_signing_secret=request.callback_signing_secret,
                 resource_budget=resource_budget,
                 client_reference_id=request.client_reference_id,
+                lifecycle_hint=lifecycle_hint,
             )
             response.job_id = result.job_id
             response.created = bool(result.created)

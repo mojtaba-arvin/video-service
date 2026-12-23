@@ -18,9 +18,9 @@ The provider delegates to the existing durable VOD workflow and Celery/FFmpeg ex
 
 | RPC | Purpose | Scope |
 |---|---|---|
-| `GetCapabilities` | Discover exact supported profiles, contract policy, readiness, and this tenant's limits | `video.jobs:read` |
-| `SubmitTranscode` | Submit one asynchronous transcode job | `video.jobs:create` |
-| `GetTranscodeStatus` | Read tenant-scoped state, published output references and per-output resource measurements | `video.jobs:read` |
+| `GetCapabilities` | Discover exact supported profiles, contract policy, readiness, tenant limits, and artifact-accounting support | `video.jobs:read` |
+| `SubmitTranscode` | Submit one asynchronous transcode job with an optional advisory artifact lifecycle hint | `video.jobs:create` |
+| `GetTranscodeStatus` | Read tenant-scoped state, finalized output artifact accounting and per-output resource measurements | `video.jobs:read` |
 | `CancelTranscode` | Request idempotent cancellation | `video.jobs:cancel` |
 
 `WatchTranscode` is optional and is not implemented in v1. `GetCapabilities.watch_supported` is false. Consumers poll `GetTranscodeStatus`; they must not assume a streaming RPC exists.
@@ -87,7 +87,15 @@ V1 accepts one logical output profile per job, so `GetTranscodeStatus.resource_u
 - `measurement_source` identifies the process attempt meter, FFprobe and object-store HEAD sources. `measured_fields` and `unavailable_fields` make partial coverage explicit; `coverage` is `PARTIAL` whenever any field is unavailable.
 - Failed jobs retain measured CPU/RSS and input-duration evidence from their attempts. `output_bytes` remains absent unless the published output objects pass readback verification.
 
-## 8. Error taxonomy
+## 8. Artifact accounting and lifecycle hints
+
+V1 advertises `artifact_accounting_supported` and `artifact_lifecycle_hints_supported`. `GetTranscodeStatus.outputs` contains every finalized output artifact from the latest artifact-producing attempt of each output stage, not only the manifest. Each record includes immutable `artifact_id` and `attempt_id` values.
+
+`size_bytes`, `checksum_sha256` and `measurement_source` are returned only when the object-store HEAD readback verified the uploaded size, checksum and attempt metadata. `readback_verified` is optional so older or unverified records are not misrepresented. Earlier retry artifacts are not returned again as current output artifacts.
+
+Callers may optionally supply `lifecycle_hint` as `HOT`, `WARM` or `COLD`. The hint is persisted in job metadata and echoed on each output artifact with source `CALLER`. It is advisory metadata only: it does not change object-store storage class, retention, deletion or lifecycle policy. An omitted hint stays omitted; `UNSPECIFIED` or unknown values are rejected rather than silently defaulted. Provider policy may be represented as a source in a future version, but v1 does not invent a policy hint.
+
+## 9. Error taxonomy
 
 Every response error has a stable enum code, safe message, and `retryable` flag.
 
@@ -104,7 +112,7 @@ Every response error has a stable enum code, safe message, and `retryable` flag.
 
 Internal exception messages, database identifiers, queue names, and storage implementation details are not returned.
 
-## 9. Version and compatibility policy
+## 10. Version and compatibility policy
 
 - Contract package version: `video_service.provider.v1`.
 - Breaking changes require a new package version (for example `v2`); fields and enum values in v1 are not repurposed.
@@ -112,7 +120,7 @@ Internal exception messages, database identifiers, queue names, and storage impl
 - Deprecation notice is at least **90 days** before removal.
 - These values are returned by `GetCapabilities` and must match the published compatibility statement.
 
-## 10. Code generation and verification
+## 11. Code generation and verification
 
 From `video-streaming/`:
 

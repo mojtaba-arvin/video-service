@@ -103,6 +103,8 @@ message GetCapabilitiesResponse {
   int32 tenant_max_submissions_per_minute = 22;
   int32 submission_rate_window_seconds = 23;
   bool resource_usage_supported = 24;
+  bool artifact_accounting_supported = 25;
+  bool artifact_lifecycle_hints_supported = 26;
 }
 
 message SubmitTranscodeRequest {
@@ -117,6 +119,8 @@ message SubmitTranscodeRequest {
   // Present resource budgets are rejected in v1 rather than silently ignored.
   ResourceBudget resource_budget = 7;
   string client_reference_id = 8;
+  // Advisory only; this does not mutate object-store lifecycle policy.
+  optional ArtifactLifecycleHint lifecycle_hint = 9;
 }
 
 message SubmitTranscodeResponse {
@@ -131,9 +135,30 @@ message GetTranscodeStatusRequest {
   string job_id = 2;
 }
 
+enum ArtifactLifecycleHint {
+  ARTIFACT_LIFECYCLE_HINT_UNSPECIFIED = 0;
+  ARTIFACT_LIFECYCLE_HINT_HOT = 1;
+  ARTIFACT_LIFECYCLE_HINT_WARM = 2;
+  ARTIFACT_LIFECYCLE_HINT_COLD = 3;
+}
+
+enum ArtifactLifecycleHintSource {
+  ARTIFACT_LIFECYCLE_HINT_SOURCE_UNSPECIFIED = 0;
+  ARTIFACT_LIFECYCLE_HINT_SOURCE_CALLER = 1;
+  ARTIFACT_LIFECYCLE_HINT_SOURCE_PROVIDER_POLICY = 2;
+}
+
 message OutputArtifact {
   string uri = 1;
   string artifact_type = 2;
+  string artifact_id = 3;
+  string attempt_id = 4;
+  optional uint64 size_bytes = 5;
+  optional string checksum_sha256 = 6;
+  optional bool readback_verified = 7;
+  string measurement_source = 8;
+  optional ArtifactLifecycleHint lifecycle_hint = 9;
+  ArtifactLifecycleHintSource lifecycle_hint_source = 10;
 }
 
 enum ResourceUsageCoverage {
