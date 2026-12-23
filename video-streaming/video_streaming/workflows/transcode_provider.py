@@ -677,8 +677,11 @@ class TranscodeProviderApplicationService:
                 callback_signing_secret
             ),
             "reference_id": reference_id,
-            "lifecycle_hint": lifecycle_hint,
         }
+        # Preserve the pre-hint fingerprint for callers that omit this
+        # optional field, so existing idempotent replays remain compatible.
+        if lifecycle_hint is not None:
+            request_fingerprint["lifecycle_hint"] = lifecycle_hint
         request_hash = hashlib.sha256(json.dumps(
             request_fingerprint,
             sort_keys=True,
