@@ -19,7 +19,6 @@ from video_streaming.workflows.transcode_provider import (
     RESOURCE_BUDGET_POLICY,
     TranscodeProviderApplicationService,
     TranscodeProviderError,
-    get_supported_output_profiles,
 )
 
 
@@ -332,21 +331,27 @@ class TranscodeProvider(
                 "submission_rate_window_seconds"
             ]
 
-            for codec in ("h264", "hevc"):
-                response.supported_codecs.append(_CODEC_TO_ENUM[codec])
-            for packaging in ("hls", "dash"):
-                response.supported_packaging_formats.append(
-                    _PACKAGING_TO_ENUM[packaging]
+            verified_profiles = capabilities.get("supported_profiles", ())
+            supported_codecs = {spec.codec for spec in verified_profiles}
+            supported_packaging = {
+                spec.packaging for spec in verified_profiles
+            }
+            for codec in ("h264", "hevc", "vp9", "av1"):
+                target = (
+                    response.supported_codecs
+                    if codec in supported_codecs
+                    else response.unsupported_codecs
                 )
-            response.unsupported_codecs.extend((
-                transcode_provider_pb2.TRANSCODE_CODEC_AV1,
-                transcode_provider_pb2.TRANSCODE_CODEC_VP9,
-            ))
-            response.unsupported_packaging_formats.append(
-                transcode_provider_pb2.PACKAGING_FORMAT_CMAF
-            )
+                target.append(_CODEC_TO_ENUM[codec])
+            for packaging in ("hls", "dash", "cmaf"):
+                target = (
+                    response.supported_packaging_formats
+                    if packaging in supported_packaging
+                    else response.unsupported_packaging_formats
+                )
+                target.append(_PACKAGING_TO_ENUM[packaging])
 
-            for spec in get_supported_output_profiles():
+            for spec in verified_profiles:
                 supported = response.supported_profiles.add()
                 supported.profile_id = spec.profile_id
                 supported.profile.codec = _CODEC_TO_ENUM[spec.codec]
