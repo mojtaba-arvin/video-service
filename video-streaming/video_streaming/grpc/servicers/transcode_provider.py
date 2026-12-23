@@ -514,7 +514,7 @@ class TranscodeProvider(
                 tuple(metadata_reader() or ())
                 if callable(metadata_reader) else ()
             )
-        except (TypeError, ValueError):
+        except Exception:
             incoming_metadata = ()
         incoming_trace_headers = {}
         for metadata_item in incoming_metadata:
