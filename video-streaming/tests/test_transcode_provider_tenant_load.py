@@ -169,7 +169,10 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                 settings, "TENANT_STORAGE_NAMESPACE_MAP",
                 storage_policy, create=True,
             ), patch(
-                "video_streaming.workflows.transcode_provider.get_verified_output_profiles",
+                (
+                    "video_streaming.workflows.transcode_provider."
+                    "get_verified_output_profiles"
+                ),
                 return_value=(profile,),
             ), patch(
                 "video_streaming.workflows.transcode_provider.build_vod_execution_plan",
@@ -388,7 +391,11 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                         service.submit(
                             principal=principals[tenant],
                             tenant_id=tenant,
-                            input_uri="s3://provider-source/{}/fixture.mp4".format(tenant),
+                            input_uri=(
+                                "s3://provider-source/{}/fixture.mp4".format(
+                                    tenant
+                                )
+                            ),
                             output_profile=profile_request,
                             idempotency_key=tenant + "-rate-limit-denied",
                         )
