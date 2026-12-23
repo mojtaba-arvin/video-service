@@ -112,6 +112,33 @@ Every response error has a stable enum code, safe message, and `retryable` flag.
 
 Internal exception messages, database identifiers, queue names, and storage implementation details are not returned.
 
+### Client retry and saturation policy
+
+V1 does not return a numeric `Retry-After` value. When an error has
+`retryable=true`, clients should use full-jitter exponential backoff: start
+with a 1-second ceiling, double the ceiling after each retry, and cap it at
+30 seconds. A client may stop earlier according to its own request deadline.
+
+For `SubmitTranscode`, every retry of the same logical request must reuse the
+same tenant/principal-scoped `idempotency_key` and identical request fields.
+This recovers the original stable Job ID if the response was lost after the
+provider committed the Job. Never generate a new key merely because an RPC
+timed out. Once a Job ID is returned, stop resubmitting and use
+`GetTranscodeStatus` to observe that Job.
+
+A broker outage after Job acceptance does not make the Job unaccepted: the
+PostgreSQL Job and transactional outbox are authoritative. The relay retries
+publication from the durable outbox; callers must continue polling the same
+Job rather than creating replacement work. An outbox row that exhausts its
+bounded retry budget requires operator reconciliation and must not be hidden
+by client resubmission.
+
+Do not retry unchanged requests for `INVALID_INPUT`, `PERMISSION_DENIED`,
+`NOT_FOUND`, or non-retryable `RESOURCE_EXCEEDED`/`PROVIDER_UNAVAILABLE`.
+A quota/rate-limit response marked retryable may be retried after the relevant
+window or capacity condition recovers. The `retryable` bit is authoritative;
+error text is not a machine-readable retry signal.
+
 ## 10. Version and compatibility policy
 
 - Contract package version: `video_service.provider.v1`.
