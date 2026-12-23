@@ -57,6 +57,10 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
             "tenant_max_active_jobs": 10,
             "tenant_max_submissions_per_minute": 30,
             "submission_rate_window_seconds": 60,
+            "supported_profiles": tuple(
+                profile for profile in get_supported_output_profiles()
+                if profile.quality_name == "144p"
+            ),
         }
         self.streaming = Mock()
         self.context = Mock()
@@ -139,10 +143,18 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         )
         self.assertIn(
             transcode_provider_pb2.TRANSCODE_CODEC_VP9,
-            response.unsupported_codecs,
+            response.supported_codecs,
         )
         self.assertNotIn(
             transcode_provider_pb2.TRANSCODE_CODEC_VP9,
+            response.unsupported_codecs,
+        )
+        self.assertIn(
+            transcode_provider_pb2.TRANSCODE_CODEC_H264,
+            response.supported_codecs,
+        )
+        self.assertIn(
+            transcode_provider_pb2.TRANSCODE_CODEC_HEVC,
             response.supported_codecs,
         )
         self.assertIn(
