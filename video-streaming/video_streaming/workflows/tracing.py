@@ -10,6 +10,7 @@ import queue
 import re
 import threading
 import time
+from contextvars import ContextVar
 from contextlib import contextmanager
 from functools import wraps
 
@@ -85,6 +86,13 @@ _UUID_VALUE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 )
 _STAGE_VALUE = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
+_TRACEPARENT_VALUE = re.compile(
+    r"^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
+)
+_ACTIVE_JOB_ID = ContextVar("video_service_active_job_id", default=None)
+_ACTIVE_TRACEPARENT = ContextVar(
+    "video_service_active_traceparent", default=None
+)
 _VERSION_VALUE = re.compile(r"^[0-9][A-Za-z0-9._+-]{0,31}$")
 _ERROR_TYPE_VALUE = re.compile(r"^[A-Z][A-Za-z0-9]*(?:Error|Exception)$")
 _ALLOWED_OUTBOX_EVENT_TYPES = frozenset({"WORKFLOW_PLAN_DISPATCH"})
@@ -477,12 +485,42 @@ class _SafeSpan:
 
 
 @contextmanager
+def process_context_environment():
+    """Return only stable Job/trace identifiers safe for FFmpeg child processes."""
+    environment = {}
+    job_id = _ACTIVE_JOB_ID.get()
+    if isinstance(job_id, str) and _UUID_VALUE.fullmatch(job_id):
+        environment["VIDEO_SERVICE_JOB_ID"] = job_id
+    traceparent = _ACTIVE_TRACEPARENT.get()
+    if isinstance(traceparent, str) and _TRACEPARENT_VALUE.fullmatch(traceparent):
+        environment["TRACEPARENT"] = traceparent
+    return environment
+
+
+def process_correlation_metadata():
+    """Return low-cardinality-safe correlation fields for S3 metadata/logs."""
+    environment = process_context_environment()
+    metadata = {}
+    job_id = environment.get("VIDEO_SERVICE_JOB_ID")
+    traceparent = environment.get("TRACEPARENT")
+    if job_id:
+        metadata["job_id"] = job_id
+    if traceparent:
+        metadata["trace_id"] = traceparent.split("-")[1]
+    return metadata
+
+
 def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
     """Create a span using fixed names, typed IDs and redacted event/status data."""
-    if not tracing_enabled():
-        yield None
-        return
-    context = None
+    safe_attributes = _safe_attributes(attributes)
+    job_id = safe_attributes.get("job.id")
+    job_token = _ACTIVE_JOB_ID.set(job_id or _ACTIVE_JOB_ID.get())
+    trace_token = None
+    try:
+        if not tracing_enabled():
+            yield None
+            return
+        context = None
     if isinstance(headers, dict):
         carrier = {
             key: value for key, value in headers.items()
@@ -497,24 +535,37 @@ def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
         else "workflow.operation"
     )
     tracer = _provider().get_tracer("video_streaming.durable_workflows", "1.0")
-    with tracer.start_as_current_span(
-        safe_name,
-        context=context,
-        kind=kind,
-        record_exception=False,
-        set_status_on_exception=False,
-    ) as span:
-        for key, value in _safe_attributes(attributes).items():
-            span.set_attribute(key, value)
-        try:
-            yield _SafeSpan(span)
-        except Exception as exc:
-            # Do not call record_exception: provider messages/tracebacks may
-            # contain callback URLs, credentials or arbitrary customer data.
-            span.set_attribute("error.type", type(exc).__name__)
-            span.add_event("exception", {"exception.type": type(exc).__name__})
-            span.set_status(Status(StatusCode.ERROR))
-            raise
+        with tracer.start_as_current_span(
+            safe_name,
+            context=context,
+            kind=kind,
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            carrier = {}
+            _PROPAGATOR.inject(carrier)
+            active_traceparent = carrier.get("traceparent")
+            if (
+                    isinstance(active_traceparent, str)
+                    and _TRACEPARENT_VALUE.fullmatch(active_traceparent)):
+                trace_token = _ACTIVE_TRACEPARENT.set(active_traceparent)
+            for key, value in safe_attributes.items():
+                span.set_attribute(key, value)
+            try:
+                yield _SafeSpan(span)
+            except Exception as exc:
+                # Do not call record_exception: provider messages/tracebacks may
+                # contain callback URLs, credentials or arbitrary customer data.
+                span.set_attribute("error.type", type(exc).__name__)
+                span.add_event(
+                    "exception", {"exception.type": type(exc).__name__}
+                )
+                span.set_status(Status(StatusCode.ERROR))
+                raise
+    finally:
+        if trace_token is not None:
+            _ACTIVE_TRACEPARENT.reset(trace_token)
+        _ACTIVE_JOB_ID.reset(job_token)
 
 
 def _redact_task_exception(exception):
