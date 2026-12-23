@@ -35,10 +35,10 @@ def listed_capabilities(output: str) -> list[str]:
 
 def installed_apk_package_version(package_name: str, database_path: Path = Path("/lib/apk/db/installed")) -> str:
     """Read an exact installed APK version from Alpine's package database."""
-    if not package_name or any(char in package_name for char in "\\n\\r"):
+    if not package_name or any(char in package_name for char in "\n\r"):
         raise ValueError("a valid APK package name is required")
     database = database_path.read_text(encoding="utf-8")
-    for stanza in re.split(r"\\n\\s*\\n", database):
+    for stanza in re.split(r"\n\s*\n", database):
         fields = {}
         for line in stanza.splitlines():
             if len(line) > 2 and line[1] == ":" and line[0] in {"P", "V"}:
