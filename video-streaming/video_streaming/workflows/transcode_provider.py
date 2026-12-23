@@ -208,6 +208,14 @@ def get_verified_output_profiles():
         record = verified_by_id.get(profile.profile_id)
         if not record:
             continue
+        if record.get("status") != "verified":
+            continue
+        smoke_test_id = record.get("smoke_test_id")
+        if (
+            not isinstance(smoke_test_id, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", smoke_test_id)
+        ):
+            continue
         if (
             record.get("codec") != profile.codec
             or record.get("encoder") != profile.video_codec
@@ -666,15 +674,12 @@ class TranscodeProviderApplicationService:
             owner_scope.encode("utf-8")
         ).hexdigest()
 
-        # Resolve the current tenant output namespace before replay lookup. The
-        # destination is deliberately excluded from request_hash, so a valid
-        # policy-prefix change still returns the originally accepted Job.
+        # Accepted idempotent replays must not depend on mutable worker,
+        # storage, or callback state. Output destinations are deliberately
+        # excluded from request_hash and resolved only for new submissions.
         repository = self._repository(required=True)
         try:
             SubmitJobService.authorize(principal)
-            output_bucket, output_key = _resolve_output_location(
-                principal, scoped_idempotency_key, profile.packaging
-            )
             existing_job_id = repository.find_idempotent_job(
                 scoped_idempotency_key,
                 request_hash,
@@ -709,6 +714,9 @@ class TranscodeProviderApplicationService:
             output_profile.get("video_bitrate_bps"),
             output_profile.get("audio_bitrate_bps", 0),
             profiles=verified_profiles,
+        )
+        output_bucket, output_key = _resolve_output_location(
+            principal, scoped_idempotency_key, profile.packaging
         )
 
         try:
