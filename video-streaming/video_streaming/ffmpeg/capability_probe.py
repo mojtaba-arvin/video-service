@@ -15,7 +15,16 @@ from dataclasses import asdict, dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
 
-DEFAULT_DEVICE_PATHS = ("/dev/dri/renderD128", "/dev/nvidia0", "/dev/nvidiactl")
+HARDWARE_DEVICE_PATHS = {
+    "_nvenc": ("/dev/nvidia0", "/dev/nvidiactl"),
+    "_qsv": ("/dev/dri/renderD128",),
+    "_vaapi": ("/dev/dri/renderD128",),
+    "_v4l2m2m": ("/dev/video0",),
+    "_omx": ("/dev/vchiq",),
+}
+DEFAULT_DEVICE_PATHS = tuple(sorted({
+    path for paths in HARDWARE_DEVICE_PATHS.values() for path in paths
+}))
 
 
 @dataclass(frozen=True)
@@ -32,7 +41,8 @@ class CapabilityRecord:
     smoke_test_id: Optional[str] = None
 
 
-def _run(command: List[str], timeout: float) -> Tuple[int, str]:
+def run(command: List[str], timeout: float) -> Tuple[int, str]:
+    """Run one bounded diagnostic command without leaking exceptions."""
     try:
         result = subprocess.run(
             command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -41,6 +51,10 @@ def _run(command: List[str], timeout: float) -> Tuple[int, str]:
         return result.returncode, result.stdout or ""
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 127, str(exc)
+
+
+# Keep the injectable alias used by the capability matrix and deterministic tests.
+_run = run
 
 
 def _encoder_names(output: str) -> List[str]:
@@ -52,14 +66,23 @@ def _encoder_names(output: str) -> List[str]:
     return sorted(names)
 
 
+def _device_paths_for_encoder(encoder: str, overrides=None) -> Tuple[str, ...]:
+    if overrides is not None:
+        return tuple(overrides)
+    for suffix, paths in HARDWARE_DEVICE_PATHS.items():
+        if encoder.endswith(suffix):
+            return paths
+    return ()
+
+
 def probe_capabilities(
     image_identity: str,
-    device_paths: Iterable[str] = DEFAULT_DEVICE_PATHS,
+    device_paths: Optional[Iterable[str]] = None,
     timeout: float = 3.0,
 ) -> Dict[str, object]:
     """Return bounded candidate inventory; no candidate is verified by probing."""
-    if not isinstance(image_identity, str) or not image_identity.strip():
-        raise ValueError("image_identity is required")
+    if not isinstance(image_identity, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_identity):
+        raise ValueError("image_identity must be an immutable sha256 OCI digest")
     if timeout <= 0 or timeout > 10:
         raise ValueError("timeout must be between 0 and 10 seconds")
 
@@ -79,30 +102,42 @@ def probe_capabilities(
             "reason": "FFmpeg version or encoder inventory command failed",
         }
 
-    devices = []
-    for path in device_paths:
-        exists = os.path.exists(path)
-        readable = os.access(path, os.R_OK) if exists else False
-        writable = os.access(path, os.W_OK) if exists else False
-        devices.append({"path": path, "exists": exists,
-                        "readable": readable, "writable": writable})
-
     records = []
+    observed_devices = {}
     for encoder in _encoder_names(encoder_output):
-        hardware = encoder.endswith((
-            "_nvenc", "_qsv", "_vaapi", "_videotoolbox", "_amf",
-            "_v4l2m2m", "_omx",
-        ))
-        matching = next((d for d in devices if d["exists"]), None)
-        if hardware and matching is None:
-            status, reason, device = "unavailable", "no candidate device node exists", None
-        elif hardware and matching and not (matching["readable"] and matching["writable"]):
-            status, reason, device = "unavailable", "candidate device permissions are insufficient", matching["path"]
+        hardware = encoder.endswith(tuple(HARDWARE_DEVICE_PATHS))
+        required_paths = _device_paths_for_encoder(encoder, device_paths)
+        device_states = []
+        for path in required_paths:
+            if path not in observed_devices:
+                exists = os.path.exists(path)
+                observed_devices[path] = {
+                    "path": path,
+                    "exists": exists,
+                    "readable": bool(exists and os.access(path, os.R_OK)),
+                    "writable": bool(exists and os.access(path, os.W_OK)),
+                }
+            device_states.append(observed_devices[path])
+
+        device = required_paths[0] if required_paths else None
+        if hardware and not device_states:
+            status, reason = "unavailable", "no device paths are defined for this encoder"
+        elif hardware and not all(item["exists"] for item in device_states):
+            status, reason = "unavailable", "one or more required device nodes are absent"
+        elif hardware and not all(
+            item["readable"] and item["writable"] for item in device_states
+        ):
+            status, reason = "unavailable", "required device permissions are insufficient"
         else:
-            status, reason, device = "unprobed", "compiled encoder requires a matching runtime smoke test", matching["path"] if hardware and matching else None
+            status, reason = (
+                "unprobed",
+                "compiled encoder requires a matching runtime smoke test",
+            )
         records.append(asdict(CapabilityRecord(
             encoder=encoder,
-            media_type="video" if encoder.startswith(("libx", "h264", "hevc", "av1", "vp", "mpeg")) or hardware else "unknown",
+            media_type="video" if encoder.startswith((
+                "libx", "h264", "hevc", "av1", "vp", "mpeg"
+            )) or hardware else "unknown",
             path="hardware" if hardware else "software",
             status=status,
             reason=reason,
@@ -118,10 +153,10 @@ def probe_capabilities(
         "ffmpeg_version": version,
         "image_identity": image_identity,
         "architecture": platform.machine(),
-        "devices": devices,
+        "devices": list(observed_devices.values()),
         "records": records,
         "advertised_capabilities": [
-            r for r in records if r["status"] == "verified"
+            record for record in records if record["status"] == "verified"
         ],
     }
 

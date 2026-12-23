@@ -1,5 +1,6 @@
 from celery import Celery
 from video_streaming import settings
+from video_streaming.workflows.worker_capability_registry import connect_worker_capability_signals
 
 
 # celery instance
@@ -11,3 +12,6 @@ celery_app.autodiscover_tasks(settings.AUTO_DISCOVER_TASKS)
 celery_app.set_default()
 celery_app.set_current()
 
+
+# API-only processes do not emit worker lifecycle signals.
+connect_worker_capability_signals()

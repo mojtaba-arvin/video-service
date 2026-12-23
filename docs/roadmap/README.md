@@ -15,7 +15,7 @@
 
 ## Milestone alignment — 2026-12-23
 
-The milestone lifecycle follows [Engineering Decision Document v2](../architecture/video-intelligence-infrastructure-v2.md). M2 remains active for the mandatory provider contract. M5–M7 are newly proposed active provider production-readiness tracks, independent of the Analysis Engine roadmap. Their native GitHub milestone records and issue assignments are an outstanding administrative step; do not infer milestone creation from this documentation.
+The milestone lifecycle follows [Engineering Decision Document v2](../architecture/video-intelligence-infrastructure-v2.md). M2 remains active for the mandatory provider contract. M5–M7 are active provider production-readiness tracks, independent of the Analysis Engine roadmap. Their native GitHub milestones are #5, #6 and #7 respectively, and their Issue ranges (#622–#626, #627–#632 and #633–#634) were assigned and read back. This administrative work was completed with #637; milestone status does not imply implementation or deployment acceptance.
 
 | Milestone | Status | Scope and current disposition |
 |---|---|---|
@@ -23,9 +23,9 @@ The milestone lifecycle follows [Engineering Decision Document v2](../architectu
 | M2 — Transcode Provider Adapter Contract | **Active** | Mandatory provider-side versioned gRPC contract and adapter. [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613) is the implementation task; [Issue #620](https://github.com/mojtaba-arvin/video-service/issues/620) tracks the boundary/documentation correction. |
 | M3 — Cost & QoE Evidence | Closed | Historical research/evidence remains preserved; it is not the active provider implementation queue. |
 | M4 — Delivery Extensions | Closed | Edge/JIT delivery extensions remain research/optional scope, not active execution work. |
-| M5 — Provider Runtime Performance & Cost Baseline | Proposed / awaiting native milestone creation | #622–#626; runtime qualification, verified capabilities, resource measurement, representative codec economics and artifact accounting. |
-| M6 — Provider Production Reliability | Proposed / awaiting native milestone creation | #627–#632; staging dispatch, deployed isolation, hard disk quotas, chaos, tenant load and saturation behavior. |
-| M7 — Provider Observability & Alerting | Proposed / awaiting native milestone creation | #633–#634; measured SLO/alert acceptance and end-to-end correlation. |
+| M5 — Provider Runtime Performance & Cost Baseline | Active — native GitHub milestone #5 | #622–#626; runtime qualification, verified capabilities, resource measurement, representative codec economics and artifact accounting. |
+| M6 — Provider Production Reliability | Active — native GitHub milestone #6 | #627–#632; staging dispatch, deployed isolation, hard disk quotas, chaos, tenant load and saturation behavior. |
+| M7 — Provider Observability & Alerting | Active — native GitHub milestone #7 | #633–#634; measured SLO/alert acceptance and end-to-end correlation. |
 
 The Analysis Engine P0–P5 sequence is a separate roadmap and does not change these provider milestone states. Do not mark M2 complete until #613 and the explicit T1.7 smoke test #635 pass.
 
