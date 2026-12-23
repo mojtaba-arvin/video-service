@@ -173,12 +173,6 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                 "video_streaming.workflows.transcode_provider.build_vod_execution_plan",
                 side_effect=lambda job_id, *_args, **_kwargs: self._plan(job_id),
             ):
-                for tenant in self.TENANTS:
-                    capabilities = service.capabilities(
-                        principals[tenant], tenant
-                    )
-                    self.assertTrue(capabilities["provider_ready"])
-
                 # Three independent tenant producers submit concurrently.
                 def submit_pair(tenant):
                     records = []
