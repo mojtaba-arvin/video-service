@@ -282,6 +282,7 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
                 "attempts": [{
                     "id": "artifact-attempt-1",
                     "number": 1,
+                    "status": "SUCCEEDED",
                     "cpu_seconds": 1.0,
                     "peak_memory_bytes": 4096,
                     "metrics": {},
@@ -371,6 +372,7 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
                     "attempts": [{
                         "id": "probe-attempt",
                         "number": 1,
+                        "status": "SUCCEEDED",
                         "cpu_seconds": 0.2,
                         "peak_memory_bytes": 1024,
                         "metrics": {"input_duration_seconds": 12.5},
@@ -383,6 +385,7 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
                         {
                             "id": "package-attempt-1",
                             "number": 1,
+                            "status": "FAILED",
                             "cpu_seconds": 1.5,
                             "peak_memory_bytes": 4096,
                             "metrics": {},
@@ -390,6 +393,7 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
                         {
                             "id": "package-attempt-2",
                             "number": 2,
+                            "status": "SUCCEEDED",
                             "cpu_seconds": 2.5,
                             "peak_memory_bytes": 8192,
                             "metrics": {},
@@ -471,6 +475,7 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
                 "attempts": [{
                     "id": "package-attempt",
                     "number": 1,
+                    "status": "SUCCEEDED",
                     "cpu_seconds": 1.0,
                     "peak_memory_bytes": 4096,
                     "metrics": {},
