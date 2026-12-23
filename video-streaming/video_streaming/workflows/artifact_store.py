@@ -122,7 +122,9 @@ class S3ArtifactStore:
                                 on_chunk(len(chunk))
                 checksum = digest.hexdigest()
                 metadata = {"sha256": checksum, "attempt_id": attempt_id}
-                metadata.update(process_correlation_metadata())
+                correlation_metadata = process_correlation_metadata()
+    correlation_metadata.pop("attempt_id", None)
+    metadata.update(correlation_metadata)
                 extra = {"Metadata": metadata, "IfNoneMatch": "*"}
                 if media_type:
                     extra["ContentType"] = media_type
