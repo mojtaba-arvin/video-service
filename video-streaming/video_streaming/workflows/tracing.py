@@ -383,6 +383,15 @@ def inject_trace_context():
     }
 
 
+def inject_correlation_headers():
+    """Return only the stable Job UUID and W3C traceparent for Celery headers."""
+    headers = inject_trace_context()
+    job_id = _ACTIVE_JOB_ID.get()
+    if isinstance(job_id, str) and _UUID_VALUE.fullmatch(job_id):
+        headers["job_id"] = job_id
+    return headers
+
+
 def validate_trace_context(headers):
     """Return a validated traceparent carrier, excluding all other metadata."""
     if not tracing_enabled() or not isinstance(headers, dict):
@@ -524,6 +533,12 @@ def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
     """Create a span using fixed names, typed IDs and redacted event/status data."""
     safe_attributes = _safe_attributes(attributes)
     job_id = safe_attributes.get("job.id")
+    if job_id is None and isinstance(headers, dict):
+        header_job_id = headers.get("job_id")
+        if (
+                isinstance(header_job_id, str)
+                and _UUID_VALUE.fullmatch(header_job_id)):
+            job_id = header_job_id
     job_token = _ACTIVE_JOB_ID.set(job_id or _ACTIVE_JOB_ID.get())
     attempt_id = safe_attributes.get("attempt.id")
     attempt_token = _ACTIVE_ATTEMPT_ID.set(
