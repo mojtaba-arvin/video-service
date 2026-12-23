@@ -32,6 +32,16 @@ def stable_projection(document: Dict[str, object]) -> Dict[str, object]:
     return {field: document.get(field) for field in STABLE_FIELDS}
 
 
+def validate_stable_fields(document: Dict[str, object], label: str) -> None:
+    missing = [field for field in STABLE_FIELDS if field not in document]
+    if missing:
+        raise ValueError(
+            "{} runtime manifest is missing stable fields: {}".format(
+                label, ", ".join(missing)
+            )
+        )
+
+
 def compare(
     baseline: Dict[str, object],
     baseline_metrics: Dict[str, object],
@@ -41,6 +51,9 @@ def compare(
     rebuild_metrics: Dict[str, object],
     size_tolerance_percent: float = 1.0,
 ) -> Dict[str, object]:
+    validate_stable_fields(baseline, "baseline")
+    validate_stable_fields(current, "current")
+    validate_stable_fields(rebuild, "rebuild")
     if current.get("packages", {}).get("ffmpeg_apk") != "ffmpeg-6.1.2-r2":
         raise ValueError("current image does not contain the pinned FFmpeg APK")
     if stable_projection(current) != stable_projection(rebuild):
@@ -59,8 +72,11 @@ def compare(
         raise ValueError("baseline, current and rebuild base image identities must be OCI sha256 digests")
     if len(set(base_digests)) != 1:
         raise ValueError("baseline, current and rebuild did not use the same base image identity")
+    baseline_revision = baseline_metrics.get("source_revision")
     current_revision = current_metrics.get("source_revision")
     rebuild_revision = rebuild_metrics.get("source_revision")
+    if not isinstance(baseline_revision, str) or not baseline_revision.strip():
+        raise ValueError("baseline source revision is missing")
     if not isinstance(current_revision, str) or not current_revision.strip():
         raise ValueError("current source revision is missing")
     if not isinstance(rebuild_revision, str) or not rebuild_revision.strip():
