@@ -428,6 +428,34 @@ class ProcessTreeTerminationTests(unittest.TestCase):
             self.assertTrue(pid_path.exists(), "child process did not start")
             self.assertFalse(self._is_running(int(pid_path.read_text())))
 
+    def test_managed_media_process_receives_only_scoped_correlation_environment(self):
+        from video_streaming.execution.process_control import run_cancellable_process
+
+        context = {
+            "VIDEO_SERVICE_JOB_ID": "11111111-1111-4111-8111-111111111111",
+            "VIDEO_SERVICE_ATTEMPT_ID": "22222222-2222-4222-8222-222222222222",
+            "TRACEPARENT": (
+                "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+            ),
+        }
+        code = (
+            "import os; "
+            "print('|'.join(os.environ.get(key, '') for key in "
+            "('VIDEO_SERVICE_JOB_ID', 'VIDEO_SERVICE_ATTEMPT_ID', 'TRACEPARENT')))"
+        )
+        with mock.patch(
+                "video_streaming.execution.process_control.process_context_environment",
+                return_value=context):
+            stdout, _stderr = run_cancellable_process(
+                [sys.executable, "-c", code],
+                timeout_seconds=2,
+            )
+        self.assertEqual(stdout.decode("utf-8").strip(), "|".join((
+            context["VIDEO_SERVICE_JOB_ID"],
+            context["VIDEO_SERVICE_ATTEMPT_ID"],
+            context["TRACEPARENT"],
+        )))
+
     def test_fallback_media_process_does_not_inherit_receipt_signing_seed(self):
         import os
 
