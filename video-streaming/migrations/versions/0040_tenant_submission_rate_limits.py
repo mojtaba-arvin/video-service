@@ -1,13 +1,13 @@
 """Add durable per-tenant rolling submission rate limits to job admission.
 
-Revision ID: 0040_tenant_submission_rate_limits
+Revision ID: 0040_tenant_rate_limits
 Revises: 0039_attempt_scratch_usage
 """
 from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0040_tenant_submission_rate_limits"
+revision = "0040_tenant_rate_limits"
 down_revision = "0039_attempt_scratch_usage"
 branch_labels = None
 depends_on = None
