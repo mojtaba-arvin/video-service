@@ -854,6 +854,14 @@ WORKFLOW_SECRET_WORKER_ROLE_ARN_PREFIX = env_config.get(
 # operation registry and real infrastructure acceptance suite are installed.
 WORKFLOW_DURABLE_DISPATCH_ENABLED = env_config.get(
     "WORKFLOW_DURABLE_DISPATCH_ENABLED", default=False, cast=bool)
+# Explicit bound for accepted Transcode Provider Jobs (including queued work).
+# Zero leaves the provider unavailable when durable admission is enabled.
+WORKFLOW_PROVIDER_MAX_ACTIVE_JOBS = env_config.get(
+    "WORKFLOW_PROVIDER_MAX_ACTIVE_JOBS", default=0, cast=int)
+if not 0 <= WORKFLOW_PROVIDER_MAX_ACTIVE_JOBS <= 1000000:
+    raise ValueError(
+        "WORKFLOW_PROVIDER_MAX_ACTIVE_JOBS must be between 0 and 1000000"
+    )
 WORKFLOW_HANDLER_FACTORY = env_config.get(
     "WORKFLOW_HANDLER_FACTORY",
     default="video_streaming.workflows.handler_factory:build_workflow_handlers",

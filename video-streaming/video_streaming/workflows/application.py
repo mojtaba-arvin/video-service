@@ -31,6 +31,7 @@ class SubmitJobCommand:
     secret_envelopes: Sequence[Any]
     quota_enforcement_enabled: bool
     metadata: Dict[str, Any]
+    global_active_job_limit: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -291,23 +292,28 @@ class SubmitJobService:
             command.principal, command.execution_plan
         )
 
-        job_id, created = self._repository.create_job(
-            job_id=command.job_id,
-            idempotency_key=command.idempotency_key,
-            request_hash=command.request_hash,
-            reference_id=command.reference_id,
-            workflow_name="video.vod",
-            execution_plan=command.execution_plan,
-            execution_backend=command.execution_backend,
-            enqueue_dispatch=command.enqueue_dispatch,
-            outbox_dedupe_key=command.outbox_dedupe_key,
-            owner_principal=command.principal,
-            project_id=command.project_id,
-            project_revision_id=command.project_revision_id,
-            secret_envelopes=command.secret_envelopes,
-            quota_enforcement_enabled=command.quota_enforcement_enabled,
-            metadata=command.metadata,
-        )
+        create_job_args = {
+            "job_id": command.job_id,
+            "idempotency_key": command.idempotency_key,
+            "request_hash": command.request_hash,
+            "reference_id": command.reference_id,
+            "workflow_name": "video.vod",
+            "execution_plan": command.execution_plan,
+            "execution_backend": command.execution_backend,
+            "enqueue_dispatch": command.enqueue_dispatch,
+            "outbox_dedupe_key": command.outbox_dedupe_key,
+            "owner_principal": command.principal,
+            "project_id": command.project_id,
+            "project_revision_id": command.project_revision_id,
+            "secret_envelopes": command.secret_envelopes,
+            "quota_enforcement_enabled": command.quota_enforcement_enabled,
+            "metadata": command.metadata,
+        }
+        if command.global_active_job_limit is not None:
+            create_job_args["global_active_job_limit"] = (
+                command.global_active_job_limit
+            )
+        job_id, created = self._repository.create_job(**create_job_args)
         return SubmitJobResult(job_id=job_id, created=created)
 
 

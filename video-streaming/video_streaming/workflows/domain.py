@@ -75,6 +75,10 @@ class InvalidStateTransition(RuntimeError):
     """Raised when a workflow stage attempts a forbidden transition."""
 
 
+class ProviderAdmissionCapacityExceeded(RuntimeError):
+    """The provider-wide active Job bound has been reached."""
+
+
 class CapacityUnavailable(InvalidStateTransition):
     """Durable Attempt admission is temporarily blocked by capacity policy."""
 
