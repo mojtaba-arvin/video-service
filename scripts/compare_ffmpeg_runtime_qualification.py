@@ -46,9 +46,9 @@ def compare(
         raise ValueError("current and no-cache rebuild runtime manifests differ")
 
     base_ids = {
-        baseline_metrics.get("base_image_id"),
-        current_metrics.get("base_image_id"),
-        rebuild_metrics.get("base_image_id"),
+        baseline_metrics.get("base_image_digest"),
+        current_metrics.get("base_image_digest"),
+        rebuild_metrics.get("base_image_digest"),
     }
     if len(base_ids) != 1 or None in base_ids:
         raise ValueError("current and rebuild did not use the same base image identity")
@@ -96,7 +96,7 @@ def compare(
         },
         "reproducibility": {
             "runtime_manifest_equal": True,
-            "base_image_identity_equal": True,
+            "base_image_digestentity_equal": True,
             "image_size_delta_percent": round(reproducibility_size_delta_percent, 4),
             "image_size_tolerance_percent": size_tolerance_percent,
             "passed": True,
