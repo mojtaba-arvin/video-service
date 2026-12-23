@@ -2,10 +2,11 @@
 
 import re
 import unittest
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from video_streaming.security import AuthorizationError
+from video_streaming.security import AuthorizationError, RequestPrincipal
 from video_streaming.workflows.domain import TenantSubmissionRateExceeded
 from video_streaming.workflows.transcode_provider import (
     TranscodeProviderApplicationService,
@@ -38,11 +39,14 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         self.assertEqual(profile.audio_bitrate_bps, 64 * 1024)
 
     def setUp(self):
-        self.principal = SimpleNamespace(
+        self.principal = RequestPrincipal(
             tenant_id="tenant-a",
             issuer="https://issuer.example.test/",
             subject="provider-test",
             scopes=frozenset({"video.jobs:create"}),
+            roles=frozenset(),
+            authentication_method="bearer",
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
         )
         self.repository = Mock()
         self.repository.find_idempotent_job.return_value = None
@@ -328,11 +332,14 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         submit_service_class.return_value.execute.return_value = SimpleNamespace(
             job_id="job-accepted", created=True
         )
-        other_principal = SimpleNamespace(
+        other_principal = RequestPrincipal(
             tenant_id="tenant-a",
             issuer="https://issuer.example.test/",
             subject="different-caller",
             scopes=frozenset({"video.jobs:create"}),
+            roles=frozenset(),
+            authentication_method="bearer",
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
         )
         storage_entries, storage_authorization = self.provider_patches()
         with storage_entries, storage_authorization:
@@ -384,9 +391,8 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         self.assertEqual(result.job_id, "job-existing")
         self.assertFalse(result.created)
         verified_profiles.assert_not_called()
-        storage_entries.assert_called_once()
-        self.assertEqual(authorize.call_count, 1)
-        self.assertEqual(authorize.call_args.args[3], "output")
+        storage_entries.assert_not_called()
+        authorize.assert_not_called()
         resolve_callback.assert_not_called()
         prepare.assert_not_called()
         self.repository.find_idempotent_job.assert_called_once()
@@ -500,7 +506,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         self.assertEqual(capabilities["tenant_max_submissions_per_minute"], 30)
         self.assertEqual(capabilities["submission_rate_window_seconds"], 60)
         self.assertEqual(
-            capabilities["supported_profiles"], get_supported_output_profiles()
+            capabilities["supported_profiles"], (self.profile,)
         )
 
     @patch("video_streaming.workflows.transcode_provider.get_verified_output_profiles", return_value=())
