@@ -100,8 +100,15 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
 
     def test_proto_is_versioned_and_exposes_required_operations(self):
         usage = transcode_provider_pb2.OutputResourceUsage()
+        request = transcode_provider_pb2.SubmitTranscodeRequest()
+        artifact = transcode_provider_pb2.OutputArtifact()
         self.assertFalse(usage.HasField("cpu_seconds"))
         self.assertFalse(usage.HasField("gpu_seconds"))
+        self.assertFalse(request.HasField("lifecycle_hint"))
+        self.assertFalse(artifact.HasField("size_bytes"))
+        self.assertFalse(artifact.HasField("checksum_sha256"))
+        self.assertFalse(artifact.HasField("readback_verified"))
+        self.assertFalse(artifact.HasField("lifecycle_hint"))
         self.assertEqual(
             transcode_provider_pb2.DESCRIPTOR.package,
             "video_service.provider.v1",
@@ -429,6 +436,10 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         )
         self.assertEqual(
             set(usage.artifact_ids), {"new-manifest", "new-segment"}
+        )
+        self.assertEqual(
+            {item.artifact_id for item in response.outputs},
+            {"new-manifest", "new-segment"},
         )
         self.assertIn("gpu_seconds", usage.unavailable_fields)
 
