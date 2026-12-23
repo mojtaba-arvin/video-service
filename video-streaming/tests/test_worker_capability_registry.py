@@ -57,9 +57,12 @@ def verified_document(now=1000):
 
 
 class WorkerCapabilityRegistryTests(unittest.TestCase):
+    @patch("video_streaming.workflows.worker_capability_registry.probe_capabilities", return_value={
+        "status": "candidate_inventory", "records": [], "devices": []
+    })
     @patch("video_streaming.workflows.worker_capability_registry.build_capability_matrix")
     @patch("video_streaming.workflows.worker_capability_registry._current_ffmpeg_version", return_value=VERSION)
-    def test_worker_registration_writes_atomic_provenance_registry(self, version, build):
+    def test_worker_registration_writes_atomic_provenance_registry(self, version, build, probe):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "runtime" / "capabilities.json"
             build.return_value = verified_document(1000)
@@ -74,6 +77,7 @@ class WorkerCapabilityRegistryTests(unittest.TestCase):
             self.assertEqual(document["image_identity"], IMAGE)
             self.assertFalse(path.with_name(path.name + ".tmp").exists())
             build.assert_called_once()
+            probe.assert_called_once_with(IMAGE)
 
     @patch("video_streaming.workflows.worker_capability_registry._current_ffmpeg_version")
     def test_missing_immutable_image_identity_removes_stale_registry(self, version):
