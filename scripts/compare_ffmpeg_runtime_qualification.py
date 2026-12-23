@@ -33,6 +33,10 @@ def stable_projection(document: Dict[str, object]) -> Dict[str, object]:
 
 
 def validate_stable_fields(document: Dict[str, object], label: str) -> None:
+    if document.get("schema_version") != 1:
+        raise ValueError(
+            "{} runtime manifest schema_version must be 1".format(label)
+        )
     missing = [field for field in STABLE_FIELDS if field not in document]
     if missing:
         raise ValueError(
