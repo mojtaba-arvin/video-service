@@ -92,7 +92,7 @@ class TestFfmpegRuntimeQualification(unittest.TestCase):
             "compiled_hardware_encoder_candidates": [],
             "hardware_runtime_validation": {},
         }
-        baseline = {"base_image_digest": "sha256:" + "a" * 64, "source_revision": "baseline", "image_size_bytes": 100, "build_duration_seconds": 10}
+        baseline = {"base_image_digest": "sha256:" + "a" * 64, "source_revision": "b" * 40, "image_size_bytes": 100, "build_duration_seconds": 10}
         current = {"base_image_digest": "sha256:" + "a" * 64, "source_revision": None, "image_size_bytes": 100, "build_duration_seconds": 10}
         rebuild = {"base_image_digest": "sha256:" + "a" * 64, "source_revision": None, "image_size_bytes": 100, "build_duration_seconds": 10}
         with self.assertRaisesRegex(ValueError, "current source revision is missing"):
