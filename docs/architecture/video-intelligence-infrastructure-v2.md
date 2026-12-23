@@ -67,7 +67,7 @@ The exact protobuf shape is decided during #613 implementation, but the contract
 
 1. **Submit** — accept an input object reference (S3 URI or equivalent, never raw bytes), output profile specification, caller-supplied idempotency key and tenant identifier; callback/webhook target and estimated resource budget are optional.
 2. **Status** — return the durable job state scoped to the requesting tenant.
-3. **Watch** — optionally stream state transitions for callers preferring push over polling.
+3. **Watch** — stream state transitions for callers preferring push over polling; required in v1. Status polling remains supported.
 4. **Cancel** — cancel a queued/running job; repeated cancellation is idempotent.
 
 The service definition must declare its version (for example `video_service.provider.v1`). Breaking changes require a new version.
