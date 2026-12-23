@@ -38,19 +38,19 @@ class Streaming(
             server)
 
     @staticmethod
-    def _exception_handler(exc: Exception):
+    def _exception_handler(exc: Exception, context):
         from video_streaming.workflows.domain import (
             TenantQuotaExceeded, TenantQuotaPolicyMissing,
             TenantSubmissionRateExceeded,
         )
         if isinstance(exc, TenantSubmissionRateExceeded):
-            raise exceptions.TenantSubmissionRateExceededException()
+            raise exceptions.TenantSubmissionRateExceededException(context=context)
         if isinstance(exc, TenantQuotaExceeded):
-            raise exceptions.TenantJobQuotaExceededException()
+            raise exceptions.TenantJobQuotaExceededException(context=context)
         if isinstance(exc, TenantQuotaPolicyMissing):
-            raise exceptions.TenantQuotaPolicyMissingException()
+            raise exceptions.TenantQuotaPolicyMissingException(context=context)
         if isinstance(exc, exceptions.GrpcBaseException):
-            raise exc
+            raise type(exc)(context=context)
         # Request and exception values may contain secrets or signed URLs.
         # Keep stack context without interpolating untrusted values.
         logger.error(
@@ -59,21 +59,21 @@ class Streaming(
             "".join(traceback.format_tb(exc.__traceback__)),
         )
         raise exceptions.GrpcBaseException(
-            ErrorMessages.INTERNAL_ERROR)
+            ErrorMessages.INTERNAL_ERROR, context=context)
 
     def create_job(self, request, context):
         # The request can contain private storage and callback information.
         try:
             return self._create_job(request, context)
         except Exception as exc:
-            self._exception_handler(exc)
+            self._exception_handler(exc, context)
 
     def get_results(self, request, context):
         """get results for a list of jobs"""
         try:
             return self._get_results(request, context)
         except Exception as exc:
-            self._exception_handler(exc)
+            self._exception_handler(exc, context)
 
     def revoke_jobs(self, request, context):
         """force stop a list of jobs
@@ -82,11 +82,11 @@ class Streaming(
         try:
             return self._revoke_jobs(request, context)
         except Exception as exc:
-            self._exception_handler(exc)
+            self._exception_handler(exc, context)
 
     def revoke_job_outputs(self, request, context):
         """force stop a list of outputs for one job"""
         try:
             return self._revoke_job_outputs(request, context)
         except Exception as exc:
-            self._exception_handler(exc)
+            self._exception_handler(exc, context)
