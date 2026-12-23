@@ -135,6 +135,8 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         self.assertTrue(response.provider_ready)
         self.assertTrue(response.idempotency_supported)
         self.assertTrue(response.resource_usage_supported)
+        self.assertTrue(response.artifact_accounting_supported)
+        self.assertTrue(response.artifact_lifecycle_hints_supported)
         self.assertFalse(response.watch_supported)
         self.assertFalse(response.resource_budget_supported)
         self.assertTrue(response.callback_supported)
@@ -241,16 +243,51 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         self.application.get_status.return_value = {
             "status": "FINISHED",
             "reference_id": "caller-reference",
+            "metadata": {
+                "lifecycle_hint": "HOT",
+                "lifecycle_hint_source": "CALLER",
+            },
             "events": [
                 {"occurred_at": "2026-12-23T09:00:00+00:00"},
                 {"occurred_at": "2026-12-23T09:02:00+00:00"},
             ],
             "stages": [{
-                "artifacts": [{
-                    "type": "streaming_manifest",
-                    "uri": "s3://deliverables/transcode/master.m3u8",
-                    "status": "AVAILABLE",
+                "operation": "video.playlist.package",
+                "attempts": [{
+                    "id": "artifact-attempt-1",
+                    "number": 1,
+                    "cpu_seconds": 1.0,
+                    "peak_memory_bytes": 4096,
+                    "metrics": {},
                 }],
+                "artifacts": [
+                    {
+                        "id": "manifest-artifact-1",
+                        "attempt_id": "artifact-attempt-1",
+                        "type": "streaming_manifest",
+                        "uri": "s3://deliverables/transcode/master.m3u8",
+                        "size_bytes": 1234,
+                        "checksum_sha256": "a" * 64,
+                        "status": "AVAILABLE",
+                        "metadata": {
+                            "readback_verified": True,
+                            "measurement_source": "object_store_head_object",
+                        },
+                    },
+                    {
+                        "id": "media-artifact-1",
+                        "attempt_id": "artifact-attempt-1",
+                        "type": "media_file",
+                        "uri": "s3://deliverables/transcode/segment-0001.m4s",
+                        "size_bytes": 5678,
+                        "checksum_sha256": "b" * 64,
+                        "status": "AVAILABLE",
+                        "metadata": {
+                            "readback_verified": True,
+                            "measurement_source": "object_store_head_object",
+                        },
+                    },
+                ],
             }],
         }
         response = self.servicer.GetTranscodeStatus(
@@ -265,10 +302,30 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
             transcode_provider_pb2.TRANSCODE_STATE_COMPLETED,
         )
         self.assertEqual(response.reference_id, "caller-reference")
+        self.assertEqual(len(response.outputs), 2)
+        manifest = response.outputs[0]
         self.assertEqual(
-            response.outputs[0].uri,
+            manifest.uri,
             "s3://deliverables/transcode/master.m3u8",
         )
+        self.assertEqual(manifest.artifact_id, "manifest-artifact-1")
+        self.assertEqual(manifest.attempt_id, "artifact-attempt-1")
+        self.assertEqual(manifest.size_bytes, 1234)
+        self.assertEqual(manifest.checksum_sha256, "a" * 64)
+        self.assertTrue(manifest.readback_verified)
+        self.assertEqual(
+            manifest.measurement_source, "object_store_head_object"
+        )
+        self.assertEqual(
+            manifest.lifecycle_hint,
+            transcode_provider_pb2.ARTIFACT_LIFECYCLE_HINT_HOT,
+        )
+        self.assertEqual(
+            manifest.lifecycle_hint_source,
+            transcode_provider_pb2.ARTIFACT_LIFECYCLE_HINT_SOURCE_CALLER,
+        )
+        self.assertEqual(response.outputs[1].artifact_type, "media_file")
+        self.assertEqual(response.outputs[1].size_bytes, 5678)
         self.assertGreater(response.created_at_unix_ms, 0)
         self.assertGreater(
             response.updated_at_unix_ms, response.created_at_unix_ms
@@ -410,6 +467,12 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         usage = response.resource_usage
         self.assertFalse(usage.HasField("output_bytes"))
         self.assertFalse(usage.HasField("gpu_seconds"))
+        self.assertEqual(len(response.outputs), 1)
+        self.assertFalse(response.outputs[0].HasField("size_bytes"))
+        self.assertFalse(response.outputs[0].HasField("checksum_sha256"))
+        self.assertTrue(response.outputs[0].HasField("readback_verified"))
+        self.assertFalse(response.outputs[0].readback_verified)
+        self.assertFalse(response.outputs[0].HasField("lifecycle_hint"))
         self.assertIn("output_bytes", usage.unavailable_fields)
         self.assertIn("input_duration_seconds", usage.unavailable_fields)
 
