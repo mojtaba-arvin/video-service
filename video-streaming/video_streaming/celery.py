@@ -1,5 +1,6 @@
 from celery import Celery
 from video_streaming import settings
+from video_streaming.workflows.worker_capability_registry import connect_worker_capability_signals
 
 
 # celery instance
@@ -12,11 +13,5 @@ celery_app.set_default()
 celery_app.set_current()
 
 
-# The worker publishes a short-lived, verified FFmpeg profile registry for
-# the gRPC process in this same service container. API-only processes simply
-# never emit worker lifecycle signals.
-from video_streaming.workflows.worker_capability_registry import (
-    connect_worker_capability_signals,
-)
-
+# API-only processes do not emit worker lifecycle signals.
 connect_worker_capability_signals()
