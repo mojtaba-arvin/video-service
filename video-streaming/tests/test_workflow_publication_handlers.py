@@ -596,17 +596,25 @@ class DurablePublicationHandlerTests(unittest.TestCase):
             webhook_requester=requester,
         )
         context = _Context()
-        result = handlers["video.webhook.deliver"](
-            {"parameters": {
-                "enabled": True,
-                "webhook_secret_ref": "callback-ref",
-                "webhook_signing_secret_ref": "signing-ref",
-            }},
-            context,
+        traceparent = (
+            "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
         )
+        with patch(
+            "video_streaming.workflows.publication_handlers.inject_trace_context",
+            return_value={"traceparent": traceparent},
+        ):
+            result = handlers["video.webhook.deliver"](
+                {"parameters": {
+                    "enabled": True,
+                    "webhook_secret_ref": "callback-ref",
+                    "webhook_signing_secret_ref": "signing-ref",
+                }},
+                context,
+            )
         body = calls[0][1]["body"]
         headers = calls[0][1]["headers"]
         self.assertIsInstance(body, bytes)
+        self.assertEqual(headers["traceparent"], traceparent)
         self.assertEqual(headers[VERSION_HEADER], "v1")
         self.assertEqual(headers[DELIVERY_ID_HEADER],
                          stable_delivery_id(context.job_id, context.stage_key))
