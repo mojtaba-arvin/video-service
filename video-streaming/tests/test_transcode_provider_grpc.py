@@ -632,7 +632,9 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
             response.error.code,
             transcode_provider_pb2.TRANSCODE_ERROR_CODE_NOT_FOUND,
         )
-        self.assertEqual(response.job_id, "")
+        self.assertEqual(
+            response.job_id, "11111111-1111-4111-8111-111111111111"
+        )
         self.assertEqual(response.reference_id, "")
         self.assertEqual(len(response.outputs), 0)
 
@@ -651,7 +653,11 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
             response.error.code,
             transcode_provider_pb2.TRANSCODE_ERROR_CODE_NOT_FOUND,
         )
-        self.assertEqual(response.job_id, "")
+        self.assertEqual(
+            response.job_id, "11111111-1111-4111-8111-111111111111"
+        )
+        self.assertFalse(response.requested)
+        self.assertFalse(response.cancellation_requested)
         self.assertEqual(
             response.state,
             transcode_provider_pb2.TRANSCODE_STATE_UNSPECIFIED,
