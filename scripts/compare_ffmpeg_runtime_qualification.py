@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 from typing import Dict
 
@@ -45,14 +46,26 @@ def compare(
     if stable_projection(current) != stable_projection(rebuild):
         raise ValueError("current and no-cache rebuild runtime manifests differ")
 
-    base_ids = {
+    base_digests = (
         baseline_metrics.get("base_image_digest"),
         current_metrics.get("base_image_digest"),
         rebuild_metrics.get("base_image_digest"),
-    }
-    if len(base_ids) != 1 or None in base_ids:
+    )
+    if any(
+        not isinstance(value, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", value)
+        for value in base_digests
+    ):
+        raise ValueError("baseline, current and rebuild base image identities must be OCI sha256 digests")
+    if len(set(base_digests)) != 1:
         raise ValueError("baseline, current and rebuild did not use the same base image identity")
-    if current_metrics.get("source_revision") != rebuild_metrics.get("source_revision"):
+    current_revision = current_metrics.get("source_revision")
+    rebuild_revision = rebuild_metrics.get("source_revision")
+    if not isinstance(current_revision, str) or not current_revision.strip():
+        raise ValueError("current source revision is missing")
+    if not isinstance(rebuild_revision, str) or not rebuild_revision.strip():
+        raise ValueError("rebuild source revision is missing")
+    if current_revision != rebuild_revision:
         raise ValueError("current and rebuild source revisions differ")
 
     baseline_size = int(baseline_metrics["image_size_bytes"])
