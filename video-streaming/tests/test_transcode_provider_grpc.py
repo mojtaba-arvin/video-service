@@ -483,7 +483,7 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         )
         self.assertEqual(
             {item.artifact_id for item in response.outputs},
-            {"new-manifest", "new-segment"},
+            {"published-manifest", "new-segment"},
         )
         self.assertIn("gpu_seconds", usage.unavailable_fields)
 
