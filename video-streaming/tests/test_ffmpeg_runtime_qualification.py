@@ -48,5 +48,44 @@ class TestFfmpegRuntimeQualification(unittest.TestCase):
         self.assertEqual(listed_capabilities("Encoders:\n"), [])
 
 
+    def test_comparator_rejects_missing_current_source_revision(self):
+        from compare_ffmpeg_runtime_qualification import compare
+
+        manifest = {
+            "schema_version": 1,
+            "runtime": {},
+            "packages": {"ffmpeg_apk": "ffmpeg-6.1.2-r2"},
+            "build_configuration": {},
+            "encoders": [],
+            "decoders": [],
+            "compiled_hardware_encoder_candidates": [],
+            "hardware_runtime_validation": {},
+        }
+        baseline = {"base_image_digest": "sha256:" + "a" * 64, "source_revision": "baseline", "image_size_bytes": 100, "build_duration_seconds": 10}
+        current = {"base_image_digest": "sha256:" + "a" * 64, "source_revision": None, "image_size_bytes": 100, "build_duration_seconds": 10}
+        rebuild = {"base_image_digest": "sha256:" + "a" * 64, "source_revision": None, "image_size_bytes": 100, "build_duration_seconds": 10}
+        with self.assertRaisesRegex(ValueError, "current source revision is missing"):
+            compare(manifest, baseline, manifest, current, manifest, rebuild)
+
+    def test_comparator_rejects_malformed_base_image_digest(self):
+        from compare_ffmpeg_runtime_qualification import compare
+
+        manifest = {
+            "schema_version": 1,
+            "runtime": {},
+            "packages": {"ffmpeg_apk": "ffmpeg-6.1.2-r2"},
+            "build_configuration": {},
+            "encoders": [],
+            "decoders": [],
+            "compiled_hardware_encoder_candidates": [],
+            "hardware_runtime_validation": {},
+        }
+        baseline = {"base_image_digest": "not-a-digest", "source_revision": "baseline", "image_size_bytes": 100, "build_duration_seconds": 10}
+        current = {"base_image_digest": "not-a-digest", "source_revision": "current", "image_size_bytes": 100, "build_duration_seconds": 10}
+        rebuild = {"base_image_digest": "not-a-digest", "source_revision": "current", "image_size_bytes": 100, "build_duration_seconds": 10}
+        with self.assertRaisesRegex(ValueError, "must be OCI sha256 digests"):
+            compare(manifest, baseline, manifest, current, manifest, rebuild)
+
+
 if __name__ == "__main__":
     unittest.main()
