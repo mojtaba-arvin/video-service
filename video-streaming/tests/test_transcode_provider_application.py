@@ -173,7 +173,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         self.assertRegex(command.request_hash, re.compile(r"^[0-9a-f]{64}$"))
         self.assertTrue(command.outbox_dedupe_key.startswith("workflow.dispatch:"))
         self.assertEqual(authorize.call_count, 2)
-        output_reference = authorize.call_args_list[1].args
+        output_reference = authorize.call_args_list[0].args
         self.assertEqual(output_reference[1], "deliverables")
         self.assertIn("tenant-a/transcode-provider/v1/", output_reference[2])
         self.assertTrue(output_reference[2].endswith("/master.m3u8"))
@@ -340,18 +340,20 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "INVALID_INPUT")
 
     def test_submission_fails_closed_when_worker_capabilities_are_stale(self):
-        with patch(
-            "video_streaming.workflows.transcode_provider.get_verified_output_profiles",
-            return_value=(),
-        ):
-            with self.assertRaises(TranscodeProviderError) as raised:
-                self.service.submit(
-                    principal=self.principal,
-                    tenant_id="tenant-a",
-                    input_uri="s3://source/incoming/video.mp4",
-                    output_profile=self.profile_request,
-                    idempotency_key="client-key-stale-capabilities",
-                )
+        storage_entries, storage_authorization = self.provider_patches()
+        with storage_entries, storage_authorization:
+            with patch(
+                "video_streaming.workflows.transcode_provider.get_verified_output_profiles",
+                return_value=(),
+            ):
+                with self.assertRaises(TranscodeProviderError) as raised:
+                    self.service.submit(
+                        principal=self.principal,
+                        tenant_id="tenant-a",
+                        input_uri="s3://source/incoming/video.mp4",
+                        output_profile=self.profile_request,
+                        idempotency_key="client-key-stale-capabilities",
+                    )
         self.assertEqual(raised.exception.code, "PROVIDER_UNAVAILABLE")
         self.assertTrue(raised.exception.retryable)
 
