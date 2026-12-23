@@ -263,32 +263,33 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         ) as verified_profiles:
             with patch(
                 "video_streaming.workflows.transcode_provider._tenant_storage_entries",
-            return_value=[{"bucket": "deliverables", "prefix": "tenant-a/"}],
-        ):
-            with patch(
-                "video_streaming.workflows.transcode_provider.authorize_tenant_storage_reference"
-            ) as authorize:
+                side_effect=AssertionError("accepted replay must not re-read storage policy"),
+            ) as storage_entries:
                 with patch(
-                    "video_streaming.workflows.transcode_provider._resolve_output_location"
-                ) as resolve_output:
+                    "video_streaming.workflows.transcode_provider.authorize_tenant_storage_reference"
+                ) as authorize:
                     with patch(
-                        "video_streaming.workflows.transcode_provider.resolve_webhook_target"
-                    ) as resolve_callback:
+                        "video_streaming.workflows.transcode_provider._resolve_output_location"
+                    ) as resolve_output:
                         with patch(
-                            "video_streaming.workflows.transcode_provider.prepare_secret"
-                        ) as prepare:
-                            result = self.service.submit(
-                                principal=self.principal,
-                                tenant_id="tenant-a",
-                                input_uri="s3://source/incoming/video.mp4",
-                                output_profile=self.profile_request,
-                                idempotency_key="client-key-replay",
-                                callback_url="https://callback.example.test/transcode",
-                                callback_signing_secret="s" * 32,
-                            )
-            verified_profiles.assert_not_called()
+                            "video_streaming.workflows.transcode_provider.resolve_webhook_target"
+                        ) as resolve_callback:
+                            with patch(
+                                "video_streaming.workflows.transcode_provider.prepare_secret"
+                            ) as prepare:
+                                result = self.service.submit(
+                                    principal=self.principal,
+                                    tenant_id="tenant-a",
+                                    input_uri="s3://source/incoming/video.mp4",
+                                    output_profile=self.profile_request,
+                                    idempotency_key="client-key-replay",
+                                    callback_url="https://callback.example.test/transcode",
+                                    callback_signing_secret="s" * 32,
+                                )
         self.assertEqual(result.job_id, "job-existing")
         self.assertFalse(result.created)
+        verified_profiles.assert_not_called()
+        storage_entries.assert_not_called()
         authorize.assert_not_called()
         resolve_output.assert_not_called()
         resolve_callback.assert_not_called()
