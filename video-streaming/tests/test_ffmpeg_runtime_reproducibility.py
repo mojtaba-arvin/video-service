@@ -93,6 +93,18 @@ class TestFfmpegRuntimeReproducibility(unittest.TestCase):
             )
 
 
+    def test_unsupported_runtime_manifest_schema_fails(self):
+        current = runtime()
+        current["schema_version"] = 2
+        with self.assertRaisesRegex(
+            ValueError, "current runtime manifest schema_version must be 1"
+        ):
+            compare(
+                runtime(), metrics(1000, 100, "baseline"),
+                current, metrics(1000, 100, "current"),
+                runtime(), metrics(1000, 100, "current"),
+            )
+
     def test_missing_stable_field_in_matching_manifests_fails(self):
         current = runtime()
         rebuild = runtime()
