@@ -179,6 +179,7 @@ def _output_resource_usage(snapshot):
     gpu_values = []
     input_duration = None
     output_artifact_ids = []
+    seen_output_artifact_ids = set()
     output_sizes = []
     output_measurement_complete = True
 
@@ -248,8 +249,13 @@ def _output_resource_usage(snapshot):
         ]
         for artifact in latest_artifacts:
             artifact_id = artifact.get("id")
-            if isinstance(artifact_id, str) and artifact_id:
-                output_artifact_ids.append(artifact_id)
+            if not isinstance(artifact_id, str) or not artifact_id:
+                output_measurement_complete = False
+                continue
+            if artifact_id in seen_output_artifact_ids:
+                continue
+            seen_output_artifact_ids.add(artifact_id)
+            output_artifact_ids.append(artifact_id)
             artifact_metadata = artifact.get("metadata") or {}
             size = artifact.get("size_bytes")
             if (
