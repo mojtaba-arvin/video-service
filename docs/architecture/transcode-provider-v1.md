@@ -46,7 +46,7 @@ The default worker qualification allowlist contains four 144p software profiles:
 
 The provider never silently substitutes another codec or packaging format. When at least one verified profile exists, a request outside that allowlist fails with `INVALID_INPUT`; when no fresh verified profiles exist, new submissions fail closed with retryable `PROVIDER_UNAVAILABLE`.
 
-The provider chooses a deterministic manifest key under the tenant output prefix using the tenant and idempotency key. A completed job returns provider-owned manifest URI(s), currently `s3://` references. The provider does not expose internal staging paths.
+The provider chooses a deterministic manifest key under the tenant output prefix using the tenant, authenticated OIDC issuer/subject, and idempotency key. A completed job returns provider-owned manifest URI(s), currently `s3://` references. The provider does not expose internal staging paths.
 
 ## 4. Durable asynchronous lifecycle
 
