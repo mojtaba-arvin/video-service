@@ -3,7 +3,7 @@
 - **Status:** Implemented in repository; enforcement default-off pending tenant provisioning and rollout evidence
 - **Date:** 2026-11-25
 - **Owners:** Service maintainers
-- **Related:** Issue [#73](https://github.com/mojtaba-arvin/video-service/issues/73), [#80](https://github.com/mojtaba-arvin/video-service/issues/80), ADR 0009
+- **Related:** Issue [#73](https://github.com/mojtaba-arvin/video-service/issues/73), [#80](https://github.com/mojtaba-arvin/video-service/issues/80), ADR 0009, [ADR 0025 — Per-tenant rolling submission rate limits](0025-per-tenant-submission-rate-limits.md)
 
 ## Context
 
@@ -43,7 +43,7 @@ The quota check runs only after idempotency lookup has established that the requ
 
 ## Non-goals
 
-This is a Job admission cap, not a complete resource scheduler. It does not claim per-minute request rate limits, byte/storage quotas, per-operation concurrency, CPU/GPU budgets, fairness, or Spot capacity selection. Those require measured workload profiles and separate policies under Issue #80.
+This ADR defines the active-Job admission cap only. Per-minute submission limits are defined separately by [ADR 0025](0025-per-tenant-submission-rate-limits.md). Neither decision claims byte/storage quotas, per-operation concurrency, CPU/GPU budgets, fairness, or Spot capacity selection; those require measured workload profiles and separate policies under Issue #80.
 
 ## Consequences
 
@@ -66,4 +66,4 @@ The repository implementation of the atomic admission contract is merged:
 - Verify operator identity/scope and policy/audit inventory in the deployed environment.
 - Keep enforcement disabled until the security and webhook release runbook's Gate 0–2 evidence is accepted.
 
-This implementation is an active-Job admission cap, not a byte/storage quota, per-minute rate limit, per-operation concurrency limit, or complete CPU/GPU resource scheduler. Those are separate measured policies and are not implied by this ADR.
+This ADR remains the active-Job admission cap. The separate per-tenant rolling submission rate limit is specified by [ADR 0025](0025-per-tenant-submission-rate-limits.md) and is implemented in the same atomic admission transaction. Neither ADR implies byte/storage quotas, per-operation concurrency limits, or a complete CPU/GPU resource scheduler.

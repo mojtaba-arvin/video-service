@@ -125,7 +125,16 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
             "workflow_upload_admission_host_fences",
             "host-fencing evidence remains",
         ),
+        (
+            "0040_tenant_submission_rate_limits.py",
+            "workflow_tenant_job_quota_policies",
+            "tenant submission rate-limit policy or audit history",
+        ),
     )
+
+    def test_migration_revision_ids_fit_alembic_version_column(self):
+        migration = _load_migration("0040_tenant_submission_rate_limits.py")
+        self.assertLessEqual(len(migration.revision), 32)
 
     def test_scratch_upgrade_exposes_legacy_attempt_table_contract(self):
         migration = _load_migration("0027_host_local_scratch_reaper.py")

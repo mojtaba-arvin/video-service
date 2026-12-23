@@ -37,6 +37,7 @@ class FakeRepository:
         return {
             "tenant_id": kwargs["tenant_id"],
             "max_active_jobs": kwargs["max_active_jobs"],
+            "max_submissions_per_minute": kwargs["max_submissions_per_minute"],
             "policy_version": 3,
             "updated_at": datetime(2026, 11, 25, tzinfo=timezone.utc),
         }
@@ -46,6 +47,7 @@ class FakeRepository:
         return [{
             "tenant_id": "tenant-a",
             "max_active_jobs": 12,
+            "max_submissions_per_minute": 30,
             "policy_version": 3,
             "updated_at": datetime(2026, 11, 25, tzinfo=timezone.utc),
         }]
@@ -57,6 +59,8 @@ class FakeRepository:
             "tenant_id": "tenant-a",
             "previous_max_active_jobs": None,
             "max_active_jobs": 12,
+            "previous_max_submissions_per_minute": None,
+            "max_submissions_per_minute": 60,
             "policy_version": 1,
             "operator_issuer": principal.issuer,
             "operator_subject": principal.subject,
@@ -285,6 +289,7 @@ class OperationsAdminRpcTests(unittest.TestCase):
         request = streaming_pb2.ProvisionTenantJobQuotaPolicyRequest(
             tenant_id="tenant-a",
             max_active_jobs=12,
+            max_submissions_per_minute=30,
             reason="Approved capacity increase",
         )
 
@@ -294,6 +299,7 @@ class OperationsAdminRpcTests(unittest.TestCase):
 
         self.assertEqual(response.tenant_id, "tenant-a")
         self.assertEqual(response.max_active_jobs, 12)
+        self.assertEqual(response.max_submissions_per_minute, 30)
         self.assertEqual(response.policy_version, 3)
         self.assertEqual(
             self.repository.provision_args["operator_principal"],
@@ -302,6 +308,9 @@ class OperationsAdminRpcTests(unittest.TestCase):
         self.assertEqual(
             self.repository.provision_args["reason"],
             "Approved capacity increase",
+        )
+        self.assertEqual(
+            self.repository.provision_args["max_submissions_per_minute"], 30
         )
 
     @patch(
@@ -348,6 +357,9 @@ class OperationsAdminRpcTests(unittest.TestCase):
         )
         self.assertEqual(self.repository.policy_limit, 25)
         self.assertEqual(policies.policies[0].max_active_jobs, 12)
+        self.assertEqual(
+            policies.policies[0].max_submissions_per_minute, 30
+        )
 
         audit = self.service.list_tenant_job_quota_audit_events(
             streaming_pb2.ListTenantJobQuotaAuditEventsRequest(
@@ -358,6 +370,8 @@ class OperationsAdminRpcTests(unittest.TestCase):
         self.assertEqual(self.repository.audit_args, ("tenant-a", 10))
         self.assertEqual(len(audit.events), 1)
         self.assertFalse(audit.events[0].previous_limit_available)
+        self.assertFalse(audit.events[0].previous_rate_limit_available)
+        self.assertEqual(audit.events[0].max_submissions_per_minute, 60)
         self.assertEqual(audit.events[0].reason, "Initial allocation")
 
     @patch(
