@@ -76,18 +76,18 @@ The service definition must declare its version (for example `video_service.prov
 
 The contract must define:
 - Input object reference; raw media bytes are not sent through the RPC.
-- Output profile: codec, resolution, bitrate and supported packaging format. The provider advertises only profiles/capabilities verified in its implementation and tests.
+- Output profile: codec (`av1`, `hevc`, `h264`), resolution, bitrate and packaging format (`hls`, `dash`, `cmaf`). The provider advertises only profiles/capabilities verified in its implementation and tests; unsupported values are rejected explicitly.
 - Caller-supplied idempotency key; repeated submission with the same tenant/key must not create duplicate work.
 - Tenant identifier and authenticated tenant ownership.
 - Optional callback/webhook target with explicit validation and delivery semantics.
-- Optional caller-declared resource budget, with explicit behavior where the provider cannot honor it.
+- Optional caller-declared CPU/memory resource ceiling, with explicit behavior where the provider cannot honor it.
 - Stable provider job ID, timestamps, status, structured error, and output artifact references.
 
 ### 2.4 Asynchronous durable job lifecycle
 
 - Submit returns a stable `job_id` without waiting for media processing to finish.
 - Status exposes `QUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, or `CANCELLED` (with documented mapping to actual provider states).
-- Watch streams state transitions when implemented; Status polling remains supported.
+- Watch streams state transitions as a required v1 operation; Status polling remains supported.
 - Job state and published artifacts survive caller restarts. The Analysis Engine treats the provider job as a durable external operation.
 
 ### 2.5 Tenant isolation and authorization
@@ -96,7 +96,7 @@ The contract and adapter must:
 - Authenticate and authorize tenant context on every operation.
 - Scope job lookup, status, cancellation, outputs, and callback configuration to the owning tenant.
 - Reject cross-tenant status queries and cancellation attempts without leaking job existence or artifact references.
-- Enforce per-tenant rate limits and quotas through repository-supported controls; document any limits that are not yet enforceable rather than silently claiming them.
+- Enforce per-tenant rate limits and quotas. If the current provider has no adequate mechanism, implement provider-owned controls as part of #613; this is not an optional or deferred capability.
 - Validate object references and callback targets against the provider's security policy.
 
 ### 2.6 Machine-classifiable errors
