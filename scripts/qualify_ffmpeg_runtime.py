@@ -21,7 +21,7 @@ def run(*command: str) -> str:
     )
     # FFmpeg's informational inventories may be emitted on stderr depending
     # on the build/logging configuration; retain both streams for evidence.
-    return (completed.stdout + "\\n" + completed.stderr).strip()
+    return (completed.stdout + "\n" + completed.stderr).strip()
 
 
 def listed_capabilities(output: str) -> list[str]:
