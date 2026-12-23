@@ -2,8 +2,8 @@
 
 import hashlib
 import json
-from concurrent.futures import ThreadPoolExecutor
 import platform
+from concurrent.futures import ThreadPoolExecutor
 import sqlite3
 import tempfile
 import time
@@ -11,7 +11,6 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
-from uuid import uuid4
 
 from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
