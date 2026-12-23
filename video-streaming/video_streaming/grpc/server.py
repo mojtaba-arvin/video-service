@@ -2,7 +2,7 @@ from video_streaming import settings
 from video_streaming.core.commands import GrpcServerBaseCommand
 from video_streaming.grpc.authentication import OIDCBearerInterceptor
 from video_streaming.security.oidc import OIDCAuthenticator
-from video_streaming.grpc.servicers import Health, Streaming
+from video_streaming.grpc.servicers import Health, Streaming, TranscodeProvider
 
 
 class GrpcServer(GrpcServerBaseCommand):
@@ -30,8 +30,11 @@ class GrpcServer(GrpcServerBaseCommand):
             OIDCBearerInterceptor(authenticator),
         ))
 
-        # add StreamingServicer to the server
-        Streaming()._add_to_server(server)
+        # Keep one internal Streaming adapter instance so provider cancellation
+        # can signal the existing Celery path after durable cancellation.
+        streaming_servicer = Streaming()
+        streaming_servicer._add_to_server(server)
+        TranscodeProvider(streaming_servicer)._add_to_server(server)
 
         # add HealthServicer to the server
         health_servicer = Health()._add_to_server(server)
@@ -43,4 +46,3 @@ class GrpcServer(GrpcServerBaseCommand):
         server.start()
 
         self.set_server_status(server, health_servicer)
-
