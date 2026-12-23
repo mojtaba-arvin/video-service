@@ -149,17 +149,22 @@ def _latest_output_artifact_records(snapshot):
             and str(item.get("status") or "").upper()
             in ("AVAILABLE", "PUBLISHED")
         ]
-        if any(
-            not isinstance(item.get("attempt_id"), str)
-            or item.get("attempt_id") not in attempt_by_id
-            for item in output_artifacts
-        ):
-            provenance_complete = False
-        output_artifacts = [
-            item for item in output_artifacts
-            if isinstance(item.get("attempt_id"), str)
-            and item.get("attempt_id") in attempt_by_id
-        ]
+        finalized_artifacts = []
+        for artifact in output_artifacts:
+            attempt_id = artifact.get("attempt_id")
+            if not isinstance(attempt_id, str) or attempt_id not in attempt_by_id:
+                provenance_complete = False
+                continue
+            attempt_status = str(
+                attempt_by_id[attempt_id].get("status") or ""
+            ).upper()
+            if attempt_status in ("FAILED", "CANCELLED", "CANCELED", "RUNNING"):
+                continue
+            if attempt_status not in ("SUCCEEDED", "SUCCESS", "COMPLETED"):
+                provenance_complete = False
+                continue
+            finalized_artifacts.append(artifact)
+        output_artifacts = finalized_artifacts
         if not output_artifacts:
             continue
         latest_attempt_id = max(
