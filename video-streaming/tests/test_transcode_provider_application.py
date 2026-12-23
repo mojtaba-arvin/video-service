@@ -79,6 +79,12 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
             "video_bitrate_bps": self.profile.video_bitrate_bps,
             "audio_bitrate_bps": self.profile.audio_bitrate_bps,
         }
+        self.verified_profiles_patch = patch(
+            "video_streaming.workflows.transcode_provider.get_verified_output_profiles",
+            return_value=(self.profile,),
+        )
+        self.verified_profiles_patch.start()
+        self.addCleanup(self.verified_profiles_patch.stop)
 
     def provider_patches(self):
         return (
@@ -263,21 +269,18 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         ) as verified_profiles:
             with patch(
                 "video_streaming.workflows.transcode_provider._tenant_storage_entries",
-                side_effect=AssertionError("accepted replay must not re-read storage policy"),
+                return_value=[{"bucket": "deliverables", "prefix": "tenant-a/"}],
             ) as storage_entries:
                 with patch(
                     "video_streaming.workflows.transcode_provider.authorize_tenant_storage_reference"
                 ) as authorize:
                     with patch(
-                        "video_streaming.workflows.transcode_provider._resolve_output_location"
-                    ) as resolve_output:
+                        "video_streaming.workflows.transcode_provider.resolve_webhook_target"
+                    ) as resolve_callback:
                         with patch(
-                            "video_streaming.workflows.transcode_provider.resolve_webhook_target"
-                        ) as resolve_callback:
-                            with patch(
-                                "video_streaming.workflows.transcode_provider.prepare_secret"
-                            ) as prepare:
-                                result = self.service.submit(
+                            "video_streaming.workflows.transcode_provider.prepare_secret"
+                        ) as prepare:
+                            result = self.service.submit(
                                     principal=self.principal,
                                     tenant_id="tenant-a",
                                     input_uri="s3://source/incoming/video.mp4",
@@ -289,9 +292,9 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         self.assertEqual(result.job_id, "job-existing")
         self.assertFalse(result.created)
         verified_profiles.assert_not_called()
-        storage_entries.assert_not_called()
-        authorize.assert_not_called()
-        resolve_output.assert_not_called()
+        storage_entries.assert_called_once()
+        self.assertEqual(authorize.call_count, 1)
+        self.assertEqual(authorize.call_args.args[3], "output")
         resolve_callback.assert_not_called()
         prepare.assert_not_called()
         self.repository.find_idempotent_job.assert_called_once()
@@ -316,6 +319,46 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
                     idempotency_key="client-key-rate",
                 )
         self.assertEqual(raised.exception.code, "RESOURCE_EXCEEDED")
+        self.assertTrue(raised.exception.retryable)
+
+    def test_submission_rejects_profiles_without_fresh_worker_verification(self):
+        unverified = next(
+            item for item in get_supported_output_profiles()
+            if item.codec == "hevc"
+        )
+        storage_entries, storage_authorization = self.provider_patches()
+        with storage_entries, storage_authorization:
+            with self.assertRaises(TranscodeProviderError) as raised:
+                self.service.submit(
+                    principal=self.principal,
+                    tenant_id="tenant-a",
+                    input_uri="s3://source/incoming/video.mp4",
+                    output_profile={
+                        "codec": unverified.codec,
+                        "packaging": unverified.packaging,
+                        "width": unverified.width,
+                        "height": unverified.height,
+                        "video_bitrate_bps": unverified.video_bitrate_bps,
+                        "audio_bitrate_bps": unverified.audio_bitrate_bps,
+                    },
+                    idempotency_key="client-key-unverified-profile",
+                )
+        self.assertEqual(raised.exception.code, "INVALID_INPUT")
+
+    def test_submission_fails_closed_when_worker_capabilities_are_stale(self):
+        with patch(
+            "video_streaming.workflows.transcode_provider.get_verified_output_profiles",
+            return_value=(),
+        ):
+            with self.assertRaises(TranscodeProviderError) as raised:
+                self.service.submit(
+                    principal=self.principal,
+                    tenant_id="tenant-a",
+                    input_uri="s3://source/incoming/video.mp4",
+                    output_profile=self.profile_request,
+                    idempotency_key="client-key-stale-capabilities",
+                )
+        self.assertEqual(raised.exception.code, "PROVIDER_UNAVAILABLE")
         self.assertTrue(raised.exception.retryable)
 
     def test_resource_budget_is_rejected_instead_of_silently_ignored(self):
