@@ -33,16 +33,35 @@ def listed_capabilities(output: str) -> list[str]:
     return sorted(set(capabilities))
 
 
+def installed_apk_package_version(package_name: str, database_path: Path = Path("/lib/apk/db/installed")) -> str:
+    """Read an exact installed APK version from Alpine's package database."""
+    if not package_name or any(char in package_name for char in "\n\r"):
+        raise ValueError("a valid APK package name is required")
+    database = database_path.read_text(encoding="utf-8")
+    for stanza in re.split(r"\n\s*\n", database):
+        fields = {}
+        for line in stanza.splitlines():
+            if len(line) > 2 and line[1] == ":" and line[0] in {"P", "V"}:
+                fields[line[0]] = line[2:]
+        if fields.get("P") == package_name and fields.get("V"):
+            return fields["V"]
+    raise ValueError("installed APK package not found: {}".format(package_name))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--expected-package-version", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
-    package = run("apk", "info", "-v", "ffmpeg")
-    expected = f"ffmpeg-{args.expected_package_version}"
+    try:
+        package_version = installed_apk_package_version("ffmpeg")
+    except (OSError, ValueError) as exc:
+        raise SystemExit("Unable to identify installed FFmpeg APK package: {}".format(exc))
+    package = "ffmpeg-{}".format(package_version)
+    expected = "ffmpeg-{}".format(args.expected_package_version)
     if package != expected:
-        raise SystemExit(f"FFmpeg APK mismatch: expected {expected}, found {package}")
+        raise SystemExit("FFmpeg APK mismatch: expected {}, found {}".format(expected, package))
 
     ffmpeg_version = run("ffmpeg", "-version").splitlines()[0]
     ffprobe_version = run("ffprobe", "-version").splitlines()[0]
