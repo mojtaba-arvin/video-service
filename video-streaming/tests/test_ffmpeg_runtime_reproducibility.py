@@ -33,7 +33,7 @@ def metrics(size, duration, revision):
     return {
         "image_size_bytes": size,
         "build_duration_seconds": duration,
-        "base_image_id": BASE_IMAGE,
+        "base_image_digest": BASE_IMAGE,
         "source_revision": revision,
     }
 
@@ -66,9 +66,9 @@ class TestFfmpegRuntimeReproducibility(unittest.TestCase):
                 rebuild, metrics(1000, 100, "current"),
             )
 
-    def test_different_base_image_identity_fails_reproducibility(self):
+    def test_different_base_image_digestentity_fails_reproducibility(self):
         rebuild_metrics = metrics(1000, 100, "current")
-        rebuild_metrics["base_image_id"] = "sha256:" + ("b" * 64)
+        rebuild_metrics["base_image_digest"] = "sha256:" + ("b" * 64)
         with self.assertRaises(ValueError):
             compare(
                 runtime(), metrics(1000, 100, "baseline"),
