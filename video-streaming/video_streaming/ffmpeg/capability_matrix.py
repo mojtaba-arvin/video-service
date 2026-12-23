@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import tempfile
 import time
@@ -23,6 +24,11 @@ _ALLOWED_PIXEL_FORMATS = frozenset({
     "yuv420p", "yuv422p", "yuv444p", "nv12", "p010le",
 })
 _ALLOWED_PACKAGING = frozenset({"hls", "dash"})
+_ALLOWED_ENCODERS = {
+    "h264": frozenset({"libx264", "h264_nvenc", "h264_qsv", "h264_vaapi", "h264_v4l2m2m"}),
+    "hevc": frozenset({"libx265", "hevc_nvenc", "hevc_qsv", "hevc_vaapi", "hevc_v4l2m2m"}),
+    "vp9": frozenset({"libvpx-vp9"}),
+}
 _MAX_DIMENSION = 4096
 _MAX_TIMEOUT_SECONDS = 30.0
 
@@ -33,6 +39,9 @@ def _validate_profile(profile: Dict[str, object]) -> None:
     encoder = profile.get("encoder")
     if not isinstance(encoder, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,64}", encoder):
         raise ValueError("profile encoder is invalid")
+    codec = profile.get("codec")
+    if codec not in _ALLOWED_ENCODERS or encoder not in _ALLOWED_ENCODERS[codec]:
+        raise ValueError("profile codec and encoder combination is unsupported")
     for field in ("width", "height"):
         value = profile.get(field)
         if isinstance(value, bool) or not isinstance(value, int) or value < 2 or value > _MAX_DIMENSION or value % 2:
@@ -84,10 +93,15 @@ def smoke_test_profile(
 ) -> Dict[str, object]:
     """Qualify one exact software profile; hardware paths fail closed as unprobed."""
     _validate_profile(profile)
-    if not all(isinstance(value, str) and value.strip() for value in (
-        image_identity, ffmpeg_version, worker_architecture
-    )):
-        raise ValueError("runtime provenance fields are required")
+    if (
+        not isinstance(image_identity, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_identity)
+        or not isinstance(ffmpeg_version, str)
+        or not ffmpeg_version.strip()
+        or not isinstance(worker_architecture, str)
+        or not worker_architecture.strip()
+    ):
+        raise ValueError("immutable image, FFmpeg version and architecture provenance are required")
     if timeout <= 0 or timeout > _MAX_TIMEOUT_SECONDS:
         raise ValueError("timeout must be between 0 and {} seconds".format(_MAX_TIMEOUT_SECONDS))
 
@@ -152,11 +166,14 @@ def build_capability_matrix(
     """Build a reproducible profile matrix; only successful smoke tests advertise."""
     if not isinstance(image_identity, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_identity):
         raise ValueError("image_identity must be an immutable sha256 OCI digest")
+    profile_list = list(profiles)
+    if len(profile_list) > 64:
+        raise ValueError("capability matrix is limited to 64 profiles per run")
     records = [
         smoke_test_profile(
             profile, image_identity, ffmpeg_version, worker_architecture, timeout
         )
-        for profile in profiles
+        for profile in profile_list
     ]
     generated = time.time() if generated_at_unix is None else float(generated_at_unix)
     return {
@@ -192,7 +209,14 @@ def load_verified_capabilities(
     if isinstance(generated, bool) or not isinstance(generated, (int, float)):
         return []
     age = now - float(generated)
-    if age < 0 or age > max_age_seconds:
+    if (
+        not math.isfinite(float(generated))
+        or not math.isfinite(now)
+        or not math.isfinite(max_age_seconds)
+        or max_age_seconds <= 0
+        or age < 0
+        or age > max_age_seconds
+    ):
         return []
     records = document.get("records")
     if not isinstance(records, list):
