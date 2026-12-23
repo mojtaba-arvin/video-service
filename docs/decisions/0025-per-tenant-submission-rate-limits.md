@@ -25,7 +25,7 @@ A process-local token bucket is not safe across multiple gRPC replicas. A Redis-
 
 ## Data and API changes
 
-- Migration `0040_tenant_submission_rate_limits` adds `max_submissions_per_minute` to `workflow_tenant_job_quota_policies` and previous/current values to `workflow_tenant_job_quota_audit`.
+- Migration file `0040_tenant_submission_rate_limits.py` (Alembic revision ID `0040_tenant_rate_limits`, within Alembic's 32-character version column limit) adds `max_submissions_per_minute` to `workflow_tenant_job_quota_policies` and previous/current values to `workflow_tenant_job_quota_audit`.
 - `ProvisionTenantJobQuotaPolicyRequest.max_submissions_per_minute` is additive. Zero from an older client selects the migration-compatible default of 60.
 - `TenantJobQuotaPolicyResponse` and audit events return the configured rate limit.
 - `TranscodeProvider.GetCapabilities` returns `tenant_max_active_jobs`, `tenant_max_submissions_per_minute`, and `submission_rate_window_seconds=60`.
