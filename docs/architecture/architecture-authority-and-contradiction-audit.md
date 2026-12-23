@@ -6,7 +6,8 @@
 - **Boundary authority:** [Engineering Decision Document v2 — Boundary Contract with `video-service`](video-intelligence-infrastructure-v2.md)
 - **Analysis Engine technical authority:** [Video Intelligence Infrastructure — Build-from-Scratch Architecture](video-intelligence-infrastructure.md)
 - **Boundary record:** [ADR 0023](../decisions/0023-greenfield-video-intelligence-analysis-engine.md)
-- **Tracking:** [Issue #615](https://github.com/mojtaba-arvin/video-service/issues/615)
+- **Original architecture baseline:** [Issue #615](https://github.com/mojtaba-arvin/video-service/issues/615)
+- **v2 boundary reconciliation:** [Issue #620](https://github.com/mojtaba-arvin/video-service/issues/620)
 
 ## 1. Authority hierarchy
 
@@ -16,9 +17,9 @@ When documents appear to disagree, apply this order:
 2. **Analysis Engine technical architecture:** `video-intelligence-infrastructure.md` remains authoritative for the seven technical commitments, 13-consumer target, five consumption patterns, data/evidence/cost model and P0–P5 technical sequence. Any older boundary wording in that document is superseded by v2.
 3. **Explicit maintainer-approved superseding ADR:** may change a decision only when it explicitly identifies the source section and downstream impact. A roadmap, issue, implementation detail or assistant-authored summary cannot silently supersede either authority.
 4. **ADR 0023:** records the boundary and defers to v2; it does not weaken or replace the mandatory #613 requirement.
-4. **Current-state inventory and merged source/tests:** authoritative only for what this repository currently implements, not for what the Analysis Engine should become.
-5. **This repository's roadmap and execution plan:** govern the existing Transcode Provider's own maintenance, releases, and operational acceptance. They do not replace the Analysis Engine's P0–P5 sequence.
-6. **Historical research, old vision text, issue descriptions, and prior assistant summaries:** evidence/history only. They must be corrected or clearly scoped when they conflict with the canonical target.
+5. **Current-state inventory and merged source/tests:** authoritative only for what this repository currently implements, not for what the Analysis Engine should become.
+6. **This repository's roadmap and execution plan:** govern the existing Transcode Provider's own maintenance, releases, and operational acceptance. They do not replace the Analysis Engine's P0–P5 sequence.
+7. **Historical research, old vision text, issue descriptions, and prior assistant summaries:** evidence/history only. They must be corrected or clearly scoped when they conflict with the canonical target.
 
 ## 2. System boundary — the most important distinction
 
@@ -34,6 +35,9 @@ The phrase “greenfield” means the Analysis Engine starts without a migration
 | Topic | Misleading / conflicting interpretation | Binding interpretation |
 |---|---|---|
 | Product identity | This repository evolves into the complete AI/video intelligence platform. | The Analysis Engine is a separate greenfield system; this repository remains an external Transcode Provider. |
+| Provider obligation | The Engine is separate, so `video-service` requires no changes. | False. Issue #613 is mandatory: `video-service` must publish and implement the versioned gRPC Transcode Provider contract in active M2. |
+| Integration path | The Engine may call provider internals or use a direct FFmpeg fallback. | False. All Engine-to-provider calls use only the versioned gRPC contract; no shared DB, queue, codebase or internal Celery/FFmpeg access. |
+| Repository identity | The Analysis Engine already exists as the proposed Vision Intelligence Engine. | Not established. The Engine is a separate greenfield repository to be created; do not conflate it with the portfolio's separately proposed Vision Intelligence Engine specification. |
 | Execution engine | Existing Celery workflows should be migrated to Temporal, or Celery is the Engine's durable orchestrator. | Temporal is mandatory for the new Analysis Engine. Existing provider Celery remains provider implementation and is not migrated by this decision. |
 | Task topology | One generic worker pool is sufficient for all analysis work. | Engine uses three queues: Go control, CPU analysis, and GPU analysis; GPU concurrency is VRAM-probed. |
 | Process isolation | Existing provider cgroup controls or `nice`/`cpulimit` are equivalent to the Engine's isolation design. | Engine process groups use cgroup v2 via scoped systemd units with the source document's resource and exit-code contract. Existing provider controls remain separately scoped. |
