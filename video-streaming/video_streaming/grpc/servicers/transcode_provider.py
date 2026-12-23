@@ -149,6 +149,17 @@ def _latest_output_artifact_records(snapshot):
             and str(item.get("status") or "").upper()
             in ("AVAILABLE", "PUBLISHED")
         ]
+        if any(
+            not isinstance(item.get("uri"), str)
+            or not item.get("uri", "").startswith("s3://")
+            for item in output_artifacts
+        ):
+            provenance_complete = False
+        output_artifacts = [
+            item for item in output_artifacts
+            if isinstance(item.get("uri"), str)
+            and item.get("uri", "").startswith("s3://")
+        ]
         finalized_artifacts = []
         for artifact in output_artifacts:
             attempt_id = artifact.get("attempt_id")
