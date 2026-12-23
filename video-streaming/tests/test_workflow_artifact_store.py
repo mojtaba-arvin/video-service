@@ -113,6 +113,11 @@ class ArtifactStoreTests(unittest.TestCase):
                 published["checksum_sha256"],
                 hashlib.sha256(payload).hexdigest(),
             )
+            self.assertEqual(published["size_bytes"], len(payload))
+            self.assertIs(published["readback_verified"], True)
+            self.assertEqual(
+                published["measurement_source"], "object_store_head_object"
+            )
             self.assertIn("/.attempts/attempt_01/", published["uri"])
             head = store.head(published["uri"])
             self.assertEqual(head["size_bytes"], len(payload))
@@ -120,6 +125,21 @@ class ArtifactStoreTests(unittest.TestCase):
             self.assertEqual(restored["checksum_sha256"], published["checksum_sha256"])
             with open(destination, "rb") as stream:
                 self.assertEqual(stream.read(), payload)
+
+    def test_upload_rejects_mismatched_object_store_head_readback(self):
+        class MismatchedHeadS3(_S3):
+            def head_object(self, Bucket, Key):
+                result = super().head_object(Bucket, Key)
+                result["ContentLength"] += 1
+                return result
+
+        store = S3ArtifactStore(MismatchedHeadS3(), "media-output")
+        with tempfile.TemporaryDirectory() as directory:
+            source = os.path.join(directory, "source")
+            with open(source, "wb") as stream:
+                stream.write(b"readback-check")
+            with self.assertRaisesRegex(ArtifactStoreError, "readback"):
+                store.put_file(source, "output.bin", "attempt-readback")
 
     def test_put_bytes_persists_json_without_exposing_local_path(self):
         store = S3ArtifactStore(_S3(), "media-output")
