@@ -604,7 +604,7 @@ class TranscodeProviderApplicationService:
     def submit(
             self, principal, tenant_id, input_uri, output_profile,
             idempotency_key, callback_url="", callback_signing_secret="",
-            resource_budget=None, client_reference_id=""):
+            resource_budget=None, client_reference_id="", lifecycle_hint=None):
         if not isinstance(tenant_id, str) or not tenant_id:
             raise TranscodeProviderError(
                 "INVALID_INPUT", "tenant_id is required."
@@ -616,6 +616,13 @@ class TranscodeProviderApplicationService:
             )
         idempotency_key = _validate_idempotency_key(idempotency_key)
         reference_id = _validate_reference_id(client_reference_id)
+        if lifecycle_hint is not None and lifecycle_hint not in (
+            "HOT", "WARM", "COLD"
+        ):
+            raise TranscodeProviderError(
+                "INVALID_INPUT",
+                "lifecycle_hint must be HOT, WARM, or COLD.",
+            )
         if resource_budget is not None:
             raise TranscodeProviderError(
                 "RESOURCE_EXCEEDED",
@@ -670,6 +677,7 @@ class TranscodeProviderApplicationService:
                 callback_signing_secret
             ),
             "reference_id": reference_id,
+            "lifecycle_hint": lifecycle_hint,
         }
         request_hash = hashlib.sha256(json.dumps(
             request_fingerprint,
@@ -854,6 +862,9 @@ class TranscodeProviderApplicationService:
             },
             "result_details": _result_details(reference_id),
         }
+        if lifecycle_hint is not None:
+            metadata["lifecycle_hint"] = lifecycle_hint
+            metadata["lifecycle_hint_source"] = "CALLER"
         command = SubmitJobCommand(
             job_id=job_id,
             idempotency_key=scoped_idempotency_key,
