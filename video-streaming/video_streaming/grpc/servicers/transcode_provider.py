@@ -322,6 +322,15 @@ class TranscodeProvider(
             response.callback_signing_supported = capabilities[
                 "callback_signing_supported"
             ]
+            response.tenant_max_active_jobs = capabilities[
+                "tenant_max_active_jobs"
+            ]
+            response.tenant_max_submissions_per_minute = capabilities[
+                "tenant_max_submissions_per_minute"
+            ]
+            response.submission_rate_window_seconds = capabilities[
+                "submission_rate_window_seconds"
+            ]
 
             for codec in ("h264", "hevc", "vp9"):
                 response.supported_codecs.append(_CODEC_TO_ENUM[codec])
