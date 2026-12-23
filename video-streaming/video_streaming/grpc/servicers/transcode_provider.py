@@ -228,9 +228,12 @@ def _output_artifacts(snapshot):
             )
             if isinstance(measurement_source, str) and measurement_source:
                 output.measurement_source = measurement_source
-        if lifecycle_hint in hint_values:
+        if isinstance(lifecycle_hint, str) and lifecycle_hint in hint_values:
             output.lifecycle_hint = hint_values[lifecycle_hint]
-            source = source_values.get(lifecycle_hint_source)
+            source = (
+                source_values.get(lifecycle_hint_source)
+                if isinstance(lifecycle_hint_source, str) else None
+            )
             if source is not None:
                 output.lifecycle_hint_source = source
         yield output
