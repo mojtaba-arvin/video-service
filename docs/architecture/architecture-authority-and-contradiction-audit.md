@@ -3,7 +3,8 @@
 - **Decision owner:** Repository maintainer
 - **Effective date:** 2026-12-23
 - **Status:** Governing documentation policy
-- **Canonical target:** [Video Intelligence Infrastructure — Build-from-Scratch Architecture](video-intelligence-infrastructure.md)
+- **Boundary authority:** [Engineering Decision Document v2 — Boundary Contract with `video-service`](video-intelligence-infrastructure-v2.md)
+- **Analysis Engine technical authority:** [Video Intelligence Infrastructure — Build-from-Scratch Architecture](video-intelligence-infrastructure.md)
 - **Boundary record:** [ADR 0023](../decisions/0023-greenfield-video-intelligence-analysis-engine.md)
 - **Tracking:** [Issue #615](https://github.com/mojtaba-arvin/video-service/issues/615)
 
@@ -11,9 +12,10 @@
 
 When documents appear to disagree, apply this order:
 
-1. **Canonical target architecture:** `video-intelligence-infrastructure.md`. This is the maintainer-supplied Engineering Decision Document preserved from 2026-12-22. Its seven architectural commitments, 13-consumer target, five consumption patterns, mandatory data/evidence/cost model, and P0–P5 build sequence are binding.
-2. **Explicit superseding ADR approved by the maintainer:** may change a decision in the canonical document. A roadmap, issue, implementation detail, or assistant-authored summary cannot silently supersede it.
-3. **ADR 0023:** records only the boundary between the greenfield Analysis Engine and this repository. It is subordinate to the complete source document.
+1. **Boundary contract v2:** `video-intelligence-infrastructure-v2.md` is authoritative for system separation, mandatory provider-side #613, the versioned gRPC contract, repository assignments and cross-repository execution dependencies.
+2. **Analysis Engine technical architecture:** `video-intelligence-infrastructure.md` remains authoritative for the seven technical commitments, 13-consumer target, five consumption patterns, data/evidence/cost model and P0–P5 technical sequence. Any older boundary wording in that document is superseded by v2.
+3. **Explicit maintainer-approved superseding ADR:** may change a decision only when it explicitly identifies the source section and downstream impact. A roadmap, issue, implementation detail or assistant-authored summary cannot silently supersede either authority.
+4. **ADR 0023:** records the boundary and defers to v2; it does not weaken or replace the mandatory #613 requirement.
 4. **Current-state inventory and merged source/tests:** authoritative only for what this repository currently implements, not for what the Analysis Engine should become.
 5. **This repository's roadmap and execution plan:** govern the existing Transcode Provider's own maintenance, releases, and operational acceptance. They do not replace the Analysis Engine's P0–P5 sequence.
 6. **Historical research, old vision text, issue descriptions, and prior assistant summaries:** evidence/history only. They must be corrected or clearly scoped when they conflict with the canonical target.
@@ -23,7 +25,7 @@ When documents appear to disagree, apply this order:
 There are two separate systems:
 
 - **Video Intelligence Analysis Engine:** a greenfield system defined by the canonical document. It accepts raw video and produces evidence-backed, schema-validated structured data. It owns Temporal, the three analysis queues, model/GPU workers, EmbeddingGemma 2, Qdrant, the polymorphic AnalysisRun/Artifact/Evidence model, and its cost/SLO model.
-- **Existing `video-service` repository:** an external VOD/transcoding provider. The Analysis Engine may call it through a stable provider adapter when preprocessing, transcoding, packaging, or supported media transformation is needed. It is not the Analysis Engine's legacy foundation or a dependency for its core analysis path.
+- **Existing `video-service` repository:** an external VOD/transcoding provider. The Analysis Engine is a separate greenfield system and does not inherit the provider's runtime or internals. It must nevertheless use the provider's versioned gRPC contract for the transcode/preprocessing steps defined by v2. P0/P1 raw-input analysis can proceed independently; P2 visual preprocessing and P5 product integration depend on #613. The provider contract is the only integration path.
 
 The phrase “greenfield” means the Analysis Engine starts without a migration path from this provider. It does not mean rewriting this provider into the Engine.
 
@@ -48,13 +50,14 @@ The phrase “greenfield” means the Analysis Engine starts without a migration
 
 ## 4. Document reconciliation performed
 
-- [README](../../README.md) now identifies the canonical target and the provider boundary.
+- [Engineering Decision Document v2](video-intelligence-infrastructure-v2.md) now closes the provider boundary and makes #613 mandatory.
+- [README](../../README.md) identifies the mandatory provider contract and separate Engine.
 - [Documentation index](../README.md) establishes the authority hierarchy.
 - [Architecture map](README.md) separates target architecture from provider documentation.
 - [Transcode Provider vision](vision.md) replaces the conflicting vision that described this repository itself as the full AI-native orchestration/analysis platform.
 - [Verified current state](current-state.md) is explicitly an implementation inventory for the provider, not an Engine target.
 - [Provider roadmap](../roadmap/README.md) and [provider execution plan](../product/EXECUTION_PLAN.md) are explicitly scoped to this repository; they cannot redefine Engine P0–P5.
-- [ADR 0023](../decisions/0023-greenfield-video-intelligence-analysis-engine.md) now defers to the complete canonical source document.
+- [ADR 0023](../decisions/0023-greenfield-video-intelligence-analysis-engine.md) now defers to v2 for the boundary and to the technical architecture for Engine internals.
 
 ## 5. Evidence and status discipline
 
