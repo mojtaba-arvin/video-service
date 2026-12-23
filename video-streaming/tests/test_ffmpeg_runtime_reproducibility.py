@@ -66,7 +66,7 @@ class TestFfmpegRuntimeReproducibility(unittest.TestCase):
                 rebuild, metrics(1000, 100, "current"),
             )
 
-    def test_different_base_image_digestentity_fails_reproducibility(self):
+    def test_different_base_image_digest_fails_reproducibility(self):
         rebuild_metrics = metrics(1000, 100, "current")
         rebuild_metrics["base_image_digest"] = "sha256:" + ("b" * 64)
         with self.assertRaises(ValueError):
