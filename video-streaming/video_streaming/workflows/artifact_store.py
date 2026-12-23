@@ -124,6 +124,7 @@ class S3ArtifactStore:
                 extra = {"Metadata": metadata, "IfNoneMatch": "*"}
                 if media_type:
                     extra["ContentType"] = media_type
+                readback = None
                 try:
                     with open(snapshot_path, "rb") as source:
                         self._client.put_object(
@@ -138,23 +139,29 @@ class S3ArtifactStore:
                     code = response.get("Error", {}).get("Code")
                     if status != 412 and code != "PreconditionFailed":
                         raise
-                    existing = self._client.head_object(
+                    readback = self._client.head_object(
                         Bucket=self._default_bucket, Key=key
                     )
-                    existing_metadata = existing.get("Metadata", {})
-                    if (
-                        existing.get("ContentLength") != size
-                        or existing_metadata.get("sha256") != checksum
-                        or existing_metadata.get("attempt_id") != attempt_id
-                    ):
-                        raise ArtifactStoreError(
-                            "immutable artifact key already contains different content"
-                        ) from exc
+                if readback is None:
+                    readback = self._client.head_object(
+                        Bucket=self._default_bucket, Key=key
+                    )
+                readback_metadata = readback.get("Metadata", {})
+                if (
+                    readback.get("ContentLength") != size
+                    or readback_metadata.get("sha256") != checksum
+                    or readback_metadata.get("attempt_id") != attempt_id
+                ):
+                    raise ArtifactStoreError(
+                        "artifact readback did not match the immutable upload"
+                    )
                 return {
                     "uri": artifact_uri(self._default_bucket, key),
                     "size_bytes": size,
                     "checksum_sha256": checksum,
                     "media_type": media_type,
+                    "readback_verified": True,
+                    "measurement_source": "object_store_head_object",
                 }
             finally:
                 try:

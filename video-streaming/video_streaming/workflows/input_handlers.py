@@ -5,6 +5,7 @@ handoff is an immutable S3 Artifact reference, so a downstream node can run on
 a different worker without depending on a producer's local filesystem.
 """
 import json
+import math
 import os
 import tempfile
 
@@ -316,6 +317,22 @@ def build_input_handlers(
         )
         metrics = usage.aggregate()
         metrics["input_bytes"] = source["size_bytes"]
+        if name == "video":
+            format_metadata = metadata.get("format")
+            raw_duration = (
+                format_metadata.get("duration")
+                if isinstance(format_metadata, dict) else None
+            )
+            try:
+                input_duration_seconds = float(raw_duration)
+            except (TypeError, ValueError):
+                input_duration_seconds = None
+            if (
+                input_duration_seconds is not None
+                and math.isfinite(input_duration_seconds)
+                and input_duration_seconds > 0
+            ):
+                metrics["input_duration_seconds"] = input_duration_seconds
         artifacts = [
             dict(source),
             _artifact_record(

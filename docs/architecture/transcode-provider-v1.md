@@ -1,6 +1,6 @@
 # Transcode Provider gRPC Contract v1
 
-**Status:** Provider-side implementation is in progress under [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613). This contract document describes the v1 source proto and the provider's actual advertised capability boundary. Issue #613 remains open until exact-head CI and the separate Analysis Engine interoperability gate (T1.7) pass.
+**Status:** The provider-side v1 contract implementation is merged in [PR #647](https://github.com/mojtaba-arvin/video-service/pull/647). This document describes the v1 source proto and the provider's actual advertised capability boundary. Issue #613 remains open only until the separate Analysis Engine interoperability gate (T1.7) passes.
 
 **Proto source:** `video-streaming/video_streaming/grpc/protos/transcode_provider.proto`
 
@@ -20,7 +20,7 @@ The provider delegates to the existing durable VOD workflow and Celery/FFmpeg ex
 |---|---|---|
 | `GetCapabilities` | Discover exact supported profiles, contract policy, readiness, and this tenant's limits | `video.jobs:read` |
 | `SubmitTranscode` | Submit one asynchronous transcode job | `video.jobs:create` |
-| `GetTranscodeStatus` | Read tenant-scoped state and published output references | `video.jobs:read` |
+| `GetTranscodeStatus` | Read tenant-scoped state, published output references and per-output resource measurements | `video.jobs:read` |
 | `CancelTranscode` | Request idempotent cancellation | `video.jobs:cancel` |
 
 `WatchTranscode` is optional and is not implemented in v1. `GetCapabilities.watch_supported` is false. Consumers poll `GetTranscodeStatus`; they must not assume a streaming RPC exists.
@@ -75,7 +75,19 @@ Callbacks are optional. If supplied, `callback_url` must be an allowed public HT
 
 The v1 request schema contains `resource_budget` for forward compatibility, but v1 cannot enforce caller-declared CPU or memory ceilings. Therefore any present `resource_budget` is rejected with `RESOURCE_EXCEEDED`; it is never silently ignored. `GetCapabilities.resource_budget_supported` is false.
 
-## 7. Error taxonomy
+## 7. Per-output resource usage
+
+V1 accepts one logical output profile per job, so `GetTranscodeStatus.resource_usage` describes that output. `GetCapabilities.resource_usage_supported` is true. The message carries immutable attempt and artifact IDs so consumers can trace every measurement to the provider's durable records.
+
+- `cpu_seconds` is the sum of measured process CPU samples across durable attempts for the output, including failed retries. If some attempts lack a sample, the measured subtotal is accompanied by `cpu_seconds_attempt_coverage` in `unavailable_fields` and `coverage=PARTIAL`; missing attempts are never treated as zero.
+- `peak_rss_bytes` is the maximum measured resident set size across those attempts; incomplete attempt coverage is reported explicitly.
+- `output_bytes` is the sum of object sizes verified by object-store HEAD readback for the latest artifact-producing attempt of each output stage. It is not inferred from a manifest or an unverified local file size, and earlier retry artifacts are not added again.
+- `input_duration_seconds` comes from the durable FFprobe input-analysis attempt. `encoder` comes from the exact verified worker profile used by the provider.
+- `gpu_seconds` is optional and is omitted when no trusted device-level meter exists. The provider never reports zero as a placeholder for unknown GPU usage.
+- `measurement_source` identifies the process attempt meter, FFprobe and object-store HEAD sources. `measured_fields` and `unavailable_fields` make partial coverage explicit; `coverage` is `PARTIAL` whenever any field is unavailable.
+- Failed jobs retain measured CPU/RSS and input-duration evidence from their attempts. `output_bytes` remains absent unless the published output objects pass readback verification.
+
+## 8. Error taxonomy
 
 Every response error has a stable enum code, safe message, and `retryable` flag.
 
@@ -92,7 +104,7 @@ Every response error has a stable enum code, safe message, and `retryable` flag.
 
 Internal exception messages, database identifiers, queue names, and storage implementation details are not returned.
 
-## 8. Version and compatibility policy
+## 9. Version and compatibility policy
 
 - Contract package version: `video_service.provider.v1`.
 - Breaking changes require a new package version (for example `v2`); fields and enum values in v1 are not repurposed.
@@ -100,7 +112,7 @@ Internal exception messages, database identifiers, queue names, and storage impl
 - Deprecation notice is at least **90 days** before removal.
 - These values are returned by `GetCapabilities` and must match the published compatibility statement.
 
-## 9. Code generation and verification
+## 10. Code generation and verification
 
 From `video-streaming/`:
 

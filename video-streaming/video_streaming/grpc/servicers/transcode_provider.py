@@ -1,6 +1,7 @@
 """Versioned gRPC adapter for the external Transcode Provider v1 contract."""
 
 import logging
+import math
 from datetime import datetime, timezone
 
 import grpc
@@ -142,6 +143,197 @@ def _output_artifacts(snapshot):
             yield uri, artifact_type
 
 
+def _measurement_number(value, *, positive=False):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number < 0 or (positive and number <= 0):
+        return None
+    return number
+
+
+def _output_resource_usage(snapshot):
+    metadata = snapshot.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        metadata = {}
+    profile = metadata.get("output_profile") or {}
+    if not isinstance(profile, dict):
+        profile = {}
+
+    usage = transcode_provider_pb2.OutputResourceUsage(
+        output_id=str(metadata.get("output_id") or "output-0"),
+        measurement_source=(
+            "attempt_resource_meter+ffprobe+object_store_head"
+        ),
+        coverage=(
+            transcode_provider_pb2.RESOURCE_USAGE_COVERAGE_PARTIAL
+        ),
+    )
+    stages = snapshot.get("stages") or []
+    attempts = []
+    cpu_values = []
+    peak_values = []
+    gpu_values = []
+    input_duration = None
+    output_artifact_ids = []
+    seen_output_artifact_ids = set()
+    output_sizes = []
+    output_measurement_complete = True
+
+    for stage in stages:
+        if not isinstance(stage, dict):
+            continue
+        operation = str(stage.get("operation") or "")
+        stage_attempts = [
+            item for item in (stage.get("attempts") or [])
+            if isinstance(item, dict)
+        ]
+        attempt_by_id = {}
+        for attempt in stage_attempts:
+            attempt_id = attempt.get("id")
+            if isinstance(attempt_id, str) and attempt_id:
+                attempt_by_id[attempt_id] = attempt
+                attempts.append(attempt_id)
+            cpu = _measurement_number(attempt.get("cpu_seconds"))
+            if cpu is not None:
+                cpu_values.append(cpu)
+            peak = _measurement_number(
+                attempt.get("peak_memory_bytes"), positive=True
+            )
+            if peak is not None and peak.is_integer():
+                peak_values.append(int(peak))
+            metrics = attempt.get("metrics") or {}
+            if isinstance(metrics, dict):
+                gpu = _measurement_number(metrics.get("gpu_seconds"))
+                if gpu is not None:
+                    gpu_values.append(gpu)
+                if "input" in operation and "analyze" in operation:
+                    duration = _measurement_number(
+                        metrics.get("input_duration_seconds"), positive=True
+                    )
+                    if duration is not None:
+                        input_duration = duration
+
+        if (
+            operation.startswith("video.input.")
+            or operation.startswith("video.inputs.")
+        ):
+            continue
+
+        output_artifacts = [
+            item for item in (stage.get("artifacts") or [])
+            if isinstance(item, dict)
+            and item.get("type") in (
+                "media_file", "streaming_manifest", "package_manifest"
+            )
+            and str(item.get("status") or "").upper()
+            in ("AVAILABLE", "PUBLISHED")
+        ]
+        if any(
+            not isinstance(item.get("attempt_id"), str)
+            or item.get("attempt_id") not in attempt_by_id
+            for item in output_artifacts
+        ):
+            output_measurement_complete = False
+        available_artifacts = [
+            item for item in output_artifacts
+            if isinstance(item.get("attempt_id"), str)
+            and item.get("attempt_id") in attempt_by_id
+        ]
+        if not available_artifacts:
+            continue
+
+        latest_attempt_id = max(
+            {item["attempt_id"] for item in available_artifacts},
+            key=lambda attempt_id: int(
+                attempt_by_id[attempt_id].get("number") or 0
+            ),
+        )
+        latest_artifacts = [
+            item for item in available_artifacts
+            if item.get("attempt_id") == latest_attempt_id
+        ]
+        for artifact in latest_artifacts:
+            artifact_id = artifact.get("id")
+            if not isinstance(artifact_id, str) or not artifact_id:
+                output_measurement_complete = False
+                continue
+            if artifact_id in seen_output_artifact_ids:
+                continue
+            seen_output_artifact_ids.add(artifact_id)
+            output_artifact_ids.append(artifact_id)
+            artifact_metadata = artifact.get("metadata") or {}
+            size = artifact.get("size_bytes")
+            if (
+                not isinstance(artifact_metadata, dict)
+                or artifact_metadata.get("readback_verified") is not True
+                or isinstance(size, bool)
+                or not isinstance(size, int)
+                or size <= 0
+            ):
+                output_measurement_complete = False
+                continue
+            output_sizes.append(size)
+
+    unique_attempt_ids = list(dict.fromkeys(attempts))
+    usage.attempt_ids.extend(unique_attempt_ids)
+    usage.artifact_ids.extend(list(dict.fromkeys(output_artifact_ids)))
+
+    unavailable = []
+    if cpu_values:
+        usage.cpu_seconds = sum(cpu_values)
+        usage.measured_fields.append("cpu_seconds")
+        if len(cpu_values) < len(unique_attempt_ids):
+            unavailable.append("cpu_seconds_attempt_coverage")
+    else:
+        unavailable.append("cpu_seconds")
+
+    if peak_values:
+        usage.peak_rss_bytes = max(peak_values)
+        usage.measured_fields.append("peak_rss_bytes")
+        if len(peak_values) < len(unique_attempt_ids):
+            unavailable.append("peak_rss_bytes_attempt_coverage")
+    else:
+        unavailable.append("peak_rss_bytes")
+
+    if gpu_values:
+        usage.gpu_seconds = sum(gpu_values)
+        usage.measured_fields.append("gpu_seconds")
+        if len(gpu_values) < len(unique_attempt_ids):
+            unavailable.append("gpu_seconds_attempt_coverage")
+    else:
+        unavailable.append("gpu_seconds")
+
+    if output_sizes and output_measurement_complete:
+        usage.output_bytes = sum(output_sizes)
+        usage.measured_fields.append("output_bytes")
+    else:
+        unavailable.append("output_bytes")
+
+    if input_duration is not None:
+        usage.input_duration_seconds = input_duration
+        usage.measured_fields.append("input_duration_seconds")
+    else:
+        unavailable.append("input_duration_seconds")
+
+    encoder = profile.get("encoder")
+    if isinstance(encoder, str) and encoder.strip():
+        usage.encoder = encoder.strip()
+        usage.measured_fields.append("encoder")
+    else:
+        unavailable.append("encoder")
+
+    usage.unavailable_fields.extend(unavailable)
+    if not unavailable:
+        usage.coverage = (
+            transcode_provider_pb2.RESOURCE_USAGE_COVERAGE_COMPLETE
+        )
+    return usage
+
+
 def _failed_job_error(snapshot):
     for stage in reversed(snapshot.get("stages") or []):
         if not isinstance(stage, dict):
@@ -196,6 +388,7 @@ def _status_response(job_id, snapshot):
     )
     for uri, artifact_type in _output_artifacts(snapshot):
         response.outputs.add(uri=uri, artifact_type=artifact_type)
+    response.resource_usage.CopyFrom(_output_resource_usage(snapshot))
     if state == transcode_provider_pb2.TRANSCODE_STATE_FAILED:
         response.error.CopyFrom(_failed_job_error(snapshot))
     elif state == transcode_provider_pb2.TRANSCODE_STATE_CANCELLED:
@@ -302,6 +495,7 @@ class TranscodeProvider(
             idempotency_supported=True,
             watch_supported=False,
             resource_budget_supported=False,
+            resource_usage_supported=True,
             resource_budget_policy=RESOURCE_BUDGET_POLICY,
             callback_delivery_policy=CALLBACK_DELIVERY_POLICY,
             max_output_profiles_per_job=1,

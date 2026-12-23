@@ -99,6 +99,9 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         )
 
     def test_proto_is_versioned_and_exposes_required_operations(self):
+        usage = transcode_provider_pb2.OutputResourceUsage()
+        self.assertFalse(usage.HasField("cpu_seconds"))
+        self.assertFalse(usage.HasField("gpu_seconds"))
         self.assertEqual(
             transcode_provider_pb2.DESCRIPTOR.package,
             "video_service.provider.v1",
@@ -131,6 +134,7 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         self.assertEqual(response.deprecation_notice_days, 90)
         self.assertTrue(response.provider_ready)
         self.assertTrue(response.idempotency_supported)
+        self.assertTrue(response.resource_usage_supported)
         self.assertFalse(response.watch_supported)
         self.assertFalse(response.resource_budget_supported)
         self.assertTrue(response.callback_supported)
@@ -269,6 +273,145 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         self.assertGreater(
             response.updated_at_unix_ms, response.created_at_unix_ms
         )
+
+    def test_status_reports_per_output_usage_without_retry_double_counting(self):
+        self.application.get_status.return_value = {
+            "status": "FAILED",
+            "reference_id": "usage-reference",
+            "metadata": {
+                "output_id": "output-0",
+                "output_profile": {"encoder": "libx264"},
+            },
+            "stages": [
+                {
+                    "operation": "video.input.analyze",
+                    "attempts": [{
+                        "id": "probe-attempt",
+                        "number": 1,
+                        "cpu_seconds": 0.2,
+                        "peak_memory_bytes": 1024,
+                        "metrics": {"input_duration_seconds": 12.5},
+                    }],
+                    "artifacts": [],
+                },
+                {
+                    "operation": "video.playlist.package",
+                    "attempts": [
+                        {
+                            "id": "package-attempt-1",
+                            "number": 1,
+                            "cpu_seconds": 1.5,
+                            "peak_memory_bytes": 4096,
+                            "metrics": {},
+                        },
+                        {
+                            "id": "package-attempt-2",
+                            "number": 2,
+                            "cpu_seconds": 2.5,
+                            "peak_memory_bytes": 8192,
+                            "metrics": {},
+                        },
+                    ],
+                    "artifacts": [
+                        {
+                            "id": "old-manifest",
+                            "attempt_id": "package-attempt-1",
+                            "type": "streaming_manifest",
+                            "logical_name": "output.manifest",
+                            "uri": "s3://deliverables/old/master.m3u8",
+                            "size_bytes": 100,
+                            "status": "AVAILABLE",
+                            "metadata": {"readback_verified": True},
+                        },
+                        {
+                            "id": "new-manifest",
+                            "attempt_id": "package-attempt-2",
+                            "type": "streaming_manifest",
+                            "logical_name": "output.manifest",
+                            "uri": "s3://deliverables/new/master.m3u8",
+                            "size_bytes": 120,
+                            "status": "AVAILABLE",
+                            "metadata": {"readback_verified": True},
+                        },
+                        {
+                            "id": "new-segment",
+                            "attempt_id": "package-attempt-2",
+                            "type": "media_file",
+                            "logical_name": "output.segment.0001",
+                            "uri": "s3://deliverables/new/segment-0001.m4s",
+                            "size_bytes": 900,
+                            "status": "AVAILABLE",
+                            "metadata": {"readback_verified": True},
+                        },
+                    ],
+                },
+            ],
+        }
+        response = self.servicer.GetTranscodeStatus(
+            transcode_provider_pb2.GetTranscodeStatusRequest(
+                tenant_id="tenant-a",
+                job_id="11111111-1111-4111-8111-111111111111",
+            ),
+            self.context,
+        )
+        usage = response.resource_usage
+        self.assertEqual(usage.output_id, "output-0")
+        self.assertAlmostEqual(usage.cpu_seconds, 4.2)
+        self.assertEqual(usage.peak_rss_bytes, 8192)
+        self.assertEqual(usage.output_bytes, 1020)
+        self.assertEqual(usage.input_duration_seconds, 12.5)
+        self.assertEqual(usage.encoder, "libx264")
+        self.assertFalse(usage.HasField("gpu_seconds"))
+        self.assertEqual(
+            usage.coverage,
+            transcode_provider_pb2.RESOURCE_USAGE_COVERAGE_PARTIAL,
+        )
+        self.assertEqual(
+            set(usage.attempt_ids),
+            {"probe-attempt", "package-attempt-1", "package-attempt-2"},
+        )
+        self.assertEqual(
+            set(usage.artifact_ids), {"new-manifest", "new-segment"}
+        )
+        self.assertIn("gpu_seconds", usage.unavailable_fields)
+
+    def test_status_never_reports_unverified_output_bytes_as_measured(self):
+        self.application.get_status.return_value = {
+            "status": "COMPLETED",
+            "metadata": {"output_profile": {"encoder": "libx264"}},
+            "stages": [{
+                "operation": "video.playlist.package",
+                "attempts": [{
+                    "id": "package-attempt",
+                    "number": 1,
+                    "cpu_seconds": 1.0,
+                    "peak_memory_bytes": 4096,
+                    "metrics": {},
+                }],
+                "artifacts": [{
+                    "id": "unverified-manifest",
+                    "attempt_id": "package-attempt",
+                    "type": "streaming_manifest",
+                    "logical_name": "output.manifest",
+                    "uri": "s3://deliverables/output/master.m3u8",
+                    "size_bytes": 100,
+                    "status": "AVAILABLE",
+                    "metadata": {"readback_verified": False},
+                }],
+            }],
+        }
+        response = self.servicer.GetTranscodeStatus(
+            transcode_provider_pb2.GetTranscodeStatusRequest(
+                tenant_id="tenant-a",
+                job_id="11111111-1111-4111-8111-111111111111",
+            ),
+            self.context,
+        )
+        usage = response.resource_usage
+        self.assertFalse(usage.HasField("output_bytes"))
+        self.assertFalse(usage.HasField("gpu_seconds"))
+        self.assertIn("output_bytes", usage.unavailable_fields)
+        self.assertIn("input_duration_seconds", usage.unavailable_fields)
 
     def test_cancel_is_idempotent_and_signals_existing_worker_path(self):
         job_id = "11111111-1111-4111-8111-111111111111"
