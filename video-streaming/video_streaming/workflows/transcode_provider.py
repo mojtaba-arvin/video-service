@@ -436,7 +436,7 @@ class TranscodeProviderApplicationService:
             )
         return self._secret_key_provider
 
-    def _require_provider_ready(self, principal):
+    def _require_provider_ready(self, principal, verified_profiles=None):
         if not getattr(self.config, "WORKFLOW_DURABLE_DISPATCH_ENABLED", False):
             raise TranscodeProviderError(
                 "PROVIDER_UNAVAILABLE",
@@ -471,6 +471,14 @@ class TranscodeProviderApplicationService:
                 "The durable transcode provider is temporarily unavailable.",
                 retryable=True,
             ) from None
+        if verified_profiles is None:
+            verified_profiles = get_verified_output_profiles()
+        if not verified_profiles:
+            raise TranscodeProviderError(
+                "PROVIDER_UNAVAILABLE",
+                "No fresh verified FFmpeg worker capabilities are available.",
+                retryable=True,
+            )
         try:
             entries = _tenant_storage_entries(principal, "output")
         except (AuthorizationError, RuntimeError):
@@ -653,11 +661,15 @@ class TranscodeProviderApplicationService:
             owner_scope.encode("utf-8")
         ).hexdigest()
 
-        # An authorized replay must not depend on mutable input/output storage
-        # policy, callback DNS, or secret-key availability after acceptance.
+        # Resolve the current tenant output namespace before replay lookup. The
+        # destination is deliberately excluded from request_hash, so a valid
+        # policy-prefix change still returns the originally accepted Job.
         repository = self._repository(required=True)
         try:
             SubmitJobService.authorize(principal)
+            output_bucket, output_key = _resolve_output_location(
+                principal, scoped_idempotency_key, profile.packaging
+            )
             existing_job_id = repository.find_idempotent_job(
                 scoped_idempotency_key,
                 request_hash,
@@ -682,7 +694,8 @@ class TranscodeProviderApplicationService:
         if existing_job_id is not None:
             return SubmitJobResult(job_id=existing_job_id, created=False)
 
-        self._require_provider_ready(principal)
+        verified_profiles = get_verified_output_profiles()
+        self._require_provider_ready(principal, verified_profiles)
         profile = resolve_output_profile(
             output_profile.get("codec"),
             output_profile.get("packaging"),
@@ -690,7 +703,7 @@ class TranscodeProviderApplicationService:
             output_profile.get("height"),
             output_profile.get("video_bitrate_bps"),
             output_profile.get("audio_bitrate_bps", 0),
-            profiles=get_verified_output_profiles(),
+            profiles=verified_profiles,
         )
 
         try:
@@ -729,9 +742,6 @@ class TranscodeProviderApplicationService:
                     retryable=True,
                 ) from None
 
-        output_bucket, output_key = _resolve_output_location(
-            principal, scoped_idempotency_key, profile.packaging
-        )
         job_id = str(uuid.uuid4())
         secret_envelopes = []
         webhook_secret_ref = None
