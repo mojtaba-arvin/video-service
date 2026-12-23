@@ -177,6 +177,10 @@ class TestFfmpegCapabilityMatrix(unittest.TestCase):
                 dict(profile(), status="verified", image_identity=IMAGE,
                      ffmpeg_version=VERSION, worker_architecture=ARCH,
                      smoke_test_id="not-a-digest"),
+                dict(profile(path="hardware", encoder="h264_nvenc"),
+                     status="verified", image_identity=IMAGE,
+                     ffmpeg_version=VERSION, worker_architecture=ARCH,
+                     smoke_test_id="c" * 64, profile_id="hardware-profile"),
             ],
         }
         self.assertEqual(
