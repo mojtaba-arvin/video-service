@@ -43,6 +43,7 @@ class QualityGatesCommitStatusTests(unittest.TestCase):
         self.assertIn("scripts/compare_ffmpeg_runtime_qualification.py", reproducibility)
         self.assertIn("video-service-runtime-current-qualification", reproducibility)
         self.assertIn("video-service-runtime-baseline-qualification", reproducibility)
+        self.assertNotIn("video-service-runtime-baseline-qualification-qualification", reproducibility)
         self.assertIn("video-service-runtime-rebuild-qualification", reproducibility)
         self.assertNotIn("video-service-runtime-ci", reproducibility)
         self.assertNotIn(
