@@ -140,7 +140,7 @@ class DurableInputHandlerTests(unittest.TestCase):
                     "memory_duration_ms": 20,
                 })
             return {
-                "format": {"format_name": "mov,mp4"},
+                "format": {"format_name": "mov,mp4", "duration": "12.5"},
                 "streams": [{"codec_type": "video", "codec_name": "h264"}],
             }
 
@@ -197,6 +197,7 @@ class DurableInputHandlerTests(unittest.TestCase):
             {"input.video.file_artifact", "input.video.probe_metadata"},
         )
         self.assertEqual(analyzed["metrics"]["cpu_seconds"], 0.01)
+        self.assertEqual(analyzed["metrics"]["input_duration_seconds"], 12.5)
 
         funnel_context = _Context(
             "inputs-funnel",
