@@ -430,8 +430,8 @@ def _status_response(job_id, snapshot):
             transcode_provider_pb2.TRANSCODE_STATE_CANCELLED,
         ),
     )
-    for uri, artifact_type in _output_artifacts(snapshot):
-        response.outputs.add(uri=uri, artifact_type=artifact_type)
+    for artifact in _output_artifacts(snapshot):
+        response.outputs.add().CopyFrom(artifact)
     response.resource_usage.CopyFrom(_output_resource_usage(snapshot))
     if state == transcode_provider_pb2.TRANSCODE_STATE_FAILED:
         response.error.CopyFrom(_failed_job_error(snapshot))
@@ -540,6 +540,8 @@ class TranscodeProvider(
             watch_supported=False,
             resource_budget_supported=False,
             resource_usage_supported=True,
+            artifact_accounting_supported=True,
+            artifact_lifecycle_hints_supported=True,
             resource_budget_policy=RESOURCE_BUDGET_POLICY,
             callback_delivery_policy=CALLBACK_DELIVERY_POLICY,
             max_output_profiles_per_job=1,
@@ -619,6 +621,18 @@ class TranscodeProvider(
                     "INVALID_INPUT", "output_profile is required."
                 )
             profile = self._profile_request(request.output_profile)
+            lifecycle_hint = None
+            if request.HasField("lifecycle_hint"):
+                lifecycle_hint = {
+                    transcode_provider_pb2.ARTIFACT_LIFECYCLE_HINT_HOT: "HOT",
+                    transcode_provider_pb2.ARTIFACT_LIFECYCLE_HINT_WARM: "WARM",
+                    transcode_provider_pb2.ARTIFACT_LIFECYCLE_HINT_COLD: "COLD",
+                }.get(request.lifecycle_hint)
+                if lifecycle_hint is None:
+                    raise TranscodeProviderError(
+                        "INVALID_INPUT",
+                        "lifecycle_hint must be HOT, WARM, or COLD.",
+                    )
             resource_budget = (
                 {
                     "max_cpu_seconds": request.resource_budget.max_cpu_seconds,
@@ -637,6 +651,7 @@ class TranscodeProvider(
                 callback_signing_secret=request.callback_signing_secret,
                 resource_budget=resource_budget,
                 client_reference_id=request.client_reference_id,
+                lifecycle_hint=lifecycle_hint,
             )
             response.job_id = result.job_id
             response.created = bool(result.created)
