@@ -93,5 +93,33 @@ class TestFfmpegRuntimeReproducibility(unittest.TestCase):
             )
 
 
+    def test_missing_stable_field_in_matching_manifests_fails(self):
+        current = runtime()
+        rebuild = runtime()
+        del current["encoders"]
+        del rebuild["encoders"]
+        with self.assertRaisesRegex(
+            ValueError,
+            "current runtime manifest is missing stable fields: encoders",
+        ):
+            compare(
+                runtime(), metrics(1000, 100, "baseline"),
+                current, metrics(1000, 100, "current"),
+                rebuild, metrics(1000, 100, "current"),
+            )
+
+    def test_missing_baseline_source_revision_fails(self):
+        baseline_metrics = metrics(1000, 100, "baseline")
+        del baseline_metrics["source_revision"]
+        with self.assertRaisesRegex(
+            ValueError, "baseline source revision is missing"
+        ):
+            compare(
+                runtime(), baseline_metrics,
+                runtime(), metrics(1000, 100, "current"),
+                runtime(), metrics(1000, 100, "current"),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
