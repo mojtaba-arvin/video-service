@@ -1197,7 +1197,7 @@ jobs:
           docker buildx build \
             --no-cache \
             --load \
-            --tag video-service-runtime-baseline-qualification-qualification \
+            --tag video-service-runtime-baseline-qualification \
             --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
             --build-arg "VCS_REF=$BASELINE_SHA" \
             --file "$baseline_context/Dockerfile" \
