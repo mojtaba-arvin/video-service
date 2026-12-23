@@ -37,8 +37,9 @@ except ImportError:
 
     class SpanKind:
         INTERNAL = 0
-        CONSUMER = 1
-        PRODUCER = 2
+        SERVER = 1
+        CONSUMER = 2
+        PRODUCER = 3
 
     class StatusCode:
         UNSET = 0
@@ -113,6 +114,9 @@ _ALLOWED_SPAN_NAMES = frozenset({
     "workflow.webhook.deliver",
     "workflow.webhook.secret.resolve",
     "workflow.webhook.signing_secret.resolve",
+    "workflow.provider.submit",
+    "workflow.provider.status",
+    "workflow.provider.cancel",
 })
 
 
