@@ -34,6 +34,34 @@ class TestCapabilityProbe(unittest.TestCase):
         self.assertEqual(result["records"][0]["status"], "unavailable")
         self.assertEqual(result["advertised_capabilities"], [])
 
+    @patch("video_streaming.ffmpeg.capability_probe.os.access", return_value=False)
+    @patch("video_streaming.ffmpeg.capability_probe.os.path.exists", return_value=True)
+    @patch("video_streaming.ffmpeg.capability_probe._run")
+    def test_hardware_device_permission_error_is_unavailable(
+        self, run, exists, access
+    ):
+        run.side_effect = [
+            (0, "ffmpeg version 6.1.2"),
+            (0, " V..... h264_nvenc NVIDIA"),
+        ]
+        result = capability_probe.probe_capabilities("image@sha")
+        self.assertEqual(result["records"][0]["status"], "unavailable")
+        self.assertIn("permissions", result["records"][0]["reason"])
+        self.assertEqual(
+            {item["path"] for item in result["devices"]},
+            {"/dev/nvidia0", "/dev/nvidiactl"},
+        )
+
+    @patch("video_streaming.ffmpeg.capability_probe._run")
+    def test_missing_encoder_inventory_has_no_candidates(self, run):
+        run.side_effect = [
+            (0, "ffmpeg version 6.1.2"),
+            (0, "Encoders:\\n V..... = Video"),
+        ]
+        result = capability_probe.probe_capabilities("image@sha")
+        self.assertEqual(result["records"], [])
+        self.assertEqual(result["advertised_capabilities"], [])
+
     def test_rejects_unbounded_timeout_and_missing_image_identity(self):
         with self.assertRaises(ValueError):
             capability_probe.probe_capabilities("")
