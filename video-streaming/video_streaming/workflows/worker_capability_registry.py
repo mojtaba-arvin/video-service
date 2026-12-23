@@ -21,7 +21,7 @@ from video_streaming.ffmpeg.capability_matrix import (
     build_capability_matrix,
     load_verified_capabilities,
 )
-from video_streaming.ffmpeg.capability_probe import _run
+from video_streaming.ffmpeg.capability_probe import _run, probe_capabilities
 
 
 logger = logging.getLogger(__name__)
@@ -134,6 +134,9 @@ def register_worker_capabilities(
         ffmpeg_version = _current_ffmpeg_version()
         architecture = platform.machine()
         generated = now_unix
+        inventory = probe_capabilities(image_identity)
+        if inventory.get("status") != "candidate_inventory":
+            raise RuntimeError("FFmpeg encoder inventory is unavailable")
         document = build_capability_matrix(
             profile_list,
             image_identity,
@@ -142,6 +145,8 @@ def register_worker_capabilities(
             timeout=float(getattr(config, "FFMPEG_CAPABILITY_SMOKE_TIMEOUT_SECONDS", 5.0)),
             generated_at_unix=generated,
         )
+        document["encoder_inventory"] = inventory["records"]
+        document["device_inventory"] = inventory["devices"]
         document["last_heartbeat_unix"] = (
             float(generated) if generated is not None else time.time()
         )
