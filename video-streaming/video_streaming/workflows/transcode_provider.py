@@ -847,7 +847,11 @@ class TranscodeProviderApplicationService:
 
         metadata = {
             "provider_contract_version": CONTRACT_VERSION,
-            "output_profile": profile.to_contract_dict(),
+            "output_id": OUTPUT_ID,
+            "output_profile": {
+                **profile.to_contract_dict(),
+                "encoder": profile.video_codec,
+            },
             "result_details": _result_details(reference_id),
         }
         command = SubmitJobCommand(
