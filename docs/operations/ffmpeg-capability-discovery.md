@@ -9,7 +9,9 @@ Compiled encoder presence is candidate evidence only. The profile matrix in
 packaging operation before a software profile can be marked verified.
 
 This data feeds the versioned provider capability registry in Issue #613; it
-does not create a second public API.
+does not create a second public API. The Celery worker writes the verified
+matrix and encoder/device candidate inventory to a short-lived JSON registry
+file shared with the gRPC process in the same service container.
 
 ## Trust levels
 
@@ -23,8 +25,11 @@ does not create a second public API.
 
 Only fresh `verified` records matching the exact OCI image digest, FFmpeg
 version and worker architecture may be exposed by provider capability
-discovery. Evidence expires after one hour by default; a different image,
-FFmpeg version, architecture, future timestamp or expired record is rejected.
+discovery. The registry also requires a live worker heartbeat (120-second
+default maximum age); a worker shutdown removes it and a crash makes it
+unusable shortly after heartbeats stop. Smoke evidence expires after one hour
+by default; a different image, FFmpeg version, architecture, future timestamp
+or expired record is rejected.
 
 ## Matrix and hardware boundary
 
@@ -35,6 +40,22 @@ segment existence checks. Hardware profiles remain `unprobed` until a
 hardware-specific device initialization and execution adapter exists. A
 compiled NVENC/QSV/VAAPI encoder or a visible device node alone is not proof
 that the host driver can encode.
+
+## Worker lifecycle and configuration
+
+Celery `worker_ready` performs the candidate inventory and the configured
+software-profile smoke tests, then atomically writes the registry. The
+`heartbeat_sent` signal refreshes only the liveness timestamp; it does not
+extend the smoke-test evidence lifetime. `worker_shutdown` removes the
+registry. The gRPC process reads the same file on each capability/submission
+decision and fails closed if it is missing, stale or mismatched.
+
+Set `VIDEO_SERVICE_IMAGE_IDENTITY` to the exact OCI image digest at deploy
+time. The default profile allowlist qualifies the six 144p HLS/DASH software
+profiles for H.264, HEVC and VP9. Higher resolutions are not advertised unless
+they are added to `FFMPEG_CAPABILITY_PROFILE_IDS` and pass their own smoke
+tests. If the image digest or profile allowlist is missing, no profiles are
+registered.
 
 ## Safety and boundedness
 
@@ -56,7 +77,9 @@ in the public capability response.
 ## Integration and rollback
 
 Issue #623 supplies provider-side discovery data to the existing versioned
-registry in #613. Only `verified` and fresh profile records may populate
+registry in #613. The worker lifecycle writer is implemented here; the gRPC
+projection and submission filter are the remaining integration step. Only
+`verified` and fresh profile records may populate
 `GetCapabilities.supported_profiles`; submission must reject any profile
 outside that same registry. If discovery is absent, stale or fails, advertise
 no newly verified profile and return an explicit unavailable/unsupported
