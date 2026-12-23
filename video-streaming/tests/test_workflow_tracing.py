@@ -75,8 +75,18 @@ assert tracing.tracing_enabled() is False
 assert tracing.validate_trace_context({
     "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
 }) == {}
-with tracing.workflow_span("workflow.operation", headers={}):
-    pass
+with tracing.workflow_span(
+    "workflow.stage.execute",
+    {
+        "job.id": "11111111-1111-4111-8111-111111111111",
+        "attempt.id": "22222222-2222-4222-8222-222222222222",
+    },
+    headers={},
+):
+    assert tracing.process_context_environment() == {
+        "VIDEO_SERVICE_JOB_ID": "11111111-1111-4111-8111-111111111111",
+        "VIDEO_SERVICE_ATTEMPT_ID": "22222222-2222-4222-8222-222222222222",
+    }
 import video_streaming.grpc.servicers.transcode_provider
 import video_streaming.workflows.relay
 """
