@@ -51,14 +51,17 @@ def compare(
         rebuild_metrics.get("base_image_digest"),
     }
     if len(base_ids) != 1 or None in base_ids:
-        raise ValueError("current and rebuild did not use the same base image identity")
+        raise ValueError("baseline, current and rebuild did not use the same base image identity")
+    if current_metrics.get("source_revision") != rebuild_metrics.get("source_revision"):
+        raise ValueError("current and rebuild source revisions differ")
 
     baseline_size = int(baseline_metrics["image_size_bytes"])
     after_size = int(rebuild_metrics["image_size_bytes"])
     current_size = int(current_metrics["image_size_bytes"])
     baseline_duration = int(baseline_metrics["build_duration_seconds"])
+    current_duration = int(current_metrics["build_duration_seconds"])
     after_duration = int(rebuild_metrics["build_duration_seconds"])
-    if min(baseline_size, after_size, current_size, baseline_duration, after_duration) <= 0:
+    if min(baseline_size, after_size, current_size, baseline_duration, current_duration, after_duration) <= 0:
         raise ValueError("image sizes and build durations must be positive")
 
     size_delta = after_size - baseline_size
