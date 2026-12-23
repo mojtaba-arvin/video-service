@@ -14,7 +14,7 @@ The OTLP exporter uses the vendor-neutral OTLP/HTTP protocol. Do not put credent
 
 ## Propagation and redaction
 
-Only the W3C `traceparent` header is propagated. `tracestate`, baggage and arbitrary message headers are excluded. Provider gRPC admission validates the incoming `traceparent`, stores only that allowlisted value in the durable outbox payload, and the relay resumes the same trace after the PostgreSQL handoff. Span names are fixed by code, not derived from user input.
+Internal Celery headers carry only the stable provider `job_id` and validated W3C `traceparent`. Callback HTTP requests carry the validated `traceparent`; their existing body-level `request_id` remains the stable Job identity. `tracestate`, baggage and arbitrary message headers are excluded. Provider gRPC admission validates the incoming `traceparent`, stores only that allowlisted value in durable Job/outbox state, and the relay resumes the same trace after the PostgreSQL handoff. Span names are fixed by code, not derived from user input.
 
 The current allowlist is limited to:
 
