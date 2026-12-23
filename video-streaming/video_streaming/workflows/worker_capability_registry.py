@@ -164,13 +164,12 @@ def refresh_worker_capability_heartbeat(
     now_unix: Optional[float] = None,
 ) -> bool:
     """Refresh liveness without extending the smoke-test evidence lifetime."""
-    config = _settings(config)
     try:
+        config = _settings(config)
         path = _registry_path(config)
         document = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(document, dict) or document.get("schema_version") != 2:
             return False
-        import time
         document["last_heartbeat_unix"] = (
             float(now_unix) if now_unix is not None else time.time()
         )
