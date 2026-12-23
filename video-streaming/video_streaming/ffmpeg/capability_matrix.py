@@ -37,7 +37,7 @@ def _validate_profile(profile: Dict[str, object]) -> None:
     if not isinstance(profile, dict):
         raise ValueError("profile must be an object")
     encoder = profile.get("encoder")
-    if not isinstance(encoder, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,64}", encoder):
+    if not isinstance(encoder, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", encoder):
         raise ValueError("profile encoder is invalid")
     codec = profile.get("codec")
     if codec not in _ALLOWED_ENCODERS or encoder not in _ALLOWED_ENCODERS[codec]:
