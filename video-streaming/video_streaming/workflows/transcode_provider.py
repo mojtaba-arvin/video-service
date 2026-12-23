@@ -118,6 +118,11 @@ _CODEC_CONFIG = {
         "libx265",
         "aac",
     ),
+    "vp9": (
+        VideoEncodingFormats.VP9,
+        "libvpx-vp9",
+        "aac",
+    ),
 }
 _SUPPORTED_PACKAGING = ("hls", "dash")
 _BITRATE_PATTERN = re.compile(r"^([0-9]+(?:\.[0-9]+)?)([kKmMgG]?)$")
