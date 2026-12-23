@@ -89,6 +89,8 @@ with tracing.workflow_span(
     }
 import video_streaming.grpc.servicers.transcode_provider
 import video_streaming.workflows.relay
+import video_streaming.execution.process_control
+import video_streaming.ffmpeg.jit_packaging
 """
         environment = dict(os.environ)
         environment["PYTHONPATH"] = os.path.dirname(
