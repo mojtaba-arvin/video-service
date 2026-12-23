@@ -13,13 +13,50 @@ import time
 from contextlib import contextmanager
 from functools import wraps
 
-from opentelemetry import trace
-from opentelemetry.sdk.trace import SpanProcessor
-from opentelemetry.sdk.trace.export import SpanExportResult
-from opentelemetry.trace import SpanKind, Status, StatusCode
-from opentelemetry.trace.propagation.tracecontext import (
-    TraceContextTextMapPropagator,
-)
+try:
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import SpanProcessor
+    from opentelemetry.sdk.trace.export import SpanExportResult
+    from opentelemetry.trace import SpanKind, Status, StatusCode
+    from opentelemetry.trace.propagation.tracecontext import (
+        TraceContextTextMapPropagator,
+    )
+    _OTEL_AVAILABLE = True
+except ImportError:
+    # The standard gRPC image may omit optional telemetry dependencies. Keep
+    # every workflow/servicer importable and make tracing a safe no-op there.
+    _OTEL_AVAILABLE = False
+    trace = None
+
+    class SpanProcessor:
+        pass
+
+    class SpanExportResult:
+        SUCCESS = 0
+
+    class SpanKind:
+        INTERNAL = 0
+        CONSUMER = 1
+        PRODUCER = 2
+
+    class StatusCode:
+        UNSET = 0
+        ERROR = 2
+
+    class Status:
+        def __init__(self, status_code, description=None):
+            self.status_code = status_code
+            self.description = description
+
+    class TraceContextTextMapPropagator:
+        @staticmethod
+        def extract(_carrier):
+            return None
+
+        @staticmethod
+        def inject(_carrier, context=None):
+            return None
+
 
 _PROPAGATOR = TraceContextTextMapPropagator()
 _PROVIDER = None
@@ -68,6 +105,8 @@ _ALLOWED_SPAN_NAMES = frozenset({
 
 
 def tracing_enabled():
+    if not _OTEL_AVAILABLE:
+        return False
     return os.environ.get("WORKFLOW_TRACING_ENABLED", "false").strip().lower() in (
         "1", "true", "yes", "on"
     )
@@ -332,6 +371,23 @@ def inject_trace_context():
     }
 
 
+def validate_trace_context(headers):
+    """Return a validated traceparent carrier, excluding all other metadata."""
+    if not tracing_enabled() or not isinstance(headers, dict):
+        return {}
+    value = headers.get("traceparent")
+    if not isinstance(value, str) or len(value) > 256:
+        return {}
+    extracted = _PROPAGATOR.extract({"traceparent": value})
+    span_context = trace.get_current_span(extracted).get_span_context()
+    if not span_context.is_valid:
+        return {}
+    carrier = {}
+    _PROPAGATOR.inject(carrier, context=extracted)
+    traceparent = carrier.get("traceparent")
+    return {"traceparent": traceparent} if isinstance(traceparent, str) else {}
+
+
 def _safe_attribute_value(key, value):
     if key in _UUID_ATTRIBUTE_KEYS:
         return isinstance(value, str) and bool(_UUID_VALUE.fullmatch(value))
@@ -434,7 +490,8 @@ def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
         }
         if carrier:
             context = _PROPAGATOR.extract(carrier)
-            kind = SpanKind.CONSUMER
+            if kind == SpanKind.INTERNAL:
+                kind = SpanKind.CONSUMER
     safe_name = (
         name if isinstance(name, str) and name in _ALLOWED_SPAN_NAMES
         else "workflow.operation"

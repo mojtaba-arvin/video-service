@@ -2050,9 +2050,27 @@ def _enqueue_durable_dispatch(
         raise InvalidStateTransition(
             "Durable dispatch requires an immutable execution-plan identity"
         )
-    tenant_id = session.execute(
-        select(JobRecord.owner_tenant_id).where(JobRecord.id == job_id)
-    ).scalar_one_or_none() or "system"
+    job_metadata = session.execute(
+        select(JobRecord.owner_tenant_id, JobRecord.metadata_json).where(
+            JobRecord.id == job_id
+        )
+    ).one_or_none()
+    tenant_id = (
+        job_metadata.owner_tenant_id if job_metadata else None
+    ) or "system"
+    from video_streaming.workflows.tracing import validate_trace_context
+    trace_context = validate_trace_context(
+        (job_metadata.metadata_json or {}).get("trace_context")
+        if job_metadata else None
+    )
+    payload = {
+        "schema_version": workflow.execution_plan_schema_version,
+        "job_id": job_id,
+        "workflow_version": workflow.workflow_version,
+        "plan_fingerprint": workflow.execution_plan_fingerprint,
+    }
+    if trace_context:
+        payload["trace_context"] = trace_context
     outbox_id = new_id()
     session.add(OutboxRecord(
         id=outbox_id,
@@ -2068,12 +2086,7 @@ def _enqueue_durable_dispatch(
             workflow.id,
             attempt_id if dedupe_identity is None else dedupe_identity,
         ),
-        payload_json={
-            "schema_version": workflow.execution_plan_schema_version,
-            "job_id": job_id,
-            "workflow_version": workflow.workflow_version,
-            "plan_fingerprint": workflow.execution_plan_fingerprint,
-        },
+        payload_json=payload,
         state="PENDING",
         attempts=0,
         available_at=available_at,
@@ -9825,6 +9838,12 @@ class WorkflowRepository:
                     for node in plan_nodes
                 )
                 if enqueue_dispatch and has_ungated_root:
+                    from video_streaming.workflows.tracing import (
+                        validate_trace_context,
+                    )
+                    trace_context = validate_trace_context(
+                        (metadata or {}).get("trace_context")
+                    )
                     session.add(OutboxRecord(
                         id=new_id(),
                         job_id=job_id,
@@ -9843,6 +9862,7 @@ class WorkflowRepository:
                             "job_id": job_id,
                             "workflow_version": plan["workflow_version"],
                             "plan_fingerprint": plan_fingerprint,
+                            **({"trace_context": trace_context} if trace_context else {}),
                         },
                         state="PENDING",
                         attempts=0,

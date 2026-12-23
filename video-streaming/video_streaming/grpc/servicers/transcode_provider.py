@@ -12,6 +12,7 @@ from video_streaming.grpc.protos import (
     transcode_provider_pb2_grpc,
 )
 from video_streaming.security import AuthorizationError, require_scope
+from video_streaming.workflows.tracing import validate_trace_context
 from video_streaming.workflows.transcode_provider import (
     CALLBACK_DELIVERY_POLICY,
     COMPATIBILITY_WINDOW_DAYS,
@@ -665,6 +666,23 @@ class TranscodeProvider(
                 if request.HasField("resource_budget")
                 else None
             )
+            metadata_reader = getattr(context, "invocation_metadata", None)
+            try:
+                incoming_metadata = (
+                    tuple(metadata_reader() or ())
+                    if callable(metadata_reader) else ()
+                )
+            except (TypeError, ValueError):
+                incoming_metadata = ()
+            incoming_trace_headers = {}
+            for metadata_item in incoming_metadata:
+                try:
+                    key, value = metadata_item
+                except (TypeError, ValueError):
+                    continue
+                if key == "traceparent":
+                    incoming_trace_headers[key] = value
+            trace_context = validate_trace_context(incoming_trace_headers)
             result = self._service().submit(
                 principal=principal,
                 tenant_id=request.tenant_id,
@@ -676,6 +694,7 @@ class TranscodeProvider(
                 resource_budget=resource_budget,
                 client_reference_id=request.client_reference_id,
                 lifecycle_hint=lifecycle_hint,
+                trace_context=trace_context,
             )
             response.job_id = result.job_id
             response.created = bool(result.created)

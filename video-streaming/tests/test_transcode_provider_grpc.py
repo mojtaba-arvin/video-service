@@ -228,6 +228,34 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
             "tenant-a",
         )
 
+    def test_submit_propagates_only_valid_traceparent_to_application(self):
+        job_id = "11111111-1111-4111-8111-111111111111"
+        traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        self.context.invocation_metadata.return_value = (
+            ("traceparent", traceparent),
+            ("tracestate", "vendor=must-not-propagate"),
+            ("authorization", "Bearer must-not-propagate"),
+        )
+        self.application.submit.return_value = SimpleNamespace(
+            job_id=job_id, created=True
+        )
+        self.application.get_status.return_value = {
+            "status": "QUEUED", "events": [], "stages": [],
+        }
+        request = transcode_provider_pb2.SubmitTranscodeRequest(
+            tenant_id="tenant-a",
+            input_uri="s3://source/incoming/video.mp4",
+            output_profile=self.profile_request(),
+            idempotency_key="caller-idempotency-key-trace",
+        )
+        with patch.dict(os.environ, {"WORKFLOW_TRACING_ENABLED": "true"}):
+            response = self.servicer.SubmitTranscode(request, self.context)
+        self.assertEqual(response.job_id, job_id)
+        self.assertEqual(
+            self.application.submit.call_args.kwargs["trace_context"],
+            {"traceparent": traceparent},
+        )
+
     def test_submit_uses_unspecified_state_when_replay_status_is_unavailable(self):
         job_id = "11111111-1111-4111-8111-111111111111"
         self.application.submit.return_value = SimpleNamespace(

@@ -140,6 +140,7 @@ class WorkflowOutboxRelay:
                         "workflow.version": item["plan_version"],
                         "outbox.event_type": item["event_type"],
                     },
+                    headers=item["payload"].get("trace_context"),
                     kind=SpanKind.PRODUCER,
                 ):
                     trace_headers = inject_trace_context()
