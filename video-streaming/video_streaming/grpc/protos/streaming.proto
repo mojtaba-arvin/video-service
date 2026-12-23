@@ -621,6 +621,7 @@ message TenantJobQuotaPolicyResponse {
   int32 max_active_jobs = 2;
   int32 policy_version = 3;
   string updated_at = 4;
+  int32 max_submissions_per_minute = 5;
 }
 
 message ListTenantJobQuotaPoliciesRequest {
