@@ -1,0 +1,158 @@
+syntax = "proto3";
+
+package video_service.provider.v1;
+
+// Versioned public boundary implemented by video-service. The provider owns
+// transcoding; callers submit durable jobs and retrieve provider-owned outputs.
+service TranscodeProvider {
+  rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
+  rpc SubmitTranscode(SubmitTranscodeRequest) returns (SubmitTranscodeResponse);
+  rpc GetTranscodeStatus(GetTranscodeStatusRequest) returns (GetTranscodeStatusResponse);
+  rpc CancelTranscode(CancelTranscodeRequest) returns (CancelTranscodeResponse);
+}
+
+enum TranscodeCodec {
+  TRANSCODE_CODEC_UNSPECIFIED = 0;
+  TRANSCODE_CODEC_H264 = 1;
+  TRANSCODE_CODEC_HEVC = 2;
+  TRANSCODE_CODEC_VP9 = 3;
+  TRANSCODE_CODEC_AV1 = 4;
+}
+
+enum PackagingFormat {
+  PACKAGING_FORMAT_UNSPECIFIED = 0;
+  PACKAGING_FORMAT_HLS = 1;
+  PACKAGING_FORMAT_DASH = 2;
+  PACKAGING_FORMAT_CMAF = 3;
+}
+
+enum TranscodeState {
+  TRANSCODE_STATE_UNSPECIFIED = 0;
+  TRANSCODE_STATE_QUEUED = 1;
+  TRANSCODE_STATE_RUNNING = 2;
+  TRANSCODE_STATE_COMPLETED = 3;
+  TRANSCODE_STATE_FAILED = 4;
+  TRANSCODE_STATE_CANCEL_REQUESTED = 5;
+  TRANSCODE_STATE_CANCELLED = 6;
+}
+
+enum TranscodeErrorCode {
+  TRANSCODE_ERROR_CODE_UNSPECIFIED = 0;
+  TRANSCODE_ERROR_CODE_INVALID_INPUT = 1;
+  TRANSCODE_ERROR_CODE_RESOURCE_EXCEEDED = 2;
+  TRANSCODE_ERROR_CODE_PROVIDER_UNAVAILABLE = 3;
+  TRANSCODE_ERROR_CODE_NOT_FOUND = 4;
+  TRANSCODE_ERROR_CODE_CANCELLED = 5;
+  TRANSCODE_ERROR_CODE_IDEMPOTENCY_CONFLICT = 6;
+  TRANSCODE_ERROR_CODE_PERMISSION_DENIED = 7;
+  TRANSCODE_ERROR_CODE_INTERNAL = 8;
+}
+
+message OutputProfile {
+  TranscodeCodec codec = 1;
+  int32 width = 2;
+  int32 height = 3;
+  int64 video_bitrate_bps = 4;
+  // Zero selects the provider's advertised default for the chosen resolution.
+  int64 audio_bitrate_bps = 5;
+  PackagingFormat packaging = 6;
+}
+
+message ResourceBudget {
+  int64 max_cpu_seconds = 1;
+  int64 max_memory_bytes = 2;
+}
+
+message TranscodeError {
+  TranscodeErrorCode code = 1;
+  string message = 2;
+  bool retryable = 3;
+}
+
+message SupportedOutputProfile {
+  string profile_id = 1;
+  OutputProfile profile = 2;
+}
+
+message GetCapabilitiesRequest {
+  string tenant_id = 1;
+}
+
+message GetCapabilitiesResponse {
+  string contract_version = 1;
+  int32 compatibility_window_days = 2;
+  int32 deprecation_notice_days = 3;
+  repeated SupportedOutputProfile supported_profiles = 4;
+  repeated TranscodeCodec supported_codecs = 5;
+  repeated PackagingFormat supported_packaging_formats = 6;
+  repeated TranscodeCodec unsupported_codecs = 7;
+  repeated PackagingFormat unsupported_packaging_formats = 8;
+  bool idempotency_supported = 9;
+  bool callback_supported = 10;
+  bool callback_signing_supported = 11;
+  bool watch_supported = 12;
+  bool resource_budget_supported = 13;
+  string resource_budget_policy = 14;
+  string callback_delivery_policy = 15;
+  bool durable_jobs_supported = 16;
+  bool provider_ready = 17;
+  string unavailable_reason = 18;
+  int32 max_output_profiles_per_job = 19;
+  TranscodeError error = 20;
+}
+
+message SubmitTranscodeRequest {
+  string tenant_id = 1;
+  // Canonical s3://bucket/key reference. Raw media bytes are never accepted.
+  string input_uri = 2;
+  OutputProfile output_profile = 3;
+  string idempotency_key = 4;
+  string callback_url = 5;
+  // Optional caller-owned HMAC-SHA256 secret; stored encrypted by the provider.
+  string callback_signing_secret = 6;
+  // Present resource budgets are rejected in v1 rather than silently ignored.
+  ResourceBudget resource_budget = 7;
+  string client_reference_id = 8;
+}
+
+message SubmitTranscodeResponse {
+  string job_id = 1;
+  TranscodeState state = 2;
+  bool created = 3;
+  TranscodeError error = 4;
+}
+
+message GetTranscodeStatusRequest {
+  string tenant_id = 1;
+  string job_id = 2;
+}
+
+message OutputArtifact {
+  string uri = 1;
+  string artifact_type = 2;
+}
+
+message GetTranscodeStatusResponse {
+  string job_id = 1;
+  string reference_id = 2;
+  TranscodeState state = 3;
+  repeated OutputArtifact outputs = 4;
+  TranscodeError error = 5;
+  // Unix epoch milliseconds; zero means the timestamp is not yet available.
+  int64 created_at_unix_ms = 6;
+  int64 updated_at_unix_ms = 7;
+  bool cancellation_requested = 8;
+}
+
+message CancelTranscodeRequest {
+  string tenant_id = 1;
+  string job_id = 2;
+}
+
+message CancelTranscodeResponse {
+  string job_id = 1;
+  TranscodeState state = 2;
+  bool cancellation_requested = 3;
+  bool requested = 4;
+  TranscodeError error = 5;
+}
