@@ -13,6 +13,19 @@
 - **Retention:** no automated expiry/deletion is configured. Issue [#430](https://github.com/mojtaba-arvin/video-service/issues/430) was closed by the repository owner on 2026-12-22 without approving a time-based retention/legal-hold policy; preserve published version tags and digests.
 - **Still independent of this release:** staging identity/KMS/monitoring/rollback, authoritative cross-host worker-death evidence, receiver-owned webhook deduplication, disk quotas/reaper activation, representative GPU/codec/corpus and edge hardware acceptance remain separate gates. The release does not enable disabled-by-default durable dispatch/admission/reapers or claim those deployments are accepted.
 
+## Milestone alignment — 2026-12-23
+
+The milestone lifecycle follows [Engineering Decision Document v2](../architecture/video-intelligence-infrastructure-v2.md). The only active provider milestone is M2; the other milestones below are closed and are not reopened by the separate Analysis Engine roadmap.
+
+| Milestone | Status | Scope and current disposition |
+|---|---|---|
+| M1 — Operational VOD | Closed | Existing provider/VOD operational baseline. Preserve its accepted behavior; no new Analysis Engine responsibilities are added here. |
+| M2 — Transcode Provider Adapter Contract | **Active** | Mandatory provider-side versioned gRPC contract and adapter. [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613) is the implementation task; [Issue #620](https://github.com/mojtaba-arvin/video-service/issues/620) tracks the boundary/documentation correction. |
+| M3 — Cost & QoE Evidence | Closed | Historical research/evidence remains preserved; it is not the active provider implementation queue. |
+| M4 — Delivery Extensions | Closed | Edge/JIT delivery extensions remain research/optional scope, not active execution work. |
+
+The Analysis Engine P0–P5 sequence is a separate roadmap and does not change these provider milestone states. Do not mark M2 complete until #613's acceptance criteria, including the T1.7 cross-repository smoke test, are satisfied.
+
 ## Current execution status — 2026-12-23
 
 The v0.2.0 release is complete and publicly pull-verified by immutable digest. It does not deliver the separate Engine or the mandatory provider adapter contract in #613. Keep #613 active in M2 until its own acceptance criteria pass. The current implementation/architecture gates below remain independent of release publication; do not activate optional runtime paths based on a successful release alone. Issue #430 was closed by the repository owner on 2026-12-22. No time-based retention or legal-hold policy was approved; the conservative default remains no automated expiry/deletion and preservation of published version tags/digests. Any future time-based cleanup policy should be tracked in a new owner-approved issue.
