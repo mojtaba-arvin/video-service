@@ -1,5 +1,4 @@
 """Tests for before/after and FFmpeg runtime reproducibility evidence."""
-import copy
 import sys
 import unittest
 from pathlib import Path
