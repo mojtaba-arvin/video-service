@@ -586,12 +586,12 @@ class JitPackageCacheTests(unittest.TestCase):
             fake = root / "fake-ffmpeg"
             capture = root / "correlation.txt"
             fake.write_text(
-                "#!/usr/bin/env python3\\n"
-                "import os, pathlib, sys\\n"
-                "pathlib.Path(os.environ['CORRELATION_CAPTURE_PATH']).write_text('\\\\n'.join("
+                "#!/usr/bin/env python3\n"
+                "import os, pathlib, sys\n"
+                "pathlib.Path(os.environ['CORRELATION_CAPTURE_PATH']).write_text('\\\n'.join("
                 "os.environ.get(key, '') for key in "
-                "('VIDEO_SERVICE_JOB_ID', 'VIDEO_SERVICE_ATTEMPT_ID', 'TRACEPARENT')))\\n"
-                "sys.stderr.write('x' * 20000)\\n",
+                "('VIDEO_SERVICE_JOB_ID', 'VIDEO_SERVICE_ATTEMPT_ID', 'TRACEPARENT')))\n"
+                "sys.stderr.write('x' * 20000)\n",
                 encoding="utf-8",
             )
             fake.chmod(0o755)
