@@ -128,7 +128,7 @@ def _output_artifacts(snapshot):
         for artifact in stage.get("artifacts") or []:
             if not isinstance(artifact, dict):
                 continue
-            artifact_type = artifact.get("artifact_type")
+            artifact_type = artifact.get("type")
             uri = artifact.get("uri")
             status = str(artifact.get("status") or "").upper()
             if (
@@ -332,15 +332,16 @@ class TranscodeProvider(
                 "submission_rate_window_seconds"
             ]
 
-            for codec in ("h264", "hevc", "vp9"):
+            for codec in ("h264", "hevc"):
                 response.supported_codecs.append(_CODEC_TO_ENUM[codec])
             for packaging in ("hls", "dash"):
                 response.supported_packaging_formats.append(
                     _PACKAGING_TO_ENUM[packaging]
                 )
-            response.unsupported_codecs.append(
-                transcode_provider_pb2.TRANSCODE_CODEC_AV1
-            )
+            response.unsupported_codecs.extend((
+                transcode_provider_pb2.TRANSCODE_CODEC_AV1,
+                transcode_provider_pb2.TRANSCODE_CODEC_VP9,
+            ))
             response.unsupported_packaging_formats.append(
                 transcode_provider_pb2.PACKAGING_FORMAT_CMAF
             )
