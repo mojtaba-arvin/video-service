@@ -79,8 +79,8 @@ The v1 request schema contains `resource_budget` for forward compatibility, but 
 
 V1 accepts one logical output profile per job, so `GetTranscodeStatus.resource_usage` describes that output. `GetCapabilities.resource_usage_supported` is true. The message carries immutable attempt and artifact IDs so consumers can trace every measurement to the provider's durable records.
 
-- `cpu_seconds` is the sum of measured process CPU across all durable attempts for the output, including failed retries; missing attempt measurements remain unknown rather than being treated as zero.
-- `peak_rss_bytes` is the maximum measured resident set size across those attempts.
+- `cpu_seconds` is the sum of measured process CPU samples across durable attempts for the output, including failed retries. If some attempts lack a sample, the measured subtotal is accompanied by `cpu_seconds_attempt_coverage` in `unavailable_fields` and `coverage=PARTIAL`; missing attempts are never treated as zero.
+- `peak_rss_bytes` is the maximum measured resident set size across those attempts; incomplete attempt coverage is reported explicitly.
 - `output_bytes` is the sum of object sizes verified by object-store HEAD readback for the latest artifact-producing attempt of each output stage. It is not inferred from a manifest or an unverified local file size, and earlier retry artifacts are not added again.
 - `input_duration_seconds` comes from the durable FFprobe input-analysis attempt. `encoder` comes from the exact verified worker profile used by the provider.
 - `gpu_seconds` is optional and is omitted when no trusted device-level meter exists. The provider never reports zero as a placeholder for unknown GPU usage.
