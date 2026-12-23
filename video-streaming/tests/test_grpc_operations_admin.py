@@ -6,11 +6,14 @@ from unittest.mock import patch
 
 import grpc
 
+from video_streaming.grpc import exceptions
 from video_streaming.grpc.protos import streaming_pb2
 from video_streaming.grpc.servicers.mixins.operations_admin import (
     OperationsAdminMixin,
 )
+from video_streaming.grpc.servicers.streaming_servicer import Streaming
 from video_streaming.security import AuthorizationError, RequestPrincipal
+from video_streaming.workflows.domain import TenantSubmissionRateExceeded
 
 
 class AbortCall(Exception):
@@ -60,7 +63,7 @@ class FakeRepository:
             "previous_max_active_jobs": None,
             "max_active_jobs": 12,
             "previous_max_submissions_per_minute": None,
-            "max_submissions_per_minute": 60,
+            "max_submissions_per_minute": None,
             "policy_version": 1,
             "operator_issuer": principal.issuer,
             "operator_subject": principal.subject,
@@ -371,8 +374,22 @@ class OperationsAdminRpcTests(unittest.TestCase):
         self.assertEqual(len(audit.events), 1)
         self.assertFalse(audit.events[0].previous_limit_available)
         self.assertFalse(audit.events[0].previous_rate_limit_available)
-        self.assertEqual(audit.events[0].max_submissions_per_minute, 60)
+        self.assertEqual(audit.events[0].max_submissions_per_minute, 0)
+        self.assertFalse(audit.events[0].max_submissions_per_minute_available)
         self.assertEqual(audit.events[0].reason, "Initial allocation")
+
+    def test_submission_rate_limit_has_a_distinct_grpc_error(self):
+        with self.assertRaises(
+            exceptions.TenantSubmissionRateExceededException
+        ) as caught:
+            Streaming._exception_handler(TenantSubmissionRateExceeded())
+        self.assertEqual(
+            caught.exception.status_code, grpc.StatusCode.RESOURCE_EXHAUSTED
+        )
+        self.assertEqual(
+            caught.exception.message,
+            "Tenant submission rate limit has been reached",
+        )
 
     @patch(
         "video_streaming.grpc.servicers.mixins.operations_admin.get_workflow_repository"

@@ -534,6 +534,28 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
             capabilities["supported_profiles"], (self.profile,)
         )
 
+    def test_secret_key_provider_retries_after_transient_factory_failure(self):
+        calls = []
+        provider = object()
+
+        def factory():
+            calls.append("called")
+            if len(calls) == 1:
+                raise RuntimeError("temporary key-provider startup failure")
+            return provider
+
+        service = TranscodeProviderApplicationService(
+            repository=self.repository,
+            config=self.config,
+            secret_key_provider_factory=factory,
+        )
+        with self.assertRaises(TranscodeProviderError) as raised:
+            service._get_secret_key_provider()
+        self.assertEqual(raised.exception.code, "PROVIDER_UNAVAILABLE")
+        self.assertTrue(raised.exception.retryable)
+        self.assertIs(service._get_secret_key_provider(), provider)
+        self.assertEqual(len(calls), 2)
+
     @patch("video_streaming.workflows.transcode_provider.get_verified_output_profiles", return_value=())
     def test_submit_rejects_profiles_without_fresh_runtime_verification(self, _profiles):
         storage_entries, storage_authorization = self.provider_patches()

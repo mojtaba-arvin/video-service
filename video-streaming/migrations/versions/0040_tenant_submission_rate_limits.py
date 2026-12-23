@@ -41,8 +41,7 @@ def upgrade():
         sa.Column(
             "max_submissions_per_minute",
             sa.Integer(),
-            nullable=False,
-            server_default=sa.text("60"),
+            nullable=True,
         ),
     )
     op.create_check_constraint(

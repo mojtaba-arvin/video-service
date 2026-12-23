@@ -411,7 +411,6 @@ class TranscodeProviderApplicationService:
         self.repository = repository
         self.config = config
         self.secret_key_provider_factory = secret_key_provider_factory
-        self._secret_key_provider_checked = False
         self._secret_key_provider = None
 
     def _repository(self, required=True):
@@ -438,18 +437,22 @@ class TranscodeProviderApplicationService:
         return repository
 
     def _get_secret_key_provider(self):
-        if not self._secret_key_provider_checked:
-            try:
-                self._secret_key_provider = self.secret_key_provider_factory()
-            except Exception:
-                self._secret_key_provider = None
-            self._secret_key_provider_checked = True
         if self._secret_key_provider is None:
-            raise TranscodeProviderError(
-                "PROVIDER_UNAVAILABLE",
-                "Callback secret encryption is not configured.",
-                retryable=False,
-            )
+            try:
+                provider = self.secret_key_provider_factory()
+            except Exception:
+                raise TranscodeProviderError(
+                    "PROVIDER_UNAVAILABLE",
+                    "Callback secret encryption is temporarily unavailable.",
+                    retryable=True,
+                ) from None
+            if provider is None:
+                raise TranscodeProviderError(
+                    "PROVIDER_UNAVAILABLE",
+                    "Callback secret encryption is not configured.",
+                    retryable=False,
+                )
+            self._secret_key_provider = provider
         return self._secret_key_provider
 
     def _require_provider_ready(self, principal, verified_profiles=None):

@@ -15,8 +15,10 @@ try:
     )
     from video_streaming.grpc.servicers.transcode_provider import (
         TranscodeProvider,
+        _failed_job_error,
     )
     from video_streaming.workflows.transcode_provider import (
+        TranscodeProviderError,
         get_supported_output_profiles,
     )
 except ImportError:
@@ -193,6 +195,43 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
             self.application.submit.call_args.kwargs["tenant_id"],
             "tenant-a",
         )
+
+    def test_submit_uses_unspecified_state_when_replay_status_is_unavailable(self):
+        job_id = "11111111-1111-4111-8111-111111111111"
+        self.application.submit.return_value = SimpleNamespace(
+            job_id=job_id, created=False
+        )
+        self.application.get_status.side_effect = TranscodeProviderError(
+            "PROVIDER_UNAVAILABLE",
+            "The status repository is temporarily unavailable.",
+            retryable=True,
+        )
+        request = transcode_provider_pb2.SubmitTranscodeRequest(
+            tenant_id="tenant-a",
+            input_uri="s3://source/incoming/video.mp4",
+            output_profile=self.profile_request(),
+            idempotency_key="caller-idempotency-key",
+        )
+        response = self.servicer.SubmitTranscode(request, self.context)
+        self.assertEqual(response.job_id, job_id)
+        self.assertFalse(response.created)
+        self.assertEqual(
+            response.state,
+            transcode_provider_pb2.TRANSCODE_STATE_UNSPECIFIED,
+        )
+
+    def test_failed_job_error_does_not_use_a_recovered_prior_stage_attempt(self):
+        error = _failed_job_error({
+            "stages": [
+                {"attempts": [{"error_code": "WORKER_LEASE_EXPIRED"}]},
+                {"attempts": [{"error_code": "PACKAGE_PUBLICATION_FAILED"}]},
+            ],
+        })
+        self.assertEqual(
+            error.code,
+            transcode_provider_pb2.TRANSCODE_ERROR_CODE_INTERNAL,
+        )
+        self.assertFalse(error.retryable)
 
     def test_status_returns_manifest_uri_state_and_timestamps(self):
         self.application.get_status.return_value = {

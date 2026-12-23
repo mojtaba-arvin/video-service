@@ -566,6 +566,46 @@ jobs:
               raise SystemExit("Required gRPC adapter acceptance failed")
           PY
 
+      - name: Run required Transcode Provider gRPC contract tests
+        env:
+          PYTHONPATH: video-streaming
+          VIDEO_STREAMING_REQUIRE_GRPC_TESTS: "1"
+        run: |
+          python - <<'PY'
+          import sys
+          import unittest
+
+          loader = unittest.TestLoader()
+          suite = loader.discover(
+              "video-streaming/tests",
+              pattern="test_transcode_provider_grpc.py",
+          )
+          if loader.errors:
+              raise SystemExit(
+                  "Required Transcode Provider test discovery failed:\\n"
+                  + "\\n".join(loader.errors)
+              )
+          discovered = suite.countTestCases()
+          if discovered < 1:
+              raise SystemExit("Required Transcode Provider lane discovered zero tests")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          skipped = len(result.skipped)
+          print(
+              "provider tests: discovered={}, executed={}, skipped={}, "
+              "failures={}, errors={}".format(
+                  discovered, result.testsRun, skipped,
+                  len(result.failures), len(result.errors)
+              )
+          )
+          if (
+              result.testsRun != discovered
+              or skipped != 0
+              or result.failures
+              or result.errors
+          ):
+              raise SystemExit("Required Transcode Provider acceptance failed")
+          PY
+
       - name: Run sensitive logging regression tests
         env:
           PYTHONPATH: video-streaming

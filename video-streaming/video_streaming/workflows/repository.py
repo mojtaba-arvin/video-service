@@ -404,9 +404,8 @@ class TenantJobQuotaAuditRecord(Base):
     previous_max_active_jobs = Column(Integer, nullable=True)
     max_active_jobs = Column(Integer, nullable=False)
     previous_max_submissions_per_minute = Column(Integer, nullable=True)
-    max_submissions_per_minute = Column(
-        Integer, nullable=False, default=60, server_default="60"
-    )
+    # NULL preserves historical events written before submission-rate policy existed.
+    max_submissions_per_minute = Column(Integer, nullable=True)
     policy_version = Column(Integer, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 

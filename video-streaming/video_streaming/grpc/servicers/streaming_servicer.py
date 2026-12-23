@@ -41,7 +41,10 @@ class Streaming(
     def _exception_handler(exc: Exception):
         from video_streaming.workflows.domain import (
             TenantQuotaExceeded, TenantQuotaPolicyMissing,
+            TenantSubmissionRateExceeded,
         )
+        if isinstance(exc, TenantSubmissionRateExceeded):
+            raise exceptions.TenantSubmissionRateExceededException()
         if isinstance(exc, TenantQuotaExceeded):
             raise exceptions.TenantJobQuotaExceededException()
         if isinstance(exc, TenantQuotaPolicyMissing):

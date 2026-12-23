@@ -655,6 +655,7 @@ message TenantJobQuotaAuditEvent {
   int32 previous_max_submissions_per_minute = 10;
   bool previous_rate_limit_available = 11;
   int32 max_submissions_per_minute = 12;
+  bool max_submissions_per_minute_available = 13;
 }
 
 message ListTenantJobQuotaAuditEventsResponse {

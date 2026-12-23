@@ -123,7 +123,12 @@ class OperationsAdminMixin:
                     previous_rate_limit_available=(
                         item["previous_max_submissions_per_minute"] is not None
                     ),
-                    max_submissions_per_minute=item["max_submissions_per_minute"],
+                    max_submissions_per_minute=(
+                        item["max_submissions_per_minute"] or 0
+                    ),
+                    max_submissions_per_minute_available=(
+                        item["max_submissions_per_minute"] is not None
+                    ),
                 )
                 for item in events
             ]

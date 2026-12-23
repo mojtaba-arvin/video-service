@@ -172,7 +172,9 @@ def _failed_job_error(snapshot):
                     "A provider dependency or execution worker was unavailable.",
                     True,
                 )
-            break
+            return _error_message(
+                "INTERNAL", "The transcode job failed inside the provider.", False
+            )
     return _error_message(
         "INTERNAL", "The transcode job failed inside the provider.", False
     )
@@ -408,9 +410,11 @@ class TranscodeProvider(
                 if status.HasField("error"):
                     response.error.CopyFrom(status.error)
             except TranscodeProviderError:
-                # The durable job is already accepted. The caller can poll by
-                # idempotency key/job_id without creating duplicate work.
-                pass
+                # The durable job is accepted, but its current state is unknown.
+                # Preserve the ID and let the caller recover by polling.
+                response.state = (
+                    transcode_provider_pb2.TRANSCODE_STATE_UNSPECIFIED
+                )
             return response
         except TranscodeProviderError as exc:
             return _set_error(response, exc)
