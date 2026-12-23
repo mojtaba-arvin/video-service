@@ -138,6 +138,14 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
             response.unsupported_codecs,
         )
         self.assertIn(
+            transcode_provider_pb2.TRANSCODE_CODEC_VP9,
+            response.unsupported_codecs,
+        )
+        self.assertNotIn(
+            transcode_provider_pb2.TRANSCODE_CODEC_VP9,
+            response.supported_codecs,
+        )
+        self.assertIn(
             transcode_provider_pb2.PACKAGING_FORMAT_CMAF,
             response.unsupported_packaging_formats,
         )
@@ -184,7 +192,7 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
             ],
             "stages": [{
                 "artifacts": [{
-                    "artifact_type": "streaming_manifest",
+                    "type": "streaming_manifest",
                     "uri": "s3://deliverables/transcode/master.m3u8",
                     "status": "AVAILABLE",
                 }],
