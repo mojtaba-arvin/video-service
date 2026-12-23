@@ -10,8 +10,11 @@ import logging
 import re
 
 from video_streaming.workflows.execution_plan import execution_plan_sha256
-from video_streaming.workflows.tracing import inject_trace_context, workflow_span
-from opentelemetry.trace import SpanKind
+from video_streaming.workflows.tracing import (
+    SpanKind,
+    inject_trace_context,
+    workflow_span,
+)
 
 
 logger = logging.getLogger(__name__)
