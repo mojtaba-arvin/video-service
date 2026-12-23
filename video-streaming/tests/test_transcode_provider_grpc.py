@@ -432,6 +432,27 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
                         },
                     ],
                 },
+                {
+                    "operation": "video.output.publish",
+                    "attempts": [{
+                        "id": "publish-attempt",
+                        "number": 1,
+                        "status": "SUCCEEDED",
+                        "cpu_seconds": 0.1,
+                        "peak_memory_bytes": 2048,
+                        "metrics": {},
+                    }],
+                    "artifacts": [{
+                        "id": "published-manifest",
+                        "attempt_id": "publish-attempt",
+                        "type": "streaming_manifest",
+                        "logical_name": "output.manifest",
+                        "uri": "s3://deliverables/new/master.m3u8",
+                        "size_bytes": 120,
+                        "status": "AVAILABLE",
+                        "metadata": {"readback_verified": True},
+                    }],
+                },
             ],
         }
         response = self.servicer.GetTranscodeStatus(
@@ -443,7 +464,7 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         )
         usage = response.resource_usage
         self.assertEqual(usage.output_id, "output-0")
-        self.assertAlmostEqual(usage.cpu_seconds, 4.2)
+        self.assertAlmostEqual(usage.cpu_seconds, 4.3)
         self.assertEqual(usage.peak_rss_bytes, 8192)
         self.assertEqual(usage.output_bytes, 1020)
         self.assertEqual(usage.input_duration_seconds, 12.5)
@@ -455,10 +476,10 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         )
         self.assertEqual(
             set(usage.attempt_ids),
-            {"probe-attempt", "package-attempt-1", "package-attempt-2"},
+            {"probe-attempt", "package-attempt-1", "package-attempt-2", "publish-attempt"},
         )
         self.assertEqual(
-            set(usage.artifact_ids), {"new-manifest", "new-segment"}
+            set(usage.artifact_ids), {"published-manifest", "new-segment"}
         )
         self.assertEqual(
             {item.artifact_id for item in response.outputs},
