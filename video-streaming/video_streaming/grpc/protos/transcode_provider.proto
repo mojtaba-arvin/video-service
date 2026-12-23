@@ -99,6 +99,9 @@ message GetCapabilitiesResponse {
   string unavailable_reason = 18;
   int32 max_output_profiles_per_job = 19;
   TranscodeError error = 20;
+  int32 tenant_max_active_jobs = 21;
+  int32 tenant_max_submissions_per_minute = 22;
+  int32 submission_rate_window_seconds = 23;
 }
 
 message SubmitTranscodeRequest {
