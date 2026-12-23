@@ -182,20 +182,23 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                 # Three independent tenant producers submit concurrently.
                 def submit_pair(tenant):
                     records = []
+                    idempotent_replays = 0
                     for ordinal in range(2):
+                        idempotency_key = "{}-load-{}".format(
+                            tenant, ordinal
+                        )
+                        input_uri = (
+                            "s3://provider-source/{}/fixture.mp4".format(
+                                tenant
+                            )
+                        )
                         started = time.perf_counter()
                         result = service.submit(
                             principal=principals[tenant],
                             tenant_id=tenant,
-                            input_uri=(
-                                "s3://provider-source/{}/fixture.mp4".format(
-                                    tenant
-                                )
-                            ),
+                            input_uri=input_uri,
                             output_profile=profile_request,
-                            idempotency_key="{}-load-{}".format(
-                                tenant, ordinal
-                            ),
+                            idempotency_key=idempotency_key,
                         )
                         accepted = time.perf_counter()
                         records.append((
@@ -203,13 +206,26 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                             accepted,
                             (accepted - started) * 1000,
                         ))
-                    return tenant, records
+                        if ordinal == 0:
+                            replay = service.submit(
+                                principal=principals[tenant],
+                                tenant_id=tenant,
+                                input_uri=input_uri,
+                                output_profile=profile_request,
+                                idempotency_key=idempotency_key,
+                            )
+                            self.assertEqual(replay.job_id, result.job_id)
+                            self.assertFalse(replay.created)
+                            idempotent_replays += 1
+                    return tenant, records, idempotent_replays
 
                 with ThreadPoolExecutor(max_workers=3) as executor:
                     producer_results = list(
                         executor.map(submit_pair, self.TENANTS)
                     )
-                for tenant, records in producer_results:
+                idempotent_replays = 0
+                for tenant, records, replay_count in producer_results:
+                    idempotent_replays += replay_count
                     for job_id, accepted, latency in records:
                         accepted_at[job_id] = accepted
                         submit_latencies.append(latency)
@@ -380,6 +396,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                 "workload": {
                     "tenants": len(self.TENANTS),
                     "accepted_jobs": len(accepted_at),
+                    "idempotent_replays": idempotent_replays,
                     "cancelled_jobs": len(cancelled_jobs),
                     "completed_jobs": completed_jobs,
                     "active_quota_rejections": active_quota_rejections,
