@@ -179,7 +179,11 @@ import video_streaming.workflows.relay
         traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
         with tracing.workflow_span(
             "workflow.stage.execute",
-            {"job.id": job_id, "attempt.id": attempt_id},
+            {
+                "job.id": job_id,
+                "attempt.id": attempt_id,
+                "callback.url": "CALLBACK_SECRET_CANARY",
+            },
             headers={"traceparent": traceparent},
         ):
             environment = tracing.process_context_environment()
@@ -194,6 +198,8 @@ import video_streaming.workflows.relay
             self.assertEqual(
                 metadata["trace_id"], "0123456789abcdef0123456789abcdef"
             )
+            self.assertNotIn("CALLBACK_SECRET_CANARY", repr(environment))
+            self.assertNotIn("CALLBACK_SECRET_CANARY", repr(metadata))
             self.assertNotIn("CALLBACK_SECRET_CANARY", repr(metadata))
         self.assertEqual(tracing.process_context_environment(), {})
 
