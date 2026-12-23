@@ -159,6 +159,14 @@ import video_streaming.ffmpeg.jit_packaging
             self, secret, rendered_traceback, "Celery task traceback"
         )
 
+    def test_invalid_celery_job_id_header_is_ignored(self):
+        with tracing.workflow_span(
+            "workflow.stage.execute",
+            headers={"job_id": "not-a-provider-uuid"},
+        ):
+            self.assertEqual(tracing.process_context_environment(), {})
+            self.assertEqual(tracing.inject_correlation_headers(), {})
+
     def test_trace_context_exports_only_traceparent(self):
         traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
 
