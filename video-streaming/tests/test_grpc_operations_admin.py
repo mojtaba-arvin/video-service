@@ -1,13 +1,14 @@
 """Tests for operator quota administration and owner-scoped history RPCs."""
 
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import grpc
 
 from video_streaming.grpc import exceptions
-from video_streaming.grpc.protos import streaming_pb2
+from video_streaming.grpc.protos import streaming_pb2, streaming_pb2_grpc
 from video_streaming.grpc.servicers.mixins.operations_admin import (
     OperationsAdminMixin,
 )
@@ -418,6 +419,34 @@ class OperationsAdminRpcTests(unittest.TestCase):
             context.details,
             "Tenant submission rate limit has been reached",
         )
+
+    def test_submission_rate_limit_is_resource_exhausted_over_loopback_grpc(self):
+        server = grpc.server(ThreadPoolExecutor(max_workers=1))
+        servicer = Streaming()
+
+        def reject_submission(_request, _context):
+            raise TenantSubmissionRateExceeded()
+
+        servicer._create_job = reject_submission
+        servicer._add_to_server(server)
+        port = server.add_insecure_port("127.0.0.1:0")
+        self.assertGreater(port, 0)
+        server.start()
+        channel = grpc.insecure_channel("127.0.0.1:{}".format(port))
+        try:
+            stub = streaming_pb2_grpc.StreamingStub(channel)
+            with self.assertRaises(grpc.RpcError) as caught:
+                stub.create_job(streaming_pb2.JobRequest(), timeout=3)
+            self.assertEqual(
+                caught.exception.code(), grpc.StatusCode.RESOURCE_EXHAUSTED
+            )
+            self.assertEqual(
+                caught.exception.details(),
+                "Tenant submission rate limit has been reached",
+            )
+        finally:
+            channel.close()
+            server.stop(0).wait()
 
     def test_active_job_quota_sets_resource_exhausted_on_the_wire(self):
         from video_streaming.workflows.domain import TenantQuotaExceeded
