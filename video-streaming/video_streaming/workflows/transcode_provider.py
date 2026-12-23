@@ -28,6 +28,7 @@ from video_streaming.workflows.application import (
     CancelJobService,
     GetJobStatusService,
     SubmitJobCommand,
+    SubmitJobResult,
     SubmitJobService,
     _tenant_storage_entries,
     authorize_tenant_storage_reference,
@@ -37,6 +38,7 @@ from video_streaming.workflows.domain import (
     IdempotencyConflict,
     TenantQuotaExceeded,
     TenantQuotaPolicyMissing,
+    TenantSubmissionRateExceeded,
 )
 from video_streaming.workflows.secret_runtime import get_workflow_secret_key_provider
 from video_streaming.workflows.service import get_workflow_repository
@@ -112,11 +114,6 @@ _CODEC_CONFIG = {
     "hevc": (
         VideoEncodingFormats.HEVC,
         "libx265",
-        "aac",
-    ),
-    "vp9": (
-        VideoEncodingFormats.VP9,
-        "libvpx-vp9",
         "aac",
     ),
 }
@@ -427,6 +424,17 @@ class TranscodeProviderApplicationService:
                 "PROVIDER_UNAVAILABLE",
                 "The tenant admission policy is not provisioned.",
             ) from None
+        except AuthorizationError:
+            raise TranscodeProviderError(
+                "INVALID_INPUT",
+                "The transcode request is not authorized for the authenticated tenant.",
+            ) from None
+        except (OSError, RuntimeError):
+            raise TranscodeProviderError(
+                "PROVIDER_UNAVAILABLE",
+                "The durable transcode provider is temporarily unavailable.",
+                retryable=True,
+            ) from None
         try:
             entries = _tenant_storage_entries(principal, "output")
         except (AuthorizationError, RuntimeError):
@@ -553,6 +561,88 @@ class TranscodeProviderApplicationService:
         )
 
         input_bucket, input_key = parse_s3_uri(input_uri)
+
+        if callback_signing_secret and not callback_url:
+            raise TranscodeProviderError(
+                "INVALID_INPUT",
+                "callback_signing_secret requires callback_url.",
+            )
+        if callback_url and (
+            not isinstance(callback_url, str) or len(callback_url) > 2048
+        ):
+            raise TranscodeProviderError(
+                "INVALID_INPUT", "callback_url exceeds the supported length."
+            )
+        if callback_signing_secret and (
+            not isinstance(callback_signing_secret, str)
+            or len(callback_signing_secret.encode("utf-8")) < 32
+            or len(callback_signing_secret.encode("utf-8")) > 16 * 1024
+        ):
+            raise TranscodeProviderError(
+                "INVALID_INPUT",
+                "callback_signing_secret must contain 32-16384 UTF-8 bytes.",
+            )
+
+        # Fingerprint only normalized caller inputs. Provider-selected output
+        # destinations are mutable policy and must not change replay identity.
+        request_fingerprint = {
+            "contract_version": CONTRACT_VERSION,
+            "tenant_id": principal.tenant_id,
+            "input": {"bucket": input_bucket, "key": input_key},
+            "profile": profile.to_contract_dict(),
+            "callback_url_sha256": _hash_secret(callback_url),
+            "callback_signing_secret_sha256": _hash_secret(
+                callback_signing_secret
+            ),
+            "reference_id": reference_id,
+        }
+        request_hash = hashlib.sha256(json.dumps(
+            request_fingerprint,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
+        owner_scope = json.dumps(
+            [
+                principal.tenant_id,
+                principal.issuer,
+                principal.subject,
+                idempotency_key,
+            ],
+            separators=(",", ":"),
+            ensure_ascii=True,
+        )
+        scoped_idempotency_key = "provider:" + hashlib.sha256(
+            owner_scope.encode("utf-8")
+        ).hexdigest()
+
+        # An authorized replay must not depend on mutable input/output storage
+        # policy, callback DNS, or secret-key availability after acceptance.
+        repository = self._repository(required=True)
+        try:
+            existing_job_id = repository.find_idempotent_job(
+                scoped_idempotency_key,
+                request_hash,
+                owner_principal=principal,
+            )
+        except IdempotencyConflict:
+            raise TranscodeProviderError(
+                "IDEMPOTENCY_CONFLICT",
+                "The idempotency_key was already used with a different request.",
+            ) from None
+        except AuthorizationError:
+            raise TranscodeProviderError(
+                "PERMISSION_DENIED",
+                "The idempotency key is not available to the authenticated caller.",
+            ) from None
+        except (OSError, RuntimeError):
+            raise TranscodeProviderError(
+                "PROVIDER_UNAVAILABLE",
+                "The durable transcode provider is temporarily unavailable.",
+                retryable=True,
+            ) from None
+        if existing_job_id is not None:
+            return SubmitJobResult(job_id=existing_job_id, created=False)
+
         try:
             authorize_tenant_storage_reference(
                 principal, input_bucket, input_key, "input"
@@ -563,16 +653,7 @@ class TranscodeProviderApplicationService:
                 "input_uri is not authorized for the authenticated tenant.",
             ) from None
 
-        if callback_signing_secret and not callback_url:
-            raise TranscodeProviderError(
-                "INVALID_INPUT",
-                "callback_signing_secret requires callback_url.",
-            )
         if callback_url:
-            if not isinstance(callback_url, str) or len(callback_url) > 2048:
-                raise TranscodeProviderError(
-                    "INVALID_INPUT", "callback_url exceeds the supported length."
-                )
             try:
                 resolve_webhook_target(
                     callback_url,
@@ -598,19 +679,8 @@ class TranscodeProviderApplicationService:
                     retryable=True,
                 ) from None
 
-        if callback_signing_secret:
-            if (
-                not isinstance(callback_signing_secret, str)
-                or len(callback_signing_secret.encode("utf-8")) < 32
-                or len(callback_signing_secret.encode("utf-8")) > 16 * 1024
-            ):
-                raise TranscodeProviderError(
-                    "INVALID_INPUT",
-                    "callback_signing_secret must contain 32-16384 UTF-8 bytes.",
-                )
-
         output_bucket, output_key = _resolve_output_location(
-            principal, idempotency_key, profile.packaging
+            principal, scoped_idempotency_key, profile.packaging
         )
         job_id = str(uuid.uuid4())
         secret_envelopes = []
@@ -686,24 +756,6 @@ class TranscodeProviderApplicationService:
                 "The requested transcode profile could not be compiled.",
             ) from None
 
-        request_fingerprint = {
-            "contract_version": CONTRACT_VERSION,
-            "tenant_id": principal.tenant_id,
-            "input": {"bucket": input_bucket, "key": input_key},
-            "output": {"bucket": output_bucket, "key": output_key},
-            "profile": profile.to_contract_dict(),
-            "callback_url_sha256": _hash_secret(callback_url),
-            "callback_signing_secret_sha256": _hash_secret(
-                callback_signing_secret
-            ),
-            "reference_id": reference_id,
-        }
-        request_hash = hashlib.sha256(json.dumps(
-            request_fingerprint,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")).hexdigest()
-
         metadata = {
             "provider_contract_version": CONTRACT_VERSION,
             "output_profile": profile.to_contract_dict(),
@@ -711,7 +763,7 @@ class TranscodeProviderApplicationService:
         }
         command = SubmitJobCommand(
             job_id=job_id,
-            idempotency_key=idempotency_key,
+            idempotency_key=scoped_idempotency_key,
             request_hash=request_hash,
             reference_id=reference_id,
             execution_plan=execution_plan,
@@ -734,10 +786,16 @@ class TranscodeProviderApplicationService:
                 "IDEMPOTENCY_CONFLICT",
                 "The idempotency_key was already used with a different request.",
             ) from None
+        except TenantSubmissionRateExceeded:
+            raise TranscodeProviderError(
+                "RESOURCE_EXCEEDED",
+                "The tenant's rolling submission rate limit has been reached.",
+                retryable=True,
+            ) from None
         except TenantQuotaExceeded:
             raise TranscodeProviderError(
                 "RESOURCE_EXCEEDED",
-                "The tenant's transcode quota or active-job limit has been reached.",
+                "The tenant's active-job quota has been reached.",
             ) from None
         except TenantQuotaPolicyMissing:
             raise TranscodeProviderError(
