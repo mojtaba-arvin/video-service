@@ -251,6 +251,11 @@ def _start_managed_process(command, stdin, stdout, stderr, attempt_cgroup=None):
     # boundary. Never inherit it into FFmpeg/FFprobe or any child process.
     child_env = os.environ.copy()
     child_env.pop("ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64", None)
+    for key in (
+            "VIDEO_SERVICE_JOB_ID",
+            "VIDEO_SERVICE_ATTEMPT_ID",
+            "TRACEPARENT"):
+        child_env.pop(key, None)
     child_env.update(process_context_environment())
     correlation = process_correlation_metadata()
     if correlation:
