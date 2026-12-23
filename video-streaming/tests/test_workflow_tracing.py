@@ -188,6 +188,11 @@ import video_streaming.workflows.relay
         ):
             environment = tracing.process_context_environment()
             metadata = tracing.process_correlation_metadata()
+            celery_headers = tracing.inject_correlation_headers()
+            self.assertEqual(celery_headers["job_id"], job_id)
+            self.assertTrue(celery_headers["traceparent"].startswith(
+                "00-0123456789abcdef0123456789abcdef-"
+            ))
             self.assertEqual(environment["VIDEO_SERVICE_JOB_ID"], job_id)
             self.assertEqual(environment["VIDEO_SERVICE_ATTEMPT_ID"], attempt_id)
             self.assertTrue(environment["TRACEPARENT"].startswith(
