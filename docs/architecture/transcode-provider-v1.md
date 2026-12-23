@@ -18,9 +18,9 @@ The provider delegates to the existing durable VOD workflow and Celery/FFmpeg ex
 
 | RPC | Purpose | Scope |
 |---|---|---|
-| `GetCapabilities` | Discover exact supported profiles, contract policy, readiness, and this tenant's limits | `video.jobs:read` |
-| `SubmitTranscode` | Submit one asynchronous transcode job | `video.jobs:create` |
-| `GetTranscodeStatus` | Read tenant-scoped state, published output references and per-output resource measurements | `video.jobs:read` |
+| `GetCapabilities` | Discover exact supported profiles, contract policy, readiness, tenant limits, and artifact-accounting support | `video.jobs:read` |
+| `SubmitTranscode` | Submit one asynchronous transcode job with an optional advisory artifact lifecycle hint | `video.jobs:create` |
+| `GetTranscodeStatus` | Read tenant-scoped state, finalized output artifact accounting and per-output resource measurements | `video.jobs:read` |
 | `CancelTranscode` | Request idempotent cancellation | `video.jobs:cancel` |
 
 `WatchTranscode` is optional and is not implemented in v1. `GetCapabilities.watch_supported` is false. Consumers poll `GetTranscodeStatus`; they must not assume a streaming RPC exists.
