@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from video_streaming.security import AuthorizationError, RequestPrincipal
-from video_streaming.workflows.domain import TenantSubmissionRateExceeded
+from video_streaming.workflows.domain import TenantQuotaExceeded, TenantSubmissionRateExceeded
 from video_streaming.workflows.transcode_provider import (
     TranscodeProviderApplicationService,
     TranscodeProviderError,
@@ -415,6 +415,28 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
                     input_uri="s3://source/incoming/video.mp4",
                     output_profile=self.profile_request,
                     idempotency_key="client-key-rate",
+                )
+        self.assertEqual(raised.exception.code, "RESOURCE_EXCEEDED")
+        self.assertTrue(raised.exception.retryable)
+
+    @patch("video_streaming.workflows.transcode_provider.build_vod_execution_plan")
+    @patch("video_streaming.workflows.transcode_provider.SubmitJobService")
+    def test_active_job_quota_rejection_is_retryable(
+        self, submit_service_class, build_plan
+    ):
+        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        submit_service_class.return_value.execute.side_effect = (
+            TenantQuotaExceeded("active quota full")
+        )
+        storage_entries, storage_authorization = self.provider_patches()
+        with storage_entries, storage_authorization:
+            with self.assertRaises(TranscodeProviderError) as raised:
+                self.service.submit(
+                    principal=self.principal,
+                    tenant_id="tenant-a",
+                    input_uri="s3://source/incoming/video.mp4",
+                    output_profile=self.profile_request,
+                    idempotency_key="client-key-active-quota",
                 )
         self.assertEqual(raised.exception.code, "RESOURCE_EXCEEDED")
         self.assertTrue(raised.exception.retryable)
