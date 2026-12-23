@@ -218,6 +218,10 @@ def _store_output(artifact_store, path, logical_name, media_type, context):
         "media_type": stored.get("media_type"),
         "size_bytes": stored["size_bytes"],
         "checksum_sha256": stored["checksum_sha256"],
+        "metadata": {
+            "readback_verified": stored.get("readback_verified") is True,
+            "measurement_source": stored.get("measurement_source"),
+        },
     }
 
 
