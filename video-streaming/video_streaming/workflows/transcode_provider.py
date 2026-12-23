@@ -11,6 +11,8 @@ import re
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+
+from sqlalchemy.exc import SQLAlchemyError
 from urllib.parse import unquote, urlsplit
 
 from video_streaming import settings
@@ -177,13 +179,47 @@ SUPPORTED_OUTPUT_PROFILES = _build_supported_profiles()
 
 
 def get_supported_output_profiles():
-    """Return the exact profiles supported by the current FFmpeg pipeline."""
+    """Return the source-backed candidate catalog used by worker qualification."""
     return SUPPORTED_OUTPUT_PROFILES
+
+
+def get_verified_output_profiles():
+    """Return only fresh runtime profiles verified on the live worker image."""
+    try:
+        from video_streaming.workflows.worker_capability_registry import (
+            load_verified_runtime_capabilities,
+        )
+        records = load_verified_runtime_capabilities()
+    except Exception:
+        return ()
+
+    verified_by_id = {
+        record.get("profile_id"): record
+        for record in records
+        if isinstance(record, dict)
+    }
+    verified = []
+    for profile in SUPPORTED_OUTPUT_PROFILES:
+        record = verified_by_id.get(profile.profile_id)
+        if not record:
+            continue
+        if (
+            record.get("codec") != profile.codec
+            or record.get("encoder") != profile.video_codec
+            or record.get("width") != profile.width
+            or record.get("height") != profile.height
+            or record.get("pixel_format") != "yuv420p"
+            or record.get("packaging") != profile.packaging
+            or record.get("path") != "software"
+        ):
+            continue
+        verified.append(profile)
+    return tuple(verified)
 
 
 def resolve_output_profile(
         codec, packaging, width, height, video_bitrate_bps,
-        audio_bitrate_bps=0):
+        audio_bitrate_bps=0, profiles=None):
     """Match a request to an advertised preset; arbitrary profiles fail closed."""
     if codec not in _CODEC_CONFIG:
         raise TranscodeProviderError(
@@ -205,7 +241,7 @@ def resolve_output_profile(
             "INVALID_INPUT", "Output profile dimensions and bitrates must be integers."
         ) from None
 
-    for profile in SUPPORTED_OUTPUT_PROFILES:
+    for profile in (profiles if profiles is not None else SUPPORTED_OUTPUT_PROFILES):
         if (
             profile.codec == codec
             and profile.packaging == packaging
@@ -426,10 +462,10 @@ class TranscodeProviderApplicationService:
             ) from None
         except AuthorizationError:
             raise TranscodeProviderError(
-                "INVALID_INPUT",
-                "The transcode request is not authorized for the authenticated tenant.",
+                "PERMISSION_DENIED",
+                "The authenticated principal is not authorized for provider admission.",
             ) from None
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, SQLAlchemyError):
             raise TranscodeProviderError(
                 "PROVIDER_UNAVAILABLE",
                 "The durable transcode provider is temporarily unavailable.",
@@ -470,6 +506,7 @@ class TranscodeProviderApplicationService:
         ))
         repository = self._repository(required=False)
         repository_available = repository is not None
+        verified_profiles = get_verified_output_profiles()
         quota_policy = None
         if repository is not None:
             try:
@@ -508,6 +545,8 @@ class TranscodeProviderApplicationService:
             reasons.append("tenant output storage is not configured")
         if not quota_policy_available:
             reasons.append("tenant admission policy is not provisioned")
+        if not verified_profiles:
+            reasons.append("no fresh verified FFmpeg worker capabilities")
 
         return {
             "provider_ready": not reasons,
@@ -522,6 +561,7 @@ class TranscodeProviderApplicationService:
                 quota_policy["max_submissions_per_minute"] if quota_policy else 0
             ),
             "submission_rate_window_seconds": 60,
+            "supported_profiles": verified_profiles,
         }
 
     def submit(
@@ -537,9 +577,6 @@ class TranscodeProviderApplicationService:
                 "PERMISSION_DENIED",
                 "tenant_id does not match the authenticated tenant.",
             )
-        # Keep the durable-dispatch, tenant-policy and output-namespace
-        # readiness gate for both new admissions and accepted replays.
-        self._require_provider_ready(principal)
         idempotency_key = _validate_idempotency_key(idempotency_key)
         reference_id = _validate_reference_id(client_reference_id)
         if resource_budget is not None:
@@ -620,6 +657,7 @@ class TranscodeProviderApplicationService:
         # policy, callback DNS, or secret-key availability after acceptance.
         repository = self._repository(required=True)
         try:
+            SubmitJobService.authorize(principal)
             existing_job_id = repository.find_idempotent_job(
                 scoped_idempotency_key,
                 request_hash,
@@ -635,7 +673,7 @@ class TranscodeProviderApplicationService:
                 "PERMISSION_DENIED",
                 "The idempotency key is not available to the authenticated caller.",
             ) from None
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, SQLAlchemyError):
             raise TranscodeProviderError(
                 "PROVIDER_UNAVAILABLE",
                 "The durable transcode provider is temporarily unavailable.",
@@ -643,6 +681,17 @@ class TranscodeProviderApplicationService:
             ) from None
         if existing_job_id is not None:
             return SubmitJobResult(job_id=existing_job_id, created=False)
+
+        self._require_provider_ready(principal)
+        profile = resolve_output_profile(
+            output_profile.get("codec"),
+            output_profile.get("packaging"),
+            output_profile.get("width"),
+            output_profile.get("height"),
+            output_profile.get("video_bitrate_bps"),
+            output_profile.get("audio_bitrate_bps", 0),
+            profiles=get_verified_output_profiles(),
+        )
 
         try:
             authorize_tenant_storage_reference(
@@ -811,10 +860,10 @@ class TranscodeProviderApplicationService:
             ) from None
         except AuthorizationError:
             raise TranscodeProviderError(
-                "INVALID_INPUT",
-                "The transcode request is not authorized for the authenticated tenant.",
+                "PERMISSION_DENIED",
+                "The authenticated principal is not authorized for provider admission.",
             ) from None
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, SQLAlchemyError):
             raise TranscodeProviderError(
                 "PROVIDER_UNAVAILABLE",
                 "The durable transcode provider is temporarily unavailable.",
