@@ -79,7 +79,10 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
         ordered = sorted(values)
         if not ordered:
             return 0.0
-        index = min(len(ordered) - 1, int((len(ordered) - 1) * fraction + 0.999999))
+        index = min(
+            len(ordered) - 1,
+            int((len(ordered) - 1) * fraction + 0.999999),
+        )
         return round(ordered[index], 3)
 
     def test_sustained_mixed_tenant_workload_and_latency_fingerprint(self):
@@ -232,7 +235,11 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                         service.submit(
                             principal=principals[tenant],
                             tenant_id=tenant,
-                            input_uri="s3://provider-source/{}/fixture.mp4".format(tenant),
+                            input_uri=(
+                                "s3://provider-source/{}/fixture.mp4".format(
+                                    tenant
+                                )
+                            ),
                             output_profile=profile_request,
                             idempotency_key=tenant + "-active-quota-denied",
                         )
@@ -254,7 +261,9 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                     result = service.submit(
                         principal=principals[tenant],
                         tenant_id=tenant,
-                        input_uri="s3://provider-source/{}/fixture.mp4".format(tenant),
+                        input_uri=(
+                        "s3://provider-source/{}/fixture.mp4".format(tenant)
+                    ),
                         output_profile=profile_request,
                         idempotency_key=tenant + "-load-replacement",
                     )
