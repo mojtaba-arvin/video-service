@@ -274,21 +274,27 @@ def _output_resource_usage(snapshot):
     usage.artifact_ids.extend(list(dict.fromkeys(output_artifact_ids)))
 
     unavailable = []
-    if unique_attempt_ids and len(cpu_values) == len(unique_attempt_ids):
+    if cpu_values:
         usage.cpu_seconds = sum(cpu_values)
         usage.measured_fields.append("cpu_seconds")
+        if len(cpu_values) < len(unique_attempt_ids):
+            unavailable.append("cpu_seconds_attempt_coverage")
     else:
         unavailable.append("cpu_seconds")
 
-    if unique_attempt_ids and len(peak_values) == len(unique_attempt_ids):
+    if peak_values:
         usage.peak_rss_bytes = max(peak_values)
         usage.measured_fields.append("peak_rss_bytes")
+        if len(peak_values) < len(unique_attempt_ids):
+            unavailable.append("peak_rss_bytes_attempt_coverage")
     else:
         unavailable.append("peak_rss_bytes")
 
-    if gpu_values and len(gpu_values) == len(unique_attempt_ids):
+    if gpu_values:
         usage.gpu_seconds = sum(gpu_values)
         usage.measured_fields.append("gpu_seconds")
+        if len(gpu_values) < len(unique_attempt_ids):
+            unavailable.append("gpu_seconds_attempt_coverage")
     else:
         unavailable.append("gpu_seconds")
 
