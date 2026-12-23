@@ -29,6 +29,40 @@ class QualityGatesCommitStatusTests(unittest.TestCase):
         )
         self.assertLess(post_merge_only, container_check)
 
+    def test_ffmpeg_runtime_reproducibility_runs_before_merge(self):
+        workflow = (
+            REPOSITORY_ROOT / ".github/workflows/ci.yml"
+        ).read_text(encoding="utf-8")
+        reproducibility = workflow.split(
+            "  ffmpeg-runtime-reproducibility:", 1
+        )[1].split("  container-runtime:", 1)[0]
+        self.assertIn(
+            "if: needs.detect-changes.outputs.runtime_qualification == 'true'",
+            reproducibility,
+        )
+        self.assertIn("scripts/compare_ffmpeg_runtime_qualification.py", reproducibility)
+        self.assertIn("video-service-runtime-current-qualification", reproducibility)
+        self.assertIn("video-service-runtime-baseline-qualification", reproducibility)
+        self.assertIn("video-service-runtime-rebuild-qualification", reproducibility)
+        self.assertNotIn("video-service-runtime-ci", reproducibility)
+        self.assertNotIn(
+            "Import the mounted application under the production runtime",
+            reproducibility,
+        )
+        self.assertNotIn("--push", reproducibility)
+        self.assertIn("Upload FFmpeg runtime reproducibility evidence", reproducibility)
+
+        aggregate = workflow.split("  quality-gates:", 1)[1]
+        self.assertIn("      - ffmpeg-runtime-reproducibility", aggregate)
+        self.assertIn(
+            "REPRODUCIBILITY_RESULT: ${{ needs.ffmpeg-runtime-reproducibility.result }}",
+            aggregate,
+        )
+        self.assertIn(
+            '[[ "$REPRODUCIBILITY_RESULT" == "success" ]]',
+            aggregate,
+        )
+
     def test_durable_dispatch_acceptance_is_required_on_integration_events(self):
         workflow = (
             REPOSITORY_ROOT / ".github/workflows/ci.yml"
