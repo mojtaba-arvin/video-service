@@ -1,0 +1,28 @@
+# FFmpeg runtime qualification
+
+## Production baseline
+
+The production image uses Python 3.12.11 on Alpine 3.22. The FFmpeg package is pinned to Alpine's `ffmpeg=6.1.2-r2` package for the current baseline. The package is installed from the matching Alpine 3.22 repositories; the build fails closed if that exact package version is no longer available.
+
+The package pin is intentionally separate from the FFmpeg source version reported by `ffmpeg -version`. Qualification evidence records both, plus FFprobe, Python, Alpine, architecture, build configuration, encoder/decoder inventory, image size, and image build duration.
+
+## Hardware capability boundary
+
+The inventory is a list of encoders compiled into the image. It is not proof that a host has an NVIDIA, Intel, AMD, VAAPI, or other hardware device available, that its driver ABI is compatible, or that a hardware encode succeeds. Hardware runtime qualification must be run on an explicitly provisioned and identified worker host; CI must not turn a CPU runner into GPU acceptance evidence.
+
+## Upgrade procedure
+
+1. Select an Alpine base and FFmpeg APK package version that are available for the supported target architecture(s).
+2. Update the pinned `FFMPEG_PACKAGE_VERSION` build argument in the production Dockerfile, CI build, and release build together.
+3. Build the production image and retain the generated `ffmpeg-runtime-qualification` artifact.
+4. Compare FFmpeg/FFprobe versions, build configuration, encoder/decoder inventory, image size, and build duration against the previous accepted artifact.
+5. Run the existing HLS/DASH/CMAF, gRPC/Celery, S3 readback, and cgroup-v2 acceptance lanes on the exact image.
+6. Run hardware-specific probes only on hosts with declared devices and drivers. Record device, driver, runtime, and successful encode evidence separately.
+
+## Rollback
+
+Restore the previous known-good Alpine base and FFmpeg APK version together, rebuild the image from the same source revision, and verify the resulting image digest and full runtime acceptance. Do not copy FFmpeg binaries or shared libraries across Alpine/musl versions. Do not change production codec defaults as part of a runtime package update.
+
+## Current qualification status
+
+The repository pin and evidence collector are being introduced by Issue #622. The first successful exact-image CI artifact is the acceptance evidence; this document alone is not proof of a built image or a production-host deployment.

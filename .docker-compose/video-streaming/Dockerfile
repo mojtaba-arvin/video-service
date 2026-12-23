@@ -5,6 +5,7 @@ FROM python:3.12.11-alpine3.22
 
 ARG PRODUCT_VERSION
 ARG VCS_REF
+ARG FFMPEG_PACKAGE_VERSION=6.1.2-r2
 
 LABEL maintainer="Mojtaba Arvin m.arvin@live.com" \
       org.opencontainers.image.title="video-service" \
@@ -25,7 +26,7 @@ RUN python3 -m pip install --no-cache-dir --upgrade pip==26.0.1 \
         zlib-dev \
         jpeg-dev \
         imagemagick \
-        ffmpeg \
+        ffmpeg=${FFMPEG_PACKAGE_VERSION} \
     && cc -O2 -Wall -Wextra -Werror /opt/cgroup_exec.c \
         -o /usr/local/bin/video-cgroup-exec \
     && chmod 0755 /usr/local/bin/video-cgroup-exec \
