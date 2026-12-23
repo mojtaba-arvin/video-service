@@ -79,15 +79,17 @@ in the public capability response.
 
 ## Integration and rollback
 
-Issue #623 supplies provider-side discovery data to the existing versioned
-registry in #613. The worker lifecycle writer is implemented here, and PR
-#641 integrates the live registry into `GetCapabilities` and the
-`SubmitTranscode` allowlist. Only `verified` and fresh profile records may
-populate `GetCapabilities.supported_profiles`; submission rejects any profile
-outside that same registry. If discovery is absent, stale or fails, advertise
-no newly verified profile and return an explicit unavailable/unsupported
-result. The separate Analysis Engine interoperability gate remains tracked in
-#635. Keep production codec defaults and feature flags unchanged.
+Issue #623 supplies provider-side discovery data to the versioned registry
+consumed by #613. The worker lifecycle writer and live gRPC capability
+projection/submission allowlist are implemented together in PR #647. Only
+`verified` and fresh profile records may populate
+`GetCapabilities.supported_profiles`; submission rejects any profile outside
+that same registry. The default allowlist is four 144p HLS/DASH software
+profiles (H.264 and HEVC); VP9 remains opt-in and requires its own fresh smoke
+evidence. If discovery is absent, stale or fails, advertise no newly verified
+profile and return an explicit unavailable/unsupported result. The separate
+Analysis Engine interoperability gate remains tracked in #635. Keep production
+codec defaults and feature flags unchanged.
 
 Rollback by removing the worker registration hook or registry projection while
 retaining the probe and tests for diagnostics.
