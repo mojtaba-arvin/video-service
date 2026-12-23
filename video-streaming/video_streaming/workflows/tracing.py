@@ -90,6 +90,7 @@ _TRACEPARENT_VALUE = re.compile(
     r"^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
 )
 _ACTIVE_JOB_ID = ContextVar("video_service_active_job_id", default=None)
+_ACTIVE_ATTEMPT_ID = ContextVar("video_service_active_attempt_id", default=None)
 _ACTIVE_TRACEPARENT = ContextVar(
     "video_service_active_traceparent", default=None
 )
@@ -491,6 +492,9 @@ def process_context_environment():
     job_id = _ACTIVE_JOB_ID.get()
     if isinstance(job_id, str) and _UUID_VALUE.fullmatch(job_id):
         environment["VIDEO_SERVICE_JOB_ID"] = job_id
+    attempt_id = _ACTIVE_ATTEMPT_ID.get()
+    if isinstance(attempt_id, str) and _UUID_VALUE.fullmatch(attempt_id):
+        environment["VIDEO_SERVICE_ATTEMPT_ID"] = attempt_id
     traceparent = _ACTIVE_TRACEPARENT.get()
     if isinstance(traceparent, str) and _TRACEPARENT_VALUE.fullmatch(traceparent):
         environment["TRACEPARENT"] = traceparent
@@ -498,7 +502,7 @@ def process_context_environment():
 
 
 def process_correlation_metadata():
-    """Return low-cardinality-safe correlation fields for S3 metadata/logs."""
+    """Return safe correlation fields for S3 metadata/logs, never metric labels."""
     environment = process_context_environment()
     metadata = {}
     job_id = environment.get("VIDEO_SERVICE_JOB_ID")
@@ -515,6 +519,10 @@ def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
     safe_attributes = _safe_attributes(attributes)
     job_id = safe_attributes.get("job.id")
     job_token = _ACTIVE_JOB_ID.set(job_id or _ACTIVE_JOB_ID.get())
+    attempt_id = safe_attributes.get("attempt.id")
+    attempt_token = _ACTIVE_ATTEMPT_ID.set(
+        attempt_id or _ACTIVE_ATTEMPT_ID.get()
+    )
     trace_token = None
     try:
         if not tracing_enabled():
@@ -568,6 +576,8 @@ def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
         if trace_token is not None:
             _ACTIVE_TRACEPARENT.reset(trace_token)
         _ACTIVE_JOB_ID.reset(job_token)
+        _ACTIVE_ATTEMPT_ID.reset(attempt_token)
+
 
 def _redact_task_exception(exception):
     """Remove exception messages/chains before Celery can log or serialize them.
