@@ -22,7 +22,11 @@ from video_streaming.ffmpeg.webhook_transport import (
     request_webhook,
 )
 from video_streaming.workflows.domain import AttemptLeaseLost
-from video_streaming.workflows.tracing import workflow_span
+from video_streaming.workflows.tracing import (
+    inject_trace_context,
+    process_correlation_metadata,
+    workflow_span,
+)
 from video_streaming.workflows.errors import (
     PermanentOperationError,
     RetryableOperationError,
@@ -101,6 +105,7 @@ def _upload_file(
         "attempt_id": attempt_id,
         "idempotency_key": idempotency_key,
     }
+    metadata.update(process_correlation_metadata())
     extra = {
         "Bucket": bucket,
         "Key": key,
@@ -719,6 +724,7 @@ def build_publication_handlers(
                     "workflow.webhook.deliver",
                     {"job.id": context.job_id, "stage.id": context.stage_key},
                 ) as delivery_span:
+                    request_headers.update(inject_trace_context())
                     response = webhook_requester(
                         destination,
                         body=body_bytes,
