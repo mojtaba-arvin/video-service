@@ -2030,6 +2030,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
         self.assertEqual(observed["check"][0]["logical_name"], "source-video")
         self.assertEqual(observed["check"][0]["checksum_sha256"], checksum)
         self.assertTrue(observed["check"][0]["uri"].startswith("s3://"))
+        snapshot = self.repository.get_job_snapshot(self.job_id)
+        artifact = snapshot["stages"][0]["artifacts"][0]
+        attempt = snapshot["stages"][0]["attempts"][0]
+        self.assertEqual(artifact["attempt_id"], attempt["id"])
 
     def test_retry_wait_can_transition_to_terminal_failure(self):
         self.assertIn(
