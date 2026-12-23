@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 import platform
 import sqlite3
 import tempfile
@@ -178,8 +179,9 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                     )
                     self.assertTrue(capabilities["provider_ready"])
 
-                # Two active Jobs per tenant fill only that tenant's quota.
-                for tenant in self.TENANTS:
+                # Three independent tenant producers submit concurrently.
+                def submit_pair(tenant):
+                    records = []
                     for ordinal in range(2):
                         started = time.perf_counter()
                         result = service.submit(
@@ -196,10 +198,23 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                             ),
                         )
                         accepted = time.perf_counter()
-                        submit_latencies.append((accepted - started) * 1000)
-                        accepted_at[result.job_id] = accepted
-                        job_tenant[result.job_id] = tenant
-                        jobs_by_tenant[tenant].append(result.job_id)
+                        records.append((
+                            result.job_id,
+                            accepted,
+                            (accepted - started) * 1000,
+                        ))
+                    return tenant, records
+
+                with ThreadPoolExecutor(max_workers=3) as executor:
+                    producer_results = list(
+                        executor.map(submit_pair, self.TENANTS)
+                    )
+                for tenant, records in producer_results:
+                    for job_id, accepted, latency in records:
+                        accepted_at[job_id] = accepted
+                        submit_latencies.append(latency)
+                        job_tenant[job_id] = tenant
+                        jobs_by_tenant[tenant].append(job_id)
 
                 # A third active Job is rejected independently for every tenant.
                 active_quota_rejections = 0
@@ -372,6 +387,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                     "per_tenant_active_limit": 2,
                     "per_tenant_rate_limit_per_minute": 3,
                     "global_active_job_limit": 20,
+                    "producer_concurrency": 3,
                     "synthetic_worker_count": 1,
                     "synthetic_stage_delay_ms": 1,
                     "profile": "h264-hls-720p",
