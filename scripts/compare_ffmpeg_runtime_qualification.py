@@ -79,12 +79,17 @@ def compare(
     baseline_revision = baseline_metrics.get("source_revision")
     current_revision = current_metrics.get("source_revision")
     rebuild_revision = rebuild_metrics.get("source_revision")
-    if not isinstance(baseline_revision, str) or not baseline_revision.strip():
-        raise ValueError("baseline source revision is missing")
-    if not isinstance(current_revision, str) or not current_revision.strip():
-        raise ValueError("current source revision is missing")
-    if not isinstance(rebuild_revision, str) or not rebuild_revision.strip():
-        raise ValueError("rebuild source revision is missing")
+    for label, revision in (
+        ("baseline", baseline_revision),
+        ("current", current_revision),
+        ("rebuild", rebuild_revision),
+    ):
+        if not isinstance(revision, str) or not revision.strip():
+            raise ValueError("{} source revision is missing".format(label))
+        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise ValueError("{} source revision must be a full commit SHA".format(label))
+    if baseline_revision == current_revision:
+        raise ValueError("baseline and current source revisions must differ")
     if current_revision != rebuild_revision:
         raise ValueError("current and rebuild source revisions differ")
 
