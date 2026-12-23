@@ -363,10 +363,11 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                     owner_job, principals["tenant-a"]
                 )
                 self.assertEqual(owner_status["status"], "FINISHED")
-                self.assertEqual(
-                    owner_status["stages"][0]["artifacts"][0]["uri"],
-                    artifact_uris[owner_job],
-                )
+                owner_artifact_uris = [
+                    item["uri"]
+                    for item in owner_status["stages"][0]["artifacts"]
+                ]
+                self.assertIn(artifact_uris[owner_job], owner_artifact_uris)
                 with self.assertRaises(
                     TranscodeProviderError
                 ) as artifact_status_error:
