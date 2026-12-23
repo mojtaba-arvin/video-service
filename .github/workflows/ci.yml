@@ -1170,7 +1170,7 @@ jobs:
           dockerfile.write_text(
               source.replace(
                   original,
-                  "ARG PYTHON_BASE_IMAGE={}\\nFROM ${{PYTHON_BASE_IMAGE}}".format(sys.argv[2]),
+                  "FROM {}".format(sys.argv[2]),
                   1,
               ),
               encoding="utf-8",
@@ -1183,7 +1183,6 @@ jobs:
             --tag video-service-runtime-baseline \
             --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
             --build-arg "VCS_REF=$BASELINE_SHA" \
-            --build-arg "PYTHON_BASE_IMAGE=$base_image_ref" \
             --file "$baseline_context/Dockerfile" \
             "$baseline_context"
           echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
