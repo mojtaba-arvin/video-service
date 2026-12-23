@@ -534,6 +534,31 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
             capabilities["supported_profiles"], (self.profile,)
         )
 
+    def test_capabilities_reject_empty_output_bucket(self):
+        with patch(
+            "video_streaming.workflows.transcode_provider._tenant_storage_entries",
+            return_value=[{"bucket": "", "prefix": "tenant-a/"}],
+        ):
+            capabilities = self.service.capabilities(
+                self.principal, "tenant-a"
+            )
+        self.assertFalse(capabilities["provider_ready"])
+        self.assertIn(
+            "tenant output storage is not configured",
+            capabilities["unavailable_reason"],
+        )
+
+    def test_submit_readiness_rejects_empty_output_bucket(self):
+        with patch(
+            "video_streaming.workflows.transcode_provider._tenant_storage_entries",
+            return_value=[{"bucket": "", "prefix": "tenant-a/"}],
+        ):
+            with self.assertRaises(TranscodeProviderError) as raised:
+                self.service._require_provider_ready(
+                    self.principal, verified_profiles=(self.profile,)
+                )
+        self.assertEqual(raised.exception.code, "PROVIDER_UNAVAILABLE")
+
     def test_secret_key_provider_retries_after_transient_factory_failure(self):
         calls = []
         provider = object()
