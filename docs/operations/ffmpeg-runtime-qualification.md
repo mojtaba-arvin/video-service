@@ -2,7 +2,7 @@
 
 ## Production baseline
 
-The production image uses Python 3.12.11 on Alpine 3.22. The FFmpeg package is pinned to Alpine's `ffmpeg=6.1.2-r2` package for the current baseline. The package is installed from the matching Alpine 3.22 repositories; the build fails closed if that exact package version is no longer available.
+The production image uses Python 3.12.11 on Alpine 3.22, pinned to the OCI base manifest `python:3.12.11-alpine3.22@sha256:efcdfa6a6b2fd2afb9c7dfa9a5b288a6f68338b5cfdebe6b637d986067d85757`. CI verifies that the versioned tag still resolves to this digest, and the release workflow passes the digest explicitly. The FFmpeg package is pinned to Alpine's `ffmpeg=6.1.2-r2` package for the current baseline. The package is installed from the matching Alpine 3.22 repositories; the build fails closed if that exact package version is no longer available.
 
 The package pin is intentionally separate from the FFmpeg source version reported by `ffmpeg -version`. Qualification evidence records both, plus FFprobe, Python, Alpine, architecture, build configuration, encoder/decoder inventory, image size, and image build duration.
 
@@ -12,8 +12,8 @@ The inventory is a list of encoders compiled into the image. It is not proof tha
 
 ## Upgrade procedure
 
-1. Select an Alpine base and FFmpeg APK package version that are available for the supported target architecture(s).
-2. Update the pinned `FFMPEG_PACKAGE_VERSION` build argument in the production Dockerfile, CI build, and release build together.
+1. Select an Alpine base and FFmpeg APK package version that are available for the supported target architecture(s), and resolve the immutable OCI manifest digest for the base image.
+2. Update `PYTHON_BASE_IMAGE` and `FFMPEG_PACKAGE_VERSION` together in the production Dockerfile, CI qualification, and product-release workflow. Keep the CI tag-to-digest assertion aligned with the Dockerfile and release build.
 3. Build the production image and retain the generated `ffmpeg-runtime-qualification` artifact.
 4. Compare FFmpeg/FFprobe versions, build configuration, encoder/decoder inventory, image size, and build duration against the previous accepted artifact.
 5. Run the existing HLS/DASH/CMAF, gRPC/Celery, S3 readback, and cgroup-v2 acceptance lanes on the exact image.
