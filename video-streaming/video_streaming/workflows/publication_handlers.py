@@ -105,7 +105,9 @@ def _upload_file(
         "attempt_id": attempt_id,
         "idempotency_key": idempotency_key,
     }
-    metadata.update(process_correlation_metadata())
+    correlation_metadata = process_correlation_metadata()
+    correlation_metadata.pop("attempt_id", None)
+    metadata.update(correlation_metadata)
     extra = {
         "Bucket": bucket,
         "Key": key,
