@@ -81,7 +81,7 @@ Every response error has a stable enum code, safe message, and `retryable` flag.
 | Code | Meaning | Retry guidance |
 |---|---|---|
 | `INVALID_INPUT` | Malformed URI, unsupported profile, missing field, or invalid callback | Correct the request; do not retry unchanged |
-| `RESOURCE_EXCEEDED` | Tenant quota/rate limit reached or unsupported resource budget supplied | Wait for quota window/capacity or change the request |
+| `RESOURCE_EXCEEDED` | Tenant quota/rate limit reached or unsupported resource budget supplied | Retry after capacity/quota recovery only when `retryable=true`; otherwise correct the request or submit a new Job |
 | `PROVIDER_UNAVAILABLE` | Durable repository, dispatch capacity, quota policy, callback validation dependency, or provider capacity unavailable | Retry with bounded backoff when `retryable=true` |
 | `NOT_FOUND` | Job is not visible to this tenant | Do not retry an unchanged cross-tenant request |
 | `CANCELLED` | Job reached the cancelled terminal state | Terminal |
