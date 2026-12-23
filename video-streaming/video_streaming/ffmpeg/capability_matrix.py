@@ -106,7 +106,14 @@ def smoke_test_profile(
         raise ValueError("timeout must be between 0 and {} seconds".format(_MAX_TIMEOUT_SECONDS))
 
     path = str(profile.get("path", "software"))
+    profile_id = profile.get("profile_id") or "{}-{}-{}x{}-{}-{}".format(
+        profile["codec"], profile["packaging"], profile["width"],
+        profile["height"], profile["pixel_format"], path,
+    )
+    if not isinstance(profile_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", profile_id):
+        raise ValueError("profile_id is invalid")
     base = {
+        "profile_id": profile_id,
         "codec": profile.get("codec"),
         "encoder": profile["encoder"],
         "width": profile["width"],
@@ -144,7 +151,7 @@ def smoke_test_profile(
 
     identity = {
         key: base[key] for key in (
-            "codec", "encoder", "width", "height", "pixel_format", "packaging",
+            "profile_id", "codec", "encoder", "width", "height", "pixel_format", "packaging",
             "path", "ffmpeg_version", "image_identity", "worker_architecture",
         )
     }
@@ -194,6 +201,8 @@ def load_verified_capabilities(
     worker_architecture: str,
     now_unix: Optional[float] = None,
     max_age_seconds: float = 3600.0,
+    require_live_heartbeat: bool = False,
+    heartbeat_max_age_seconds: float = 120.0,
 ) -> List[Dict[str, object]]:
     """Return only fresh verified records matching this exact runtime identity."""
     now = time.time() if now_unix is None else float(now_unix)
@@ -218,6 +227,18 @@ def load_verified_capabilities(
         or age > max_age_seconds
     ):
         return []
+    if require_live_heartbeat:
+        heartbeat = document.get("last_heartbeat_unix")
+        if (
+            isinstance(heartbeat, bool)
+            or not isinstance(heartbeat, (int, float))
+            or not math.isfinite(float(heartbeat))
+            or not math.isfinite(heartbeat_max_age_seconds)
+            or heartbeat_max_age_seconds <= 0
+            or now - float(heartbeat) < 0
+            or now - float(heartbeat) > heartbeat_max_age_seconds
+        ):
+            return []
     records = document.get("records")
     if not isinstance(records, list):
         return []
@@ -229,6 +250,8 @@ def load_verified_capabilities(
             record.get("image_identity") != image_identity
             or record.get("ffmpeg_version") != ffmpeg_version
             or record.get("worker_architecture") != worker_architecture
+            or not isinstance(record.get("profile_id"), str)
+            or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", record["profile_id"])
             or not isinstance(record.get("smoke_test_id"), str)
             or not re.fullmatch(r"[0-9a-f]{64}", record["smoke_test_id"])
         ):
