@@ -12,7 +12,7 @@ import re
 from video_streaming.workflows.execution_plan import execution_plan_sha256
 from video_streaming.workflows.tracing import (
     SpanKind,
-    inject_trace_context,
+    inject_correlation_headers,
     workflow_span,
 )
 
@@ -146,7 +146,7 @@ class WorkflowOutboxRelay:
                     headers=item["payload"].get("trace_context"),
                     kind=SpanKind.PRODUCER,
                 ):
-                    trace_headers = inject_trace_context()
+                    trace_headers = inject_correlation_headers()
                     if trace_headers:
                         kwargs["headers"] = trace_headers
                     self.publisher.send_task(DISPATCH_TASK_NAME, **kwargs)
