@@ -692,51 +692,40 @@ class TranscodeProvider(
                 if request.HasField("resource_budget")
                 else None
             )
-            metadata_reader = getattr(context, "invocation_metadata", None)
-            try:
-                incoming_metadata = (
-                    tuple(metadata_reader() or ())
-                    if callable(metadata_reader) else ()
+            incoming_trace_context = self._trace_context_from_rpc(context)
+            with workflow_span(
+                    "workflow.provider.submit",
+                    headers=incoming_trace_context,
+                    kind=SpanKind.SERVER) as submit_span:
+                result = self._service().submit(
+                    principal=principal,
+                    tenant_id=request.tenant_id,
+                    input_uri=request.input_uri,
+                    output_profile=profile,
+                    idempotency_key=request.idempotency_key,
+                    callback_url=request.callback_url,
+                    callback_signing_secret=request.callback_signing_secret,
+                    resource_budget=resource_budget,
+                    client_reference_id=request.client_reference_id,
+                    lifecycle_hint=lifecycle_hint,
+                    trace_context=inject_trace_context(),
                 )
-            except (TypeError, ValueError):
-                incoming_metadata = ()
-            incoming_trace_headers = {}
-            for metadata_item in incoming_metadata:
+                if submit_span is not None:
+                    submit_span.set_attribute("job.id", result.job_id)
+                response.job_id = result.job_id
+                response.created = bool(result.created)
+                response.state = transcode_provider_pb2.TRANSCODE_STATE_QUEUED
                 try:
-                    key, value = metadata_item
-                except (TypeError, ValueError):
-                    continue
-                if key == "traceparent":
-                    incoming_trace_headers[key] = value
-            trace_context = validate_trace_context(incoming_trace_headers)
-            result = self._service().submit(
-                principal=principal,
-                tenant_id=request.tenant_id,
-                input_uri=request.input_uri,
-                output_profile=profile,
-                idempotency_key=request.idempotency_key,
-                callback_url=request.callback_url,
-                callback_signing_secret=request.callback_signing_secret,
-                resource_budget=resource_budget,
-                client_reference_id=request.client_reference_id,
-                lifecycle_hint=lifecycle_hint,
-                trace_context=trace_context,
-            )
-            response.job_id = result.job_id
-            response.created = bool(result.created)
-            response.state = transcode_provider_pb2.TRANSCODE_STATE_QUEUED
-            try:
-                snapshot = self._service().get_status(result.job_id, principal)
-                status = _status_response(result.job_id, snapshot)
-                response.state = status.state
-                if status.HasField("error"):
-                    response.error.CopyFrom(status.error)
-            except TranscodeProviderError:
-                # The durable job is accepted, but its current state is unknown.
-                # Preserve the ID and let the caller recover by polling.
-                response.state = (
-                    transcode_provider_pb2.TRANSCODE_STATE_UNSPECIFIED
-                )
+                    snapshot = self._service().get_status(result.job_id, principal)
+                    status = _status_response(result.job_id, snapshot)
+                    response.state = status.state
+                    if status.HasField("error"):
+                        response.error.CopyFrom(status.error)
+                except TranscodeProviderError:
+                    # The durable Job is accepted; the caller can recover by polling.
+                    response.state = (
+                        transcode_provider_pb2.TRANSCODE_STATE_UNSPECIFIED
+                    )
             return response
         except TranscodeProviderError as exc:
             return _set_error(response, exc)
