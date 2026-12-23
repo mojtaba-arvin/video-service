@@ -223,7 +223,7 @@ def _output_resource_usage(snapshot):
         ):
             continue
 
-        available_artifacts = [
+        output_artifacts = [
             item for item in (stage.get("artifacts") or [])
             if isinstance(item, dict)
             and item.get("type") in (
@@ -231,7 +231,16 @@ def _output_resource_usage(snapshot):
             )
             and str(item.get("status") or "").upper()
             in ("AVAILABLE", "PUBLISHED")
-            and isinstance(item.get("attempt_id"), str)
+        ]
+        if any(
+            not isinstance(item.get("attempt_id"), str)
+            or item.get("attempt_id") not in attempt_by_id
+            for item in output_artifacts
+        ):
+            output_measurement_complete = False
+        available_artifacts = [
+            item for item in output_artifacts
+            if isinstance(item.get("attempt_id"), str)
             and item.get("attempt_id") in attempt_by_id
         ]
         if not available_artifacts:
