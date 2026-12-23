@@ -248,12 +248,27 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
             output_profile=self.profile_request(),
             idempotency_key="caller-idempotency-key-trace",
         )
-        with patch.dict(os.environ, {"WORKFLOW_TRACING_ENABLED": "true"}):
+        child_traceparent = (
+            "00-0123456789abcdef0123456789abcdef-fedcba9876543210-01"
+        )
+        with patch.dict(
+            os.environ, {"WORKFLOW_TRACING_ENABLED": "true"}
+        ), patch(
+            "video_streaming.grpc.servicers.transcode_provider.inject_trace_context",
+            return_value={"traceparent": child_traceparent},
+        ):
             response = self.servicer.SubmitTranscode(request, self.context)
         self.assertEqual(response.job_id, job_id)
+        propagated = self.application.submit.call_args.kwargs["trace_context"]
+        self.assertEqual(set(propagated), {"traceparent"})
+        self.assertEqual(propagated["traceparent"], child_traceparent)
         self.assertEqual(
-            self.application.submit.call_args.kwargs["trace_context"],
-            {"traceparent": traceparent},
+            propagated["traceparent"].split("-")[1],
+            traceparent.split("-")[1],
+        )
+        self.assertNotEqual(
+            propagated["traceparent"].split("-")[2],
+            traceparent.split("-")[2],
         )
 
     def test_submit_uses_unspecified_state_when_replay_status_is_unavailable(self):
