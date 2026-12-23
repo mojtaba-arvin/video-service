@@ -12,6 +12,7 @@ from video_streaming.workflows.transcode_provider import (
     TranscodeProviderError,
     _bitrate_to_bps,
     get_supported_output_profiles,
+    get_verified_output_profiles,
     parse_s3_uri,
     resolve_output_profile,
 )
@@ -113,6 +114,79 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
                 with self.assertRaises(TranscodeProviderError) as raised:
                     parse_s3_uri(invalid)
                 self.assertEqual(raised.exception.code, "INVALID_INPUT")
+
+    def test_verified_profile_projection_requires_exact_smoke_evidence(self):
+        candidate = next(
+            profile for profile in get_supported_output_profiles()
+            if profile.profile_id == "h264-hls-144p"
+        )
+        records = [
+            {
+                "profile_id": "h264-hls-144p",
+                "codec": "h264",
+                "encoder": "libx264",
+                "width": candidate.width,
+                "height": candidate.height,
+                "pixel_format": "yuv420p",
+                "packaging": "hls",
+                "path": "software",
+                "status": "verified",
+                "smoke_test_id": "a" * 64,
+            },
+            {
+                "profile_id": "hevc-hls-144p",
+                "codec": "hevc",
+                "encoder": "libx265",
+                "width": 256,
+                "height": 144,
+                "pixel_format": "yuv420p",
+                "packaging": "hls",
+                "path": "software",
+                "status": "unprobed",
+                "smoke_test_id": "b" * 64,
+            },
+            {
+                "profile_id": "vp9-hls-144p",
+                "codec": "vp9",
+                "encoder": "libx264",
+                "width": 256,
+                "height": 144,
+                "pixel_format": "yuv420p",
+                "packaging": "hls",
+                "path": "software",
+                "status": "verified",
+                "smoke_test_id": "c" * 64,
+            },
+            {
+                "profile_id": "h264-dash-144p",
+                "codec": "h264",
+                "encoder": "libx264",
+                "width": 256,
+                "height": 144,
+                "pixel_format": "yuv420p",
+                "packaging": "dash",
+                "path": "software",
+                "status": "verified",
+                "smoke_test_id": "not-a-digest",
+            },
+            {
+                "profile_id": "not-a-provider-profile",
+                "codec": "h264",
+                "encoder": "libx264",
+                "width": 256,
+                "height": 144,
+                "pixel_format": "yuv420p",
+                "packaging": "hls",
+                "path": "software",
+                "status": "verified",
+                "smoke_test_id": "d" * 64,
+            },
+        ]
+        with patch(
+            "video_streaming.workflows.worker_capability_registry.load_verified_runtime_capabilities",
+            return_value=records,
+        ):
+            self.assertEqual(get_verified_output_profiles(), (candidate,))
 
     def test_profile_registry_is_source_backed_and_rejects_av1_and_cmaf(self):
         profiles = get_supported_output_profiles()
@@ -417,9 +491,32 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
                     output_profile=self.profile_request,
                     idempotency_key="client-key-unverified",
                 )
-        self.assertEqual(raised.exception.code, "INVALID_INPUT")
+        self.assertEqual(raised.exception.code, "PROVIDER_UNAVAILABLE")
+        self.assertTrue(raised.exception.retryable)
         self.repository.find_idempotent_job.assert_called_once()
         authorize.assert_not_called()
+
+    def test_submit_rejects_candidate_outside_fresh_runtime_allowlist(self):
+        verified_profiles = tuple(
+            profile for profile in get_supported_output_profiles()
+            if profile.profile_id != self.profile.profile_id
+        )
+        with patch(
+            "video_streaming.workflows.transcode_provider.get_verified_output_profiles",
+            return_value=verified_profiles,
+        ):
+            storage_entries, storage_authorization = self.provider_patches()
+            with storage_entries, storage_authorization:
+                with self.assertRaises(TranscodeProviderError) as raised:
+                    self.service.submit(
+                        principal=self.principal,
+                        tenant_id="tenant-a",
+                        input_uri="s3://source/incoming/video.mp4",
+                        output_profile=self.profile_request,
+                        idempotency_key="client-key-unverified-profile",
+                    )
+        self.assertEqual(raised.exception.code, "INVALID_INPUT")
+        self.repository.find_idempotent_job.assert_called_once()
 
     @patch("video_streaming.workflows.transcode_provider.GetJobStatusService")
     def test_cross_tenant_status_lookup_is_not_found(self, status_service):
