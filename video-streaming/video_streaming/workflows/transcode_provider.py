@@ -10,6 +10,7 @@ import json
 import re
 import uuid
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from urllib.parse import unquote, urlsplit
 
 from video_streaming import settings
@@ -120,6 +121,35 @@ _CODEC_CONFIG = {
     ),
 }
 _SUPPORTED_PACKAGING = ("hls", "dash")
+_BITRATE_PATTERN = re.compile(r"^([0-9]+(?:\.[0-9]+)?)([kKmMgG]?)$")
+_BITRATE_MULTIPLIERS = {
+    "": Decimal(1),
+    "k": Decimal(1024),
+    "m": Decimal(1024 ** 2),
+    "g": Decimal(1024 ** 3),
+}
+
+
+def _bitrate_to_bps(value):
+    """Convert ffmpeg-streaming's human-readable bitrate (for example 95k) to bps."""
+    if isinstance(value, bool):
+        raise ValueError("bitrate must be a positive numeric value")
+    if isinstance(value, int):
+        result = value
+    else:
+        match = _BITRATE_PATTERN.fullmatch(str(value).strip())
+        if not match:
+            raise ValueError("unsupported bitrate value")
+        try:
+            result = int(
+                Decimal(match.group(1))
+                * _BITRATE_MULTIPLIERS[match.group(2).lower()]
+            )
+        except (InvalidOperation, KeyError):
+            raise ValueError("unsupported bitrate value") from None
+    if result <= 0:
+        raise ValueError("bitrate must be positive")
+    return result
 
 
 def _build_supported_profiles():
@@ -137,8 +167,8 @@ def _build_supported_profiles():
                     quality_name=str(quality_name),
                     width=int(quality.size.width),
                     height=int(quality.size.height),
-                    video_bitrate_bps=int(quality.bitrate.video),
-                    audio_bitrate_bps=int(quality.bitrate.audio),
+                    video_bitrate_bps=_bitrate_to_bps(quality.bitrate.video),
+                    audio_bitrate_bps=_bitrate_to_bps(quality.bitrate.audio),
                     encode_format=encode_format,
                     video_codec=video_codec,
                     audio_codec=audio_codec,
