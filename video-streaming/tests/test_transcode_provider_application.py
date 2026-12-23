@@ -763,7 +763,6 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "INVALID_INPUT")
         self.repository.find_idempotent_job.assert_called_once()
 
-    @patch("video_streaming.workflows.transcode_provider.GetJobStatusService")
     @patch("video_streaming.workflows.transcode_provider.CancelJobService")
     def test_cross_tenant_cancel_is_not_found(self, cancel_service):
         cancel_service.return_value.execute.side_effect = AuthorizationError(
@@ -776,6 +775,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
             )
         self.assertEqual(raised.exception.code, "NOT_FOUND")
 
+    @patch("video_streaming.workflows.transcode_provider.GetJobStatusService")
     def test_cross_tenant_status_lookup_is_not_found(self, status_service):
         status_service.return_value.execute.side_effect = AuthorizationError(
             "resource not found or access denied"
