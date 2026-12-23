@@ -438,6 +438,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                 },
             }
             self.assertEqual(completed_jobs, 6)
+            self.assertEqual(idempotent_replays, 3)
             self.assertEqual(active_quota_rejections, 3)
             self.assertEqual(rate_limit_rejections, 3)
             for metric in ("queue_wait_ms", "completion_latency_ms"):
