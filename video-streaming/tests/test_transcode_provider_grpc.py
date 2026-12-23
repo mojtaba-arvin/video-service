@@ -51,6 +51,9 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
             "durable_jobs_supported": True,
             "callback_supported": True,
             "callback_signing_supported": True,
+            "tenant_max_active_jobs": 10,
+            "tenant_max_submissions_per_minute": 30,
+            "submission_rate_window_seconds": 60,
         }
         self.streaming = Mock()
         self.context = Mock()
@@ -123,6 +126,9 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         self.assertFalse(response.resource_budget_supported)
         self.assertTrue(response.callback_supported)
         self.assertTrue(response.callback_signing_supported)
+        self.assertEqual(response.tenant_max_active_jobs, 10)
+        self.assertEqual(response.tenant_max_submissions_per_minute, 30)
+        self.assertEqual(response.submission_rate_window_seconds, 60)
         self.assertGreater(len(response.supported_profiles), 0)
         self.assertIn(
             transcode_provider_pb2.TRANSCODE_CODEC_AV1,
