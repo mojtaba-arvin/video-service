@@ -193,6 +193,14 @@ import video_streaming.workflows.relay
             self.assertTrue(celery_headers["traceparent"].startswith(
                 "00-0123456789abcdef0123456789abcdef-"
             ))
+            self.assertEqual(
+                set(environment),
+                {
+                    "VIDEO_SERVICE_JOB_ID",
+                    "VIDEO_SERVICE_ATTEMPT_ID",
+                    "TRACEPARENT",
+                },
+            )
             self.assertEqual(environment["VIDEO_SERVICE_JOB_ID"], job_id)
             self.assertEqual(environment["VIDEO_SERVICE_ATTEMPT_ID"], attempt_id)
             self.assertTrue(environment["TRACEPARENT"].startswith(
