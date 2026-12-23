@@ -78,6 +78,7 @@ assert tracing.validate_trace_context({
 with tracing.workflow_span("workflow.operation", headers={}):
     pass
 import video_streaming.grpc.servicers.transcode_provider
+import video_streaming.workflows.relay
 """
         environment = dict(os.environ)
         environment["PYTHONPATH"] = os.path.dirname(
