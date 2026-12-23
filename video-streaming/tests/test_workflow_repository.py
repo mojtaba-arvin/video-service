@@ -228,13 +228,17 @@ class WorkflowRepositoryTests(unittest.TestCase):
             scopes=["video.tenant.quota.admin"]
         )
         first = self.repository.provision_tenant_job_quota_policy(
-            tenant, 3, operator, "Initial capacity allocation"
+            tenant, 3, operator, "Initial capacity allocation",
+            max_submissions_per_minute=10,
         )
         second = self.repository.provision_tenant_job_quota_policy(
-            tenant, 5, operator, "Approved capacity increase"
+            tenant, 5, operator, "Approved capacity increase",
+            max_submissions_per_minute=25,
         )
         self.assertEqual(first["policy_version"], 1)
         self.assertEqual(second["policy_version"], 2)
+        self.assertEqual(first["max_submissions_per_minute"], 10)
+        self.assertEqual(second["max_submissions_per_minute"], 25)
         with self.repository._session() as session:
             events = session.execute(
                 select(TenantJobQuotaAuditRecord)
@@ -246,6 +250,10 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(events[0].max_active_jobs, 3)
         self.assertEqual(events[1].previous_max_active_jobs, 3)
         self.assertEqual(events[1].max_active_jobs, 5)
+        self.assertEqual(events[0].previous_max_submissions_per_minute, None)
+        self.assertEqual(events[0].max_submissions_per_minute, 10)
+        self.assertEqual(events[1].previous_max_submissions_per_minute, 10)
+        self.assertEqual(events[1].max_submissions_per_minute, 25)
         self.assertEqual(events[1].operator_issuer, operator.issuer)
         self.assertEqual(events[1].operator_subject, operator.subject)
         self.assertEqual(events[1].reason, "Approved capacity increase")
@@ -257,6 +265,8 @@ class WorkflowRepositoryTests(unittest.TestCase):
         self.assertEqual(latest[0]["policy_version"], 2)
         self.assertEqual(latest[0]["previous_max_active_jobs"], 3)
         self.assertEqual(latest[0]["max_active_jobs"], 5)
+        self.assertEqual(latest[0]["previous_max_submissions_per_minute"], 10)
+        self.assertEqual(latest[0]["max_submissions_per_minute"], 25)
         self.assertEqual(latest[0]["reason"], "Approved capacity increase")
         self.assertEqual(
             len(self.repository.list_tenant_job_quota_audit_events(
@@ -6015,6 +6025,119 @@ class WorkflowRepositoryTests(unittest.TestCase):
             ),
             (second_id, True),
         )
+
+    def test_tenant_submission_rate_limit_counts_terminal_jobs_but_not_replays(self):
+        tenant = "submission-rate-" + str(uuid4())
+        principal = self.make_owner_principal(tenant=tenant)
+        operator = self.make_owner_principal(
+            tenant="quota-operator", scopes=["video.tenant.quota.admin"]
+        )
+        self.repository.provision_tenant_job_quota_policy(
+            tenant, 10, operator, "One submission per rolling minute",
+            max_submissions_per_minute=1,
+        )
+
+        first_job_id = str(uuid4())
+        idempotency_key = "rate-limit-first-" + str(uuid4())
+        first_request_hash = "1" * 64
+        self.assertEqual(
+            self.repository.create_job(
+                job_id=first_job_id,
+                idempotency_key=idempotency_key,
+                request_hash=first_request_hash,
+                owner_principal=principal,
+                quota_enforcement_enabled=True,
+            ),
+            (first_job_id, True),
+        )
+
+        # A retry returns the original job and consumes no second rate slot.
+        self.assertEqual(
+            self.repository.create_job(
+                job_id=str(uuid4()),
+                idempotency_key=idempotency_key,
+                request_hash=first_request_hash,
+                owner_principal=principal,
+                quota_enforcement_enabled=True,
+            ),
+            (first_job_id, False),
+        )
+
+        # Terminal completion releases the active-job quota, but the accepted
+        # submission remains in the rolling 60-second rate window.
+        with self.repository._session.begin() as session:
+            session.get(JobRecord, first_job_id).state = JobState.FINISHED.value
+        with self.assertRaisesRegex(TenantQuotaExceeded, "rate limit"):
+            self.repository.create_job(
+                job_id=str(uuid4()),
+                idempotency_key="rate-limit-second-" + str(uuid4()),
+                request_hash="2" * 64,
+                owner_principal=principal,
+                quota_enforcement_enabled=True,
+            )
+
+    def test_submission_rate_limits_are_isolated_per_tenant(self):
+        tenant_a = "submission-rate-a-" + str(uuid4())
+        tenant_b = "submission-rate-b-" + str(uuid4())
+        operator = self.make_owner_principal(
+            tenant="quota-operator", scopes=["video.tenant.quota.admin"]
+        )
+        principal_a = self.make_owner_principal(tenant=tenant_a)
+        principal_b = self.make_owner_principal(tenant=tenant_b)
+        for tenant in (tenant_a, tenant_b):
+            self.repository.provision_tenant_job_quota_policy(
+                tenant, 10, operator, "Tenant-isolated submission rate",
+                max_submissions_per_minute=1,
+            )
+
+        self.repository.create_job(
+            job_id=str(uuid4()),
+            idempotency_key="rate-a-" + str(uuid4()),
+            request_hash="a" * 64,
+            owner_principal=principal_a,
+            quota_enforcement_enabled=True,
+        )
+        tenant_b_job = str(uuid4())
+        self.assertEqual(
+            self.repository.create_job(
+                job_id=tenant_b_job,
+                idempotency_key="rate-b-" + str(uuid4()),
+                request_hash="b" * 64,
+                owner_principal=principal_b,
+                quota_enforcement_enabled=True,
+            ),
+            (tenant_b_job, True),
+        )
+        with self.assertRaises(TenantQuotaExceeded):
+            self.repository.create_job(
+                job_id=str(uuid4()),
+                idempotency_key="rate-a-over-" + str(uuid4()),
+                request_hash="c" * 64,
+                owner_principal=principal_a,
+                quota_enforcement_enabled=True,
+            )
+
+    def test_tenant_quota_policy_read_is_scoped_to_authenticated_tenant(self):
+        tenant = "quota-policy-read-" + str(uuid4())
+        operator = self.make_owner_principal(
+            tenant="quota-operator", scopes=["video.tenant.quota.admin"]
+        )
+        principal = self.make_owner_principal(
+            tenant=tenant, scopes=["video.jobs:read"]
+        )
+        self.repository.provision_tenant_job_quota_policy(
+            tenant, 7, operator, "Capability disclosure policy",
+            max_submissions_per_minute=19,
+        )
+        policy = self.repository.get_tenant_job_quota_policy(tenant, principal)
+        self.assertEqual(policy["max_active_jobs"], 7)
+        self.assertEqual(policy["max_submissions_per_minute"], 19)
+        with self.assertRaises(AuthorizationError):
+            self.repository.get_tenant_job_quota_policy(
+                tenant, self.make_owner_principal(
+                    tenant="different-tenant", scopes=["video.jobs:read"]
+                )
+            )
 
     def test_quota_enforcement_requires_an_authenticated_owner(self):
         with self.assertRaisesRegex(ValueError, "authenticated Job owner"):
