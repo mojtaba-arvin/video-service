@@ -384,7 +384,19 @@ class TranscodeProviderApplicationService:
                 "PROVIDER_UNAVAILABLE",
                 "Tenant quota enforcement is disabled.",
             )
-        self._repository(required=True)
+        repository = self._repository(required=True)
+        from video_streaming.workflows.domain import TenantQuotaPolicyMissing
+        try:
+            repository.get_tenant_job_quota_policy(
+                principal.tenant_id,
+                principal,
+                required_scope="video.jobs:create",
+            )
+        except TenantQuotaPolicyMissing:
+            raise TranscodeProviderError(
+                "PROVIDER_UNAVAILABLE",
+                "The tenant admission policy is not provisioned.",
+            ) from None
         try:
             entries = _tenant_storage_entries(principal, "output")
         except (AuthorizationError, RuntimeError):
@@ -418,7 +430,17 @@ class TranscodeProviderApplicationService:
         quota_enabled = bool(getattr(
             self.config, "TENANT_JOB_QUOTA_ENFORCEMENT_ENABLED", False
         ))
-        repository_available = self._repository(required=False) is not None
+        repository = self._repository(required=False)
+        repository_available = repository is not None
+        quota_policy = None
+        if repository is not None:
+            try:
+                quota_policy = repository.get_tenant_job_quota_policy(
+                    tenant_id, principal
+                )
+            except Exception:
+                quota_policy = None
+        quota_policy_available = quota_policy is not None
         try:
             entries = _tenant_storage_entries(principal, "output")
             output_namespace_available = any(
@@ -446,6 +468,8 @@ class TranscodeProviderApplicationService:
             reasons.append("workflow repository is unavailable")
         if not output_namespace_available:
             reasons.append("tenant output storage is not configured")
+        if not quota_policy_available:
+            reasons.append("tenant admission policy is not provisioned")
 
         return {
             "provider_ready": not reasons,
@@ -453,6 +477,13 @@ class TranscodeProviderApplicationService:
             "durable_jobs_supported": durable_enabled and repository_available,
             "callback_supported": callback_supported,
             "callback_signing_supported": callback_supported,
+            "tenant_max_active_jobs": (
+                quota_policy["max_active_jobs"] if quota_policy else 0
+            ),
+            "tenant_max_submissions_per_minute": (
+                quota_policy["max_submissions_per_minute"] if quota_policy else 0
+            ),
+            "submission_rate_window_seconds": 60,
         }
 
     def submit(
