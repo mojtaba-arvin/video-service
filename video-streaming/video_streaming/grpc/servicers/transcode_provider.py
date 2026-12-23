@@ -298,11 +298,9 @@ def _output_resource_usage(snapshot):
             item for item in (stage.get("attempts") or [])
             if isinstance(item, dict)
         ]
-        attempt_by_id = {}
         for attempt in stage_attempts:
             attempt_id = attempt.get("id")
             if isinstance(attempt_id, str) and attempt_id:
-                attempt_by_id[attempt_id] = attempt
                 attempts.append(attempt_id)
             cpu = _measurement_number(attempt.get("cpu_seconds"))
             if cpu is not None:
