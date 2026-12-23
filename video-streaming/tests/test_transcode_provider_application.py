@@ -41,6 +41,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
             tenant_id="tenant-a",
             issuer="https://issuer.example.test/",
             subject="provider-test",
+            scopes=frozenset({"video.jobs:create"}),
         )
         self.repository = Mock()
         self.repository.find_idempotent_job.return_value = None
@@ -58,6 +59,12 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
             config=self.config,
             secret_key_provider_factory=lambda: object(),
         )
+        self.verified_profiles_patch = patch(
+            "video_streaming.workflows.transcode_provider.get_verified_output_profiles",
+            return_value=get_supported_output_profiles(),
+        )
+        self.verified_profiles_patch.start()
+        self.addCleanup(self.verified_profiles_patch.stop)
         self.profile = next(
             profile for profile in get_supported_output_profiles()
             if profile.codec == "h264"
@@ -227,6 +234,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
             tenant_id="tenant-a",
             issuer="https://issuer.example.test/",
             subject="different-caller",
+            scopes=frozenset({"video.jobs:create"}),
         )
         storage_entries, storage_authorization = self.provider_patches()
         with storage_entries, storage_authorization:
@@ -250,7 +258,11 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
     def test_accepted_replay_precedes_mutable_storage_and_callback_dependencies(self):
         self.repository.find_idempotent_job.return_value = "job-existing"
         with patch(
-            "video_streaming.workflows.transcode_provider._tenant_storage_entries",
+            "video_streaming.workflows.transcode_provider.get_verified_output_profiles",
+            return_value=(),
+        ) as verified_profiles:
+            with patch(
+                "video_streaming.workflows.transcode_provider._tenant_storage_entries",
             return_value=[{"bucket": "deliverables", "prefix": "tenant-a/"}],
         ):
             with patch(
@@ -274,6 +286,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
                                 callback_url="https://callback.example.test/transcode",
                                 callback_signing_secret="s" * 32,
                             )
+            verified_profiles.assert_not_called()
         self.assertEqual(result.job_id, "job-existing")
         self.assertFalse(result.created)
         authorize.assert_not_called()
@@ -348,6 +361,25 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         self.assertEqual(capabilities["tenant_max_active_jobs"], 10)
         self.assertEqual(capabilities["tenant_max_submissions_per_minute"], 30)
         self.assertEqual(capabilities["submission_rate_window_seconds"], 60)
+        self.assertEqual(
+            capabilities["supported_profiles"], get_supported_output_profiles()
+        )
+
+    @patch("video_streaming.workflows.transcode_provider.get_verified_output_profiles", return_value=())
+    def test_submit_rejects_profiles_without_fresh_runtime_verification(self, _profiles):
+        storage_entries, storage_authorization = self.provider_patches()
+        with storage_entries, storage_authorization as authorize:
+            with self.assertRaises(TranscodeProviderError) as raised:
+                self.service.submit(
+                    principal=self.principal,
+                    tenant_id="tenant-a",
+                    input_uri="s3://source/incoming/video.mp4",
+                    output_profile=self.profile_request,
+                    idempotency_key="client-key-unverified",
+                )
+        self.assertEqual(raised.exception.code, "INVALID_INPUT")
+        self.repository.find_idempotent_job.assert_called_once()
+        authorize.assert_not_called()
 
     @patch("video_streaming.workflows.transcode_provider.GetJobStatusService")
     def test_cross_tenant_status_lookup_is_not_found(self, status_service):
