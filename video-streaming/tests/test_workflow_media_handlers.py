@@ -92,6 +92,8 @@ class _ArtifactStore:
             "size_bytes": len(payload),
             "checksum_sha256": digest,
             "media_type": media_type,
+            "readback_verified": True,
+            "measurement_source": "object_store_head_object",
         }
 
 
@@ -169,6 +171,13 @@ class DurableMediaHandlerTests(unittest.TestCase):
         self.assertEqual(len(renderer_calls), 1)
         self.assertEqual(
             result["artifacts"][0]["logical_name"], "thumbnail.image"
+        )
+        self.assertIs(
+            result["artifacts"][0]["metadata"]["readback_verified"], True
+        )
+        self.assertEqual(
+            result["artifacts"][0]["metadata"]["measurement_source"],
+            "object_store_head_object",
         )
         self.assertEqual(result["validation_report"]["width"], 320)
         self.assertEqual(result["metrics"]["cpu_seconds"], 0.25)
