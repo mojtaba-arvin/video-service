@@ -113,3 +113,7 @@ class TenantQuotaPolicyMissing(RuntimeError):
 
 class TenantQuotaExceeded(RuntimeError):
     """The authenticated tenant has reached its active Job limit."""
+
+
+class TenantSubmissionRateExceeded(TenantQuotaExceeded):
+    """The tenant's rolling submission window is full and can be retried later."""

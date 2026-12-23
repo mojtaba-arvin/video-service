@@ -1,16 +1,20 @@
 """Tests for operator quota administration and owner-scoped history RPCs."""
 
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import grpc
 
-from video_streaming.grpc.protos import streaming_pb2
+from video_streaming.grpc import exceptions
+from video_streaming.grpc.protos import streaming_pb2, streaming_pb2_grpc
 from video_streaming.grpc.servicers.mixins.operations_admin import (
     OperationsAdminMixin,
 )
+from video_streaming.grpc.servicers.streaming_servicer import Streaming
 from video_streaming.security import AuthorizationError, RequestPrincipal
+from video_streaming.workflows.domain import TenantSubmissionRateExceeded
 
 
 class AbortCall(Exception):
@@ -22,6 +26,12 @@ class AbortCall(Exception):
 class FakeContext:
     def abort(self, code, details):
         raise AbortCall(code, details)
+
+    def set_code(self, code):
+        self.code = code
+
+    def set_details(self, details):
+        self.details = details
 
 
 class FakeRepository:
@@ -37,6 +47,7 @@ class FakeRepository:
         return {
             "tenant_id": kwargs["tenant_id"],
             "max_active_jobs": kwargs["max_active_jobs"],
+            "max_submissions_per_minute": kwargs["max_submissions_per_minute"],
             "policy_version": 3,
             "updated_at": datetime(2026, 11, 25, tzinfo=timezone.utc),
         }
@@ -46,6 +57,7 @@ class FakeRepository:
         return [{
             "tenant_id": "tenant-a",
             "max_active_jobs": 12,
+            "max_submissions_per_minute": 30,
             "policy_version": 3,
             "updated_at": datetime(2026, 11, 25, tzinfo=timezone.utc),
         }]
@@ -53,16 +65,32 @@ class FakeRepository:
     def list_tenant_job_quota_audit_events(
             self, principal, tenant_id, limit):
         self.audit_args = (tenant_id, limit)
-        return [{
-            "tenant_id": "tenant-a",
-            "previous_max_active_jobs": None,
-            "max_active_jobs": 12,
-            "policy_version": 1,
-            "operator_issuer": principal.issuer,
-            "operator_subject": principal.subject,
-            "reason": "Initial allocation",
-            "created_at": datetime(2026, 11, 25, tzinfo=timezone.utc),
-        }]
+        return [
+            {
+                "tenant_id": "tenant-a",
+                "previous_max_active_jobs": None,
+                "max_active_jobs": 12,
+                "previous_max_submissions_per_minute": None,
+                "max_submissions_per_minute": None,
+                "policy_version": 1,
+                "operator_issuer": principal.issuer,
+                "operator_subject": principal.subject,
+                "reason": "Initial allocation",
+                "created_at": datetime(2026, 11, 25, tzinfo=timezone.utc),
+            },
+            {
+                "tenant_id": "tenant-a",
+                "previous_max_active_jobs": 12,
+                "max_active_jobs": 12,
+                "previous_max_submissions_per_minute": 60,
+                "max_submissions_per_minute": 30,
+                "policy_version": 2,
+                "operator_issuer": principal.issuer,
+                "operator_subject": principal.subject,
+                "reason": "Rate policy update",
+                "created_at": datetime(2026, 11, 26, tzinfo=timezone.utc),
+            },
+        ]
 
     def provision_capacity_pool(self, **kwargs):
         self.capacity_args = kwargs
@@ -285,6 +313,7 @@ class OperationsAdminRpcTests(unittest.TestCase):
         request = streaming_pb2.ProvisionTenantJobQuotaPolicyRequest(
             tenant_id="tenant-a",
             max_active_jobs=12,
+            max_submissions_per_minute=30,
             reason="Approved capacity increase",
         )
 
@@ -294,6 +323,7 @@ class OperationsAdminRpcTests(unittest.TestCase):
 
         self.assertEqual(response.tenant_id, "tenant-a")
         self.assertEqual(response.max_active_jobs, 12)
+        self.assertEqual(response.max_submissions_per_minute, 30)
         self.assertEqual(response.policy_version, 3)
         self.assertEqual(
             self.repository.provision_args["operator_principal"],
@@ -302,6 +332,9 @@ class OperationsAdminRpcTests(unittest.TestCase):
         self.assertEqual(
             self.repository.provision_args["reason"],
             "Approved capacity increase",
+        )
+        self.assertEqual(
+            self.repository.provision_args["max_submissions_per_minute"], 30
         )
 
     @patch(
@@ -348,6 +381,9 @@ class OperationsAdminRpcTests(unittest.TestCase):
         )
         self.assertEqual(self.repository.policy_limit, 25)
         self.assertEqual(policies.policies[0].max_active_jobs, 12)
+        self.assertEqual(
+            policies.policies[0].max_submissions_per_minute, 30
+        )
 
         audit = self.service.list_tenant_job_quota_audit_events(
             streaming_pb2.ListTenantJobQuotaAuditEventsRequest(
@@ -356,9 +392,68 @@ class OperationsAdminRpcTests(unittest.TestCase):
             self.context,
         )
         self.assertEqual(self.repository.audit_args, ("tenant-a", 10))
-        self.assertEqual(len(audit.events), 1)
-        self.assertFalse(audit.events[0].previous_limit_available)
-        self.assertEqual(audit.events[0].reason, "Initial allocation")
+        self.assertEqual(len(audit.events), 2)
+        historical, current = audit.events
+        self.assertFalse(historical.previous_limit_available)
+        self.assertFalse(historical.previous_rate_limit_available)
+        self.assertEqual(historical.max_submissions_per_minute, 0)
+        self.assertFalse(historical.max_submissions_per_minute_available)
+        self.assertEqual(historical.reason, "Initial allocation")
+        self.assertTrue(current.previous_rate_limit_available)
+        self.assertEqual(current.previous_max_submissions_per_minute, 60)
+        self.assertEqual(current.max_submissions_per_minute, 30)
+        self.assertTrue(current.max_submissions_per_minute_available)
+        self.assertEqual(current.reason, "Rate policy update")
+
+    def test_submission_rate_limit_sets_resource_exhausted_on_the_wire(self):
+        context = FakeContext()
+        with self.assertRaises(
+            exceptions.TenantSubmissionRateExceededException
+        ) as caught:
+            Streaming._exception_handler(TenantSubmissionRateExceeded(), context)
+        self.assertEqual(
+            caught.exception.status_code, grpc.StatusCode.RESOURCE_EXHAUSTED
+        )
+        self.assertEqual(context.code, grpc.StatusCode.RESOURCE_EXHAUSTED)
+        self.assertEqual(
+            context.details,
+            "Tenant submission rate limit has been reached",
+        )
+
+    def test_submission_rate_limit_is_resource_exhausted_over_loopback_grpc(self):
+        server = grpc.server(ThreadPoolExecutor(max_workers=1))
+        servicer = Streaming()
+
+        def reject_submission(_request, _context):
+            raise TenantSubmissionRateExceeded()
+
+        servicer._create_job = reject_submission
+        servicer._add_to_server(server)
+        port = server.add_insecure_port("127.0.0.1:0")
+        self.assertGreater(port, 0)
+        server.start()
+        channel = grpc.insecure_channel("127.0.0.1:{}".format(port))
+        try:
+            stub = streaming_pb2_grpc.StreamingStub(channel)
+            with self.assertRaises(grpc.RpcError) as caught:
+                stub.create_job(streaming_pb2.JobRequest(), timeout=3)
+            self.assertEqual(
+                caught.exception.code(), grpc.StatusCode.RESOURCE_EXHAUSTED
+            )
+            self.assertEqual(
+                caught.exception.details(),
+                "Tenant submission rate limit has been reached",
+            )
+        finally:
+            channel.close()
+            server.stop(0).wait()
+
+    def test_active_job_quota_sets_resource_exhausted_on_the_wire(self):
+        from video_streaming.workflows.domain import TenantQuotaExceeded
+        context = FakeContext()
+        with self.assertRaises(exceptions.TenantJobQuotaExceededException):
+            Streaming._exception_handler(TenantQuotaExceeded(), context)
+        self.assertEqual(context.code, grpc.StatusCode.RESOURCE_EXHAUSTED)
 
     @patch(
         "video_streaming.grpc.servicers.mixins.operations_admin.get_workflow_repository"

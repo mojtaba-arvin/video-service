@@ -85,6 +85,13 @@ class TenantJobQuotaExceededException(GrpcBaseException):
     message = "Tenant active Job quota has been reached"
 
 
+class TenantSubmissionRateExceededException(GrpcBaseException):
+    """The authenticated tenant has exhausted its rolling submission window."""
+
+    status_code = grpc.StatusCode.RESOURCE_EXHAUSTED
+    message = "Tenant submission rate limit has been reached"
+
+
 class TenantQuotaPolicyMissingException(GrpcBaseException):
     """Quota enforcement is enabled but tenant policy provisioning is incomplete."""
 

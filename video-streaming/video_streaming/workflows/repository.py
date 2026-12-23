@@ -354,10 +354,17 @@ class TenantJobQuotaPolicyRecord(Base):
             "max_active_jobs >= 0",
             name="ck_workflow_tenant_job_quota_nonnegative",
         ),
+        CheckConstraint(
+            "max_submissions_per_minute >= 1",
+            name="ck_workflow_tenant_job_quota_rate_positive",
+        ),
     )
 
     tenant_id = Column(String(255), primary_key=True)
     max_active_jobs = Column(Integer, nullable=False)
+    max_submissions_per_minute = Column(
+        Integer, nullable=False, default=60, server_default="60"
+    )
     policy_version = Column(Integer, nullable=False, default=1)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
@@ -370,6 +377,14 @@ class TenantJobQuotaAuditRecord(Base):
         CheckConstraint(
             "max_active_jobs >= 0",
             name="ck_workflow_tenant_job_quota_audit_nonnegative",
+        ),
+        CheckConstraint(
+            "max_submissions_per_minute >= 1",
+            name="ck_workflow_tenant_job_quota_audit_rate_positive",
+        ),
+        CheckConstraint(
+            "previous_max_submissions_per_minute IS NULL OR previous_max_submissions_per_minute >= 1",
+            name="ck_workflow_tenant_job_quota_audit_previous_rate_positive",
         ),
         CheckConstraint(
             "policy_version >= 1",
@@ -388,6 +403,9 @@ class TenantJobQuotaAuditRecord(Base):
     reason = Column(String(1000), nullable=False)
     previous_max_active_jobs = Column(Integer, nullable=True)
     max_active_jobs = Column(Integer, nullable=False)
+    previous_max_submissions_per_minute = Column(Integer, nullable=True)
+    # NULL preserves historical events written before submission-rate policy existed.
+    max_submissions_per_minute = Column(Integer, nullable=True)
     policy_version = Column(Integer, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
@@ -2142,7 +2160,8 @@ class WorkflowRepository:
         )
 
     def provision_tenant_job_quota_policy(
-            self, tenant_id, max_active_jobs, operator_principal, reason):
+            self, tenant_id, max_active_jobs, operator_principal, reason,
+            max_submissions_per_minute=60):
         """Atomically change a tenant quota and append its operator audit event.
 
         Authorization to invoke this administrative repository operation must
@@ -2162,6 +2181,13 @@ class WorkflowRepository:
                 or not isinstance(max_active_jobs, int)
                 or max_active_jobs < 0):
             raise ValueError("max_active_jobs must be a nonnegative integer")
+        if (
+                isinstance(max_submissions_per_minute, bool)
+                or not isinstance(max_submissions_per_minute, int)
+                or not 1 <= max_submissions_per_minute <= 100000):
+            raise ValueError(
+                "max_submissions_per_minute must be between 1 and 100000"
+            )
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("an operator reason is required")
         reason = reason.strip()
@@ -2176,16 +2202,22 @@ class WorkflowRepository:
                 .with_for_update()
             ).scalar_one_or_none()
             previous_limit = None if policy is None else policy.max_active_jobs
+            previous_rate_limit = (
+                None if policy is None
+                else policy.max_submissions_per_minute
+            )
             next_version = 1 if policy is None else policy.policy_version + 1
             if policy is None:
                 session.add(TenantJobQuotaPolicyRecord(
                     tenant_id=tenant_id,
                     max_active_jobs=max_active_jobs,
+                    max_submissions_per_minute=max_submissions_per_minute,
                     policy_version=next_version,
                     updated_at=updated_at,
                 ))
             else:
                 policy.max_active_jobs = max_active_jobs
+                policy.max_submissions_per_minute = max_submissions_per_minute
                 policy.policy_version = next_version
                 policy.updated_at = updated_at
             session.add(TenantJobQuotaAuditRecord(
@@ -2196,12 +2228,15 @@ class WorkflowRepository:
                 reason=reason,
                 previous_max_active_jobs=previous_limit,
                 max_active_jobs=max_active_jobs,
+                previous_max_submissions_per_minute=previous_rate_limit,
+                max_submissions_per_minute=max_submissions_per_minute,
                 policy_version=next_version,
                 created_at=utcnow(),
             ))
         return {
             "tenant_id": tenant_id,
             "max_active_jobs": max_active_jobs,
+            "max_submissions_per_minute": max_submissions_per_minute,
             "policy_version": next_version,
             "updated_at": updated_at,
         }
@@ -9081,6 +9116,38 @@ class WorkflowRepository:
                 "payload": deepcopy(row.payload_json),
             } for row in rows]
 
+    def get_tenant_job_quota_policy(
+            self, tenant_id, owner_principal, required_scope="video.jobs:read"):
+        """Return the authenticated tenant's own admission limits."""
+        from video_streaming.security import AuthorizationError, require_scope
+        from video_streaming.workflows.domain import TenantQuotaPolicyMissing
+
+        require_scope(owner_principal, required_scope)
+        if (
+            not isinstance(tenant_id, str)
+            or not tenant_id
+            or owner_principal is None
+            or getattr(owner_principal, "tenant_id", None) != tenant_id
+        ):
+            raise AuthorizationError("Resource not found or access denied")
+        with self._session() as session:
+            row = session.execute(
+                select(TenantJobQuotaPolicyRecord).where(
+                    TenantJobQuotaPolicyRecord.tenant_id == tenant_id
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                raise TenantQuotaPolicyMissing(
+                    "Tenant quota policy is not provisioned"
+                )
+            return {
+                "tenant_id": row.tenant_id,
+                "max_active_jobs": row.max_active_jobs,
+                "max_submissions_per_minute": row.max_submissions_per_minute,
+                "policy_version": row.policy_version,
+                "updated_at": row.updated_at,
+            }
+
     def list_tenant_job_quota_policies(self, operator_principal, limit=1000):
         """Return a bounded policy inventory to an explicitly scoped operator."""
         from video_streaming.security import require_scope
@@ -9097,6 +9164,7 @@ class WorkflowRepository:
                 {
                     "tenant_id": row.tenant_id,
                     "max_active_jobs": row.max_active_jobs,
+                    "max_submissions_per_minute": row.max_submissions_per_minute,
                     "policy_version": row.policy_version,
                     "updated_at": row.updated_at,
                 }
@@ -9139,6 +9207,8 @@ class WorkflowRepository:
                 "reason": row.reason,
                 "previous_max_active_jobs": row.previous_max_active_jobs,
                 "max_active_jobs": row.max_active_jobs,
+                "previous_max_submissions_per_minute": row.previous_max_submissions_per_minute,
+                "max_submissions_per_minute": row.max_submissions_per_minute,
                 "policy_version": row.policy_version,
                 "created_at": row.created_at,
             } for row in rows]
@@ -9541,13 +9611,32 @@ class WorkflowRepository:
                                 )
                         return concurrent_existing.id, False
 
-                    # The Job row inserted below is the durable quota
-                    # reservation and idempotency record. It is committed in
-                    # this same transaction as the workflow and outbox; any
-                    # later failure rolls it all back. Replays return before
-                    # this count, and terminal Job states release the slot.
-                    # The policy-row lock serializes admissions per tenant;
-                    # quota state is never kept in Redis.
+                    # Count accepted new submissions in a rolling 60-second
+                    # window. The tenant policy row is already locked, so
+                    # concurrent admissions for this tenant serialize. The
+                    # Job row is the durable rate-limit event: idempotent
+                    # replays returned above and never consume another slot.
+                    rate_window_start = utcnow() - timedelta(seconds=60)
+                    recent_submissions = session.execute(
+                        select(func.count()).select_from(JobRecord).where(
+                            JobRecord.owner_tenant_id == owner_principal.tenant_id,
+                            JobRecord.created_at >= rate_window_start,
+                        )
+                    ).scalar_one()
+                    if recent_submissions >= quota_policy.max_submissions_per_minute:
+                        from video_streaming.workflows.domain import (
+                            TenantQuotaExceeded,
+                            TenantSubmissionRateExceeded,
+                        )
+                        raise TenantSubmissionRateExceeded(
+                            "Tenant submission rate limit has been reached"
+                        )
+
+                    # The Job row inserted below is also the durable active-job
+                    # reservation. It is committed with the workflow and
+                    # outbox; any later failure rolls it all back. Terminal
+                    # Job states release only the active-job slot, not the
+                    # rolling-window submission count.
                     active_jobs = session.execute(
                         select(func.count()).select_from(JobRecord).where(
                             JobRecord.owner_tenant_id == owner_principal.tenant_id,

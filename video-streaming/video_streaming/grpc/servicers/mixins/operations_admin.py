@@ -36,6 +36,9 @@ class OperationsAdminMixin:
                 max_active_jobs=request.max_active_jobs,
                 operator_principal=principal,
                 reason=request.reason,
+                max_submissions_per_minute=(
+                    request.max_submissions_per_minute or 60
+                ),
             )
             updated_at = self._isoformat(result["updated_at"])
         except AuthorizationError:
@@ -49,6 +52,7 @@ class OperationsAdminMixin:
             tenant_id=result["tenant_id"],
             max_active_jobs=result["max_active_jobs"],
             policy_version=result["policy_version"],
+            max_submissions_per_minute=result["max_submissions_per_minute"],
             updated_at=updated_at,
         )
 
@@ -73,6 +77,7 @@ class OperationsAdminMixin:
                     tenant_id=item["tenant_id"],
                     max_active_jobs=item["max_active_jobs"],
                     policy_version=item["policy_version"],
+                    max_submissions_per_minute=item["max_submissions_per_minute"],
                     updated_at=self._isoformat(item["updated_at"]),
                 )
                 for item in policies
@@ -112,6 +117,18 @@ class OperationsAdminMixin:
                     operator_subject=item["operator_subject"],
                     reason=item["reason"],
                     created_at=self._isoformat(item["created_at"]),
+                    previous_max_submissions_per_minute=(
+                        item["previous_max_submissions_per_minute"] or 0
+                    ),
+                    previous_rate_limit_available=(
+                        item["previous_max_submissions_per_minute"] is not None
+                    ),
+                    max_submissions_per_minute=(
+                        item["max_submissions_per_minute"] or 0
+                    ),
+                    max_submissions_per_minute_available=(
+                        item["max_submissions_per_minute"] is not None
+                    ),
                 )
                 for item in events
             ]

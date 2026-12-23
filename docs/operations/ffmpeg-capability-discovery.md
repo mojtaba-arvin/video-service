@@ -51,11 +51,14 @@ registry. The gRPC process reads the same file on each capability/submission
 decision and fails closed if it is missing, stale or mismatched.
 
 Set `VIDEO_SERVICE_IMAGE_IDENTITY` to the exact OCI image digest at deploy
-time. The default profile allowlist qualifies the six 144p HLS/DASH software
-profiles for H.264, HEVC and VP9. Higher resolutions are not advertised unless
-they are added to `FFMPEG_CAPABILITY_PROFILE_IDS` and pass their own smoke
-tests. If the image digest or profile allowlist is missing, no profiles are
-registered.
+time. The default profile allowlist qualifies four 144p HLS/DASH software
+profiles for H.264 and HEVC. VP9 remains an optional internal candidate but is
+excluded from the default allowlist; it is advertised only when explicitly
+added to `FFMPEG_CAPABILITY_PROFILE_IDS` and backed by fresh smoke evidence.
+AV1 and standalone CMAF are not in the provider-v1 candidate catalog. Higher
+resolutions are not advertised unless they are added to
+`FFMPEG_CAPABILITY_PROFILE_IDS` and pass their own smoke tests. If the image
+digest or profile allowlist is missing, no profiles are registered.
 
 ## Safety and boundedness
 
@@ -76,14 +79,17 @@ in the public capability response.
 
 ## Integration and rollback
 
-Issue #623 supplies provider-side discovery data to the existing versioned
-registry in #613. The worker lifecycle writer is implemented here; the gRPC
-projection and submission filter are the remaining integration step. Only
+Issue #623 supplies provider-side discovery data to the versioned registry
+consumed by #613. The worker lifecycle writer and live gRPC capability
+projection/submission allowlist are implemented together in PR #647. Only
 `verified` and fresh profile records may populate
-`GetCapabilities.supported_profiles`; submission must reject any profile
-outside that same registry. If discovery is absent, stale or fails, advertise
-no newly verified profile and return an explicit unavailable/unsupported
-result. Keep production codec defaults and feature flags unchanged.
+`GetCapabilities.supported_profiles`; submission rejects any profile outside
+that same registry. The default allowlist is four 144p HLS/DASH software
+profiles (H.264 and HEVC); VP9 remains opt-in and requires its own fresh smoke
+evidence. If discovery is absent, stale or fails, advertise no newly verified
+profile and return an explicit unavailable/unsupported result. The separate
+Analysis Engine interoperability gate remains tracked in #635. Keep production
+codec defaults and feature flags unchanged.
 
 Rollback by removing the worker registration hook or registry projection while
 retaining the probe and tests for diagnostics.
