@@ -1071,7 +1071,7 @@ jobs:
       - name: Capture the Python Alpine base manifest digest
         id: base-image
         run: |
-          digest="$(docker buildx imagetools inspect --raw python:3.12.11-alpine3.22 | sha256sum | awk '{print "sha256:" $1}')"
+          digest="$(docker buildx imagetools inspect python:3.12.11-alpine3.22 | awk '/^Digest:/ {print $2; exit}')"
           test "$digest" != "sha256:"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
@@ -1089,6 +1089,7 @@ jobs:
             --build-arg "PRODUCT_VERSION=${{ steps.release-identity.outputs.product_version }}" \
             --build-arg "VCS_REF=${{ github.sha }}" \
             --build-arg "FFMPEG_PACKAGE_VERSION=6.1.2-r2" \
+            --build-arg "PYTHON_BASE_IMAGE=python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}" \
             --cache-from type=gha,scope=video-service-runtime \
             --cache-to type=gha,scope=video-service-runtime,mode=max \
             --file .docker-compose/video-streaming/Dockerfile \
@@ -1157,6 +1158,9 @@ jobs:
           mkdir -p "$baseline_root"
           git archive "$BASELINE_SHA" .docker-compose/video-streaming | tar -x -C "$baseline_root"
           baseline_context="$baseline_root/.docker-compose/video-streaming"
+          base_image_ref="python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}"
+          sed -i "s|^FROM python:3.12.11-alpine3.22$|ARG PYTHON_BASE_IMAGE=$base_image_ref\\
+          FROM \${PYTHON_BASE_IMAGE}|" "$baseline_context/Dockerfile"
           started_at=$(date +%s)
           docker buildx build \
             --no-cache \
@@ -1164,6 +1168,7 @@ jobs:
             --tag video-service-runtime-baseline \
             --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
             --build-arg "VCS_REF=$BASELINE_SHA" \
+            --build-arg "PYTHON_BASE_IMAGE=$base_image_ref" \
             --file "$baseline_context/Dockerfile" \
             "$baseline_context"
           echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
@@ -1214,6 +1219,7 @@ jobs:
             --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
             --build-arg "VCS_REF=$VCS_REF" \
             --build-arg "FFMPEG_PACKAGE_VERSION=6.1.2-r2" \
+            --build-arg "PYTHON_BASE_IMAGE=python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}" \
             --file .docker-compose/video-streaming/Dockerfile \
             .docker-compose/video-streaming
           echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
