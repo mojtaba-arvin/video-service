@@ -254,7 +254,7 @@ def _start_managed_process(command, stdin, stdout, stderr, attempt_cgroup=None):
     child_env.update(process_context_environment())
     correlation = process_correlation_metadata()
     if correlation:
-        logging.getLogger(__name__).debug(
+        logging.getLogger(__name__).info(
             "starting supervised media subprocess",
             extra=correlation,
         )
