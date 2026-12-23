@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       runtime: ${{ steps.classify.outputs.runtime }}
+      runtime_qualification: ${{ steps.classify.outputs.runtime_qualification }}
       docs: ${{ steps.classify.outputs.docs }}
       local_compose: ${{ steps.classify.outputs.local_compose }}
       durable_dispatch: ${{ steps.classify.outputs.durable_dispatch }}
@@ -58,6 +59,7 @@ jobs:
             echo "local_compose=true" >> "$GITHUB_OUTPUT"
             echo "durable_dispatch=true" >> "$GITHUB_OUTPUT"
             echo "jit_cmaf=true" >> "$GITHUB_OUTPUT"
+            echo "runtime_qualification=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -68,6 +70,7 @@ jobs:
             echo "docs=true" >> "$GITHUB_OUTPUT"
             echo "local_compose=true" >> "$GITHUB_OUTPUT"
             echo "durable_dispatch=true" >> "$GITHUB_OUTPUT"
+            echo "runtime_qualification=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -76,6 +79,7 @@ jobs:
           local_compose_changed=false
           durable_dispatch_changed=false
           jit_cmaf_changed=false
+          runtime_qualification_changed=false
           while IFS= read -r -d '' path; do
             case "$path" in
               video-streaming/tests/test_jit_cmaf_packaging.py|video-streaming/tests/test_jit_packaging.py|video-streaming/video_streaming/ffmpeg/jit_packaging.py|video-streaming/tools/benchmark_jit_packaging.py|video-streaming/tests/fixtures/synthetic-vod-v1/*|docs/research/2026-11-28-jit-cmaf-packaging-evaluation.md)
@@ -85,6 +89,15 @@ jobs:
               video-streaming/tests/test_workflow_redis_celery.py|video-streaming/tests/test_workflow_tracing.py|video-streaming/video_streaming/workflows/tracing.py|video-streaming/video_streaming/workflows/scheduling.py|video-streaming/tests/test_workflow_scheduling.py)
                 runtime_changed=true
                 durable_dispatch_changed=true
+                ;;
+              .docker-compose/video-streaming/Dockerfile)
+                runtime_changed=true
+                local_compose_changed=true
+                runtime_qualification_changed=true
+                ;;
+              scripts/qualify_ffmpeg_runtime.py|scripts/compare_ffmpeg_runtime_qualification.py)
+                runtime_changed=true
+                runtime_qualification_changed=true
                 ;;
               .github/workflows/ci.yml)
                 # Workflow routing changes require the fast PR gates, local
@@ -140,6 +153,7 @@ jobs:
           echo "local_compose=$local_compose_changed" >> "$GITHUB_OUTPUT"
           echo "durable_dispatch=$durable_dispatch_changed" >> "$GITHUB_OUTPUT"
           echo "jit_cmaf=$jit_cmaf_changed" >> "$GITHUB_OUTPUT"
+          echo "runtime_qualification=$runtime_qualification_changed" >> "$GITHUB_OUTPUT"
           echo "Runtime checks required: $runtime_changed"
           echo "Documentation checks required: $docs_changed"
           echo "Durable dispatch acceptance required on integration events: $durable_dispatch_changed"
@@ -1054,12 +1068,15 @@ jobs:
   container-runtime:
     name: Container runtime build (Python 3.12)
     needs: [detect-changes]
-    if: needs.detect-changes.outputs.runtime == 'true' && github.event_name != 'pull_request'
+    if: needs.detect-changes.outputs.runtime == 'true' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.runtime_qualification == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Check out repository
+      - name: Check out exact candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
 
       - name: Read canonical product version
         id: release-identity
@@ -1087,7 +1104,7 @@ jobs:
             --load \
             --tag video-service-runtime-ci \
             --build-arg "PRODUCT_VERSION=${{ steps.release-identity.outputs.product_version }}" \
-            --build-arg "VCS_REF=${{ github.sha }}" \
+            --build-arg "VCS_REF=${{ github.event.pull_request.head.sha || github.sha }}" \
             --build-arg "FFMPEG_PACKAGE_VERSION=6.1.2-r2" \
             --build-arg "PYTHON_BASE_IMAGE=python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}" \
             --cache-from type=gha,scope=video-service-runtime \
@@ -1099,7 +1116,7 @@ jobs:
       - name: Verify OCI source identity labels
         env:
           PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
-          VCS_REF: ${{ github.sha }}
+          VCS_REF: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' video-service-runtime-ci)" = "$PRODUCT_VERSION"
           test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' video-service-runtime-ci)" = "$VCS_REF"
@@ -1118,7 +1135,7 @@ jobs:
         env:
           FFMPEG_PACKAGE_VERSION: 6.1.2-r2
           IMAGE_BUILD_DURATION_SECONDS: ${{ steps.build-runtime.outputs.duration_seconds }}
-          SOURCE_REVISION: ${{ github.sha }}
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
           BASE_IMAGE_DIGEST: ${{ steps.base-image.outputs.digest }}
         run: |
           mkdir -p "$RUNNER_TEMP/ffmpeg-runtime-qualification"
@@ -1223,7 +1240,7 @@ jobs:
         id: build-runtime-repro
         env:
           PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
-          VCS_REF: ${{ github.sha }}
+          VCS_REF: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           started_at=$(date +%s)
           docker buildx build \
@@ -1241,7 +1258,7 @@ jobs:
       - name: Qualify no-cache rebuild and compare runtime evidence
         env:
           IMAGE_BUILD_DURATION_SECONDS: ${{ steps.build-runtime-repro.outputs.duration_seconds }}
-          SOURCE_REVISION: ${{ github.sha }}
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
           BASE_IMAGE_DIGEST: ${{ steps.base-image.outputs.digest }}
         run: |
           output_dir="$RUNNER_TEMP/ffmpeg-runtime-qualification/rebuild"
@@ -1570,6 +1587,7 @@ jobs:
     env:
       CHANGES_RESULT: ${{ needs.detect-changes.result }}
       RUNTIME_CHANGED: ${{ needs.detect-changes.outputs.runtime }}
+      RUNTIME_QUALIFICATION_CHANGED: ${{ needs.detect-changes.outputs.runtime_qualification }}
       DOCS_CHANGED: ${{ needs.detect-changes.outputs.docs }}
       LOCAL_COMPOSE_CHANGED: ${{ needs.detect-changes.outputs.local_compose }}
       DOCS_RESULT: ${{ needs.documentation.result }}
@@ -1624,6 +1642,9 @@ jobs:
           fi
 
           if [[ "$RUNTIME_CHANGED" == "true" ]]; then
+            if [[ "$RUNTIME_QUALIFICATION_CHANGED" == "true" ]]; then
+              [[ "$CONTAINER_RESULT" == "success" ]] || fail "Exact-head production runtime qualification and reproducibility evidence did not pass."
+            fi
             [[ "$PY39_RESULT" == "success" ]] || fail "Python 3.9 regression suite did not pass."
             [[ "$PY312_RESULT" == "success" ]] || fail "Python 3.12 regression suite did not pass."
             [[ "$PG312_RESULT" == "success" ]] || fail "PostgreSQL compatibility tests on Python 3.12 did not pass."
