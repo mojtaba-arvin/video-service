@@ -1,4 +1,4 @@
-> **Authority and scope (2026-12-23):** This roadmap tracks the existing `video-service` Transcode Provider only. It is not the roadmap for the greenfield Video Intelligence Analysis Engine. The Engine's binding architecture and build sequence are in [Video Intelligence Infrastructure](../architecture/video-intelligence-infrastructure.md), including P0–P5 and the 13-consumer target. Do not use the historical six provider outcomes below to replace, reorder, or reinterpret that sequence. Provider implementation facts remain valid only for this repository.
+> **Authority and scope (2026-12-23):** This roadmap tracks the existing `video-service` Transcode Provider only. It is not the roadmap for the greenfield Video Intelligence Analysis Engine. [Engineering Decision Document v2](../architecture/video-intelligence-infrastructure-v2.md) governs the mandatory provider contract work in #613 and the cross-repository dependencies. [Video Intelligence Infrastructure](../architecture/video-intelligence-infrastructure.md) governs the Engine's technical design and P0–P5 sequence. Do not use the historical six provider outcomes below to replace, reorder, or reinterpret that sequence. Provider implementation facts remain valid only for this repository.
 
 # Outcome backlog and delivery strategy
 
@@ -15,7 +15,7 @@
 
 ## Current execution status — 2026-12-23
 
-The v0.2.0 release is complete and publicly pull-verified by immutable digest. The current implementation/architecture gates below remain independent of release publication; do not activate optional runtime paths based on a successful release alone. Issue #430 was closed by the repository owner on 2026-12-22. No time-based retention or legal-hold policy was approved; the conservative default remains no automated expiry/deletion and preservation of published version tags/digests. Any future time-based cleanup policy should be tracked in a new owner-approved issue.
+The v0.2.0 release is complete and publicly pull-verified by immutable digest. It does not deliver the separate Engine or the mandatory provider adapter contract in #613. Keep #613 active in M2 until its own acceptance criteria pass. The current implementation/architecture gates below remain independent of release publication; do not activate optional runtime paths based on a successful release alone. Issue #430 was closed by the repository owner on 2026-12-22. No time-based retention or legal-hold policy was approved; the conservative default remains no automated expiry/deletion and preservation of published version tags/digests. Any future time-based cleanup policy should be tracked in a new owner-approved issue.
 
 
 ## Historical live reconciliation — 2026-12-22
