@@ -59,12 +59,6 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
             config=self.config,
             secret_key_provider_factory=lambda: object(),
         )
-        self.verified_profiles_patch = patch(
-            "video_streaming.workflows.transcode_provider.get_verified_output_profiles",
-            return_value=get_supported_output_profiles(),
-        )
-        self.verified_profiles_patch.start()
-        self.addCleanup(self.verified_profiles_patch.stop)
         self.profile = next(
             profile for profile in get_supported_output_profiles()
             if profile.codec == "h264"
