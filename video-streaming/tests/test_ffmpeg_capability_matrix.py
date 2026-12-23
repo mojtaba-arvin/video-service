@@ -116,6 +116,54 @@ class TestFfmpegCapabilityMatrix(unittest.TestCase):
             [],
         )
 
+    def test_live_worker_heartbeat_is_required_when_requested(self):
+        document = {
+            "schema_version": 2,
+            "generated_at_unix": 9000,
+            "last_heartbeat_unix": 9400,
+            "image_identity": IMAGE,
+            "ffmpeg_version": VERSION,
+            "worker_architecture": ARCH,
+            "records": [{
+                "profile_id": "h264-hls-144p",
+                "codec": "h264",
+                "encoder": "libx264",
+                "width": 256,
+                "height": 144,
+                "pixel_format": "yuv420p",
+                "packaging": "hls",
+                "path": "software",
+                "status": "verified",
+                "image_identity": IMAGE,
+                "ffmpeg_version": VERSION,
+                "worker_architecture": ARCH,
+                "smoke_test_id": "a" * 64,
+            }],
+        }
+        self.assertEqual(
+            len(load_verified_capabilities(
+                document, IMAGE, VERSION, ARCH, now_unix=9500,
+                require_live_heartbeat=True,
+            )),
+            1,
+        )
+        document["last_heartbeat_unix"] = 9200
+        self.assertEqual(
+            load_verified_capabilities(
+                document, IMAGE, VERSION, ARCH, now_unix=9500,
+                require_live_heartbeat=True,
+            ),
+            [],
+        )
+        document.pop("last_heartbeat_unix")
+        self.assertEqual(
+            load_verified_capabilities(
+                document, IMAGE, VERSION, ARCH, now_unix=9500,
+                require_live_heartbeat=True,
+            ),
+            [],
+        )
+
     def test_unverified_or_malformed_records_are_never_loaded(self):
         document = {
             "schema_version": 2,
