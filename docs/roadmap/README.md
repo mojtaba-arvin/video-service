@@ -15,19 +15,19 @@
 
 ## Milestone alignment — 2026-12-23
 
-The milestone lifecycle follows [Engineering Decision Document v2](../architecture/video-intelligence-infrastructure-v2.md). M2 remains active for the mandatory provider contract. M5–M7 are active provider production-readiness tracks, independent of the Analysis Engine roadmap. Their native GitHub milestones are #5, #6 and #7 respectively, and their Issue ranges (#622–#626, #627–#632 and #633–#634) were assigned and read back. This administrative work was completed with #637; milestone status does not imply implementation or deployment acceptance.
+The milestone lifecycle follows [Engineering Decision Document v2](../architecture/video-intelligence-infrastructure-v2.md). The provider-side #613 contract implementation is merged in PR #647; M2 remains active only until the required T1.7 cross-repository smoke test #635 passes. M5–M7 are active provider production-readiness tracks, independent of the Analysis Engine roadmap. Their native GitHub milestones are #5, #6 and #7 respectively, and their Issue ranges (#622–#626, #627–#632 and #633–#634) were assigned and read back. This administrative work was completed with #637; milestone status does not imply implementation or deployment acceptance.
 
 | Milestone | Status | Scope and current disposition |
 |---|---|---|
 | M1 — Operational VOD | Closed | Existing provider/VOD operational baseline. Preserve its accepted behavior; no new Analysis Engine responsibilities are added here. |
-| M2 — Transcode Provider Adapter Contract | **Active** | Mandatory provider-side versioned gRPC contract and adapter. [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613) is the implementation task; [Issue #620](https://github.com/mojtaba-arvin/video-service/issues/620) tracks the boundary/documentation correction. |
+| M2 — Transcode Provider Adapter Contract | **Active — implementation merged; #635 remains** | Versioned provider-side gRPC contract and adapter merged in [PR #647](https://github.com/mojtaba-arvin/video-service/pull/647). [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613) remains open for the required T1.7 cross-repository smoke test [#635](https://github.com/mojtaba-arvin/video-service/issues/635); [Issue #620](https://github.com/mojtaba-arvin/video-service/issues/620) tracks the boundary/documentation correction. |
 | M3 — Cost & QoE Evidence | Closed | Historical research/evidence remains preserved; it is not the active provider implementation queue. |
 | M4 — Delivery Extensions | Closed | Edge/JIT delivery extensions remain research/optional scope, not active execution work. |
-| M5 — Provider Runtime Performance & Cost Baseline | Active — #622 complete; #623–#626 remain | Verified runtime baseline is complete; capability discovery, resource measurement, representative codec economics and artifact accounting remain. |
+| M5 — Provider Runtime Performance & Cost Baseline | Active — #622 and #623 complete; #624–#626 remain | Verified runtime baseline and software capability matrix are complete; per-output resource measurement, representative codec economics and artifact accounting remain. Hardware profiles remain unprobed and are not advertised. |
 | M6 — Provider Production Reliability | Active — native GitHub milestone #6 | #627–#632; staging dispatch, deployed isolation, hard disk quotas, chaos, tenant load and saturation behavior. |
 | M7 — Provider Observability & Alerting | Active — native GitHub milestone #7 | #633–#634; measured SLO/alert acceptance and end-to-end correlation. |
 
-The Analysis Engine P0–P5 sequence is a separate roadmap and does not change these provider milestone states. Do not mark M2 complete until #613 and the explicit T1.7 smoke test #635 pass.
+The Analysis Engine P0–P5 sequence is a separate roadmap and does not change these provider milestone states. Do not mark M2 complete until the explicit T1.7 smoke test #635 passes; the #613 provider implementation is already merged.
 
 ## Current execution status — 2026-12-23
 
@@ -41,7 +41,7 @@ The v2 boundary decision makes #613 mandatory provider-contract work; it does no
 
 ### M5 — Provider Runtime Performance & Cost Baseline
 - [#622](https://github.com/mojtaba-arvin/video-service/issues/622): **Completed 2026-12-23** — exact-main runtime qualification and full CI acceptance passed in [run #51390991519](https://github.com/mojtaba-arvin/video-service/actions/runs/51390991519); artifacts are recorded in the operations qualification document.
-- [#623](https://github.com/mojtaba-arvin/video-service/issues/623): probe and publish only verified encoder/hardware capabilities; feed #613 discovery.
+- [#623](https://github.com/mojtaba-arvin/video-service/issues/623): **Completed 2026-12-23** — software capability inventory and verified-profile integration into #613 merged in PR #647; hardware profiles are explicitly unprobed until host-specific execution evidence exists.
 - [#624](https://github.com/mojtaba-arvin/video-service/issues/624): expose measured per-output CPU/GPU/resource usage.
 - [#625](https://github.com/mojtaba-arvin/video-service/issues/625): measure codec economics on a representative, rights-approved corpus and qualified hardware.
 - [#626](https://github.com/mojtaba-arvin/video-service/issues/626): publish verified artifact byte accounting and advisory lifecycle metadata.
