@@ -23,6 +23,10 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
             subject="provider-test",
         )
         self.repository = Mock()
+        self.repository.get_tenant_job_quota_policy.return_value = {
+            "max_active_jobs": 10,
+            "max_submissions_per_minute": 30,
+        }
         self.config = SimpleNamespace(
             WORKFLOW_DURABLE_DISPATCH_ENABLED=True,
             TENANT_JOB_QUOTA_ENFORCEMENT_ENABLED=True,
@@ -228,6 +232,9 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         self.assertTrue(capabilities["durable_jobs_supported"])
         self.assertTrue(capabilities["callback_supported"])
         self.assertTrue(capabilities["callback_signing_supported"])
+        self.assertEqual(capabilities["tenant_max_active_jobs"], 10)
+        self.assertEqual(capabilities["tenant_max_submissions_per_minute"], 30)
+        self.assertEqual(capabilities["submission_rate_window_seconds"], 60)
 
     @patch("video_streaming.workflows.transcode_provider.GetJobStatusService")
     def test_cross_tenant_status_lookup_is_not_found(self, status_service):
