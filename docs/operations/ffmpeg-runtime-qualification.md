@@ -25,4 +25,13 @@ Restore the previous known-good Alpine base and FFmpeg APK version together, reb
 
 ## Current qualification status
 
-The repository pin and evidence collector are being introduced by Issue #622. The first successful exact-image CI artifact is the acceptance evidence; this document alone is not proof of a built image or a production-host deployment.
+**Accepted on protected `main` — 2026-12-23.** Source commit `edbec55c1d7a7d9555320511cc404e063ae8aa16`; exact-main CI [run #51390991519](https://github.com/mojtaba-arvin/video-service/actions/runs/51390991519) completed with Quality Gates success. This is repository/CI runtime acceptance, not proof of a deployed GPU host.
+
+- Runtime: Python `3.12.11`, Alpine `3.22.2`, FFmpeg/FFprobe `6.1.2` (`ffmpeg-6.1.2-r2`), x86_64.
+- Base OCI manifest: `python:3.12.11-alpine3.22@sha256:efcdfa6a6b2fd2afb9c7dfa9a5b288a6f68338b5cfdebe6b637d986067d85757`.
+- Reproducibility comparison: baseline/current/no-cache rebuild image sizes `1,072,837,795` / `1,072,837,804` / `1,072,837,805` bytes; maximum delta 10 bytes (0.0%, within 1.0% tolerance). Baseline and no-cache rebuild durations were 74s and 75s (1s delta). Runtime manifests and base-image digest match.
+- Separate production container build artifact records image size `1,072,837,804` bytes and build duration 109s.
+- Exact-main acceptance passed: Python 3.9/3.12 gRPC-Celery-FFmpeg-storage; Redis/Celery durable recovery and worker process restart; PostgreSQL durable workflow/outbox; S3/KMS; cgroup-v2; production container build and OCI source identity; AWS-free durable dispatch; Local Docker Compose OIDC/TLS; synthetic JIT CMAF; regression and documentation links.
+- Artifacts: [production runtime qualification](https://github.com/mojtaba-arvin/video-service/actions/runs/51390991519/artifacts/17688282025), [runtime reproducibility comparison](https://github.com/mojtaba-arvin/video-service/actions/runs/51390991519/artifacts/17685714812), and [JIT CMAF benchmark](https://github.com/mojtaba-arvin/video-service/actions/runs/51390991519/artifacts/17687194392).
+
+**Hardware boundary:** the artifact explicitly records hardware runtime validation as not performed because it requires an explicitly provisioned host. Compiled encoder inventory is not proof of available devices, compatible drivers, or successful hardware encoding. That capability-probe and host-evidence work remains in #623. No production codec default, durable-dispatch flag, or hardware claim was changed by this qualification.
