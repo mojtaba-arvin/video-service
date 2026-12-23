@@ -43,6 +43,7 @@ This is the final verified repository snapshot after PR #593 and its post-merge 
 - **Last reviewed:** 2026-12-23
 - **Parent backlog:** [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54)
 - **Planning rule:** Sequence by dependency and risk; execute independent workstreams in parallel.
+- **Architecture boundary (v2):** This plan covers provider work only. Issue #613 is mandatory and remains active in M2; the separate Analysis Engine is a greenfield system that consumes the provider only through the versioned gRPC contract. P0/P1 can proceed on raw inputs; P2 visual preprocessing and P5 integrations depend on #613. See [Engineering Decision Document v2](../architecture/video-intelligence-infrastructure-v2.md).
 - **Status precedence:** Sections 1–5 are strategic constraints. The latest dated execution-status section is authoritative; earlier dated checkpoints are retained as history and must not override later verified state. The [verified current-state document](../architecture/current-state.md) is the implementation inventory, and the [roadmap](../roadmap/README.md) is the outcome-status index.
 
 ## Historical execution status — 2026-12-22
