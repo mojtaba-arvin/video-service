@@ -66,6 +66,7 @@ The provider chooses a deterministic manifest key under the tenant output prefix
 - Active-job quota and submission-rate policy are separate controls. Terminal jobs release active-job capacity but remain in the rolling submission window.
 - Submission rate is enforced per tenant over a rolling 60-second window using durable job admission in PostgreSQL. The tenant policy row is locked during admission, so concurrent submissions for one tenant cannot race past the limit. The existing tenant/created-at index supports the count. No process-local counter or Redis-only limiter is used.
 - Existing tenant quota policies receive a migration default of 60 submissions/minute. Operators can set an explicit per-tenant limit through the quota administration RPC. The policy change is versioned and audited.
+- Quota audit events expose `max_submissions_per_minute_available`. New events set it to true. Historical audit rows created before this field existed remain unknown (`NULL` in storage); the RPC returns numeric sentinel 0 with availability false rather than inventing the migration default for past events.
 - Missing tenant quota policy, disabled durable dispatch, disabled quota enforcement, or missing tenant output storage makes the provider report `provider_ready=false`.
 
 ## 6. Callbacks and resource budgets

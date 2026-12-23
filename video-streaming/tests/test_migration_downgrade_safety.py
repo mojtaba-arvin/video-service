@@ -136,6 +136,24 @@ class DestructiveDowngradeGuardTests(unittest.TestCase):
         migration = _load_migration("0040_tenant_submission_rate_limits.py")
         self.assertLessEqual(len(migration.revision), 32)
 
+    def test_submission_rate_migration_preserves_unknown_historical_audit_values(self):
+        migration = _load_migration("0040_tenant_submission_rate_limits.py")
+        operations = _Operations(count=0)
+        with patch.object(migration, "op", operations):
+            migration.upgrade()
+
+        added_columns = {
+            args[0]: args[1]
+            for name, args, _kwargs in operations.calls
+            if name == "add_column"
+        }
+        policy_rate = added_columns["workflow_tenant_job_quota_policies"]
+        audit_rate = added_columns["workflow_tenant_job_quota_audit"]
+        self.assertFalse(policy_rate.nullable)
+        self.assertEqual(str(policy_rate.server_default.arg).strip(), "60")
+        self.assertTrue(audit_rate.nullable)
+        self.assertIsNone(audit_rate.server_default)
+
     def test_scratch_upgrade_exposes_legacy_attempt_table_contract(self):
         migration = _load_migration("0027_host_local_scratch_reaper.py")
         operations = _Operations(count=0)

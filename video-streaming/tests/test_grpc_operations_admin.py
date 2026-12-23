@@ -58,18 +58,32 @@ class FakeRepository:
     def list_tenant_job_quota_audit_events(
             self, principal, tenant_id, limit):
         self.audit_args = (tenant_id, limit)
-        return [{
-            "tenant_id": "tenant-a",
-            "previous_max_active_jobs": None,
-            "max_active_jobs": 12,
-            "previous_max_submissions_per_minute": None,
-            "max_submissions_per_minute": None,
-            "policy_version": 1,
-            "operator_issuer": principal.issuer,
-            "operator_subject": principal.subject,
-            "reason": "Initial allocation",
-            "created_at": datetime(2026, 11, 25, tzinfo=timezone.utc),
-        }]
+        return [
+            {
+                "tenant_id": "tenant-a",
+                "previous_max_active_jobs": None,
+                "max_active_jobs": 12,
+                "previous_max_submissions_per_minute": None,
+                "max_submissions_per_minute": None,
+                "policy_version": 1,
+                "operator_issuer": principal.issuer,
+                "operator_subject": principal.subject,
+                "reason": "Initial allocation",
+                "created_at": datetime(2026, 11, 25, tzinfo=timezone.utc),
+            },
+            {
+                "tenant_id": "tenant-a",
+                "previous_max_active_jobs": 12,
+                "max_active_jobs": 12,
+                "previous_max_submissions_per_minute": 60,
+                "max_submissions_per_minute": 30,
+                "policy_version": 2,
+                "operator_issuer": principal.issuer,
+                "operator_subject": principal.subject,
+                "reason": "Rate policy update",
+                "created_at": datetime(2026, 11, 26, tzinfo=timezone.utc),
+            },
+        ]
 
     def provision_capacity_pool(self, **kwargs):
         self.capacity_args = kwargs
@@ -371,12 +385,18 @@ class OperationsAdminRpcTests(unittest.TestCase):
             self.context,
         )
         self.assertEqual(self.repository.audit_args, ("tenant-a", 10))
-        self.assertEqual(len(audit.events), 1)
-        self.assertFalse(audit.events[0].previous_limit_available)
-        self.assertFalse(audit.events[0].previous_rate_limit_available)
-        self.assertEqual(audit.events[0].max_submissions_per_minute, 0)
-        self.assertFalse(audit.events[0].max_submissions_per_minute_available)
-        self.assertEqual(audit.events[0].reason, "Initial allocation")
+        self.assertEqual(len(audit.events), 2)
+        historical, current = audit.events
+        self.assertFalse(historical.previous_limit_available)
+        self.assertFalse(historical.previous_rate_limit_available)
+        self.assertEqual(historical.max_submissions_per_minute, 0)
+        self.assertFalse(historical.max_submissions_per_minute_available)
+        self.assertEqual(historical.reason, "Initial allocation")
+        self.assertTrue(current.previous_rate_limit_available)
+        self.assertEqual(current.previous_max_submissions_per_minute, 60)
+        self.assertEqual(current.max_submissions_per_minute, 30)
+        self.assertTrue(current.max_submissions_per_minute_available)
+        self.assertEqual(current.reason, "Rate policy update")
 
     def test_submission_rate_limit_has_a_distinct_grpc_error(self):
         with self.assertRaises(
