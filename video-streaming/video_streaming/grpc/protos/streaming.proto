@@ -614,6 +614,8 @@ message ProvisionTenantJobQuotaPolicyRequest {
   int32 max_active_jobs = 2;
   // Required operator rationale; persisted in the immutable audit record.
   string reason = 3;
+  // Zero preserves compatibility with older clients and selects 60/minute.
+  int32 max_submissions_per_minute = 4;
 }
 
 message TenantJobQuotaPolicyResponse {
@@ -650,6 +652,9 @@ message TenantJobQuotaAuditEvent {
   string operator_subject = 7;
   string reason = 8;
   string created_at = 9;
+  int32 previous_max_submissions_per_minute = 10;
+  bool previous_rate_limit_available = 11;
+  int32 max_submissions_per_minute = 12;
 }
 
 message ListTenantJobQuotaAuditEventsResponse {
