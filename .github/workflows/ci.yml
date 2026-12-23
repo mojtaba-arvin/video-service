@@ -1107,8 +1107,8 @@ jobs:
             --build-arg "VCS_REF=${{ github.event.pull_request.head.sha || github.sha }}" \
             --build-arg "FFMPEG_PACKAGE_VERSION=6.1.2-r2" \
             --build-arg "PYTHON_BASE_IMAGE=python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}" \
-            --cache-from type=gha,scope=video-service-runtime-reproducibility \
-            --cache-to type=gha,scope=video-service-runtime-reproducibility,mode=max \
+            --cache-from type=gha,scope=video-service-runtime-rebuild-qualificationducibility \
+            --cache-to type=gha,scope=video-service-runtime-rebuild-qualificationducibility,mode=max \
             --file .docker-compose/video-streaming/Dockerfile \
             .docker-compose/video-streaming
           echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
@@ -1118,12 +1118,12 @@ jobs:
           PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
           VCS_REF: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' video-service-runtime-ci)" = "$PRODUCT_VERSION"
-          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' video-service-runtime-ci)" = "$VCS_REF"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' video-service-runtime-current-qualification)" = "$PRODUCT_VERSION"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' video-service-runtime-current-qualification)" = "$VCS_REF"
 
       - name: Smoke-test current runtime and media tools
         run: |
-          docker run --rm --entrypoint /bin/sh video-service-runtime-ci -ec '
+          docker run --rm --entrypoint /bin/sh video-service-runtime-current-qualification -ec '
             python --version
             python -c "import asgiref, boto3, celery, circus, cryptography, gevent, grpc, psutil, psycopg2, sqlalchemy, zmq"
             ffmpeg -version
@@ -1142,7 +1142,7 @@ jobs:
           docker run --rm \
             --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_runtime.py:/tmp/qualify_ffmpeg_runtime.py:ro" \
             --volume "$RUNNER_TEMP/ffmpeg-runtime-reproducibility:/out" \
-            --entrypoint python video-service-runtime-ci \
+            --entrypoint python video-service-runtime-current-qualification \
             /tmp/qualify_ffmpeg_runtime.py \
             --expected-package-version "$FFMPEG_PACKAGE_VERSION" \
             --output /out/ffmpeg-runtime-reproducibility.json
@@ -1151,7 +1151,7 @@ jobs:
           import os
           import subprocess
           image = subprocess.check_output(
-              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-ci"],
+              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-current-qualification"],
               text=True,
           ).strip()
           with open(os.path.join(os.environ["RUNNER_TEMP"], "ffmpeg-runtime-reproducibility", "image-metrics.json"), "w", encoding="utf-8") as handle:
@@ -1197,7 +1197,7 @@ jobs:
           docker buildx build \
             --no-cache \
             --load \
-            --tag video-service-runtime-baseline-qualification \
+            --tag video-service-runtime-baseline-qualification-qualification \
             --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
             --build-arg "VCS_REF=$BASELINE_SHA" \
             --file "$baseline_context/Dockerfile" \
@@ -1216,14 +1216,14 @@ jobs:
           docker run --rm \
             --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_runtime.py:/tmp/qualify_ffmpeg_runtime.py:ro" \
             --volume "$output_dir:/out" \
-            --entrypoint python video-service-runtime-baseline \
+            --entrypoint python video-service-runtime-baseline-qualification \
             /tmp/qualify_ffmpeg_runtime.py --output /out/ffmpeg-runtime-reproducibility.json
           python3 - <<'PY'
           import json
           import os
           import subprocess
           image = subprocess.check_output(
-              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-baseline"],
+              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-baseline-qualification"],
               text=True,
           ).strip()
           with open(os.path.join(os.environ["RUNNER_TEMP"], "ffmpeg-runtime-reproducibility", "baseline", "image-metrics.json"), "w", encoding="utf-8") as handle:
@@ -1266,7 +1266,7 @@ jobs:
           docker run --rm \
             --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_runtime.py:/tmp/qualify_ffmpeg_runtime.py:ro" \
             --volume "$output_dir:/out" \
-            --entrypoint python video-service-runtime-repro \
+            --entrypoint python video-service-runtime-rebuild-qualification \
             /tmp/qualify_ffmpeg_runtime.py \
             --expected-package-version 6.1.2-r2 \
             --output /out/ffmpeg-runtime-reproducibility.json
@@ -1275,7 +1275,7 @@ jobs:
           import os
           import subprocess
           image = subprocess.check_output(
-              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-repro"],
+              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-rebuild-qualification"],
               text=True,
           ).strip()
           with open(os.path.join(os.environ["RUNNER_TEMP"], "ffmpeg-runtime-reproducibility", "rebuild", "image-metrics.json"), "w", encoding="utf-8") as handle:
