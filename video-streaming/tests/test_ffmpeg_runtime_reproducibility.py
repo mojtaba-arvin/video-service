@@ -55,8 +55,10 @@ class TestFfmpegRuntimeReproducibility(unittest.TestCase):
         self.assertEqual(
             report["before_after"]["no_cache_build_duration_delta_seconds"], 10
         )
-        self.assertEqual(report[BASELINE_REVISION]["source_revision"], BASELINE_REVISION)
-        self.assertEqual(report["current_no_cache_rebuild"]["source_revision"], CURRENT_REVISION)
+        self.assertEqual(report["baseline"]["source_revision"], BASELINE_REVISION)
+        self.assertEqual(
+            report["current_no_cache_rebuild"]["source_revision"], CURRENT_REVISION
+        )
 
     def test_runtime_manifest_mismatch_fails_reproducibility(self):
         rebuild = runtime()
@@ -120,6 +122,16 @@ class TestFfmpegRuntimeReproducibility(unittest.TestCase):
                 runtime(), metrics(1000, 100, BASELINE_REVISION),
                 current, metrics(1000, 100, CURRENT_REVISION),
                 rebuild, metrics(1000, 100, CURRENT_REVISION),
+            )
+
+    def test_current_and_rebuild_revisions_must_match(self):
+        with self.assertRaisesRegex(
+            ValueError, "current and rebuild source revisions differ"
+        ):
+            compare(
+                runtime(), metrics(1000, 100, BASELINE_REVISION),
+                runtime(), metrics(1000, 100, CURRENT_REVISION),
+                runtime(), metrics(1000, 100, "3" * 40),
             )
 
     def test_baseline_and_current_revisions_must_differ(self):
