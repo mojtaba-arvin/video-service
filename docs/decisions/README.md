@@ -43,3 +43,5 @@ This is the canonical index of accepted and proposed architecture decisions for 
 - **Pending acceptance** means the exact environment/workload/owner evidence is still required.
 - **Superseded** decisions remain linked for history but must point to the replacing ADR.
 - Use [verified current state](../architecture/current-state.md) for implementation facts, [roadmap](../roadmap/README.md) for outcome maturity, and [execution plan](../product/EXECUTION_PLAN.md) for sequencing and release gates.
+
+- [ADR 0025 — Per-tenant rolling submission rate limits](0025-per-tenant-submission-rate-limits.md)
