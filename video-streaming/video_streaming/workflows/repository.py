@@ -34,6 +34,7 @@ from .domain import (
     CapacityUnavailable,
     IdempotencyConflict,
     InvalidStateTransition,
+    ProviderAdmissionCapacityExceeded,
     JobState,
     StageState,
     StageAlreadyRunning,
@@ -70,6 +71,15 @@ def _operation_requires_termination_evidence(operation, cgroup_enabled=None):
         and contract is not None
         and contract.cancellation == "process_group_termination"
     )
+
+
+def _lock_provider_global_admission(session):
+    """Serialize provider-wide active-Job checks across tenant admissions."""
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(CAST(:lock_key AS BIGINT))"),
+            {"lock_key": 0x5650524F56},
+        )
 
 
 def new_id():
@@ -9296,7 +9306,8 @@ class WorkflowRepository:
             execution_backend=None,
             quota_enforcement_enabled=False,
             project_id=None,
-            project_revision_id=None):
+            project_revision_id=None,
+            global_active_job_limit=None):
         """Atomically create job, workflow, stages and optional owner/plan.
 
         owner_principal must be a trusted RequestPrincipal established by the
@@ -9316,6 +9327,18 @@ class WorkflowRepository:
             raise ValueError(
                 "project_id and project_revision_id must be supplied together"
             )
+        if global_active_job_limit is not None:
+            if (
+                    isinstance(global_active_job_limit, bool)
+                    or not isinstance(global_active_job_limit, int)
+                    or not 1 <= global_active_job_limit <= 1000000):
+                raise ValueError(
+                    "global_active_job_limit must be between 1 and 1000000"
+                )
+            if (metadata or {}).get("provider_contract_version") != "v1":
+                raise ValueError(
+                    "global provider admission limit requires provider v1 metadata"
+                )
         if project_revision_id is not None:
             if owner_principal is None:
                 raise ValueError("ProjectRevision pinning requires an authenticated Job owner")
@@ -9429,6 +9452,8 @@ class WorkflowRepository:
                 # activation, an unowned Job is visible to the exclusive
                 # activation drain check; after activation, it is rejected.
                 _lock_capacity_activation_gate(session, shared=True)
+                if global_active_job_limit is not None:
+                    _lock_provider_global_admission(session)
                 existing = session.execute(
                     select(JobRecord).where(
                         JobRecord.idempotency_key == idempotency_key
@@ -9653,6 +9678,24 @@ class WorkflowRepository:
                         )
                         raise TenantQuotaExceeded(
                             "Tenant active Job quota has been reached"
+                        )
+
+                if global_active_job_limit is not None:
+                    active_provider_jobs = session.execute(
+                        select(func.count()).select_from(JobRecord).where(
+                            JobRecord.metadata_json[
+                                "provider_contract_version"
+                            ].as_string() == "v1",
+                            JobRecord.state.in_([
+                                JobState.QUEUED.value,
+                                JobState.RUNNING.value,
+                                JobState.CANCEL_REQUESTED.value,
+                            ]),
+                        )
+                    ).scalar_one()
+                    if active_provider_jobs >= global_active_job_limit:
+                        raise ProviderAdmissionCapacityExceeded(
+                            "Provider active Job capacity is saturated"
                         )
 
                 # Validate the candidate identity only after idempotency
@@ -11087,6 +11130,23 @@ class WorkflowRepository:
                 "available_at": row.available_at.isoformat(),
                 "last_error": row.last_error,
             } for row in rows]
+
+    def count_active_provider_jobs(self):
+        """Return the bounded-admission usage count for provider-v1 Jobs."""
+        with self._session() as session:
+            count = session.execute(
+                select(func.count()).select_from(JobRecord).where(
+                    JobRecord.metadata_json[
+                        "provider_contract_version"
+                    ].as_string() == "v1",
+                    JobRecord.state.in_([
+                        JobState.QUEUED.value,
+                        JobState.RUNNING.value,
+                        JobState.CANCEL_REQUESTED.value,
+                    ]),
+                )
+            ).scalar_one()
+        return int(count)
 
     def get_outbox_metrics(self, now=None):
         """Return bounded-cardinality relay health counters and pending age."""

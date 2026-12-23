@@ -31,6 +31,7 @@ This index separates the authoritative greenfield target, the existing provider'
 | [Durable VOD release and rollback](operations/durable-vod-release-runbook.md) | Deployment identity, reconciliation, staged activation, rollback |
 | [Durable dispatch staging acceptance](operations/durable-dispatch-staging-acceptance.md) | Broker/worker acceptance and feature-flag gates |
 | [Durable dispatch observability](operations/durable-dispatch-observability.md) | Outbox metrics, alerts, and evidence boundaries |
+| [Provider admission and saturation](operations/provider-admission-capacity.md) | Global active-Job bound, capacity signals, retry and broker-outage behavior |
 | [Security and webhook receiver release](operations/security-and-webhook-receiver-release-runbook.md) | OIDC, secret envelopes, receiver-side requirements |
 | [Attempt termination receipts](operations/attempt-termination-receipts.md) | Authenticated process-termination evidence |
 | [Attempt scratch ownership and recovery](engineering/scratch-ownership-recovery-design.md) | Scratch ownership, cleanup, and quota limitations |

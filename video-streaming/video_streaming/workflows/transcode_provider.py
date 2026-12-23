@@ -39,6 +39,7 @@ from video_streaming.workflows.application import (
 from video_streaming.workflows.domain import (
     CapacityUnavailable,
     IdempotencyConflict,
+    ProviderAdmissionCapacityExceeded,
     TenantQuotaExceeded,
     TenantQuotaPolicyMissing,
     TenantSubmissionRateExceeded,
@@ -482,6 +483,17 @@ class TranscodeProviderApplicationService:
                 "PROVIDER_UNAVAILABLE",
                 "Tenant quota enforcement is disabled.",
             )
+        global_active_job_limit = getattr(
+            self.config, "WORKFLOW_PROVIDER_MAX_ACTIVE_JOBS", 0
+        )
+        if (
+                isinstance(global_active_job_limit, bool)
+                or not isinstance(global_active_job_limit, int)
+                or not 1 <= global_active_job_limit <= 1000000):
+            raise TranscodeProviderError(
+                "PROVIDER_UNAVAILABLE",
+                "The provider-wide active Job limit is not configured.",
+            )
         repository = self._repository(required=True)
         from video_streaming.workflows.domain import TenantQuotaPolicyMissing
         try:
@@ -544,8 +556,22 @@ class TranscodeProviderApplicationService:
         quota_enabled = bool(getattr(
             self.config, "TENANT_JOB_QUOTA_ENFORCEMENT_ENABLED", False
         ))
+        global_active_job_limit = getattr(
+            self.config, "WORKFLOW_PROVIDER_MAX_ACTIVE_JOBS", 0
+        )
+        global_limit_available = (
+            not isinstance(global_active_job_limit, bool)
+            and isinstance(global_active_job_limit, int)
+            and 1 <= global_active_job_limit <= 1000000
+        )
         repository = self._repository(required=False)
         repository_available = repository is not None
+        active_provider_jobs = None
+        if repository is not None:
+            try:
+                active_provider_jobs = repository.count_active_provider_jobs()
+            except Exception:
+                repository_available = False
         verified_profiles = get_verified_output_profiles(config=self.config)
         quota_policy = None
         if repository is not None:
@@ -576,8 +602,16 @@ class TranscodeProviderApplicationService:
             reasons.append("durable dispatch is disabled")
         if not quota_enabled:
             reasons.append("tenant quota enforcement is disabled")
+        if not global_limit_available:
+            reasons.append("provider-wide active Job limit is not configured")
         if not repository_available:
-            reasons.append("workflow repository is unavailable")
+            reasons.append("workflow repository or admission snapshot is unavailable")
+        if (
+                global_limit_available
+                and active_provider_jobs is not None
+                and active_provider_jobs >= global_active_job_limit
+        ):
+            reasons.append("provider-wide active Job capacity is saturated")
         if not output_namespace_available:
             reasons.append("tenant output storage is not configured")
         if not quota_policy_available:
@@ -883,6 +917,7 @@ class TranscodeProviderApplicationService:
             secret_envelopes=tuple(secret_envelopes),
             quota_enforcement_enabled=True,
             metadata=metadata,
+            global_active_job_limit=self.config.WORKFLOW_PROVIDER_MAX_ACTIVE_JOBS,
         )
         try:
             result = SubmitJobService(self._repository(required=True)).execute(
@@ -892,6 +927,12 @@ class TranscodeProviderApplicationService:
             raise TranscodeProviderError(
                 "IDEMPOTENCY_CONFLICT",
                 "The idempotency_key was already used with a different request.",
+            ) from None
+        except ProviderAdmissionCapacityExceeded:
+            raise TranscodeProviderError(
+                "PROVIDER_UNAVAILABLE",
+                "Provider admission is saturated; retry with bounded backoff.",
+                retryable=True,
             ) from None
         except TenantSubmissionRateExceeded:
             raise TranscodeProviderError(

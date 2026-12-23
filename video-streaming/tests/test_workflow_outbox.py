@@ -10,6 +10,7 @@ from uuid import uuid4
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import IntegrityError
 
+from video_streaming.workflows.domain import ProviderAdmissionCapacityExceeded
 from video_streaming.workflows.repository import (
     JobRecord,
     OutboxRecord,
@@ -106,6 +107,61 @@ class WorkflowOutboxRepositoryTests(unittest.TestCase):
                 {"schema_version", "job_id", "workflow_version", "plan_fingerprint"},
             )
             self.assertNotIn("task", row.payload_json)
+
+    def test_provider_global_active_job_limit_bounds_admission_and_releases(self):
+        first_job = str(uuid4())
+        idempotency_key = "provider-global-" + str(uuid4())
+        metadata = {"provider_contract_version": "v1"}
+        self.assertEqual(
+            self.repository.create_job(
+                job_id=first_job,
+                idempotency_key=idempotency_key,
+                request_hash="e" * 64,
+                execution_plan=self.plan(first_job),
+                enqueue_dispatch=True,
+                metadata=metadata,
+                global_active_job_limit=1,
+            ),
+            (first_job, True),
+        )
+        self.assertEqual(
+            self.repository.create_job(
+                job_id=str(uuid4()),
+                idempotency_key=idempotency_key,
+                request_hash="e" * 64,
+                execution_plan=self.plan(str(uuid4())),
+                enqueue_dispatch=True,
+                metadata=metadata,
+                global_active_job_limit=1,
+            )[1],
+            False,
+        )
+        second_job = str(uuid4())
+        with self.assertRaises(ProviderAdmissionCapacityExceeded):
+            self.repository.create_job(
+                job_id=second_job,
+                idempotency_key="provider-global-second-" + str(uuid4()),
+                request_hash="f" * 64,
+                execution_plan=self.plan(second_job),
+                enqueue_dispatch=True,
+                metadata=metadata,
+                global_active_job_limit=1,
+            )
+        with self.repository._session.begin() as session:
+            first = session.get(JobRecord, first_job)
+            first.state = "FINISHED"
+        self.assertEqual(
+            self.repository.create_job(
+                job_id=second_job,
+                idempotency_key="provider-global-recovered-" + str(uuid4()),
+                request_hash="f" * 64,
+                execution_plan=self.plan(second_job),
+                enqueue_dispatch=True,
+                metadata=metadata,
+                global_active_job_limit=1,
+            ),
+            (second_job, True),
+        )
 
     def test_outbox_unique_conflict_rolls_back_job_and_workflow(self):
         self.create_job(dedupe="dispatch-dedupe-conflict")

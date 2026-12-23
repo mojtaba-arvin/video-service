@@ -25,6 +25,7 @@ from video_streaming.workflows.domain import (
     AttemptState,
     IdempotencyConflict,
     InvalidStateTransition,
+    ProviderAdmissionCapacityExceeded,
     StageAlreadyRunning,
     StageState,
     WorkflowState,
@@ -220,6 +221,61 @@ class WorkflowRepositoryTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.repository.close()
+
+    def test_provider_global_admission_lock_serializes_cross_tenant_submissions(self):
+        barrier = threading.Barrier(2)
+        plans = {}
+
+        def submit(tenant):
+            job_id = str(uuid4())
+            plans[job_id] = {
+                "schema_version": 1,
+                "workflow_name": "video.vod",
+                "workflow_version": "1",
+                "job_id": job_id,
+                "nodes": [{
+                    "node_id": "provider-root",
+                    "operation": "video.input.analyze",
+                    "stage_key": "provider-root",
+                    "depends_on": [],
+                    "parameters": {},
+                    "retry_policy": {
+                        "max_attempts": 3,
+                        "backoff": "exponential",
+                        "initial_delay_seconds": 1,
+                        "max_delay_seconds": 60,
+                    },
+                    "resource_profile": "probe",
+                }],
+            }
+            barrier.wait(timeout=10)
+            try:
+                return self.repository.create_job(
+                    job_id=job_id,
+                    idempotency_key="provider-global-" + tenant,
+                    request_hash=hashlib.sha256(
+                        tenant.encode("utf-8")
+                    ).hexdigest(),
+                    execution_plan=plans[job_id],
+                    execution_backend="durable_vod_v1",
+                    enqueue_dispatch=True,
+                    owner_principal=self.make_owner_principal(
+                        tenant=tenant, subject="provider-client"
+                    ),
+                    metadata={"provider_contract_version": "v1"},
+                    global_active_job_limit=1,
+                )
+            except ProviderAdmissionCapacityExceeded:
+                return "SATURATED"
+
+        tenants = ("provider-tenant-a-" + str(uuid4()),
+                   "provider-tenant-b-" + str(uuid4()))
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = list(executor.map(submit, tenants))
+
+        self.assertEqual(sum(item != "SATURATED" for item in outcomes), 1)
+        self.assertEqual(outcomes.count("SATURATED"), 1)
+        self.assertEqual(self.repository.count_active_provider_jobs(), 1)
 
     def test_quota_provisioning_is_versioned_and_audited_atomically(self):
         tenant = "quota-audit-" + str(uuid4())

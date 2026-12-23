@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from video_streaming.security import AuthorizationError, RequestPrincipal
 from video_streaming.workflows.domain import (
+    ProviderAdmissionCapacityExceeded,
     TenantQuotaExceeded,
     TenantSubmissionRateExceeded,
 )
@@ -55,6 +56,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         )
         self.repository = Mock()
         self.repository.find_idempotent_job.return_value = None
+        self.repository.count_active_provider_jobs.return_value = 0
         self.repository.get_tenant_job_quota_policy.return_value = {
             "max_active_jobs": 10,
             "max_submissions_per_minute": 30,
@@ -62,6 +64,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         self.config = SimpleNamespace(
             WORKFLOW_DURABLE_DISPATCH_ENABLED=True,
             TENANT_JOB_QUOTA_ENFORCEMENT_ENABLED=True,
+            WORKFLOW_PROVIDER_MAX_ACTIVE_JOBS=100,
             WEBHOOK_ALLOW_LOOPBACK_CALLBACKS=False,
         )
         self.service = TranscodeProviderApplicationService(
@@ -265,6 +268,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         command = submit_service_class.return_value.execute.call_args.args[0]
         self.assertEqual(command.execution_backend, "durable_vod_v1")
         self.assertTrue(command.enqueue_dispatch)
+        self.assertEqual(command.global_active_job_limit, 100)
         self.assertTrue(command.idempotency_key.startswith("provider:"))
         self.assertEqual(len(command.idempotency_key), len("provider:") + 64)
         self.assertNotEqual(command.idempotency_key, "client-key-001")
@@ -514,6 +518,42 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
 
     @patch("video_streaming.workflows.transcode_provider.build_vod_execution_plan")
     @patch("video_streaming.workflows.transcode_provider.SubmitJobService")
+    def test_provider_global_saturation_maps_to_retryable_unavailable(
+        self, submit_service_class, build_plan
+    ):
+        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        submit_service_class.return_value.execute.side_effect = (
+            ProviderAdmissionCapacityExceeded("provider queue full")
+        )
+        storage_entries, storage_authorization = self.provider_patches()
+        with storage_entries, storage_authorization:
+            with self.assertRaises(TranscodeProviderError) as raised:
+                self.service.submit(
+                    principal=self.principal,
+                    tenant_id="tenant-a",
+                    input_uri="s3://source/incoming/video.mp4",
+                    output_profile=self.profile_request,
+                    idempotency_key="client-key-provider-capacity",
+                )
+        self.assertEqual(raised.exception.code, "PROVIDER_UNAVAILABLE")
+        self.assertTrue(raised.exception.retryable)
+        self.assertIn("bounded backoff", raised.exception.message)
+
+    def test_missing_provider_global_limit_fails_readiness(self):
+        self.config.WORKFLOW_PROVIDER_MAX_ACTIVE_JOBS = 0
+        storage_entries, _storage_authorization = self.provider_patches()
+        with storage_entries:
+            capabilities = self.service.capabilities(
+                self.principal, "tenant-a"
+            )
+        self.assertFalse(capabilities["provider_ready"])
+        self.assertIn(
+            "provider-wide active Job limit is not configured",
+            capabilities["unavailable_reason"],
+        )
+
+    @patch("video_streaming.workflows.transcode_provider.build_vod_execution_plan")
+    @patch("video_streaming.workflows.transcode_provider.SubmitJobService")
     def test_active_job_quota_rejection_is_retryable(
         self, submit_service_class, build_plan
     ):
@@ -622,6 +662,19 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         self.assertEqual(capabilities["submission_rate_window_seconds"], 60)
         self.assertEqual(
             capabilities["supported_profiles"], (self.profile,)
+        )
+
+    def test_capabilities_report_provider_global_saturation(self):
+        self.repository.count_active_provider_jobs.return_value = 100
+        storage_entries, _storage_authorization = self.provider_patches()
+        with storage_entries:
+            capabilities = self.service.capabilities(
+                self.principal, "tenant-a"
+            )
+        self.assertFalse(capabilities["provider_ready"])
+        self.assertIn(
+            "provider-wide active Job capacity is saturated",
+            capabilities["unavailable_reason"],
         )
 
     def test_capabilities_reject_empty_output_bucket(self):
