@@ -9,6 +9,7 @@ from video_streaming.security import AuthorizationError
 from video_streaming.workflows.transcode_provider import (
     TranscodeProviderApplicationService,
     TranscodeProviderError,
+    _bitrate_to_bps,
     get_supported_output_profiles,
     parse_s3_uri,
     resolve_output_profile,
@@ -16,6 +17,24 @@ from video_streaming.workflows.transcode_provider import (
 
 
 class TranscodeProviderApplicationTests(unittest.TestCase):
+    def test_ffmpeg_bitrate_suffixes_are_converted_to_bits_per_second(self):
+        self.assertEqual(_bitrate_to_bps("95k"), 95 * 1024)
+        self.assertEqual(_bitrate_to_bps("1.5M"), int(1.5 * 1024 * 1024))
+        self.assertEqual(_bitrate_to_bps(320 * 1024), 320 * 1024)
+        with self.assertRaises(ValueError):
+            _bitrate_to_bps("95kbps")
+        with self.assertRaises(ValueError):
+            _bitrate_to_bps("0k")
+
+    def test_supported_profile_bitrates_match_source_quality_values(self):
+        profile = next(
+            item for item in get_supported_output_profiles()
+            if item.codec == "h264" and item.packaging == "hls"
+            and item.quality_name == "144p"
+        )
+        self.assertEqual(profile.video_bitrate_bps, 95 * 1024)
+        self.assertEqual(profile.audio_bitrate_bps, 64 * 1024)
+
     def setUp(self):
         self.principal = SimpleNamespace(
             tenant_id="tenant-a",
