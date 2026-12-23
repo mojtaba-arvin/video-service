@@ -173,9 +173,11 @@ Do not delay an independently useful capability just because another outcome lan
 
 The original umbrella [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54) is closed and is not the active engineering queue. The live repository backlog is intentionally narrow:
 
-- **Provider implementation:** [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613) — implement and test the versioned Transcode Provider adapter contract against the existing gRPC/domain services. This is the remaining provider-side implementation task; it must not pull Analysis Engine internals into this repository.
+- **Provider contract:** [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613) — implement and test the versioned Transcode Provider adapter contract against the existing gRPC/domain services. This must not pull Analysis Engine internals into this repository.
+- **Provider production readiness:** #622–#634 cover the additional M5–M7 runtime performance/cost, production reliability, and observability work listed above; #635 is the M2 T1.7 cross-repository smoke-test gate.
 - **v2 boundary documentation:** [Issue #620](https://github.com/mojtaba-arvin/video-service/issues/620) / [PR #621](https://github.com/mojtaba-arvin/video-service/pull/621). This pass makes provider-side #613 mandatory and aligns the cross-repository contract; the earlier repository documentation audit is [Issue #618](https://github.com/mojtaba-arvin/video-service/issues/618) / [PR #619](https://github.com/mojtaba-arvin/video-service/pull/619).
 - **Machine-maintained state:** [Issue #617](https://github.com/mojtaba-arvin/video-service/issues/617) carries the `bootstrap:state` label and is automatically maintained. It is not product work and must not be edited manually.
+- **Receiver-owned webhook deduplication:** sender-side signing/retry does not establish receiver-side atomic Delivery-ID replay protection. The acceptance contract and evidence checklist remain in [`docs/operations/security-and-webhook-receiver-release-runbook.md`](../operations/security-and-webhook-receiver-release-runbook.md); it is an external receiver gate, not provider implementation work in #613 or a substitute for #622–#635.
 
 All former implementation Issues listed in the historical portfolio below have been closed or superseded during backlog reconciliation. Their closure records the repository execution decision; it does not mean external acceptance passed. The following capabilities and gaps describe current provider state, not open Issues:
 
