@@ -260,7 +260,7 @@ systemd-run --user --scope \
 
 **The Phase 1 Analysis Engine does not transcode.** Its input is raw video; its output is Artifacts. The only AV1-related decision in Phase 1 is that **thumbnail and preview-clip generation uses AV1 encoding** where the consumer supports it, so preview CDN costs are optimal from day one.
 
-**The existing `video-service` is registered as a Transcode Provider Adapter.** When the Analysis Engine needs a pre-processed input, it calls `video-service` via gRPC rather than invoking FFmpeg directly. This keeps `video-service` untouched and prevents a forced migration.
+**The existing `video-service` is the Transcode Provider.** Its internal Celery/FFmpeg pipeline remains independently operated, but `video-service` must implement the versioned gRPC contract and adapter in mandatory Issue #613. The Analysis Engine invokes only that public contract; this additive provider-side change is required and does not migrate the provider's internal orchestration.
 
 
 # 7. Embedding & Retrieval: EmbeddingGemma 2 + Qdrant
