@@ -740,8 +740,14 @@ class TranscodeProvider(
             principal = self._principal(context)
             self._require_scope(principal, "video.jobs:read")
             self._check_tenant(principal, request.tenant_id, hide_mismatch=True)
-            snapshot = self._service().get_status(request.job_id, principal)
-            return _status_response(request.job_id, snapshot)
+            incoming_trace_context = self._trace_context_from_rpc(context)
+            with workflow_span(
+                    "workflow.provider.status",
+                    {"job.id": request.job_id},
+                    headers=incoming_trace_context,
+                    kind=SpanKind.SERVER):
+                snapshot = self._service().get_status(request.job_id, principal)
+                return _status_response(request.job_id, snapshot)
         except TranscodeProviderError as exc:
             return _set_error(response, exc)
         except Exception as exc:
@@ -757,28 +763,38 @@ class TranscodeProvider(
             principal = self._principal(context)
             self._require_scope(principal, "video.jobs:cancel")
             self._check_tenant(principal, request.tenant_id, hide_mismatch=True)
-            result = self._service().cancel(request.job_id, principal)
-            if result.requested and self._streaming is not None:
-                try:
-                    self._streaming._revoke_job(request.job_id)
-                except Exception as exc:
-                    logger.warning(
-                        "Transcode Provider v1 best-effort revoke failed (%s)",
-                        type(exc).__name__,
-                    )
+            incoming_trace_context = self._trace_context_from_rpc(context)
+            with workflow_span(
+                    "workflow.provider.cancel",
+                    {"job.id": request.job_id},
+                    headers=incoming_trace_context,
+                    kind=SpanKind.SERVER):
+                result = self._service().cancel(request.job_id, principal)
+                if result.requested and self._streaming is not None:
+                    try:
+                        self._streaming._revoke_job(request.job_id)
+                    except Exception as exc:
+                        logger.warning(
+                            "Transcode Provider v1 best-effort revoke failed (%s)",
+                            type(exc).__name__,
+                        )
 
-            response.requested = bool(result.requested)
-            try:
-                snapshot = self._service().get_status(request.job_id, principal)
-                status = _status_response(request.job_id, snapshot)
-                response.state = status.state
-                response.cancellation_requested = status.cancellation_requested
-            except TranscodeProviderError:
-                response.state = _state_from_value(result.status)
-                response.cancellation_requested = response.state in (
-                    transcode_provider_pb2.TRANSCODE_STATE_CANCEL_REQUESTED,
-                    transcode_provider_pb2.TRANSCODE_STATE_CANCELLED,
-                )
+                response.requested = bool(result.requested)
+                try:
+                    snapshot = self._service().get_status(
+                        request.job_id, principal
+                    )
+                    status = _status_response(request.job_id, snapshot)
+                    response.state = status.state
+                    response.cancellation_requested = (
+                        status.cancellation_requested
+                    )
+                except TranscodeProviderError:
+                    response.state = _state_from_value(result.status)
+                    response.cancellation_requested = response.state in (
+                        transcode_provider_pb2.TRANSCODE_STATE_CANCEL_REQUESTED,
+                        transcode_provider_pb2.TRANSCODE_STATE_CANCELLED,
+                    )
             return response
         except TranscodeProviderError as exc:
             return _set_error(response, exc)
