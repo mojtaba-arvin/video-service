@@ -81,8 +81,8 @@ def probe_capabilities(
     timeout: float = 3.0,
 ) -> Dict[str, object]:
     """Return bounded candidate inventory; no candidate is verified by probing."""
-    if not isinstance(image_identity, str) or not image_identity.strip():
-        raise ValueError("image_identity is required")
+    if not isinstance(image_identity, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_identity):
+        raise ValueError("image_identity must be an immutable sha256 OCI digest")
     if timeout <= 0 or timeout > 10:
         raise ValueError("timeout must be between 0 and 10 seconds")
 
