@@ -92,7 +92,7 @@ class ArtifactStoreTests(unittest.TestCase):
                 store.put_file(source, "jobs/j1/output.bin", "attempt-file")
                 stored = s3.objects[(
                     "media-output",
-                    "jobs/j1/output.bin/.attempts/attempt-file",
+                    "jobs/j1/.attempts/attempt-file/output.bin",
                 )]["Metadata"]
                 self.assertEqual(
                     stored["job_id"], "11111111-1111-4111-8111-111111111111"
