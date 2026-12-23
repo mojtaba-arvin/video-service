@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from video_streaming.security import AuthorizationError
+from video_streaming.workflows.domain import TenantSubmissionRateExceeded
 from video_streaming.workflows.transcode_provider import (
     TranscodeProviderApplicationService,
     TranscodeProviderError,
@@ -42,6 +43,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
             subject="provider-test",
         )
         self.repository = Mock()
+        self.repository.find_idempotent_job.return_value = None
         self.repository.get_tenant_job_quota_policy.return_value = {
             "max_active_jobs": 10,
             "max_submissions_per_minute": 30,
@@ -148,7 +150,9 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         command = submit_service_class.return_value.execute.call_args.args[0]
         self.assertEqual(command.execution_backend, "durable_vod_v1")
         self.assertTrue(command.enqueue_dispatch)
-        self.assertEqual(command.idempotency_key, "client-key-001")
+        self.assertTrue(command.idempotency_key.startswith("provider:"))
+        self.assertEqual(len(command.idempotency_key), len("provider:") + 64)
+        self.assertNotEqual(command.idempotency_key, "client-key-001")
         self.assertEqual(command.reference_id, "catalog-ingest-42")
         self.assertEqual(command.secret_envelopes, ())
         self.assertEqual(
@@ -209,6 +213,99 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
             repr(command.metadata),
         )
         self.assertNotIn("s" * 32, repr(command.metadata))
+
+    @patch("video_streaming.workflows.transcode_provider.build_vod_execution_plan")
+    @patch("video_streaming.workflows.transcode_provider.SubmitJobService")
+    def test_idempotency_key_is_scoped_to_authenticated_caller(
+        self, submit_service_class, build_plan
+    ):
+        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        submit_service_class.return_value.execute.return_value = SimpleNamespace(
+            job_id="job-accepted", created=True
+        )
+        other_principal = SimpleNamespace(
+            tenant_id="tenant-a",
+            issuer="https://issuer.example.test/",
+            subject="different-caller",
+        )
+        storage_entries, storage_authorization = self.provider_patches()
+        with storage_entries, storage_authorization:
+            for principal in (self.principal, other_principal):
+                self.service.submit(
+                    principal=principal,
+                    tenant_id="tenant-a",
+                    input_uri="s3://source/incoming/video.mp4",
+                    output_profile=self.profile_request,
+                    idempotency_key="shared-client-key",
+                )
+        commands = [
+            call.args[0]
+            for call in submit_service_class.return_value.execute.call_args_list
+        ]
+        self.assertEqual(len(commands), 2)
+        self.assertNotEqual(
+            commands[0].idempotency_key, commands[1].idempotency_key
+        )
+        self.assertNotEqual(commands[0].request_hash, commands[1].request_hash)
+
+    def test_accepted_replay_precedes_mutable_storage_and_callback_dependencies(self):
+        self.repository.find_idempotent_job.return_value = "job-existing"
+        with (
+            patch(
+                "video_streaming.workflows.transcode_provider._tenant_storage_entries",
+                return_value=[{"bucket": "deliverables", "prefix": "tenant-a/"}],
+            ),
+            patch(
+                "video_streaming.workflows.transcode_provider.authorize_tenant_storage_reference"
+            ) as authorize,
+            patch(
+                "video_streaming.workflows.transcode_provider._resolve_output_location"
+            ) as resolve_output,
+            patch(
+                "video_streaming.workflows.transcode_provider.resolve_webhook_target"
+            ) as resolve_callback,
+            patch(
+                "video_streaming.workflows.transcode_provider.prepare_secret"
+            ) as prepare,
+        ):
+            result = self.service.submit(
+                principal=self.principal,
+                tenant_id="tenant-a",
+                input_uri="s3://source/incoming/video.mp4",
+                output_profile=self.profile_request,
+                idempotency_key="client-key-replay",
+                callback_url="https://callback.example.test/transcode",
+                callback_signing_secret="s" * 32,
+            )
+        self.assertEqual(result.job_id, "job-existing")
+        self.assertFalse(result.created)
+        authorize.assert_not_called()
+        resolve_output.assert_not_called()
+        resolve_callback.assert_not_called()
+        prepare.assert_not_called()
+        self.repository.find_idempotent_job.assert_called_once()
+
+    @patch("video_streaming.workflows.transcode_provider.build_vod_execution_plan")
+    @patch("video_streaming.workflows.transcode_provider.SubmitJobService")
+    def test_rolling_submission_limit_is_retryable(
+        self, submit_service_class, build_plan
+    ):
+        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        submit_service_class.return_value.execute.side_effect = (
+            TenantSubmissionRateExceeded("rate window full")
+        )
+        storage_entries, storage_authorization = self.provider_patches()
+        with storage_entries, storage_authorization:
+            with self.assertRaises(TranscodeProviderError) as raised:
+                self.service.submit(
+                    principal=self.principal,
+                    tenant_id="tenant-a",
+                    input_uri="s3://source/incoming/video.mp4",
+                    output_profile=self.profile_request,
+                    idempotency_key="client-key-rate",
+                )
+        self.assertEqual(raised.exception.code, "RESOURCE_EXCEEDED")
+        self.assertTrue(raised.exception.retryable)
 
     def test_resource_budget_is_rejected_instead_of_silently_ignored(self):
         storage_entries, _storage_authorization = self.provider_patches()
