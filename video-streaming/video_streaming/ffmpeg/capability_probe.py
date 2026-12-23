@@ -46,7 +46,7 @@ def _run(command: List[str], timeout: float) -> Tuple[int, str]:
 def _encoder_names(output: str) -> List[str]:
     names = set()
     for line in output.splitlines():
-        match = re.match(r"^\\s*[A-Z.]{6}\\s+(\\S+)", line)
+        match = re.match(r"^\s*[A-Z.]{6}\s+(\S+)", line)
         if match and not match.group(1).startswith("="):
             names.add(match.group(1))
     return sorted(names)
