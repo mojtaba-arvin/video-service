@@ -1,6 +1,6 @@
 # Product documentation
 
-> **Authority hierarchy:** [Video Intelligence Infrastructure — Build-from-Scratch Architecture](architecture/video-intelligence-infrastructure.md) is the sole target-architecture source for the greenfield Analysis Engine. [Architecture authority and contradiction audit](architecture/architecture-authority-and-contradiction-audit.md) defines how conflicting material is interpreted. This repository is the separate Transcode Provider; its current implementation and provider roadmap must not be mistaken for the Analysis Engine architecture.
+> **Authority hierarchy:** [Engineering Decision Document v2](architecture/video-intelligence-infrastructure-v2.md) governs the two-system boundary and makes provider Issue #613 mandatory. [Video Intelligence Infrastructure](architecture/video-intelligence-infrastructure.md) governs the Analysis Engine's technical architecture. [Architecture authority and contradiction audit](architecture/architecture-authority-and-contradiction-audit.md) defines precedence. This repository remains the separate Transcode Provider.
 
 This index separates the authoritative greenfield target, the existing provider's verified implementation, provider-specific delivery work, accepted boundary decisions, and operational acceptance.
 
@@ -10,14 +10,16 @@ This index separates the authoritative greenfield target, the existing provider'
 2. [Verified current state](architecture/current-state.md) — what is implemented, what remains disabled, and what still requires external acceptance.
 3. [Outcome roadmap](roadmap/README.md) — six product outcomes, maturity, and remaining evidence.
 4. [Product execution plan](product/EXECUTION_PLAN.md) — sequencing, dependencies, release gates, and go/no-go decisions.
-5. [Authoritative Analysis Engine architecture](architecture/video-intelligence-infrastructure.md) — binding target design and P0–P5 build sequence.
-6. [Transcode Provider vision](architecture/vision.md) — scope of this repository only.
-7. [Product release contract](release/product-release-contract.md) — version, image, provenance, and release identity.
+5. [Engineering Decision Document v2](architecture/video-intelligence-infrastructure-v2.md) — mandatory #613 provider work, contract and cross-repository execution order.
+6. [Analysis Engine technical architecture](architecture/video-intelligence-infrastructure.md) — binding Engine design and P0–P5 technical sequence.
+7. [Transcode Provider vision](architecture/vision.md) — scope of this repository only.
+8. [Product release contract](release/product-release-contract.md) — version, image, provenance, and release identity.
 
 ## Architecture and decisions
 
 - [Current-state architecture](architecture/current-state.md) is the factual description of the merged implementation.
-- [Video Intelligence architecture](architecture/video-intelligence-infrastructure.md) is the authoritative target-state design for the separate Analysis Engine. It outranks summaries and roadmaps when describing that Engine.
+- [Engineering Decision Document v2](architecture/video-intelligence-infrastructure-v2.md) is authoritative for the provider boundary, mandatory #613 and cross-repository sequencing.
+- [Video Intelligence architecture](architecture/video-intelligence-infrastructure.md) is authoritative for the Analysis Engine technical design; v2 supersedes its older boundary wording.
 - [Transcode Provider vision](architecture/vision.md) describes this repository's provider role only; it is not the Analysis Engine target architecture.
 - [Architecture index](architecture/README.md) explains the distinction between product architecture and repository-engineering policy material.
 - Accepted ADRs are indexed in the [decision record index](decisions/README.md). They preserve the reasoning and constraints behind durable state, publication, security, scheduling, cancellation, scratch ownership, and related decisions. [ADR 0023](decisions/0023-greenfield-video-intelligence-analysis-engine.md) records only the repository boundary and defers to the full authoritative architecture document. An ADR may describe a historical decision; check its status and supersession section before treating it as current implementation.

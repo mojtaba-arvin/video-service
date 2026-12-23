@@ -1,4 +1,4 @@
-> **Authority and scope (2026-12-23):** This roadmap tracks the existing `video-service` Transcode Provider only. It is not the roadmap for the greenfield Video Intelligence Analysis Engine. The Engine's binding architecture and build sequence are in [Video Intelligence Infrastructure](../architecture/video-intelligence-infrastructure.md), including P0–P5 and the 13-consumer target. Do not use the historical six provider outcomes below to replace, reorder, or reinterpret that sequence. Provider implementation facts remain valid only for this repository.
+> **Authority and scope (2026-12-23):** This roadmap tracks the existing `video-service` Transcode Provider only. It is not the roadmap for the greenfield Video Intelligence Analysis Engine. [Engineering Decision Document v2](../architecture/video-intelligence-infrastructure-v2.md) governs the mandatory provider contract work in #613 and the cross-repository dependencies. [Video Intelligence Infrastructure](../architecture/video-intelligence-infrastructure.md) governs the Engine's technical design and P0–P5 sequence. Do not use the historical six provider outcomes below to replace, reorder, or reinterpret that sequence. Provider implementation facts remain valid only for this repository.
 
 # Outcome backlog and delivery strategy
 
@@ -13,9 +13,22 @@
 - **Retention:** no automated expiry/deletion is configured. Issue [#430](https://github.com/mojtaba-arvin/video-service/issues/430) was closed by the repository owner on 2026-12-22 without approving a time-based retention/legal-hold policy; preserve published version tags and digests.
 - **Still independent of this release:** staging identity/KMS/monitoring/rollback, authoritative cross-host worker-death evidence, receiver-owned webhook deduplication, disk quotas/reaper activation, representative GPU/codec/corpus and edge hardware acceptance remain separate gates. The release does not enable disabled-by-default durable dispatch/admission/reapers or claim those deployments are accepted.
 
+## Milestone alignment — 2026-12-23
+
+The milestone lifecycle follows [Engineering Decision Document v2](../architecture/video-intelligence-infrastructure-v2.md). The only active provider milestone is M2; the other milestones below are closed and are not reopened by the separate Analysis Engine roadmap.
+
+| Milestone | Status | Scope and current disposition |
+|---|---|---|
+| M1 — Operational VOD | Closed | Existing provider/VOD operational baseline. Preserve its accepted behavior; no new Analysis Engine responsibilities are added here. |
+| M2 — Transcode Provider Adapter Contract | **Active** | Mandatory provider-side versioned gRPC contract and adapter. [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613) is the implementation task; [Issue #620](https://github.com/mojtaba-arvin/video-service/issues/620) tracks the boundary/documentation correction. |
+| M3 — Cost & QoE Evidence | Closed | Historical research/evidence remains preserved; it is not the active provider implementation queue. |
+| M4 — Delivery Extensions | Closed | Edge/JIT delivery extensions remain research/optional scope, not active execution work. |
+
+The Analysis Engine P0–P5 sequence is a separate roadmap and does not change these provider milestone states. Do not mark M2 complete until #613's acceptance criteria, including the T1.7 cross-repository smoke test, are satisfied.
+
 ## Current execution status — 2026-12-23
 
-The v0.2.0 release is complete and publicly pull-verified by immutable digest. The current implementation/architecture gates below remain independent of release publication; do not activate optional runtime paths based on a successful release alone. Issue #430 was closed by the repository owner on 2026-12-22. No time-based retention or legal-hold policy was approved; the conservative default remains no automated expiry/deletion and preservation of published version tags/digests. Any future time-based cleanup policy should be tracked in a new owner-approved issue.
+The v0.2.0 release is complete and publicly pull-verified by immutable digest. It does not deliver the separate Engine or the mandatory provider adapter contract in #613. Keep #613 active in M2 until its own acceptance criteria pass. The current implementation/architecture gates below remain independent of release publication; do not activate optional runtime paths based on a successful release alone. Issue #430 was closed by the repository owner on 2026-12-22. No time-based retention or legal-hold policy was approved; the conservative default remains no automated expiry/deletion and preservation of published version tags/digests. Any future time-based cleanup policy should be tracked in a new owner-approved issue.
 
 
 ## Historical live reconciliation — 2026-12-22
@@ -124,7 +137,7 @@ Do not delay an independently useful capability just because another outcome lan
 The original umbrella [Issue #54](https://github.com/mojtaba-arvin/video-service/issues/54) is closed and is not the active engineering queue. The live repository backlog is intentionally narrow:
 
 - **Provider implementation:** [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613) — implement and test the versioned Transcode Provider adapter contract against the existing gRPC/domain services. This is the remaining provider-side implementation task; it must not pull Analysis Engine internals into this repository.
-- **Documentation audit record:** [Issue #618](https://github.com/mojtaba-arvin/video-service/issues/618) / [PR #619](https://github.com/mojtaba-arvin/video-service/pull/619). This documentation-only pass aligns authority, current status, ADR numbering and operational records; it is not provider implementation backlog.
+- **v2 boundary documentation:** [Issue #620](https://github.com/mojtaba-arvin/video-service/issues/620) / [PR #621](https://github.com/mojtaba-arvin/video-service/pull/621). This pass makes provider-side #613 mandatory and aligns the cross-repository contract; the earlier repository documentation audit is [Issue #618](https://github.com/mojtaba-arvin/video-service/issues/618) / [PR #619](https://github.com/mojtaba-arvin/video-service/pull/619).
 - **Machine-maintained state:** [Issue #617](https://github.com/mojtaba-arvin/video-service/issues/617) carries the `bootstrap:state` label and is automatically maintained. It is not product work and must not be edited manually.
 
 All former implementation Issues listed in the historical portfolio below have been closed or superseded during backlog reconciliation. Their closure records the repository execution decision; it does not mean external acceptance passed. The following capabilities and gaps describe current provider state, not open Issues:

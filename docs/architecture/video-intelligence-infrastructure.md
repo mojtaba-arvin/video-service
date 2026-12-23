@@ -1,11 +1,11 @@
-> **Authoritative target architecture.** This is the maintainer-supplied Engineering Decision Document, preserved verbatim from the source provided on 2026-12-22. It is the binding design baseline for the greenfield Video Intelligence Analysis Engine. It is not a statement that these components are already implemented in this repository. For the existing `video-service` provider boundary, see [ADR 0023](../decisions/0023-greenfield-video-intelligence-analysis-engine.md). Existing implementation status is documented separately in [current state](current-state.md).
+> **Authoritative Analysis Engine technical architecture.** This document preserves the original technical design and its seven commitments, 13-consumer target, five consumption patterns, data/evidence/cost model and P0–P5 sequence. Its cross-repository boundary and provider obligations are superseded and governed by [Engineering Decision Document v2](video-intelligence-infrastructure-v2.md). The Engine remains greenfield; this document is not evidence that it has been implemented. Provider implementation status is recorded separately in [current state](current-state.md).
 
 # Engineering Decision Document
 ## Video Intelligence Infrastructure — Build-from-Scratch Architecture
 
 **Document status:** Decision-ready. All critical-path choices are closed.  
 **Audience:** Project owner, maintainers, infrastructure engineers.  
-**Baseline:** Greenfield. No legacy migration path is required. The existing `video-service` is treated as an external Transcode Provider, not as a dependency of the new Analysis Engine.  
+**Baseline:** Greenfield. No legacy migration path is required. `video-service` is an independently operated external Transcode Provider, not the Engine's legacy foundation or shared runtime. It is nevertheless the required provider integration for transcode/preprocessing steps and may be called only through the versioned contract defined by [Decision Document v2](video-intelligence-infrastructure-v2.md).  
 **Target:** A Video Intelligence Infrastructure that delivers **extreme speed, drastically low cost, high stability, and effortless debuggability** from day one, while structurally accommodating all 13 Selected Repository consumption patterns without future migration.  
 **Non-negotiables:** Cost attribution per Artifact · Worker crash recovery · Hard resource boundaries · Every Extraction traceable to source evidence.
 
@@ -14,7 +14,7 @@
 
 ## 1.1 What is being built
 
-A **greenfield Analysis Engine** whose input is raw video and whose output is **evidence-backed, schema-validated structured data**. Transcoding and packaging are **not** Phase 1 responsibilities; they are downstream concerns handled by a separate system or by the existing `video-service` exposed as an Adapter.
+A **greenfield Analysis Engine** whose input is raw video and whose output is **evidence-backed, schema-validated structured data**. P0/P1 analysis processes raw inputs without requiring provider transcoding. When a later phase requires preprocessing, transcoding or packaging, the Engine uses the mandatory versioned gRPC Transcode Provider contract implemented by `video-service` under #613. It must not call provider internals or implement a parallel transcode path.
 
 The architecture is organized around **seven architectural commitments**, each closed with evidence:
 
@@ -30,6 +30,8 @@ The architecture is organized around **seven architectural commitments**, each c
 
 
 # 2. Target Architecture (Decided, Not Illustrative)
+
+> **Cross-repository dependency:** The Analysis Engine technical architecture below does not remove the provider obligation. `video-service` must implement #613 in active milestone M2. P0/P1 can proceed on raw inputs; P2 visual preprocessing and P5 product integrations depend on the versioned provider contract. See [Engineering Decision Document v2](video-intelligence-infrastructure-v2.md) for the binding boundary, operation set, acceptance gates and execution ordering.
 
 ## 2.1 Logical Component Diagram
 
@@ -258,7 +260,7 @@ systemd-run --user --scope \
 
 **The Phase 1 Analysis Engine does not transcode.** Its input is raw video; its output is Artifacts. The only AV1-related decision in Phase 1 is that **thumbnail and preview-clip generation uses AV1 encoding** where the consumer supports it, so preview CDN costs are optimal from day one.
 
-**The existing `video-service` is registered as a Transcode Provider Adapter.** When the Analysis Engine needs a pre-processed input, it calls `video-service` via gRPC rather than invoking FFmpeg directly. This keeps `video-service` untouched and prevents a forced migration.
+**The existing `video-service` is the Transcode Provider.** Its internal Celery/FFmpeg pipeline remains independently operated, but `video-service` must implement the versioned gRPC contract and adapter in mandatory Issue #613. The Analysis Engine invokes only that public contract; this additive provider-side change is required and does not migrate the provider's internal orchestration.
 
 
 # 7. Embedding & Retrieval: EmbeddingGemma 2 + Qdrant

@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-This is the canonical index of accepted and proposed architecture decisions for the video-service product. ADR identifiers are unique; do not reuse an identifier. Status describes the repository decision/implementation boundary, not production readiness. The full [Video Intelligence Infrastructure architecture](../architecture/video-intelligence-infrastructure.md) is the authoritative target design for the separate greenfield Analysis Engine; ADR 0023 records only its boundary with this repository and is subordinate to that source document.
+This is the canonical index of accepted and proposed architecture decisions for the video-service product. ADR identifiers are unique; do not reuse an identifier. Status describes the repository decision/implementation boundary, not production readiness. [Engineering Decision Document v2](../architecture/video-intelligence-infrastructure-v2.md) is authoritative for the two-system boundary and mandatory provider-side Issue #613. The [Video Intelligence Infrastructure architecture](../architecture/video-intelligence-infrastructure.md) remains authoritative for the separate greenfield Analysis Engine's technical design; ADR 0023 records the boundary and defers to v2.
 
 ## Product and runtime decisions
 
