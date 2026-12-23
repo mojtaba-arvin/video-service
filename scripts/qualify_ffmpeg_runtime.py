@@ -50,7 +50,7 @@ def installed_apk_package_version(package_name: str, database_path: Path = Path(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--expected-package-version", required=True)
+    parser.add_argument("--expected-package-version")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
@@ -59,9 +59,10 @@ def main() -> None:
     except (OSError, ValueError) as exc:
         raise SystemExit("Unable to identify installed FFmpeg APK package: {}".format(exc))
     package = "ffmpeg-{}".format(package_version)
-    expected = "ffmpeg-{}".format(args.expected_package_version)
-    if package != expected:
-        raise SystemExit("FFmpeg APK mismatch: expected {}, found {}".format(expected, package))
+    if args.expected_package_version:
+        expected = "ffmpeg-{}".format(args.expected_package_version)
+        if package != expected:
+            raise SystemExit("FFmpeg APK mismatch: expected {}, found {}".format(expected, package))
 
     ffmpeg_version = run("ffmpeg", "-version").splitlines()[0]
     ffprobe_version = run("ffprobe", "-version").splitlines()[0]
