@@ -355,6 +355,11 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                     owner_status["stages"][0]["artifacts"][0]["uri"],
                     artifact_uris[owner_job],
                 )
+                with self.assertRaises(TranscodeProviderError) as artifact_status_error:
+                    service.get_status(owner_job, principals["tenant-b"])
+                self.assertEqual(
+                    artifact_status_error.exception.code, "NOT_FOUND"
+                )
                 parsed_key = artifact_uris[owner_job].split("/", 3)[-1]
                 with self.assertRaises(AuthorizationError):
                     authorize_tenant_storage_reference(
