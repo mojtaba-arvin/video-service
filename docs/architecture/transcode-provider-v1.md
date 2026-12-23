@@ -44,11 +44,11 @@ V1 accepts exactly one output profile per job. A request must exactly match an e
 |---|---|---|
 | H.264 | HLS, DASH | 144p, 240p, 360p, 480p, 720p, 1080p, 2k, 4k |
 | HEVC | HLS, DASH | 144p, 240p, 360p, 480p, 720p, 1080p, 2k, 4k |
-| VP9 | HLS, DASH | 144p, 240p, 360p, 480p, 720p, 1080p, 2k, 4k |
+
 
 The exact dimensions and bitrates are sourced from the provider's `Resolutions.QUALITIES` registry and returned in `GetCapabilities`. Consumers must use those returned values rather than hardcoding a bitrate table. An `audio_bitrate_bps` value of zero selects the advertised default for the selected resolution.
 
-**Not advertised in v1:** AV1 and standalone CMAF packaging. Requests for them fail with `INVALID_INPUT`; the provider does not silently substitute another codec or packaging format.
+**Not advertised in v1:** AV1, VP9, and standalone CMAF packaging. VP9 remains unavailable until runtime/packaging qualification is recorded under #623. Requests for them fail with `INVALID_INPUT`; the provider does not silently substitute another codec or packaging format.
 
 The provider chooses a deterministic manifest key under the tenant output prefix using the tenant and idempotency key. A completed job returns provider-owned manifest URI(s), currently `s3://` references. The provider does not expose internal staging paths.
 
