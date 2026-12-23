@@ -10,6 +10,8 @@ from compare_ffmpeg_runtime_qualification import compare
 
 
 BASE_IMAGE = "sha256:" + ("a" * 64)
+BASELINE_REVISION = "1" * 40
+CURRENT_REVISION = "2" * 40
 
 
 def runtime(package="ffmpeg-6.1.2-r2"):
@@ -42,54 +44,54 @@ class TestFfmpegRuntimeReproducibility(unittest.TestCase):
     def test_comparison_records_before_after_and_reproducibility(self):
         report = compare(
             runtime("ffmpeg-6.1.2-r2"),
-            metrics(1000, 100, "baseline"),
+            metrics(1000, 100, BASELINE_REVISION),
             runtime(),
-            metrics(1005, 80, "current"),
+            metrics(1005, 80, CURRENT_REVISION),
             runtime(),
-            metrics(1000, 110, "current"),
+            metrics(1000, 110, CURRENT_REVISION),
         )
         self.assertTrue(report["reproducibility"]["passed"])
         self.assertEqual(report["before_after"]["image_size_delta_bytes"], 0)
         self.assertEqual(
             report["before_after"]["no_cache_build_duration_delta_seconds"], 10
         )
-        self.assertEqual(report["baseline"]["source_revision"], "baseline")
-        self.assertEqual(report["current_no_cache_rebuild"]["source_revision"], "current")
+        self.assertEqual(report[BASELINE_REVISION]["source_revision"], BASELINE_REVISION)
+        self.assertEqual(report["current_no_cache_rebuild"]["source_revision"], CURRENT_REVISION)
 
     def test_runtime_manifest_mismatch_fails_reproducibility(self):
         rebuild = runtime()
         rebuild["encoders"] = ["libx265"]
         with self.assertRaises(ValueError):
             compare(
-                runtime(), metrics(1000, 100, "baseline"),
-                runtime(), metrics(1000, 100, "current"),
-                rebuild, metrics(1000, 100, "current"),
+                runtime(), metrics(1000, 100, BASELINE_REVISION),
+                runtime(), metrics(1000, 100, CURRENT_REVISION),
+                rebuild, metrics(1000, 100, CURRENT_REVISION),
             )
 
     def test_different_base_image_digest_fails_reproducibility(self):
-        rebuild_metrics = metrics(1000, 100, "current")
+        rebuild_metrics = metrics(1000, 100, CURRENT_REVISION)
         rebuild_metrics["base_image_digest"] = "sha256:" + ("b" * 64)
         with self.assertRaises(ValueError):
             compare(
-                runtime(), metrics(1000, 100, "baseline"),
-                runtime(), metrics(1000, 100, "current"),
+                runtime(), metrics(1000, 100, BASELINE_REVISION),
+                runtime(), metrics(1000, 100, CURRENT_REVISION),
                 runtime(), rebuild_metrics,
             )
 
     def test_rebuild_size_outside_tolerance_fails(self):
         with self.assertRaises(ValueError):
             compare(
-                runtime(), metrics(1000, 100, "baseline"),
-                runtime(), metrics(1000, 100, "current"),
-                runtime(), metrics(1020, 100, "current"),
+                runtime(), metrics(1000, 100, BASELINE_REVISION),
+                runtime(), metrics(1000, 100, CURRENT_REVISION),
+                runtime(), metrics(1020, 100, CURRENT_REVISION),
             )
 
     def test_unpinned_current_runtime_fails(self):
         with self.assertRaises(ValueError):
             compare(
-                runtime(), metrics(1000, 100, "baseline"),
-                runtime("ffmpeg-7.0-r0"), metrics(1000, 100, "current"),
-                runtime("ffmpeg-7.0-r0"), metrics(1000, 100, "current"),
+                runtime(), metrics(1000, 100, BASELINE_REVISION),
+                runtime("ffmpeg-7.0-r0"), metrics(1000, 100, CURRENT_REVISION),
+                runtime("ffmpeg-7.0-r0"), metrics(1000, 100, CURRENT_REVISION),
             )
 
 
@@ -100,9 +102,9 @@ class TestFfmpegRuntimeReproducibility(unittest.TestCase):
             ValueError, "current runtime manifest schema_version must be 1"
         ):
             compare(
-                runtime(), metrics(1000, 100, "baseline"),
-                current, metrics(1000, 100, "current"),
-                runtime(), metrics(1000, 100, "current"),
+                runtime(), metrics(1000, 100, BASELINE_REVISION),
+                current, metrics(1000, 100, CURRENT_REVISION),
+                runtime(), metrics(1000, 100, CURRENT_REVISION),
             )
 
     def test_missing_stable_field_in_matching_manifests_fails(self):
@@ -115,21 +117,41 @@ class TestFfmpegRuntimeReproducibility(unittest.TestCase):
             "current runtime manifest is missing stable fields: encoders",
         ):
             compare(
+                runtime(), metrics(1000, 100, BASELINE_REVISION),
+                current, metrics(1000, 100, CURRENT_REVISION),
+                rebuild, metrics(1000, 100, CURRENT_REVISION),
+            )
+
+    def test_baseline_and_current_revisions_must_differ(self):
+        with self.assertRaisesRegex(
+            ValueError, "baseline and current source revisions must differ"
+        ):
+            compare(
+                runtime(), metrics(1000, 100, CURRENT_REVISION),
+                runtime(), metrics(1000, 100, CURRENT_REVISION),
+                runtime(), metrics(1000, 100, CURRENT_REVISION),
+            )
+
+    def test_source_revision_must_be_a_full_commit_sha(self):
+        with self.assertRaisesRegex(
+            ValueError, "baseline source revision must be a full commit SHA"
+        ):
+            compare(
                 runtime(), metrics(1000, 100, "baseline"),
-                current, metrics(1000, 100, "current"),
-                rebuild, metrics(1000, 100, "current"),
+                runtime(), metrics(1000, 100, CURRENT_REVISION),
+                runtime(), metrics(1000, 100, CURRENT_REVISION),
             )
 
     def test_missing_baseline_source_revision_fails(self):
-        baseline_metrics = metrics(1000, 100, "baseline")
+        baseline_metrics = metrics(1000, 100, BASELINE_REVISION)
         del baseline_metrics["source_revision"]
         with self.assertRaisesRegex(
             ValueError, "baseline source revision is missing"
         ):
             compare(
                 runtime(), baseline_metrics,
-                runtime(), metrics(1000, 100, "current"),
-                runtime(), metrics(1000, 100, "current"),
+                runtime(), metrics(1000, 100, CURRENT_REVISION),
+                runtime(), metrics(1000, 100, CURRENT_REVISION),
             )
 
 
