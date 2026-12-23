@@ -99,7 +99,7 @@ def compare(
         },
         "reproducibility": {
             "runtime_manifest_equal": True,
-            "base_image_digestentity_equal": True,
+            "base_image_digest_equal": True,
             "image_size_delta_percent": round(reproducibility_size_delta_percent, 4),
             "image_size_tolerance_percent": size_tolerance_percent,
             "passed": True,
