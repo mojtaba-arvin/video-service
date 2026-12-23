@@ -2,6 +2,7 @@
 
 import os
 import unittest
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -17,7 +18,8 @@ try:
         TranscodeProvider,
         _failed_job_error,
     )
-    from video_streaming.workflows.transcode_provider import (
+    from video_streaming.workflows.tracing import SpanKind
+from video_streaming.workflows.transcode_provider import (
         TranscodeProviderError,
         get_supported_output_profiles,
     )
@@ -659,6 +661,57 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         finally:
             channel.close()
             server.stop(grace=0).wait(timeout=3)
+
+    def test_status_and_cancel_create_tenant_scoped_server_spans(self):
+        job_id = "11111111-1111-4111-8111-111111111111"
+        traceparent = (
+            "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        )
+        self.application.get_status.return_value = {
+            "status": "QUEUED",
+            "reference_id": "caller-reference",
+            "events": [],
+            "stages": [],
+        }
+        self.application.cancel.return_value = SimpleNamespace(
+            status="QUEUED", requested=False
+        )
+        spans = []
+
+        @contextmanager
+        def capture_span(name, attributes=None, headers=None, kind=None):
+            spans.append((name, attributes, headers, kind))
+            yield None
+
+        with patch.object(
+            self.servicer,
+            "_trace_context_from_rpc",
+            return_value={"traceparent": traceparent},
+        ), patch(
+            "video_streaming.grpc.servicers.transcode_provider.workflow_span",
+            side_effect=capture_span,
+        ):
+            self.servicer.GetTranscodeStatus(
+                transcode_provider_pb2.GetTranscodeStatusRequest(
+                    tenant_id="tenant-a", job_id=job_id
+                ),
+                self.context,
+            )
+            self.servicer.CancelTranscode(
+                transcode_provider_pb2.CancelTranscodeRequest(
+                    tenant_id="tenant-a", job_id=job_id
+                ),
+                self.context,
+            )
+
+        self.assertEqual(
+            [span[0] for span in spans],
+            ["workflow.provider.status", "workflow.provider.cancel"],
+        )
+        for name, attributes, headers, kind in spans:
+            self.assertEqual(attributes, {"job.id": job_id})
+            self.assertEqual(headers, {"traceparent": traceparent})
+            self.assertEqual(kind, SpanKind.SERVER)
 
     def test_cross_tenant_status_is_hidden_as_not_found(self):
         response = self.servicer.GetTranscodeStatus(
