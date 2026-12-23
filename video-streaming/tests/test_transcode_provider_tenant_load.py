@@ -47,7 +47,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
             tenant_id=tenant_id,
             scopes=frozenset(scopes),
             roles=frozenset(),
-            authentication_method="synthetic",
+            authentication_method="bearer",
             expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
         )
 
