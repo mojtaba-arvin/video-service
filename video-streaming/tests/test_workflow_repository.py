@@ -238,7 +238,7 @@ class WorkflowRepositoryTests(unittest.TestCase):
                     "operation": "video.input.analyze",
                     "stage_key": "provider-root",
                     "depends_on": [],
-                    "parameters": {},
+                    "parameters": {"input_name": "source"},
                     "retry_policy": {
                         "max_attempts": 3,
                         "backoff": "exponential",
