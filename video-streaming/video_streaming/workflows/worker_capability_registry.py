@@ -11,6 +11,8 @@ import json
 import logging
 import os
 import platform
+import re
+import time
 import uuid
 from pathlib import Path
 from typing import Dict, Iterable, Optional
@@ -103,10 +105,13 @@ def register_worker_capabilities(
     now_unix: Optional[float] = None,
 ) -> Dict[str, object]:
     """Run bounded profile smoke tests and atomically publish a worker registry."""
-    config = _settings(config)
-    path = _registry_path(config)
+    try:
+        config = _settings(config)
+        path = _registry_path(config)
+    except (ValueError, OSError):
+        return {"status": "unavailable", "reason": "registry path is not configured"}
     image_identity = getattr(config, "VIDEO_SERVICE_IMAGE_IDENTITY", "")
-    if not isinstance(image_identity, str) or not image_identity.startswith("sha256:"):
+    if not isinstance(image_identity, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_identity):
         _remove_registry(path)
         return {"status": "unavailable", "reason": "immutable image identity is not configured"}
 
@@ -117,9 +122,9 @@ def register_worker_capabilities(
             return {"status": "unavailable", "reason": "no capability profile IDs are configured"}
         try:
             profiles = _default_profiles(profile_ids)
-        except ImportError:
+        except Exception:
             _remove_registry(path)
-            return {"status": "unavailable", "reason": "provider v1 profile catalog is not installed"}
+            return {"status": "unavailable", "reason": "provider v1 profile catalog is not available"}
     profile_list = list(profiles)
     if not profile_list:
         _remove_registry(path)
@@ -138,7 +143,7 @@ def register_worker_capabilities(
             generated_at_unix=generated,
         )
         document["last_heartbeat_unix"] = (
-            float(generated) if generated is not None else __import__("time").time()
+            float(generated) if generated is not None else time.time()
         )
         document["worker_registration_id"] = uuid.uuid4().hex
         _atomic_write(path, document)
@@ -176,8 +181,8 @@ def refresh_worker_capability_heartbeat(
 
 
 def unregister_worker_capabilities(config=None) -> None:
-    config = _settings(config)
     try:
+        config = _settings(config)
         _remove_registry(_registry_path(config))
     except ValueError:
         return
@@ -188,11 +193,11 @@ def load_verified_runtime_capabilities(
     now_unix: Optional[float] = None,
 ):
     """Load only exact-image, exact-FFmpeg, fresh, live-worker verified profiles."""
-    config = _settings(config)
-    image_identity = getattr(config, "VIDEO_SERVICE_IMAGE_IDENTITY", "")
-    if not isinstance(image_identity, str) or not image_identity.startswith("sha256:"):
-        return []
     try:
+        config = _settings(config)
+        image_identity = getattr(config, "VIDEO_SERVICE_IMAGE_IDENTITY", "")
+        if not isinstance(image_identity, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_identity):
+            return []
         path = _registry_path(config)
         document = json.loads(path.read_text(encoding="utf-8"))
         ffmpeg_version = _current_ffmpeg_version()
@@ -224,12 +229,21 @@ def connect_worker_capability_signals() -> None:
 
 
 def _on_worker_ready(sender=None, **kwargs):
-    register_worker_capabilities()
+    try:
+        register_worker_capabilities()
+    except Exception:
+        logger.exception("FFmpeg capability registration hook failed closed")
 
 
 def _on_heartbeat_sent(sender=None, **kwargs):
-    refresh_worker_capability_heartbeat()
+    try:
+        refresh_worker_capability_heartbeat()
+    except Exception:
+        logger.warning("FFmpeg capability heartbeat refresh failed closed")
 
 
 def _on_worker_shutdown(sender=None, **kwargs):
-    unregister_worker_capabilities()
+    try:
+        unregister_worker_capabilities()
+    except Exception:
+        logger.warning("FFmpeg capability unregister hook failed closed")
