@@ -9627,8 +9627,6 @@ class WorkflowRepository:
                     if recent_submissions >= quota_policy.max_submissions_per_minute:
                         from video_streaming.workflows.domain import (
                             TenantQuotaExceeded,
-                        )
-                        from video_streaming.workflows.domain import (
                             TenantSubmissionRateExceeded,
                         )
                         raise TenantSubmissionRateExceeded(
