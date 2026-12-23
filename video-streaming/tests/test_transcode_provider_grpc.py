@@ -177,6 +177,25 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
             response.unsupported_packaging_formats,
         )
 
+    def test_submit_rejects_explicit_unspecified_lifecycle_hint(self):
+        request = transcode_provider_pb2.SubmitTranscodeRequest(
+            tenant_id="tenant-a",
+            input_uri="s3://source/incoming/video.mp4",
+            idempotency_key="client-key-lifecycle-hint",
+            lifecycle_hint=(
+                transcode_provider_pb2.ARTIFACT_LIFECYCLE_HINT_UNSPECIFIED
+            ),
+        )
+        request.output_profile.CopyFrom(self.profile_request())
+        self.assertTrue(request.HasField("lifecycle_hint"))
+        response = self.servicer.SubmitTranscode(request, self.context)
+        self.assertTrue(response.HasField("error"))
+        self.assertEqual(
+            response.error.code,
+            transcode_provider_pb2.TRANSCODE_ERROR_CODE_INVALID_INPUT,
+        )
+        self.application.submit.assert_not_called()
+
     def test_submit_returns_durable_job_id_and_actual_replay_state(self):
         job_id = "11111111-1111-4111-8111-111111111111"
         self.application.submit.return_value = SimpleNamespace(
