@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
 from video_streaming import settings
+from video_streaming.core.constants import CacheKeysTemplates
 from video_streaming.ffmpeg.constants import VideoEncodingFormats
 from video_streaming.ffmpeg.constants.resolutions import Resolutions
 from video_streaming.ffmpeg.webhook_transport import (
@@ -46,7 +47,7 @@ DEFAULT_REFERENCE_ID = "transcode-provider:v1"
 CONTRACT_VERSION = "v1"
 COMPATIBILITY_WINDOW_DAYS = 365
 DEPRECATION_NOTICE_DAYS = 90
-OUTPUT_ID = "p0"
+OUTPUT_ID = CacheKeysTemplates.PLAYLIST_OUTPUT_ID.format(number=0)
 
 RESOURCE_BUDGET_POLICY = (
     "Caller-specific CPU and memory ceilings are not enforceable in provider "
