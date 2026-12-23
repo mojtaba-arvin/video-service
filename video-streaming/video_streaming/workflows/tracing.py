@@ -10,8 +10,8 @@ import queue
 import re
 import threading
 import time
-from contextvars import ContextVar
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
 
 try:
