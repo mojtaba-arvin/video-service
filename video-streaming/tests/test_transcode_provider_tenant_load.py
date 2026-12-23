@@ -364,7 +364,9 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                     owner_status["stages"][0]["artifacts"][0]["uri"],
                     artifact_uris[owner_job],
                 )
-                with self.assertRaises(TranscodeProviderError) as artifact_status_error:
+                with self.assertRaises(
+                    TranscodeProviderError
+                ) as artifact_status_error:
                     service.get_status(owner_job, principals["tenant-b"])
                 self.assertEqual(
                     artifact_status_error.exception.code, "NOT_FOUND"
