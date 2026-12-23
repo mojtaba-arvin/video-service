@@ -1,6 +1,6 @@
 # Video Service
 
-> **Architecture authority:** The binding target design for the greenfield Video Intelligence Analysis Engine is [Video Intelligence Infrastructure — Build-from-Scratch Architecture](docs/architecture/video-intelligence-infrastructure.md). That Engine is a separate system. This repository is its external VOD/transcoding provider, not the Engine implementation. See [the architecture authority and contradiction audit](docs/architecture/architecture-authority-and-contradiction-audit.md).
+> **Architecture authority:** [Engineering Decision Document v2](docs/architecture/video-intelligence-infrastructure-v2.md) closes the boundary between this repository and the separate greenfield Video Intelligence Analysis Engine. This repository is the external Transcode Provider and **must implement Issue #613**; separation does not mean “no changes here.” The Engine's technical design remains in [Video Intelligence Infrastructure](docs/architecture/video-intelligence-infrastructure.md). See the [authority and contradiction audit](docs/architecture/architecture-authority-and-contradiction-audit.md).
 
 A self-hostable asynchronous video-on-demand (VOD) processing service. It accepts video work through gRPC, schedules processing with Celery, executes media operations with FFmpeg/FFprobe, and stores source and published artifacts in S3-compatible object storage.
 
@@ -56,7 +56,8 @@ Do not infer production readiness from a green unit test, a container build, or 
 
 - [Documentation index](docs/README.md)
 - [Local development with Docker Compose](docs/local-development.md)
-- [Authoritative Video Intelligence architecture](docs/architecture/video-intelligence-infrastructure.md)
+- [Engineering Decision Document v2 — mandatory provider boundary and #613](docs/architecture/video-intelligence-infrastructure-v2.md)
+- [Video Intelligence Analysis Engine technical architecture](docs/architecture/video-intelligence-infrastructure.md)
 - [Architecture authority and contradiction audit](docs/architecture/architecture-authority-and-contradiction-audit.md)
 - [Transcode Provider vision](docs/architecture/vision.md)
 - [Verified current-state architecture](docs/architecture/current-state.md)
