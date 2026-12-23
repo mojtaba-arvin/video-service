@@ -17,6 +17,7 @@ from video_streaming.ffmpeg.constants import VideoEncodingFormats
 from video_streaming.ffmpeg.constants.resolutions import Resolutions
 from video_streaming.ffmpeg.webhook_transport import (
     WebhookDestinationError,
+    WebhookTransportError,
     resolve_webhook_target,
 )
 from video_streaming.security import AuthorizationError
@@ -330,6 +331,8 @@ class TranscodeProviderApplicationService:
         self.repository = repository
         self.config = config
         self.secret_key_provider_factory = secret_key_provider_factory
+        self._secret_key_provider_checked = False
+        self._secret_key_provider = None
 
     def _repository(self, required=True):
         if self.repository is not None:
@@ -344,6 +347,8 @@ class TranscodeProviderApplicationService:
                     retryable=True,
                 ) from None
             return None
+        if repository is not None:
+            self.repository = repository
         if repository is None and required:
             raise TranscodeProviderError(
                 "PROVIDER_UNAVAILABLE",
@@ -351,6 +356,21 @@ class TranscodeProviderApplicationService:
                 retryable=True,
             )
         return repository
+
+    def _get_secret_key_provider(self):
+        if not self._secret_key_provider_checked:
+            try:
+                self._secret_key_provider = self.secret_key_provider_factory()
+            except Exception:
+                self._secret_key_provider = None
+            self._secret_key_provider_checked = True
+        if self._secret_key_provider is None:
+            raise TranscodeProviderError(
+                "PROVIDER_UNAVAILABLE",
+                "Callback secret encryption is not configured.",
+                retryable=False,
+            )
+        return self._secret_key_provider
 
     def _require_provider_ready(self, principal):
         if not getattr(self.config, "WORKFLOW_DURABLE_DISPATCH_ENABLED", False):
@@ -411,9 +431,9 @@ class TranscodeProviderApplicationService:
             output_namespace_available = False
 
         try:
-            self.secret_key_provider_factory()
+            self._get_secret_key_provider()
             callback_supported = True
-        except Exception:
+        except TranscodeProviderError:
             callback_supported = False
 
         reasons = []
@@ -503,10 +523,17 @@ class TranscodeProviderApplicationService:
                     "INVALID_INPUT",
                     "callback_url is not an allowed public HTTPS destination.",
                 ) from None
+            except WebhookTransportError:
+                raise TranscodeProviderError(
+                    "PROVIDER_UNAVAILABLE",
+                    "The provider could not resolve the callback destination.",
+                    retryable=True,
+                ) from None
             except Exception:
                 raise TranscodeProviderError(
-                    "INVALID_INPUT",
-                    "callback_url could not be safely resolved.",
+                    "PROVIDER_UNAVAILABLE",
+                    "The provider could not validate the callback destination.",
+                    retryable=True,
                 ) from None
 
         if callback_signing_secret:
@@ -530,7 +557,7 @@ class TranscodeProviderApplicationService:
 
         if callback_url:
             try:
-                key_provider = self.secret_key_provider_factory()
+                key_provider = self._get_secret_key_provider()
                 callback_envelope = prepare_secret(
                     callback_url,
                     SecretContext(
@@ -567,7 +594,6 @@ class TranscodeProviderApplicationService:
 
         normalized_request = {
             "video": {"bucket": input_bucket, "key": input_key},
-            "watermark": {"create_bucket": False},
             "playlists": [{
                 "output_id": OUTPUT_ID,
                 "bucket": output_bucket,
