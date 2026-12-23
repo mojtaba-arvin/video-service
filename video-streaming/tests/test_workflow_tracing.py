@@ -173,6 +173,30 @@ import video_streaming.workflows.relay
             "trace propagation headers",
         )
 
+    def test_process_context_carries_only_scoped_job_attempt_and_trace_ids(self):
+        job_id = "11111111-1111-4111-8111-111111111111"
+        attempt_id = "22222222-2222-4222-8222-222222222222"
+        traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        with tracing.workflow_span(
+            "workflow.stage.execute",
+            {"job.id": job_id, "attempt.id": attempt_id},
+            headers={"traceparent": traceparent},
+        ):
+            environment = tracing.process_context_environment()
+            metadata = tracing.process_correlation_metadata()
+            self.assertEqual(environment["VIDEO_SERVICE_JOB_ID"], job_id)
+            self.assertEqual(environment["VIDEO_SERVICE_ATTEMPT_ID"], attempt_id)
+            self.assertTrue(environment["TRACEPARENT"].startswith(
+                "00-0123456789abcdef0123456789abcdef-"
+            ))
+            self.assertEqual(metadata["job_id"], job_id)
+            self.assertEqual(metadata["attempt_id"], attempt_id)
+            self.assertEqual(
+                metadata["trace_id"], "0123456789abcdef0123456789abcdef"
+            )
+            self.assertNotIn("CALLBACK_SECRET_CANARY", repr(metadata))
+        self.assertEqual(tracing.process_context_environment(), {})
+
     def test_resumed_producer_span_keeps_kind_and_parent(self):
         from opentelemetry.trace import SpanKind
 
