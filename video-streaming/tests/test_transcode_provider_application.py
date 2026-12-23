@@ -95,6 +95,30 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
             ),
         )
 
+    def test_verified_profile_loader_uses_service_config_and_clock(self):
+        candidate = next(iter(get_supported_output_profiles()))
+        with patch(
+            "video_streaming.workflows.worker_capability_registry.load_verified_runtime_capabilities",
+            return_value=[{
+                "profile_id": candidate.profile_id,
+                "codec": candidate.codec,
+                "encoder": candidate.video_codec,
+                "width": candidate.width,
+                "height": candidate.height,
+                "pixel_format": "yuv420p",
+                "packaging": candidate.packaging,
+                "path": "software",
+                "status": "verified",
+                "smoke_test_id": "a" * 64,
+            }],
+        ) as loader:
+            profiles = get_verified_output_profiles(
+                config=self.config,
+                now_unix=1234,
+            )
+        self.assertEqual(profiles, (candidate,))
+        loader.assert_called_once_with(config=self.config, now_unix=1234)
+
     def test_s3_uri_parser_accepts_only_object_references(self):
         self.assertEqual(
             parse_s3_uri("s3://source/incoming/video%20one.mp4"),

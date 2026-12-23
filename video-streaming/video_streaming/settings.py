@@ -85,8 +85,7 @@ FFMPEG_CAPABILITY_PROFILE_IDS = env_config.get(
     "FFMPEG_CAPABILITY_PROFILE_IDS",
     default=(
         "h264-hls-144p,h264-dash-144p,"
-        "hevc-hls-144p,hevc-dash-144p,"
-        "vp9-hls-144p,vp9-dash-144p"
+        "hevc-hls-144p,hevc-dash-144p"
     ),
     cast=str,
 ).strip()

@@ -188,13 +188,16 @@ def get_supported_output_profiles():
     return SUPPORTED_OUTPUT_PROFILES
 
 
-def get_verified_output_profiles():
+def get_verified_output_profiles(config=settings, now_unix=None):
     """Return only fresh runtime profiles verified on the live worker image."""
     try:
         from video_streaming.workflows.worker_capability_registry import (
             load_verified_runtime_capabilities,
         )
-        records = load_verified_runtime_capabilities()
+        records = load_verified_runtime_capabilities(
+            config=config,
+            now_unix=now_unix,
+        )
     except Exception:
         return ()
 
@@ -485,7 +488,7 @@ class TranscodeProviderApplicationService:
                 retryable=True,
             ) from None
         if verified_profiles is None:
-            verified_profiles = get_verified_output_profiles()
+            verified_profiles = get_verified_output_profiles(config=self.config)
         if not verified_profiles:
             raise TranscodeProviderError(
                 "PROVIDER_UNAVAILABLE",
@@ -527,7 +530,7 @@ class TranscodeProviderApplicationService:
         ))
         repository = self._repository(required=False)
         repository_available = repository is not None
-        verified_profiles = get_verified_output_profiles()
+        verified_profiles = get_verified_output_profiles(config=self.config)
         quota_policy = None
         if repository is not None:
             try:
@@ -704,7 +707,7 @@ class TranscodeProviderApplicationService:
         if existing_job_id is not None:
             return SubmitJobResult(job_id=existing_job_id, created=False)
 
-        verified_profiles = get_verified_output_profiles()
+        verified_profiles = get_verified_output_profiles(config=self.config)
         self._require_provider_ready(principal, verified_profiles)
         profile = resolve_output_profile(
             output_profile.get("codec"),

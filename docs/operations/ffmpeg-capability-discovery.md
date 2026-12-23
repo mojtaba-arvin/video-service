@@ -51,11 +51,11 @@ registry. The gRPC process reads the same file on each capability/submission
 decision and fails closed if it is missing, stale or mismatched.
 
 Set `VIDEO_SERVICE_IMAGE_IDENTITY` to the exact OCI image digest at deploy
-time. The default profile allowlist qualifies the six 144p HLS/DASH software
-profiles for H.264, HEVC and VP9. Higher resolutions are not advertised unless
-they are added to `FFMPEG_CAPABILITY_PROFILE_IDS` and pass their own smoke
-tests. If the image digest or profile allowlist is missing, no profiles are
-registered.
+time. The default profile allowlist qualifies four 144p HLS/DASH software
+profiles for H.264 and HEVC. VP9 and AV1 are not in the provider-v1 candidate
+catalog. Higher resolutions are not advertised unless they are added to
+`FFMPEG_CAPABILITY_PROFILE_IDS` and pass their own smoke tests. If the image
+digest or profile allowlist is missing, no profiles are registered.
 
 ## Safety and boundedness
 
