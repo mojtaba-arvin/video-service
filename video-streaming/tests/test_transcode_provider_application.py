@@ -1,5 +1,7 @@
 """Tests for the external Transcode Provider application adapter."""
 
+import hashlib
+import json
 import re
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -285,6 +287,43 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
         self.assertEqual(output_reference[1], "deliverables")
         self.assertIn("tenant-a/transcode-provider/v1/", output_reference[2])
         self.assertTrue(output_reference[2].endswith("/master.m3u8"))
+
+    @patch("video_streaming.workflows.transcode_provider.build_vod_execution_plan")
+    @patch("video_streaming.workflows.transcode_provider.SubmitJobService")
+    def test_omitted_lifecycle_hint_preserves_legacy_idempotency_fingerprint(
+        self, submit_service_class, build_plan
+    ):
+        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        submit_service_class.return_value.execute.return_value = SimpleNamespace(
+            job_id="job-without-lifecycle-hint", created=True
+        )
+        storage_entries, storage_authorization = self.provider_patches()
+        with storage_entries, storage_authorization:
+            self.service.submit(
+                principal=self.principal,
+                tenant_id="tenant-a",
+                input_uri="s3://source/incoming/video.mp4",
+                output_profile=self.profile_request,
+                idempotency_key="legacy-client-key",
+                client_reference_id="catalog-ingest-42",
+            )
+        command = submit_service_class.return_value.execute.call_args.args[0]
+        legacy_fingerprint = {
+            "contract_version": "v1",
+            "tenant_id": "tenant-a",
+            "input": {"bucket": "source", "key": "incoming/video.mp4"},
+            "profile": self.profile.to_contract_dict(),
+            "callback_url_sha256": None,
+            "callback_signing_secret_sha256": None,
+            "reference_id": "catalog-ingest-42",
+        }
+        expected = hashlib.sha256(json.dumps(
+            legacy_fingerprint,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
+        self.assertEqual(command.request_hash, expected)
+        self.assertNotIn("lifecycle_hint", command.metadata)
 
     def test_submit_rejects_unknown_lifecycle_hint(self):
         with self.assertRaises(TranscodeProviderError) as caught:
