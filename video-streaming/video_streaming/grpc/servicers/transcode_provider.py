@@ -271,10 +271,24 @@ def _output_resource_usage(snapshot):
     peak_values = []
     gpu_values = []
     input_duration = None
-    output_artifact_ids = []
-    seen_output_artifact_ids = set()
+    output_artifacts, output_measurement_complete = (
+        _latest_output_artifact_records(snapshot)
+    )
+    output_artifact_ids = [item["id"] for item in output_artifacts]
     output_sizes = []
-    output_measurement_complete = True
+    for artifact in output_artifacts:
+        artifact_metadata = artifact.get("metadata") or {}
+        size = artifact.get("size_bytes")
+        if (
+            not isinstance(artifact_metadata, dict)
+            or artifact_metadata.get("readback_verified") is not True
+            or isinstance(size, bool)
+            or not isinstance(size, int)
+            or size <= 0
+        ):
+            output_measurement_complete = False
+            continue
+        output_sizes.append(size)
 
     for stage in stages:
         if not isinstance(stage, dict):
@@ -309,67 +323,6 @@ def _output_resource_usage(snapshot):
                     )
                     if duration is not None:
                         input_duration = duration
-
-        if (
-            operation.startswith("video.input.")
-            or operation.startswith("video.inputs.")
-        ):
-            continue
-
-        output_artifacts = [
-            item for item in (stage.get("artifacts") or [])
-            if isinstance(item, dict)
-            and item.get("type") in (
-                "media_file", "streaming_manifest", "package_manifest"
-            )
-            and str(item.get("status") or "").upper()
-            in ("AVAILABLE", "PUBLISHED")
-        ]
-        if any(
-            not isinstance(item.get("attempt_id"), str)
-            or item.get("attempt_id") not in attempt_by_id
-            for item in output_artifacts
-        ):
-            output_measurement_complete = False
-        available_artifacts = [
-            item for item in output_artifacts
-            if isinstance(item.get("attempt_id"), str)
-            and item.get("attempt_id") in attempt_by_id
-        ]
-        if not available_artifacts:
-            continue
-
-        latest_attempt_id = max(
-            {item["attempt_id"] for item in available_artifacts},
-            key=lambda attempt_id: int(
-                attempt_by_id[attempt_id].get("number") or 0
-            ),
-        )
-        latest_artifacts = [
-            item for item in available_artifacts
-            if item.get("attempt_id") == latest_attempt_id
-        ]
-        for artifact in latest_artifacts:
-            artifact_id = artifact.get("id")
-            if not isinstance(artifact_id, str) or not artifact_id:
-                output_measurement_complete = False
-                continue
-            if artifact_id in seen_output_artifact_ids:
-                continue
-            seen_output_artifact_ids.add(artifact_id)
-            output_artifact_ids.append(artifact_id)
-            artifact_metadata = artifact.get("metadata") or {}
-            size = artifact.get("size_bytes")
-            if (
-                not isinstance(artifact_metadata, dict)
-                or artifact_metadata.get("readback_verified") is not True
-                or isinstance(size, bool)
-                or not isinstance(size, int)
-                or size <= 0
-            ):
-                output_measurement_complete = False
-                continue
-            output_sizes.append(size)
 
     unique_attempt_ids = list(dict.fromkeys(attempts))
     usage.attempt_ids.extend(unique_attempt_ids)
