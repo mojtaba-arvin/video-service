@@ -9117,12 +9117,13 @@ class WorkflowRepository:
                 "payload": deepcopy(row.payload_json),
             } for row in rows]
 
-    def get_tenant_job_quota_policy(self, tenant_id, owner_principal):
+    def get_tenant_job_quota_policy(
+            self, tenant_id, owner_principal, required_scope="video.jobs:read"):
         """Return the authenticated tenant's own admission limits."""
         from video_streaming.security import AuthorizationError, require_scope
         from video_streaming.workflows.domain import TenantQuotaPolicyMissing
 
-        require_scope(owner_principal, "video.jobs:read")
+        require_scope(owner_principal, required_scope)
         if (
             not isinstance(tenant_id, str)
             or not tenant_id
