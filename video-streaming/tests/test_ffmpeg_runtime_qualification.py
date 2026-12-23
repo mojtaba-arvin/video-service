@@ -30,7 +30,7 @@ class TestFfmpegRuntimeQualification(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "installed"
             database.write_text(
-                "P:busybox\\nV:1.36.1-r2\\n\\nP:ffmpeg\\nV:6.1.2-r2\\n",
+                "P:busybox\nV:1.36.1-r2\n\nP:ffmpeg\nV:6.1.2-r2\n",
                 encoding="utf-8",
             )
             self.assertEqual(installed_apk_package_version("ffmpeg", database), "6.1.2-r2")
@@ -40,12 +40,12 @@ class TestFfmpegRuntimeQualification(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "installed"
-            database.write_text("P:busybox\\nV:1.36.1-r2\\n", encoding="utf-8")
+            database.write_text("P:busybox\nV:1.36.1-r2\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 installed_apk_package_version("ffmpeg", database)
 
     def test_empty_inventory_is_empty(self):
-        self.assertEqual(listed_capabilities("Encoders:\\n"), [])
+        self.assertEqual(listed_capabilities("Encoders:\n"), [])
 
 
 if __name__ == "__main__":
