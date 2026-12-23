@@ -24,7 +24,11 @@ The current allowlist is limited to:
 
 Never add plan payloads/fingerprints, task arguments, tenant/customer metadata, callback URLs, signed URLs, bearer tokens, secret references, ciphertext, wrapped DEKs, or arbitrary exception text. The instrumentation deliberately does not call `record_exception`; it emits only a bounded exception-class event and error status.
 
-The current implementation wraps durable outbox relay, plan dispatch, node execution and expired-attempt reconciliation Celery task boundaries. It adds nested Stage/Attempt execution spans plus separate webhook destination-secret resolution, signing-secret resolution and webhook transport spans. Relay publication propagates the active trace context to the dispatch task; dispatch and node retries propagate it to child tasks.
+The provider-issued Job UUID is the stable request/job identity. The validated traceparent is persisted in Job metadata and the initial outbox row; the shared follow-up-dispatch builder copies the validated Job context into capacity wake-ups, continuations, retries and reconciliation dispatches. The relay resumes that trace and publishes a child traceparent to Celery. Task wrappers and nested Stage/Attempt spans retain the Job and Attempt IDs.
+
+While a Stage/Attempt span is active, the process supervisor clears any inherited correlation variables and supplies only `VIDEO_SERVICE_JOB_ID`, `VIDEO_SERVICE_ATTEMPT_ID` and `TRACEPARENT` to FFmpeg/FFprobe child processes. A structured process-start log records `job_id`, `attempt_id` and `trace_id`; these IDs are log fields, never metric labels. S3 ArtifactStore uploads and durable publication uploads add only `job_id`, `attempt_id` and `trace_id` to object metadata. Durable and legacy callback adapters send the active W3C `traceparent` header; callback signatures and idempotency headers remain unchanged.
+
+The current implementation wraps durable outbox relay, plan dispatch, node execution and expired-attempt reconciliation Celery task boundaries. It adds nested Stage/Attempt execution spans plus separate webhook destination-secret resolution, signing-secret resolution and webhook transport spans. Relay publication propagates the active trace context to the dispatch task; dispatch and node retries propagate it to child tasks. If the optional OpenTelemetry SDK/exporter packages are absent, the gRPC, relay and process-control modules remain importable; tracing becomes a no-op while the Job/Attempt process identifiers remain available.
 
 ## Exporter failure and lifecycle
 
