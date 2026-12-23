@@ -59,10 +59,10 @@ def upgrade():
 
 def downgrade():
     bind = op.get_bind()
-    bind.exec_driver_sql(
+    bind.execute(sa.text(
         "LOCK TABLE workflow_tenant_job_quota_policies, "
         "workflow_tenant_job_quota_audit IN ACCESS EXCLUSIVE MODE"
-    )
+    ))
     customized_policies = bind.execute(sa.text(
         "SELECT COUNT(*) FROM workflow_tenant_job_quota_policies "
         "WHERE max_submissions_per_minute <> 60"
