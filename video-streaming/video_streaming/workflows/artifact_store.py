@@ -19,6 +19,7 @@ from video_streaming.workflows.artifacts import (
     attempt_scoped_object_key,
     ingestion_scoped_object_key,
 )
+from video_streaming.workflows.tracing import process_correlation_metadata
 
 
 _BUCKET = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
@@ -121,6 +122,7 @@ class S3ArtifactStore:
                                 on_chunk(len(chunk))
                 checksum = digest.hexdigest()
                 metadata = {"sha256": checksum, "attempt_id": attempt_id}
+                metadata.update(process_correlation_metadata())
                 extra = {"Metadata": metadata, "IfNoneMatch": "*"}
                 if media_type:
                     extra["ContentType"] = media_type
