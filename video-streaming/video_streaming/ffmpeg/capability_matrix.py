@@ -244,7 +244,11 @@ def load_verified_capabilities(
         return []
     verified = []
     for record in records:
-        if not isinstance(record, dict) or record.get("status") != "verified":
+        if (
+            not isinstance(record, dict)
+            or record.get("status") != "verified"
+            or record.get("path") != "software"
+        ):
             continue
         if (
             record.get("image_identity") != image_identity
