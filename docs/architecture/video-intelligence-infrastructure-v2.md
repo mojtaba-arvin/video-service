@@ -67,7 +67,7 @@ The exact protobuf shape is decided during #613 implementation, but the contract
 
 1. **Submit** — accept an input object reference (S3 URI or equivalent, never raw bytes), output profile specification, caller-supplied idempotency key and tenant identifier; callback/webhook target and estimated resource budget are optional.
 2. **Status** — return the durable job state scoped to the requesting tenant.
-3. **Watch** — stream state transitions for callers preferring push over polling; required in v1. Status polling remains supported.
+3. **Watch** — optional server-streaming operation for callers preferring push over polling. Status polling remains supported and is sufficient for the minimum contract.
 4. **Cancel** — cancel a queued/running job; repeated cancellation is idempotent.
 
 The service definition must declare its version (for example `video_service.provider.v1`). Breaking changes require a new version.
@@ -87,7 +87,7 @@ The contract must define:
 
 - Submit returns a stable `job_id` without waiting for media processing to finish.
 - Status exposes `QUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, or `CANCELLED` (with documented mapping to actual provider states).
-- Watch streams state transitions as a required v1 operation; Status polling remains supported.
+- Watch is optional in v1; if implemented, document and test event ordering, reconnect behavior and terminal-state delivery. Status polling remains the required baseline.
 - Job state and published artifacts survive caller restarts. The Analysis Engine treats the provider job as a durable external operation.
 
 ### 2.5 Tenant isolation and authorization
@@ -202,7 +202,7 @@ The Engine does not implement its own transcode provider, call FFmpeg directly f
 | Contract changes | New version for breaking changes; previous version remains callable for the published compatibility window |
 | If #613 is incomplete | The Engine cannot call `video-service` for the transcode step; no direct FFmpeg/internal-path workaround is permitted |
 
-The contract includes Submit, Status, Watch and Cancel; tenant-scoped job identity; idempotency; output references; structured errors; and compatibility/deprecation rules. It excludes analysis operations, embeddings, retrieval, schema extraction, Engine cost attribution and Temporal workflow identifiers.
+The minimum contract requires Submit, Status and Cancel; Watch is optional. The contract also defines tenant-scoped job identity, idempotency, output references, structured errors, and compatibility/deprecation rules. It excludes analysis operations, embeddings, retrieval, schema extraction, Engine cost attribution and Temporal workflow identifiers.
 
 ## 5. Repository assignment matrix
 
@@ -225,7 +225,7 @@ The contract includes Submit, Status, Watch and Cancel; tenant-scoped job identi
 
 | Step | Deliverable | Gate |
 |---|---|---|
-| T1.1 | Versioned gRPC `TranscodeProvider` service with Submit, Status, Watch and Cancel | Versioned contract reviewed and merged |
+| T1.1 | Versioned gRPC `TranscodeProvider` service with Submit, Status and Cancel; optional Watch | Versioned contract reviewed and merged |
 | T1.2 | Request/response schemas: input URI, output profiles, idempotency key, tenant ID, optional callback/resource budget | Schema and validation tests pass |
 | T1.3 | Stable error taxonomy and retryability mapping | Every required error code has deterministic tests |
 | T1.4 | Tenant ownership/isolation, quotas and rate limits | Cross-tenant and quota tests pass |
