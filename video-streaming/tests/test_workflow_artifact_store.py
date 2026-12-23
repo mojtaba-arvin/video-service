@@ -86,6 +86,7 @@ class ArtifactStoreTests(unittest.TestCase):
                 "video_streaming.workflows.artifact_store.process_correlation_metadata",
                 return_value={
                     "job_id": "11111111-1111-4111-8111-111111111111",
+                    "attempt_id": "33333333-3333-4333-8333-333333333333",
                     "trace_id": "0123456789abcdef0123456789abcdef",
                 },
             ):
@@ -97,6 +98,7 @@ class ArtifactStoreTests(unittest.TestCase):
                 self.assertEqual(
                     stored["job_id"], "11111111-1111-4111-8111-111111111111"
                 )
+                self.assertEqual(stored["attempt_id"], "attempt-file")
                 self.assertEqual(
                     stored["trace_id"], "0123456789abcdef0123456789abcdef"
                 )
