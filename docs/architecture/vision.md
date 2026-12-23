@@ -1,12 +1,12 @@
 # Transcode Provider vision
 
-> **Scope and authority:** This document describes only the existing `video-service` repository as a VOD/transcoding provider. It is not the target architecture for the greenfield Video Intelligence Analysis Engine. The authoritative Analysis Engine design is [Video Intelligence Infrastructure — Build-from-Scratch Architecture](video-intelligence-infrastructure.md); the precedence rules are in the [architecture authority and contradiction audit](architecture-authority-and-contradiction-audit.md).
+> **Scope and authority:** This document describes only the existing `video-service` repository as the VOD/Transcode Provider. The cross-repository boundary and mandatory provider-side Issue #613 are governed by [Engineering Decision Document v2](video-intelligence-infrastructure-v2.md). The Analysis Engine technical design is in [Video Intelligence Infrastructure](video-intelligence-infrastructure.md); precedence rules are in the [architecture authority and contradiction audit](architecture-authority-and-contradiction-audit.md).
 
 ## 1. Product role
 
 This repository provides independently operated VOD and media-transformation capabilities to consumers that need a transcode/package provider. It is external to the greenfield Analysis Engine. The Analysis Engine may call this service through a stable, versioned provider adapter when preprocessing, transcoding, packaging, or supported media transformation is required.
 
-The provider is not the Analysis Engine and must not absorb its analysis runtime, data model, or infrastructure.
+The provider is not the Analysis Engine and must not absorb its analysis runtime, data model, or infrastructure. However, it MUST implement #613: the versioned gRPC contract and adapter that the Engine uses for transcode/preprocessing operations. Separation is not a reason to leave this repository unchanged.
 
 ## 2. Provider responsibilities
 
@@ -40,7 +40,7 @@ No replacement of the provider's existing Celery runtime with Temporal is author
 
 The Analysis Engine source architecture defines AV1-first target policy and explicit HEVC/H.264 compatibility fallbacks. This provider must expose actual qualified codec/profile capabilities through its adapter contract. It must not claim universal AV1 support, nor silently reinterpret the Engine's policy as proof that this repository already supports every requested profile.
 
-The Analysis Engine's Phase 1 core analysis path does not depend on transcoding. Provider operations are invoked only when preprocessing, thumbnail/preview generation, packaging, or another declared transformation is required.
+The Analysis Engine's P0/P1 raw-input path does not depend on transcoding. P2 visual preprocessing and P5 product integrations depend on the provider contract. Whenever the Engine invokes this provider, it must use the versioned gRPC contract delivered by #613; direct internal calls are forbidden.
 
 ## 6. Provider quality and rollout
 
