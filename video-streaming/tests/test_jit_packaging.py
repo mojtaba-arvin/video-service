@@ -588,7 +588,7 @@ class JitPackageCacheTests(unittest.TestCase):
             fake.write_text(
                 "#!/usr/bin/env python3\n"
                 "import os, pathlib, sys\n"
-                "pathlib.Path(os.environ['CORRELATION_CAPTURE_PATH']).write_text('\\\\n'.join("
+                "pathlib.Path(os.environ['CORRELATION_CAPTURE_PATH']).write_text('\\n'.join("
                 "os.environ.get(key, '') for key in "
                 "('VIDEO_SERVICE_JOB_ID', 'VIDEO_SERVICE_ATTEMPT_ID', 'TRACEPARENT')))\n"
                 "sys.stderr.write('x' * 20000)\n",
