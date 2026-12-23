@@ -556,6 +556,7 @@ class DurablePublicationHandlerTests(unittest.TestCase):
                 "video_streaming.workflows.publication_handlers.process_correlation_metadata",
                 return_value={
                     "job_id": "11111111-1111-4111-8111-111111111111",
+                    "attempt_id": "33333333-3333-4333-8333-333333333333",
                     "trace_id": "0123456789abcdef0123456789abcdef",
                 },
             ):
@@ -577,6 +578,7 @@ class DurablePublicationHandlerTests(unittest.TestCase):
         self.assertEqual(
             metadata["job_id"], "11111111-1111-4111-8111-111111111111"
         )
+        self.assertEqual(metadata["attempt_id"], "attempt-123")
         self.assertEqual(
             metadata["trace_id"], "0123456789abcdef0123456789abcdef"
         )
