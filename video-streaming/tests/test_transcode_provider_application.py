@@ -7,7 +7,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from video_streaming.security import AuthorizationError, RequestPrincipal
-from video_streaming.workflows.domain import TenantQuotaExceeded, TenantSubmissionRateExceeded
+from video_streaming.workflows.domain import (
+    TenantQuotaExceeded,
+    TenantSubmissionRateExceeded,
+)
 from video_streaming.workflows.transcode_provider import (
     TranscodeProviderApplicationService,
     TranscodeProviderError,
