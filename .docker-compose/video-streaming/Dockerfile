@@ -1,7 +1,7 @@
 # Keep the Python runtime and FFmpeg userspace on the same Alpine/musl base.
 # The previous FFmpeg 4.1 stage was built against an older Alpine release and
 # copying its /usr/local tree into a newer Python image was not ABI-safe.
-ARG PYTHON_BASE_IMAGE=python:3.12.11-alpine3.22
+ARG PYTHON_BASE_IMAGE=python:3.12.11-alpine3.22@sha256:efcdfa6a6b2fd2afb9c7dfa9a5b288a6f68338b5cfdebe6b637d986067d85757
 FROM ${PYTHON_BASE_IMAGE}
 
 ARG PRODUCT_VERSION
