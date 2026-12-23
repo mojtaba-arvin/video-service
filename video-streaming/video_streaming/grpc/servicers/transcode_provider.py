@@ -123,7 +123,7 @@ def _event_timestamps(snapshot):
 def _latest_output_artifact_records(snapshot):
     selected = []
     provenance_complete = True
-    seen_ids = set()
+    selected_by_uri = {}
     for stage in snapshot.get("stages") or []:
         if not isinstance(stage, dict):
             continue
@@ -187,14 +187,19 @@ def _latest_output_artifact_records(snapshot):
         for artifact in output_artifacts:
             if artifact.get("attempt_id") != latest_attempt_id:
                 continue
+            uri = artifact.get("uri")
             artifact_id = artifact.get("id")
-            if not isinstance(artifact_id, str) or not artifact_id:
+            if not isinstance(uri, str) or not uri.startswith("s3://"):
                 provenance_complete = False
                 continue
-            if artifact_id in seen_ids:
+            if not isinstance(artifact_id, str) or not artifact_id:
+                provenance_complete = False
+                selected_by_uri.pop(uri, None)
                 continue
-            seen_ids.add(artifact_id)
-            selected.append(artifact)
+            # A later publish stage may register the same immutable object
+            # again. Keep one authoritative record per object URI.
+            selected_by_uri[uri] = artifact
+    selected = list(selected_by_uri.values())
     return selected, provenance_complete
 
 
