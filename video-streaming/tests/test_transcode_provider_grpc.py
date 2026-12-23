@@ -2,11 +2,13 @@
 
 import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 try:
+    import grpc
     from video_streaming.grpc.protos import (
         transcode_provider_pb2,
         transcode_provider_pb2_grpc,
@@ -22,6 +24,7 @@ except ImportError:
     # integration lane. That lane must fail rather than silently skip.
     if os.environ.get("VIDEO_STREAMING_REQUIRE_GRPC_TESTS") == "1":
         raise
+    grpc = None
     transcode_provider_pb2 = None
     transcode_provider_pb2_grpc = None
     TranscodeProvider = None
@@ -232,6 +235,66 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         self.assertTrue(response.requested)
         self.assertTrue(response.cancellation_requested)
         self.streaming._revoke_job.assert_called_once_with(job_id)
+
+    def test_fake_engine_consumer_uses_published_grpc_stub_over_loopback(self):
+        """Exercise the contract as a caller, not by invoking the servicer directly."""
+        job_id = "11111111-1111-4111-8111-111111111111"
+        self.application.submit.return_value = SimpleNamespace(
+            job_id=job_id, created=True
+        )
+        self.application.get_status.return_value = {
+            "status": "RUNNING",
+            "reference_id": "engine-reference",
+            "events": [],
+            "stages": [],
+        }
+
+        server = grpc.server(ThreadPoolExecutor(max_workers=2))
+        transcode_provider_pb2_grpc.add_TranscodeProviderServicer_to_server(
+            self.servicer, server
+        )
+        port = server.add_insecure_port("127.0.0.1:0")
+        self.assertGreater(port, 0)
+        server.start()
+        channel = grpc.insecure_channel("127.0.0.1:{}".format(port))
+        try:
+            stub = transcode_provider_pb2_grpc.TranscodeProviderStub(channel)
+            capabilities = stub.GetCapabilities(
+                transcode_provider_pb2.GetCapabilitiesRequest(
+                    tenant_id="tenant-a"
+                ),
+                timeout=3,
+            )
+            self.assertEqual(capabilities.contract_version, "v1")
+            self.assertTrue(capabilities.provider_ready)
+
+            submitted = stub.SubmitTranscode(
+                transcode_provider_pb2.SubmitTranscodeRequest(
+                    tenant_id="tenant-a",
+                    input_uri="s3://source/incoming/video.mp4",
+                    output_profile=self.profile_request(),
+                    idempotency_key="fake-engine-idempotency-key",
+                    client_reference_id="fake-engine-request-001",
+                ),
+                timeout=3,
+            )
+            self.assertEqual(submitted.job_id, job_id)
+            self.assertTrue(submitted.created)
+
+            status = stub.GetTranscodeStatus(
+                transcode_provider_pb2.GetTranscodeStatusRequest(
+                    tenant_id="tenant-a", job_id=job_id
+                ),
+                timeout=3,
+            )
+            self.assertEqual(
+                status.state,
+                transcode_provider_pb2.TRANSCODE_STATE_RUNNING,
+            )
+            self.assertEqual(status.reference_id, "engine-reference")
+        finally:
+            channel.close()
+            server.stop(grace=0).wait(timeout=3)
 
     def test_cross_tenant_status_is_hidden_as_not_found(self):
         response = self.servicer.GetTranscodeStatus(
