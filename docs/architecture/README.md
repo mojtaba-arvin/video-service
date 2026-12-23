@@ -2,9 +2,10 @@
 
 This directory contains two different kinds of material. They must not be confused.
 
-## Authoritative target architecture
+## Authoritative Analysis Engine architecture and boundary
 
-- [Video Intelligence Infrastructure — Build-from-Scratch Architecture](video-intelligence-infrastructure.md) is the sole, maintainer-approved target architecture for the greenfield Analysis Engine. Preserve its seven commitments, 13-consumer target, five consumption patterns, mandatory data/evidence/cost model, and P0–P5 sequence.
+- [Engineering Decision Document v2 — Boundary Contract with `video-service`](video-intelligence-infrastructure-v2.md) is authoritative for the two-system boundary, mandatory #613 provider work, gRPC integration contract, cross-repository responsibilities and Track 1/Track 2 dependencies.
+- [Video Intelligence Infrastructure — Build-from-Scratch Architecture](video-intelligence-infrastructure.md) remains authoritative for the Analysis Engine's technical design: seven commitments, 13-consumer target, five consumption patterns, data/evidence/cost model and P0–P5 technical sequence. Where the older document's boundary wording conflicts with v2, v2 wins.
 - [Architecture authority and contradiction audit](architecture-authority-and-contradiction-audit.md) records the precedence rules and reconciles older documentation.
 - [ADR 0023](../decisions/0023-greenfield-video-intelligence-analysis-engine.md) records the boundary between the separate Analysis Engine and this repository; it is subordinate to the full source document.
 
@@ -14,7 +15,7 @@ This directory contains two different kinds of material. They must not be confus
 - [Verified current state](current-state.md) inventories what is actually implemented in this repository. It is not the Analysis Engine target architecture.
 - [Roadmap](../roadmap/README.md) and [execution plan](../product/EXECUTION_PLAN.md) track this provider's existing implementation and operational work only. They do not replace or redefine the Analysis Engine's P0–P5 build sequence.
 
-The existing provider's Celery, Redis, PostgreSQL, FFmpeg and gRPC implementation is not to be silently migrated into the Analysis Engine. Conversely, the Analysis Engine's Temporal, three-queue, GPU, EmbeddingGemma 2 and Qdrant decisions must not be misrepresented as already implemented by this repository.
+The existing provider's Celery, Redis, PostgreSQL, FFmpeg and gRPC implementation is not to be silently migrated into the Analysis Engine. However, the provider must implement #613: the Engine depends on its versioned gRPC contract for the transcode/preprocessing steps defined by v2. Conversely, the Analysis Engine's Temporal, three-queue, GPU, EmbeddingGemma 2 and Qdrant decisions must not be misrepresented as already implemented by this repository.
 
 ## Repository-engineering and Bootstrap policy material
 
