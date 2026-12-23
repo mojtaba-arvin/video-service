@@ -17,8 +17,8 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 HARDWARE_DEVICE_PATHS = {
     "_nvenc": ("/dev/nvidia0", "/dev/nvidiactl"),
-    "_qsv": ("/dev/dri/renderD128", "/dev/dri/card0"),
-    "_vaapi": ("/dev/dri/renderD128", "/dev/dri/card0"),
+    "_qsv": ("/dev/dri/renderD128",),
+    "_vaapi": ("/dev/dri/renderD128",),
     "_v4l2m2m": ("/dev/video0",),
     "_omx": ("/dev/vchiq",),
 }
