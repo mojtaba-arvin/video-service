@@ -529,6 +529,7 @@ def process_correlation_metadata():
     return metadata
 
 
+@contextmanager
 def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
     """Create a span using fixed names, typed IDs and redacted event/status data."""
     safe_attributes = _safe_attributes(attributes)
