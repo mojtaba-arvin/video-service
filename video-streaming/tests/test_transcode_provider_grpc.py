@@ -19,7 +19,7 @@ try:
         _failed_job_error,
     )
     from video_streaming.workflows.tracing import SpanKind
-from video_streaming.workflows.transcode_provider import (
+    from video_streaming.workflows.transcode_provider import (
         TranscodeProviderError,
         get_supported_output_profiles,
     )
