@@ -215,18 +215,30 @@ class DurablePublicationHandlerTests(unittest.TestCase):
         context = _Context({"package-node": [{
             **manifest, "logical_name": "package.directory_manifest",
         }]})
-        result = self.build()["video.output.upload_directory"](
-            {"parameters": {
-                "bucket": "media-output", "key": "vod/master.m3u8",
-                "protocol": "hls", "dont_replace": False,
-            }},
-            context,
-        )
+        with patch(
+            "video_streaming.workflows.publication_handlers.process_correlation_metadata",
+            return_value={
+                "job_id": "11111111-1111-4111-8111-111111111111",
+                "attempt_id": "99999999-9999-4999-8999-999999999999",
+                "trace_id": "0123456789abcdef0123456789abcdef",
+            },
+        ):
+            result = self.build()["video.output.upload_directory"](
+                {"parameters": {
+                    "bucket": "media-output", "key": "vod/master.m3u8",
+                    "protocol": "hls", "dont_replace": False,
+                }},
+                context,
+            )
         published = result["artifacts"][0]
         self.assertIn(".workflow-attempts/", published["uri"])
         bucket, key = published["uri"][5:].split("/", 1)
-        root = self.s3.objects[(bucket, key)]["body"].decode("utf-8")
+        root_object = self.s3.objects[(bucket, key)]
+        root = root_object["body"].decode("utf-8")
         self.assertIn(".workflow-versions/", root)
+        self.assertEqual(root_object["metadata"]["job_id"], "11111111-1111-4111-8111-111111111111")
+        self.assertEqual(root_object["metadata"]["trace_id"], "0123456789abcdef0123456789abcdef")
+        self.assertEqual(root_object["metadata"]["attempt_id"], context.attempt_id)
         self.assertEqual(result["metrics"]["artifact_count"], 4)
 
     def test_directory_upload_rejects_derived_s3_keys_before_any_write(self):
