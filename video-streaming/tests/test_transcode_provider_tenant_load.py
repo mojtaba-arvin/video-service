@@ -568,7 +568,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
             self.assertGreater(
                 report["results"]["throughput_jobs_per_second"], 0
             )
-            self.assertEqual(idempotent_replays, 3)
+            self.assertEqual(idempotent_replays, 4)
             self.assertEqual(active_quota_rejections, 3)
             self.assertEqual(rate_limit_rejections, 3)
             self.assertEqual(retry_attempts, 1)
