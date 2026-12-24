@@ -1116,12 +1116,22 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             operation: handler for operation in PLAN_OPERATIONS
         }
         provider_metadata = {"provider_contract_version": "v1"}
+        # Other integration tests may leave provider-v1 Jobs in this shared
+        # PostgreSQL database. Measure the baseline instead of assuming it
+        # starts empty, then reserve exactly one additional global slot.
+        active_provider_jobs_before = (
+            self.repository.count_active_provider_jobs()
+        )
+        global_active_job_limit = active_provider_jobs_before + 1
         job_id, snapshot = self._create_job(
             retry_delay=0,
             metadata=provider_metadata,
-            global_active_job_limit=1,
+            global_active_job_limit=global_active_job_limit,
         )
-        self.assertEqual(self.repository.count_active_provider_jobs(), 1)
+        self.assertEqual(
+            self.repository.count_active_provider_jobs(),
+            active_provider_jobs_before + 1,
+        )
         # Model abrupt worker loss after the database claim committed but
         # before the handler could begin. The original broker delivery is
         # assumed lost; a later delivery must recover the expired lease.
@@ -1144,9 +1154,12 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             self._create_job(
                 retry_delay=0,
                 metadata=provider_metadata,
-                global_active_job_limit=1,
+                global_active_job_limit=global_active_job_limit,
             )
-        self.assertEqual(self.repository.count_active_provider_jobs(), 1)
+        self.assertEqual(
+            self.repository.count_active_provider_jobs(),
+            active_provider_jobs_before + 1,
+        )
 
         result = tasks.execute_node.apply_async(
             args=(
@@ -1166,7 +1179,10 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         self.assertEqual(attempts[0]["status"], "RETRYABLE")
         self.assertEqual(attempts[1]["status"], "SUCCEEDED")
         self.assertEqual(len(calls), 1)
-        self.assertEqual(self.repository.count_active_provider_jobs(), 0)
+        self.assertEqual(
+            self.repository.count_active_provider_jobs(),
+            active_provider_jobs_before,
+        )
 
 
     def test_concurrent_redeliveries_recover_expired_attempt_once(self):
