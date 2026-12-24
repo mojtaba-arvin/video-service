@@ -32,6 +32,7 @@ if importlib.util.find_spec("celery") and importlib.util.find_spec("redis"):
     from video_streaming import settings
     from video_streaming.celery import celery_app
     from video_streaming.workflows import tasks
+    from video_streaming.workflows.domain import ProviderAdmissionCapacityExceeded
     from video_streaming.workflows.execution_plan import PLAN_OPERATIONS
     from video_streaming.workflows.repository import (
         AttemptRecord,
@@ -159,7 +160,9 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         if hasattr(self, "repository"):
             self.repository.close()
 
-    def _create_job(self, retry_delay=0.2, parameters=None, job_id=None):
+    def _create_job(
+            self, retry_delay=0.2, parameters=None, job_id=None,
+            metadata=None, global_active_job_limit=None):
         job_id = job_id or str(uuid.uuid4())
         plan = {
             "schema_version": 1,
@@ -187,6 +190,8 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             request_hash="c" * 64,
             execution_plan=plan,
             execution_backend="durable_vod_v1",
+            metadata=metadata,
+            global_active_job_limit=global_active_job_limit,
         )
         return job_id, self.repository.get_execution_plan(job_id)
 
@@ -1110,7 +1115,13 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         self.handlers = {
             operation: handler for operation in PLAN_OPERATIONS
         }
-        job_id, snapshot = self._create_job(retry_delay=0)
+        provider_metadata = {"provider_contract_version": "v1"}
+        job_id, snapshot = self._create_job(
+            retry_delay=0,
+            metadata=provider_metadata,
+            global_active_job_limit=1,
+        )
+        self.assertEqual(self.repository.count_active_provider_jobs(), 1)
         # Model abrupt worker loss after the database claim committed but
         # before the handler could begin. The original broker delivery is
         # assumed lost; a later delivery must recover the expired lease.
@@ -1126,6 +1137,16 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
             attempt = session.get(AttemptRecord, attempt_id)
             attempt.lease_expires_at = utcnow() - timedelta(seconds=1)
         self._record_test_termination_receipt(attempt_id)
+
+        # The expired/retrying Attempt still belongs to one active provider
+        # Job. Recovery must not release its global slot or double-count it.
+        with self.assertRaises(ProviderAdmissionCapacityExceeded):
+            self._create_job(
+                retry_delay=0,
+                metadata=provider_metadata,
+                global_active_job_limit=1,
+            )
+        self.assertEqual(self.repository.count_active_provider_jobs(), 1)
 
         result = tasks.execute_node.apply_async(
             args=(
@@ -1145,6 +1166,7 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
         self.assertEqual(attempts[0]["status"], "RETRYABLE")
         self.assertEqual(attempts[1]["status"], "SUCCEEDED")
         self.assertEqual(len(calls), 1)
+        self.assertEqual(self.repository.count_active_provider_jobs(), 0)
 
 
     def test_concurrent_redeliveries_recover_expired_attempt_once(self):
