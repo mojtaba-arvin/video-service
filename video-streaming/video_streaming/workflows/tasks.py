@@ -20,14 +20,14 @@ from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.relay import WorkflowOutboxRelay
 from video_streaming.workflows.tracing import (
     SafeTaskError,
-    inject_trace_context,
+    inject_correlation_headers,
     traced_task,
 )
 from video_streaming.workflows.delivery_repository import DeliveryTelemetryRepository
 
 
 def _trace_headers_kwargs():
-    headers = inject_trace_context()
+    headers = inject_correlation_headers()
     return {"headers": headers} if headers else {}
 
 

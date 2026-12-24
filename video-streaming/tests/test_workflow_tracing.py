@@ -57,6 +57,55 @@ class WorkflowTracingTests(unittest.TestCase):
         tracing.reset_tracing_for_tests()
         self.enabled.stop()
 
+    def test_grpc_import_remains_safe_without_optional_otel_packages(self):
+        script = """
+import builtins
+import os
+
+real_import = builtins.__import__
+def import_without_otel(name, globals=None, locals=None, fromlist=(), level=0):
+    if name == "opentelemetry" or name.startswith("opentelemetry."):
+        raise ModuleNotFoundError("optional telemetry package is absent")
+    return real_import(name, globals, locals, fromlist, level)
+
+builtins.__import__ = import_without_otel
+os.environ["WORKFLOW_TRACING_ENABLED"] = "true"
+from video_streaming.workflows import tracing
+assert tracing.tracing_enabled() is False
+assert tracing.validate_trace_context({
+    "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+}) == {}
+with tracing.workflow_span(
+    "workflow.stage.execute",
+    {
+        "job.id": "11111111-1111-4111-8111-111111111111",
+        "attempt.id": "22222222-2222-4222-8222-222222222222",
+    },
+    headers={},
+):
+    assert tracing.process_context_environment() == {
+        "VIDEO_SERVICE_JOB_ID": "11111111-1111-4111-8111-111111111111",
+        "VIDEO_SERVICE_ATTEMPT_ID": "22222222-2222-4222-8222-222222222222",
+    }
+import video_streaming.grpc.servicers.transcode_provider
+import video_streaming.workflows.relay
+import video_streaming.execution.process_control
+import video_streaming.ffmpeg.jit_packaging
+"""
+        environment = dict(os.environ)
+        environment["PYTHONPATH"] = os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__))
+        )
+        subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=environment["PYTHONPATH"],
+            env=environment,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
     def test_only_allowlisted_attributes_are_exported(self):
         with tracing.workflow_span(
             "workflow.dispatch_plan",
@@ -110,6 +159,14 @@ class WorkflowTracingTests(unittest.TestCase):
             self, secret, rendered_traceback, "Celery task traceback"
         )
 
+    def test_invalid_celery_job_id_header_is_ignored(self):
+        with tracing.workflow_span(
+            "workflow.stage.execute",
+            headers={"job_id": "not-a-provider-uuid"},
+        ):
+            self.assertEqual(tracing.process_context_environment(), {})
+            self.assertEqual(tracing.inject_correlation_headers(), {})
+
     def test_trace_context_exports_only_traceparent(self):
         traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
 
@@ -134,6 +191,71 @@ class WorkflowTracingTests(unittest.TestCase):
         assert_canary_absent(
             self, "CALLBACK_SECRET_CANARY", repr(headers),
             "trace propagation headers",
+        )
+
+    def test_process_context_carries_only_scoped_job_attempt_and_trace_ids(self):
+        job_id = "11111111-1111-4111-8111-111111111111"
+        attempt_id = "22222222-2222-4222-8222-222222222222"
+        traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        with tracing.workflow_span(
+            "workflow.stage.execute",
+            {
+                "job.id": job_id,
+                "attempt.id": attempt_id,
+                "callback.url": "CALLBACK_SECRET_CANARY",
+            },
+            headers={"traceparent": traceparent},
+        ):
+            environment = tracing.process_context_environment()
+            metadata = tracing.process_correlation_metadata()
+            celery_headers = tracing.inject_correlation_headers()
+            self.assertEqual(celery_headers["job_id"], job_id)
+            self.assertTrue(celery_headers["traceparent"].startswith(
+                "00-0123456789abcdef0123456789abcdef-"
+            ))
+            self.assertEqual(
+                set(environment),
+                {
+                    "VIDEO_SERVICE_JOB_ID",
+                    "VIDEO_SERVICE_ATTEMPT_ID",
+                    "TRACEPARENT",
+                },
+            )
+            self.assertEqual(environment["VIDEO_SERVICE_JOB_ID"], job_id)
+            self.assertEqual(environment["VIDEO_SERVICE_ATTEMPT_ID"], attempt_id)
+            self.assertTrue(environment["TRACEPARENT"].startswith(
+                "00-0123456789abcdef0123456789abcdef-"
+            ))
+            self.assertEqual(metadata["job_id"], job_id)
+            self.assertEqual(metadata["attempt_id"], attempt_id)
+            self.assertEqual(
+                metadata["trace_id"], "0123456789abcdef0123456789abcdef"
+            )
+            self.assertNotIn("CALLBACK_SECRET_CANARY", repr(environment))
+            self.assertNotIn("CALLBACK_SECRET_CANARY", repr(metadata))
+            self.assertNotIn("CALLBACK_SECRET_CANARY", repr(metadata))
+        self.assertEqual(tracing.process_context_environment(), {})
+
+    def test_resumed_producer_span_keeps_kind_and_parent(self):
+        from opentelemetry.trace import SpanKind
+
+        traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        with tracing.workflow_span(
+            "workflow.outbox.publish",
+            headers={"traceparent": traceparent},
+            kind=SpanKind.PRODUCER,
+        ):
+            pass
+        spans = self.exporter.get_finished_spans()
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0].kind, SpanKind.PRODUCER)
+        self.assertEqual(
+            spans[0].context.trace_id,
+            int("0123456789abcdef0123456789abcdef", 16),
+        )
+        self.assertEqual(
+            spans[0].parent.span_id,
+            int("0123456789abcdef", 16),
         )
 
     def test_trace_name_values_events_and_status_are_redacted(self):
@@ -226,6 +348,30 @@ class WorkflowTracingTests(unittest.TestCase):
         )
         assert_canary_absent(self, "canary-secret", repr(span), "exception span")
         assert_canary_absent(self, "callback.invalid", repr(span), "exception span")
+
+    def test_validate_trace_context_accepts_only_valid_traceparent(self):
+        traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        headers = tracing.validate_trace_context({
+            "traceparent": traceparent,
+            "tracestate": "vendor=CALLBACK_SECRET_CANARY",
+            "baggage": "callback.secret=CALLBACK_SECRET_CANARY",
+            "authorization": "Bearer CALLBACK_SECRET_CANARY",
+        })
+        self.assertEqual(headers, {"traceparent": traceparent})
+        self.assertEqual(
+            tracing.validate_trace_context({"traceparent": "not-a-traceparent"}),
+            {},
+        )
+        self.assertEqual(
+            tracing.validate_trace_context({
+                "traceparent": traceparent + "CALLBACK_SECRET_CANARY",
+            }),
+            {},
+        )
+        assert_canary_absent(
+            self, "CALLBACK_SECRET_CANARY", repr(headers),
+            "validated durable trace context",
+        )
 
     def test_disabled_tracing_emits_no_headers_or_spans(self):
         with patch.dict(os.environ, {"WORKFLOW_TRACING_ENABLED": "false"}):
