@@ -1,5 +1,6 @@
 """Bounded process-group supervision for FFmpeg subprocesses."""
 
+import logging
 import os
 import selectors
 import signal
@@ -10,6 +11,10 @@ import uuid
 import psutil
 
 from video_streaming.execution.errors import ProcessTreeTerminationError
+from video_streaming.workflows.tracing import (
+    process_context_environment,
+    process_correlation_metadata,
+)
 
 
 class ProcessUsageAccumulator:
@@ -246,6 +251,18 @@ def _start_managed_process(command, stdin, stdout, stderr, attempt_cgroup=None):
     # boundary. Never inherit it into FFmpeg/FFprobe or any child process.
     child_env = os.environ.copy()
     child_env.pop("ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64", None)
+    for key in (
+            "VIDEO_SERVICE_JOB_ID",
+            "VIDEO_SERVICE_ATTEMPT_ID",
+            "TRACEPARENT"):
+        child_env.pop(key, None)
+    child_env.update(process_context_environment())
+    correlation = process_correlation_metadata()
+    if correlation:
+        logging.getLogger(__name__).info(
+            "starting supervised media subprocess",
+            extra=correlation,
+        )
     if attempt_cgroup is not None:
         return attempt_cgroup.spawn(
             command, stdin=stdin, stdout=stdout, stderr=stderr, env=child_env

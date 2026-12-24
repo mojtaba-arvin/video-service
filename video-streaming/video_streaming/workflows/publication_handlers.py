@@ -22,7 +22,11 @@ from video_streaming.ffmpeg.webhook_transport import (
     request_webhook,
 )
 from video_streaming.workflows.domain import AttemptLeaseLost
-from video_streaming.workflows.tracing import workflow_span
+from video_streaming.workflows.tracing import (
+    inject_trace_context,
+    process_correlation_metadata,
+    workflow_span,
+)
 from video_streaming.workflows.errors import (
     PermanentOperationError,
     RetryableOperationError,
@@ -101,6 +105,9 @@ def _upload_file(
         "attempt_id": attempt_id,
         "idempotency_key": idempotency_key,
     }
+    correlation_metadata = process_correlation_metadata()
+    correlation_metadata.pop("attempt_id", None)
+    metadata.update(correlation_metadata)
     extra = {
         "Bucket": bucket,
         "Key": key,
@@ -537,6 +544,15 @@ def build_publication_handlers(
                     root_payload, relative_prefix
                 )
                 media_type = "application/dash+xml"
+            root_metadata = {
+                "attempt_id": context.attempt_id,
+                "idempotency_key": context.idempotency_key,
+                "sha256": hashlib.sha256(published_manifest).hexdigest(),
+                "package_version_prefix": version_prefix,
+            }
+            correlation_metadata = process_correlation_metadata()
+            correlation_metadata.pop("attempt_id", None)
+            root_metadata.update(correlation_metadata)
             _check_active(context)
             try:
                 response = s3_client.put_object(
@@ -547,12 +563,7 @@ def build_publication_handlers(
                         lambda _size: _check_active(context),
                     ),
                     ContentType=media_type,
-                    Metadata={
-                        "attempt_id": context.attempt_id,
-                        "idempotency_key": context.idempotency_key,
-                        "sha256": hashlib.sha256(published_manifest).hexdigest(),
-                        "package_version_prefix": version_prefix,
-                    },
+                    Metadata=root_metadata,
                     IfNoneMatch="*",
                 )
             except Exception as exc:
@@ -719,6 +730,7 @@ def build_publication_handlers(
                     "workflow.webhook.deliver",
                     {"job.id": context.job_id, "stage.id": context.stage_key},
                 ) as delivery_span:
+                    request_headers.update(inject_trace_context())
                     response = webhook_requester(
                         destination,
                         body=body_bytes,

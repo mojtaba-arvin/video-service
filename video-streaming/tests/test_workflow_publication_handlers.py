@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from video_streaming.workflows.errors import (
     PermanentOperationError, RetryableOperationError,
@@ -15,6 +16,7 @@ from video_streaming.ffmpeg.webhook_transport import (
     WebhookDestinationError, WebhookTransportError,
 )
 from video_streaming.workflows.publication_handlers import (
+    _upload_file,
     build_publication_handlers,
 )
 from video_streaming.security.webhook_signing import (
@@ -213,18 +215,30 @@ class DurablePublicationHandlerTests(unittest.TestCase):
         context = _Context({"package-node": [{
             **manifest, "logical_name": "package.directory_manifest",
         }]})
-        result = self.build()["video.output.upload_directory"](
-            {"parameters": {
-                "bucket": "media-output", "key": "vod/master.m3u8",
-                "protocol": "hls", "dont_replace": False,
-            }},
-            context,
-        )
+        with patch(
+            "video_streaming.workflows.publication_handlers.process_correlation_metadata",
+            return_value={
+                "job_id": "11111111-1111-4111-8111-111111111111",
+                "attempt_id": "99999999-9999-4999-8999-999999999999",
+                "trace_id": "0123456789abcdef0123456789abcdef",
+            },
+        ):
+            result = self.build()["video.output.upload_directory"](
+                {"parameters": {
+                    "bucket": "media-output", "key": "vod/master.m3u8",
+                    "protocol": "hls", "dont_replace": False,
+                }},
+                context,
+            )
         published = result["artifacts"][0]
         self.assertIn(".workflow-attempts/", published["uri"])
         bucket, key = published["uri"][5:].split("/", 1)
-        root = self.s3.objects[(bucket, key)]["body"].decode("utf-8")
+        root_object = self.s3.objects[(bucket, key)]
+        root = root_object["body"].decode("utf-8")
         self.assertIn(".workflow-versions/", root)
+        self.assertEqual(root_object["metadata"]["job_id"], "11111111-1111-4111-8111-111111111111")
+        self.assertEqual(root_object["metadata"]["trace_id"], "0123456789abcdef0123456789abcdef")
+        self.assertEqual(root_object["metadata"]["attempt_id"], context.attempt_id)
         self.assertEqual(result["metrics"]["artifact_count"], 4)
 
     def test_directory_upload_rejects_derived_s3_keys_before_any_write(self):
@@ -544,6 +558,44 @@ class DurablePublicationHandlerTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(self.repository.webhook_events, [])
 
+    def test_published_s3_object_contains_safe_correlation_metadata(self):
+        payload = b"published-output"
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "output.bin")
+            with open(path, "wb") as stream:
+                stream.write(payload)
+            with patch(
+                "video_streaming.workflows.publication_handlers.process_correlation_metadata",
+                return_value={
+                    "job_id": "11111111-1111-4111-8111-111111111111",
+                    "attempt_id": "33333333-3333-4333-8333-333333333333",
+                    "trace_id": "0123456789abcdef0123456789abcdef",
+                },
+            ):
+                _upload_file(
+                    self.s3,
+                    "media-output",
+                    "jobs/j1/output.bin",
+                    path,
+                    "attempt-123",
+                    "job-123:stage:publish",
+                    hashlib.sha256(payload).hexdigest(),
+                    "application/octet-stream",
+                    True,
+                    _Context(),
+                )
+        metadata = self.s3.objects[
+            ("media-output", "jobs/j1/output.bin")
+        ]["metadata"]
+        self.assertEqual(
+            metadata["job_id"], "11111111-1111-4111-8111-111111111111"
+        )
+        self.assertEqual(metadata["attempt_id"], "attempt-123")
+        self.assertEqual(
+            metadata["trace_id"], "0123456789abcdef0123456789abcdef"
+        )
+        self.assertNotIn("CALLBACK_SECRET_CANARY", repr(metadata))
+
     def test_signed_webhook_uses_distinct_key_and_exact_transmitted_body(self):
         calls = []
 
@@ -558,17 +610,25 @@ class DurablePublicationHandlerTests(unittest.TestCase):
             webhook_requester=requester,
         )
         context = _Context()
-        result = handlers["video.webhook.deliver"](
-            {"parameters": {
-                "enabled": True,
-                "webhook_secret_ref": "callback-ref",
-                "webhook_signing_secret_ref": "signing-ref",
-            }},
-            context,
+        traceparent = (
+            "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
         )
+        with patch(
+            "video_streaming.workflows.publication_handlers.inject_trace_context",
+            return_value={"traceparent": traceparent},
+        ):
+            result = handlers["video.webhook.deliver"](
+                {"parameters": {
+                    "enabled": True,
+                    "webhook_secret_ref": "callback-ref",
+                    "webhook_signing_secret_ref": "signing-ref",
+                }},
+                context,
+            )
         body = calls[0][1]["body"]
         headers = calls[0][1]["headers"]
         self.assertIsInstance(body, bytes)
+        self.assertEqual(headers["traceparent"], traceparent)
         self.assertEqual(headers[VERSION_HEADER], "v1")
         self.assertEqual(headers[DELIVERY_ID_HEADER],
                          stable_delivery_id(context.job_id, context.stage_key))

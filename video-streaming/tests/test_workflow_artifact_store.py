@@ -82,8 +82,26 @@ class ArtifactStoreTests(unittest.TestCase):
                 stream.write(b"attempt-owned-payload")
             with patch.object(
                 settings, "WORKFLOW_ATTEMPT_SCRATCH_ROOT", scratch_root
+            ), patch(
+                "video_streaming.workflows.artifact_store.process_correlation_metadata",
+                return_value={
+                    "job_id": "11111111-1111-4111-8111-111111111111",
+                    "attempt_id": "33333333-3333-4333-8333-333333333333",
+                    "trace_id": "0123456789abcdef0123456789abcdef",
+                },
             ):
                 store.put_file(source, "jobs/j1/output.bin", "attempt-file")
+                stored = s3.objects[(
+                    "media-output",
+                    "jobs/j1/.attempts/attempt-file/output.bin",
+                )]["Metadata"]
+                self.assertEqual(
+                    stored["job_id"], "11111111-1111-4111-8111-111111111111"
+                )
+                self.assertEqual(stored["attempt_id"], "attempt-file")
+                self.assertEqual(
+                    stored["trace_id"], "0123456789abcdef0123456789abcdef"
+                )
                 store.put_bytes(
                     b"attempt-owned-json",
                     "jobs/j1/metadata.json",
