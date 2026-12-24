@@ -45,6 +45,7 @@ from video_streaming.workflows.domain import (
     TenantSubmissionRateExceeded,
 )
 from video_streaming.workflows.secret_runtime import get_workflow_secret_key_provider
+from video_streaming.workflows.tracing import validate_trace_context
 from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.vod_plan import build_vod_execution_plan
 
@@ -638,7 +639,8 @@ class TranscodeProviderApplicationService:
     def submit(
             self, principal, tenant_id, input_uri, output_profile,
             idempotency_key, callback_url="", callback_signing_secret="",
-            resource_budget=None, client_reference_id="", lifecycle_hint=None):
+            resource_budget=None, client_reference_id="", lifecycle_hint=None,
+            trace_context=None):
         if not isinstance(tenant_id, str) or not tenant_id:
             raise TranscodeProviderError(
                 "INVALID_INPUT", "tenant_id is required."
@@ -902,6 +904,9 @@ class TranscodeProviderApplicationService:
         if lifecycle_hint is not None:
             metadata["lifecycle_hint"] = lifecycle_hint
             metadata["lifecycle_hint_source"] = "CALLER"
+        validated_trace_context = validate_trace_context(trace_context)
+        if validated_trace_context:
+            metadata["trace_context"] = validated_trace_context
         command = SubmitJobCommand(
             job_id=job_id,
             idempotency_key=scoped_idempotency_key,

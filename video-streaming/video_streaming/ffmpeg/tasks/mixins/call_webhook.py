@@ -15,6 +15,7 @@ from video_streaming.ffmpeg.webhook_transport import (
     WebhookTransportError,
     request_webhook,
 )
+from video_streaming.workflows.tracing import inject_trace_context
 
 
 class CallWebhookMixin(object):
@@ -50,6 +51,7 @@ class CallWebhookMixin(object):
             request_id, delivery_stage_key or "legacy-callback"
         )
         headers = {"Idempotency-Key": delivery_id}
+        headers.update(inject_trace_context())
         if signing_secret is not None:
             if not delivery_stage_key:
                 raise self.raise_ignore(

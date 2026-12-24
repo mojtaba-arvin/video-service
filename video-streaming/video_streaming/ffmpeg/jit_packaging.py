@@ -11,6 +11,7 @@ from collections import deque
 import math
 import fcntl
 import hashlib
+import logging
 import json
 import os
 import re
@@ -23,6 +24,10 @@ import threading
 import time
 from typing import Callable, Optional, Union
 from urllib.parse import urlsplit
+from video_streaming.workflows.tracing import (
+    process_context_environment,
+    process_correlation_metadata,
+)
 
 _MAX_DASH_TIMELINE_SEGMENTS = 100000
 _MAX_DASH_NUMBER_WIDTH = 12
@@ -258,6 +263,20 @@ def run_ffmpeg_copy_package(
     command = ffmpeg_copy_command(
         ffmpeg_bin, input_path, output_dir, protocol, segment_seconds, drm_profile
     )
+    child_env = os.environ.copy()
+    for key in (
+            "ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64",
+            "VIDEO_SERVICE_JOB_ID",
+            "VIDEO_SERVICE_ATTEMPT_ID",
+            "TRACEPARENT"):
+        child_env.pop(key, None)
+    child_env.update(process_context_environment())
+    correlation = process_correlation_metadata()
+    if correlation:
+        logging.getLogger(__name__).info(
+            "starting JIT FFmpeg packaging subprocess",
+            extra=correlation,
+        )
     process = subprocess.Popen(
         command,
         stdout=subprocess.DEVNULL,
@@ -265,6 +284,7 @@ def run_ffmpeg_copy_package(
         text=True,
         bufsize=1,
         cwd=str(Path(output_dir).resolve()),
+        env=child_env,
     )
     tail_chunks = deque()
     tail_size = [0]

@@ -12,6 +12,12 @@ from video_streaming.grpc.protos import (
     transcode_provider_pb2_grpc,
 )
 from video_streaming.security import AuthorizationError, require_scope
+from video_streaming.workflows.tracing import (
+    SpanKind,
+    inject_trace_context,
+    validate_trace_context,
+    workflow_span,
+)
 from video_streaming.workflows.transcode_provider import (
     CALLBACK_DELIVERY_POLICY,
     COMPATIBILITY_WINDOW_DAYS,
@@ -500,6 +506,27 @@ class TranscodeProvider(
         return principal
 
     @staticmethod
+    def _trace_context_from_rpc(context):
+        """Read only the W3C traceparent field from gRPC invocation metadata."""
+        metadata_reader = getattr(context, "invocation_metadata", None)
+        try:
+            incoming_metadata = (
+                tuple(metadata_reader() or ())
+                if callable(metadata_reader) else ()
+            )
+        except Exception:
+            incoming_metadata = ()
+        incoming_trace_headers = {}
+        for metadata_item in incoming_metadata:
+            try:
+                key, value = metadata_item
+            except (TypeError, ValueError):
+                continue
+            if key == "traceparent":
+                incoming_trace_headers[key] = value
+        return validate_trace_context(incoming_trace_headers)
+
+    @staticmethod
     def _require_scope(principal, scope):
         try:
             require_scope(principal, scope)
@@ -665,33 +692,40 @@ class TranscodeProvider(
                 if request.HasField("resource_budget")
                 else None
             )
-            result = self._service().submit(
-                principal=principal,
-                tenant_id=request.tenant_id,
-                input_uri=request.input_uri,
-                output_profile=profile,
-                idempotency_key=request.idempotency_key,
-                callback_url=request.callback_url,
-                callback_signing_secret=request.callback_signing_secret,
-                resource_budget=resource_budget,
-                client_reference_id=request.client_reference_id,
-                lifecycle_hint=lifecycle_hint,
-            )
-            response.job_id = result.job_id
-            response.created = bool(result.created)
-            response.state = transcode_provider_pb2.TRANSCODE_STATE_QUEUED
-            try:
-                snapshot = self._service().get_status(result.job_id, principal)
-                status = _status_response(result.job_id, snapshot)
-                response.state = status.state
-                if status.HasField("error"):
-                    response.error.CopyFrom(status.error)
-            except TranscodeProviderError:
-                # The durable job is accepted, but its current state is unknown.
-                # Preserve the ID and let the caller recover by polling.
-                response.state = (
-                    transcode_provider_pb2.TRANSCODE_STATE_UNSPECIFIED
+            incoming_trace_context = self._trace_context_from_rpc(context)
+            with workflow_span(
+                    "workflow.provider.submit",
+                    headers=incoming_trace_context,
+                    kind=SpanKind.SERVER) as submit_span:
+                result = self._service().submit(
+                    principal=principal,
+                    tenant_id=request.tenant_id,
+                    input_uri=request.input_uri,
+                    output_profile=profile,
+                    idempotency_key=request.idempotency_key,
+                    callback_url=request.callback_url,
+                    callback_signing_secret=request.callback_signing_secret,
+                    resource_budget=resource_budget,
+                    client_reference_id=request.client_reference_id,
+                    lifecycle_hint=lifecycle_hint,
+                    trace_context=inject_trace_context(),
                 )
+                if submit_span is not None:
+                    submit_span.set_attribute("job.id", result.job_id)
+                response.job_id = result.job_id
+                response.created = bool(result.created)
+                response.state = transcode_provider_pb2.TRANSCODE_STATE_QUEUED
+                try:
+                    snapshot = self._service().get_status(result.job_id, principal)
+                    status = _status_response(result.job_id, snapshot)
+                    response.state = status.state
+                    if status.HasField("error"):
+                        response.error.CopyFrom(status.error)
+                except TranscodeProviderError:
+                    # The durable Job is accepted; the caller can recover by polling.
+                    response.state = (
+                        transcode_provider_pb2.TRANSCODE_STATE_UNSPECIFIED
+                    )
             return response
         except TranscodeProviderError as exc:
             return _set_error(response, exc)
@@ -706,8 +740,14 @@ class TranscodeProvider(
             principal = self._principal(context)
             self._require_scope(principal, "video.jobs:read")
             self._check_tenant(principal, request.tenant_id, hide_mismatch=True)
-            snapshot = self._service().get_status(request.job_id, principal)
-            return _status_response(request.job_id, snapshot)
+            incoming_trace_context = self._trace_context_from_rpc(context)
+            with workflow_span(
+                    "workflow.provider.status",
+                    {"job.id": request.job_id},
+                    headers=incoming_trace_context,
+                    kind=SpanKind.SERVER):
+                snapshot = self._service().get_status(request.job_id, principal)
+                return _status_response(request.job_id, snapshot)
         except TranscodeProviderError as exc:
             return _set_error(response, exc)
         except Exception as exc:
@@ -723,28 +763,38 @@ class TranscodeProvider(
             principal = self._principal(context)
             self._require_scope(principal, "video.jobs:cancel")
             self._check_tenant(principal, request.tenant_id, hide_mismatch=True)
-            result = self._service().cancel(request.job_id, principal)
-            if result.requested and self._streaming is not None:
-                try:
-                    self._streaming._revoke_job(request.job_id)
-                except Exception as exc:
-                    logger.warning(
-                        "Transcode Provider v1 best-effort revoke failed (%s)",
-                        type(exc).__name__,
-                    )
+            incoming_trace_context = self._trace_context_from_rpc(context)
+            with workflow_span(
+                    "workflow.provider.cancel",
+                    {"job.id": request.job_id},
+                    headers=incoming_trace_context,
+                    kind=SpanKind.SERVER):
+                result = self._service().cancel(request.job_id, principal)
+                if result.requested and self._streaming is not None:
+                    try:
+                        self._streaming._revoke_job(request.job_id)
+                    except Exception as exc:
+                        logger.warning(
+                            "Transcode Provider v1 best-effort revoke failed (%s)",
+                            type(exc).__name__,
+                        )
 
-            response.requested = bool(result.requested)
-            try:
-                snapshot = self._service().get_status(request.job_id, principal)
-                status = _status_response(request.job_id, snapshot)
-                response.state = status.state
-                response.cancellation_requested = status.cancellation_requested
-            except TranscodeProviderError:
-                response.state = _state_from_value(result.status)
-                response.cancellation_requested = response.state in (
-                    transcode_provider_pb2.TRANSCODE_STATE_CANCEL_REQUESTED,
-                    transcode_provider_pb2.TRANSCODE_STATE_CANCELLED,
-                )
+                response.requested = bool(result.requested)
+                try:
+                    snapshot = self._service().get_status(
+                        request.job_id, principal
+                    )
+                    status = _status_response(request.job_id, snapshot)
+                    response.state = status.state
+                    response.cancellation_requested = (
+                        status.cancellation_requested
+                    )
+                except TranscodeProviderError:
+                    response.state = _state_from_value(result.status)
+                    response.cancellation_requested = response.state in (
+                        transcode_provider_pb2.TRANSCODE_STATE_CANCEL_REQUESTED,
+                        transcode_provider_pb2.TRANSCODE_STATE_CANCELLED,
+                    )
             return response
         except TranscodeProviderError as exc:
             return _set_error(response, exc)

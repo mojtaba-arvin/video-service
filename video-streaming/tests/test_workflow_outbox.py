@@ -6,6 +6,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from uuid import uuid4
+from unittest.mock import patch
 
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import IntegrityError
@@ -14,7 +15,9 @@ from video_streaming.workflows.domain import ProviderAdmissionCapacityExceeded
 from video_streaming.workflows.repository import (
     JobRecord,
     OutboxRecord,
+    WorkflowRecord,
     WorkflowRepository,
+    _enqueue_durable_dispatch,
     utcnow,
 )
 
@@ -162,6 +165,96 @@ class WorkflowOutboxRepositoryTests(unittest.TestCase):
             ),
             (second_job, True),
         )
+
+    def test_valid_trace_context_is_persisted_without_other_headers(self):
+        job_id = str(uuid4())
+        traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        with patch.dict(os.environ, {"WORKFLOW_TRACING_ENABLED": "true"}):
+            self.repository.create_job(
+                job_id=job_id,
+                idempotency_key="trace-" + str(uuid4()),
+                request_hash="c" * 64,
+                execution_plan=self.plan(job_id),
+                enqueue_dispatch=True,
+                metadata={
+                    "trace_context": {
+                        "traceparent": traceparent,
+                        "tracestate": "vendor=must-not-persist",
+                        "baggage": "secret=must-not-persist",
+                    },
+                },
+            )
+        with self.repository._session() as session:
+            row = session.execute(
+                select(OutboxRecord).where(OutboxRecord.job_id == job_id)
+            ).scalar_one()
+            self.assertEqual(
+                row.payload_json["trace_context"],
+                {"traceparent": traceparent},
+            )
+
+    def test_invalid_trace_context_is_not_persisted(self):
+        job_id = str(uuid4())
+        with patch.dict(os.environ, {"WORKFLOW_TRACING_ENABLED": "true"}):
+            self.repository.create_job(
+                job_id=job_id,
+                idempotency_key="trace-invalid-" + str(uuid4()),
+                request_hash="d" * 64,
+                execution_plan=self.plan(job_id),
+                enqueue_dispatch=True,
+                metadata={
+                    "trace_context": {
+                        "traceparent": "not-a-traceparent",
+                        "authorization": "Bearer never-persist",
+                    },
+                },
+            )
+        with self.repository._session() as session:
+            row = session.execute(
+                select(OutboxRecord).where(OutboxRecord.job_id == job_id)
+            ).scalar_one()
+            self.assertNotIn("trace_context", row.payload_json)
+
+    def test_followup_dispatch_preserves_validated_job_trace_context(self):
+        job_id = str(uuid4())
+        traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        with patch.dict(os.environ, {"WORKFLOW_TRACING_ENABLED": "true"}):
+            self.repository.create_job(
+                job_id=job_id,
+                idempotency_key="trace-followup-" + str(uuid4()),
+                request_hash="a" * 64,
+                execution_plan=self.plan(job_id),
+                execution_backend="durable_vod_v1",
+                enqueue_dispatch=True,
+                metadata={
+                    "provider_contract_version": "v1",
+                    "trace_context": {"traceparent": traceparent},
+                },
+            )
+            with self.repository._session.begin() as session:
+                workflow = session.execute(
+                    select(WorkflowRecord).where(
+                        WorkflowRecord.job_id == job_id
+                    )
+                ).scalar_one()
+                outbox_id = _enqueue_durable_dispatch(
+                    session,
+                    workflow,
+                    job_id,
+                    attempt_id=None,
+                    stage_id=None,
+                    available_at=utcnow(),
+                    reason="retry",
+                    event_type="WORKFLOW_DISPATCH_RETRY",
+                    dedupe_identity="trace-follow-up-test",
+                )
+        with self.repository._session() as session:
+            row = session.get(OutboxRecord, outbox_id)
+        self.assertEqual(
+            row.payload_json["trace_context"],
+            {"traceparent": traceparent},
+        )
+
 
     def test_outbox_unique_conflict_rolls_back_job_and_workflow(self):
         self.create_job(dedupe="dispatch-dedupe-conflict")

@@ -10,8 +10,11 @@ import logging
 import re
 
 from video_streaming.workflows.execution_plan import execution_plan_sha256
-from video_streaming.workflows.tracing import inject_trace_context, workflow_span
-from opentelemetry.trace import SpanKind
+from video_streaming.workflows.tracing import (
+    SpanKind,
+    inject_correlation_headers,
+    workflow_span,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -140,9 +143,10 @@ class WorkflowOutboxRelay:
                         "workflow.version": item["plan_version"],
                         "outbox.event_type": item["event_type"],
                     },
+                    headers=item["payload"].get("trace_context"),
                     kind=SpanKind.PRODUCER,
                 ):
-                    trace_headers = inject_trace_context()
+                    trace_headers = inject_correlation_headers()
                     if trace_headers:
                         kwargs["headers"] = trace_headers
                     self.publisher.send_task(DISPATCH_TASK_NAME, **kwargs)

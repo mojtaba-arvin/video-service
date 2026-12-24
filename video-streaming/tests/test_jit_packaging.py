@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from tools.benchmark_jit_packaging import probe_media, validate_packaged_media
@@ -583,17 +584,42 @@ class JitPackageCacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             fake = root / "fake-ffmpeg"
+            capture = root / "correlation.txt"
             fake.write_text(
                 "#!/usr/bin/env python3\n"
-                "import sys\n"
+                "import os, pathlib, sys\n"
+                "pathlib.Path(os.environ['CORRELATION_CAPTURE_PATH']).write_text('\\n'.join("
+                "os.environ.get(key, '') for key in "
+                "('VIDEO_SERVICE_JOB_ID', 'VIDEO_SERVICE_ATTEMPT_ID', 'TRACEPARENT')))\n"
                 "sys.stderr.write('x' * 20000)\n",
                 encoding="utf-8",
             )
             fake.chmod(0o755)
-            metrics = run_ffmpeg_copy_package(
-                str(fake), root / "input.mp4", root / "output", "hls"
-            )
+            context = {
+                "VIDEO_SERVICE_JOB_ID": "11111111-1111-4111-8111-111111111111",
+                "VIDEO_SERVICE_ATTEMPT_ID": "22222222-2222-4222-8222-222222222222",
+                "TRACEPARENT": (
+                    "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+                ),
+            }
+            with patch.dict(
+                os.environ, {"CORRELATION_CAPTURE_PATH": str(capture)}
+            ), patch(
+                "video_streaming.ffmpeg.jit_packaging.process_context_environment",
+                return_value=context,
+            ):
+                metrics = run_ffmpeg_copy_package(
+                    str(fake), root / "input.mp4", root / "output", "hls"
+                )
             self.assertGreaterEqual(metrics["process_cpu_seconds"], 0.0)
+            self.assertEqual(
+                capture.read_text(encoding="utf-8").splitlines(),
+                [
+                    context["VIDEO_SERVICE_JOB_ID"],
+                    context["VIDEO_SERVICE_ATTEMPT_ID"],
+                    context["TRACEPARENT"],
+                ],
+            )
 
             failing = root / "failing-ffmpeg"
             failing.write_text(

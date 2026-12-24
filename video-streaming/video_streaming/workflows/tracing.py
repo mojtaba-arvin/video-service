@@ -11,15 +11,54 @@ import re
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
 
-from opentelemetry import trace
-from opentelemetry.sdk.trace import SpanProcessor
-from opentelemetry.sdk.trace.export import SpanExportResult
-from opentelemetry.trace import SpanKind, Status, StatusCode
-from opentelemetry.trace.propagation.tracecontext import (
-    TraceContextTextMapPropagator,
-)
+try:
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import SpanProcessor
+    from opentelemetry.sdk.trace.export import SpanExportResult
+    from opentelemetry.trace import SpanKind, Status, StatusCode
+    from opentelemetry.trace.propagation.tracecontext import (
+        TraceContextTextMapPropagator,
+    )
+    _OTEL_AVAILABLE = True
+except ImportError:
+    # The standard gRPC image may omit optional telemetry dependencies. Keep
+    # every workflow/servicer importable and make tracing a safe no-op there.
+    _OTEL_AVAILABLE = False
+    trace = None
+
+    class SpanProcessor:
+        pass
+
+    class SpanExportResult:
+        SUCCESS = 0
+
+    class SpanKind:
+        INTERNAL = 0
+        SERVER = 1
+        CONSUMER = 2
+        PRODUCER = 3
+
+    class StatusCode:
+        UNSET = 0
+        ERROR = 2
+
+    class Status:
+        def __init__(self, status_code, description=None):
+            self.status_code = status_code
+            self.description = description
+
+    class TraceContextTextMapPropagator:
+        @staticmethod
+        def extract(_carrier):
+            return None
+
+        @staticmethod
+        def inject(_carrier, context=None):
+            return None
+
 
 _PROPAGATOR = TraceContextTextMapPropagator()
 _PROVIDER = None
@@ -48,6 +87,14 @@ _UUID_VALUE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 )
 _STAGE_VALUE = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
+_TRACEPARENT_VALUE = re.compile(
+    r"^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
+)
+_ACTIVE_JOB_ID = ContextVar("video_service_active_job_id", default=None)
+_ACTIVE_ATTEMPT_ID = ContextVar("video_service_active_attempt_id", default=None)
+_ACTIVE_TRACEPARENT = ContextVar(
+    "video_service_active_traceparent", default=None
+)
 _VERSION_VALUE = re.compile(r"^[0-9][A-Za-z0-9._+-]{0,31}$")
 _ERROR_TYPE_VALUE = re.compile(r"^[A-Z][A-Za-z0-9]*(?:Error|Exception)$")
 _ALLOWED_OUTBOX_EVENT_TYPES = frozenset({"WORKFLOW_PLAN_DISPATCH"})
@@ -64,10 +111,18 @@ _ALLOWED_SPAN_NAMES = frozenset({
     "workflow.execute_node",
     "workflow.relay_outbox",
     "workflow.reconcile_capacity_deferred_stages",
+    "workflow.webhook.deliver",
+    "workflow.webhook.secret.resolve",
+    "workflow.webhook.signing_secret.resolve",
+    "workflow.provider.submit",
+    "workflow.provider.status",
+    "workflow.provider.cancel",
 })
 
 
 def tracing_enabled():
+    if not _OTEL_AVAILABLE:
+        return False
     return os.environ.get("WORKFLOW_TRACING_ENABLED", "false").strip().lower() in (
         "1", "true", "yes", "on"
     )
@@ -332,6 +387,32 @@ def inject_trace_context():
     }
 
 
+def inject_correlation_headers():
+    """Return only the stable Job UUID and W3C traceparent for Celery headers."""
+    headers = inject_trace_context()
+    job_id = _ACTIVE_JOB_ID.get()
+    if isinstance(job_id, str) and _UUID_VALUE.fullmatch(job_id):
+        headers["job_id"] = job_id
+    return headers
+
+
+def validate_trace_context(headers):
+    """Return a validated traceparent carrier, excluding all other metadata."""
+    if not tracing_enabled() or not isinstance(headers, dict):
+        return {}
+    value = headers.get("traceparent")
+    if not isinstance(value, str) or len(value) > 256:
+        return {}
+    extracted = _PROPAGATOR.extract({"traceparent": value})
+    span_context = trace.get_current_span(extracted).get_span_context()
+    if not span_context.is_valid:
+        return {}
+    carrier = {}
+    _PROPAGATOR.inject(carrier, context=extracted)
+    traceparent = carrier.get("traceparent")
+    return {"traceparent": traceparent} if isinstance(traceparent, str) else {}
+
+
 def _safe_attribute_value(key, value):
     if key in _UUID_ATTRIBUTE_KEYS:
         return isinstance(value, str) and bool(_UUID_VALUE.fullmatch(value))
@@ -420,44 +501,107 @@ class _SafeSpan:
         return self._span.is_recording()
 
 
+def process_context_environment():
+    """Return only stable Job/trace identifiers safe for FFmpeg child processes."""
+    environment = {}
+    job_id = _ACTIVE_JOB_ID.get()
+    if isinstance(job_id, str) and _UUID_VALUE.fullmatch(job_id):
+        environment["VIDEO_SERVICE_JOB_ID"] = job_id
+    attempt_id = _ACTIVE_ATTEMPT_ID.get()
+    if isinstance(attempt_id, str) and _UUID_VALUE.fullmatch(attempt_id):
+        environment["VIDEO_SERVICE_ATTEMPT_ID"] = attempt_id
+    traceparent = _ACTIVE_TRACEPARENT.get()
+    if isinstance(traceparent, str) and _TRACEPARENT_VALUE.fullmatch(traceparent):
+        environment["TRACEPARENT"] = traceparent
+    return environment
+
+
+def process_correlation_metadata():
+    """Return safe correlation fields for S3 metadata/logs, never metric labels."""
+    environment = process_context_environment()
+    metadata = {}
+    job_id = environment.get("VIDEO_SERVICE_JOB_ID")
+    traceparent = environment.get("TRACEPARENT")
+    if job_id:
+        metadata["job_id"] = job_id
+    attempt_id = environment.get("VIDEO_SERVICE_ATTEMPT_ID")
+    if attempt_id:
+        metadata["attempt_id"] = attempt_id
+    if traceparent:
+        metadata["trace_id"] = traceparent.split("-")[1]
+    return metadata
+
+
 @contextmanager
 def workflow_span(name, attributes=None, headers=None, kind=SpanKind.INTERNAL):
     """Create a span using fixed names, typed IDs and redacted event/status data."""
-    if not tracing_enabled():
-        yield None
-        return
-    context = None
-    if isinstance(headers, dict):
-        carrier = {
-            key: value for key, value in headers.items()
-            if key == "traceparent" and isinstance(value, str)
-        }
-        if carrier:
-            context = _PROPAGATOR.extract(carrier)
-            kind = SpanKind.CONSUMER
-    safe_name = (
-        name if isinstance(name, str) and name in _ALLOWED_SPAN_NAMES
-        else "workflow.operation"
+    safe_attributes = _safe_attributes(attributes)
+    job_id = safe_attributes.get("job.id")
+    if job_id is None and isinstance(headers, dict):
+        header_job_id = headers.get("job_id")
+        if (
+                isinstance(header_job_id, str)
+                and _UUID_VALUE.fullmatch(header_job_id)):
+            job_id = header_job_id
+    job_token = _ACTIVE_JOB_ID.set(job_id or _ACTIVE_JOB_ID.get())
+    attempt_id = safe_attributes.get("attempt.id")
+    attempt_token = _ACTIVE_ATTEMPT_ID.set(
+        attempt_id or _ACTIVE_ATTEMPT_ID.get()
     )
-    tracer = _provider().get_tracer("video_streaming.durable_workflows", "1.0")
-    with tracer.start_as_current_span(
-        safe_name,
-        context=context,
-        kind=kind,
-        record_exception=False,
-        set_status_on_exception=False,
-    ) as span:
-        for key, value in _safe_attributes(attributes).items():
-            span.set_attribute(key, value)
-        try:
-            yield _SafeSpan(span)
-        except Exception as exc:
-            # Do not call record_exception: provider messages/tracebacks may
-            # contain callback URLs, credentials or arbitrary customer data.
-            span.set_attribute("error.type", type(exc).__name__)
-            span.add_event("exception", {"exception.type": type(exc).__name__})
-            span.set_status(Status(StatusCode.ERROR))
-            raise
+    trace_token = None
+    try:
+        if not tracing_enabled():
+            yield None
+            return
+        context = None
+        if isinstance(headers, dict):
+            carrier = {
+                key: value for key, value in headers.items()
+                if key == "traceparent" and isinstance(value, str)
+            }
+            if carrier:
+                context = _PROPAGATOR.extract(carrier)
+                if kind == SpanKind.INTERNAL:
+                    kind = SpanKind.CONSUMER
+        safe_name = (
+            name if isinstance(name, str) and name in _ALLOWED_SPAN_NAMES
+            else "workflow.operation"
+        )
+        tracer = _provider().get_tracer(
+            "video_streaming.durable_workflows", "1.0"
+        )
+        with tracer.start_as_current_span(
+            safe_name,
+            context=context,
+            kind=kind,
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            carrier = {}
+            _PROPAGATOR.inject(carrier)
+            active_traceparent = carrier.get("traceparent")
+            if (
+                    isinstance(active_traceparent, str)
+                    and _TRACEPARENT_VALUE.fullmatch(active_traceparent)):
+                trace_token = _ACTIVE_TRACEPARENT.set(active_traceparent)
+            for key, value in safe_attributes.items():
+                span.set_attribute(key, value)
+            try:
+                yield _SafeSpan(span)
+            except Exception as exc:
+                # Do not call record_exception: provider messages/tracebacks may
+                # contain callback URLs, credentials or arbitrary customer data.
+                span.set_attribute("error.type", type(exc).__name__)
+                span.add_event(
+                    "exception", {"exception.type": type(exc).__name__}
+                )
+                span.set_status(Status(StatusCode.ERROR))
+                raise
+    finally:
+        if trace_token is not None:
+            _ACTIVE_TRACEPARENT.reset(trace_token)
+        _ACTIVE_JOB_ID.reset(job_token)
+        _ACTIVE_ATTEMPT_ID.reset(attempt_token)
 
 
 def _redact_task_exception(exception):
