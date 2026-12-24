@@ -18,6 +18,7 @@ from sqlalchemy.pool import NullPool
 from video_streaming import settings
 from video_streaming.security import AuthorizationError, RequestPrincipal
 from video_streaming.workflows.application import authorize_tenant_storage_reference
+from video_streaming.workflows.domain import StageAlreadyRunning
 from video_streaming.workflows.relay import WorkflowOutboxRelay
 from video_streaming.workflows.repository import WorkflowRepository
 from video_streaming.workflows.transcode_provider import (
@@ -315,17 +316,115 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                 queue_wait_ms = []
                 completion_latency_ms = []
                 artifact_uris = {}
+                retry_attempts = 0
+                duplicate_delivery_rejections = 0
+                retry_quota_rejections = 0
                 for job_id in dispatched:
                     tenant = job_tenant[job_id]
                     started = time.perf_counter()
-                    attempt_id, _attempt_number, lease_token, _expiry = (
-                        repository.claim_node_attempt(
+                    if job_id == owner_job:
+                        first_attempt_id, first_attempt_number, first_token, _ = (
+                            repository.claim_node_attempt(
+                                job_id,
+                                "probe-input",
+                                lease_owner="synthetic-retry-worker",
+                                lease_ttl_seconds=30,
+                            )
+                        )
+                        # A concurrent duplicate delivery cannot acquire a
+                        # second lease while the first Attempt is running.
+                        with self.assertRaises(StageAlreadyRunning):
+                            repository.claim_node_attempt(
+                                job_id,
+                                "probe-input",
+                                lease_owner="synthetic-duplicate-delivery",
+                                lease_ttl_seconds=30,
+                            )
+                        duplicate_delivery_rejections += 1
+                        self.assertTrue(repository.fail_attempt(
                             job_id,
                             "probe-input",
-                            lease_owner="synthetic-worker",
-                            lease_ttl_seconds=30,
+                            first_attempt_id,
+                            retryable=True,
+                            error_code="SYNTHETIC_TRANSIENT_FAILURE",
+                            error_message="TimeoutError",
+                            lease_token=first_token,
+                            retry_after_seconds=1,
+                        ))
+
+                        # Replaying the same idempotency key during retry
+                        # returns the original Job; a new key remains blocked
+                        # by the tenant's active-Job ceiling.
+                        replay = service.submit(
+                            principal=principals[tenant],
+                            tenant_id=tenant,
+                            input_uri=(
+                                "s3://provider-source/{}/fixture.mp4".format(
+                                    tenant
+                                )
+                            ),
+                            output_profile=profile_request,
+                            idempotency_key="{}-load-1".format(tenant),
                         )
-                    )
+                        self.assertEqual(replay.job_id, job_id)
+                        self.assertFalse(replay.created)
+                        idempotent_replays += 1
+                        with self.assertRaises(TranscodeProviderError) as retry_quota:
+                            service.submit(
+                                principal=principals[tenant],
+                                tenant_id=tenant,
+                                input_uri=(
+                                    "s3://provider-source/{}/fixture.mp4".format(
+                                        tenant
+                                    )
+                                ),
+                                output_profile=profile_request,
+                                idempotency_key=tenant + "-retry-in-progress-denied",
+                            )
+                        self.assertEqual(
+                            retry_quota.exception.code, "RESOURCE_EXCEEDED"
+                        )
+                        retry_quota_rejections += 1
+
+                        # The durable retry outbox row becomes eligible under
+                        # the immutable plan's one-second backoff. Publish it
+                        # once, then model the broker redelivery at the claim
+                        # boundary.
+                        time.sleep(1.2)
+                        retry_dispatch = relay.run_once()
+                        self.assertEqual(retry_dispatch["published"], 1)
+                        self.assertEqual(
+                            publisher.messages[-1][1]["args"][0], job_id
+                        )
+                        attempt_id, attempt_number, lease_token, _expiry = (
+                            repository.claim_node_attempt(
+                                job_id,
+                                "probe-input",
+                                lease_owner="synthetic-retry-worker-2",
+                                lease_ttl_seconds=30,
+                            )
+                        )
+                        self.assertEqual(
+                            attempt_number, first_attempt_number + 1
+                        )
+                        with self.assertRaises(StageAlreadyRunning):
+                            repository.claim_node_attempt(
+                                job_id,
+                                "probe-input",
+                                lease_owner="synthetic-redelivered-copy",
+                                lease_ttl_seconds=30,
+                            )
+                        duplicate_delivery_rejections += 1
+                        retry_attempts += 1
+                    else:
+                        attempt_id, _attempt_number, lease_token, _expiry = (
+                            repository.claim_node_attempt(
+                                job_id,
+                                "probe-input",
+                                lease_owner="synthetic-worker",
+                                lease_ttl_seconds=30,
+                            )
+                        )
                     queue_wait_ms.append(
                         (started - accepted_at[job_id]) * 1000
                     )
@@ -356,6 +455,13 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                         (completed - accepted_at[job_id]) * 1000
                     )
                     artifact_uris[job_id] = artifact_uri
+                    if job_id == owner_job:
+                        attempts = repository.get_job_snapshot(job_id)["stages"][0]["attempts"]
+                        self.assertEqual(len(attempts), 2)
+                        self.assertEqual(
+                            [item["status"] for item in attempts],
+                            ["RETRYABLE", "SUCCEEDED"],
+                        )
 
                 # The owner sees its completed artifact; another tenant cannot
                 # authorize a read against that tenant's storage prefix.
@@ -418,6 +524,9 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                     "completed_jobs": completed_jobs,
                     "active_quota_rejections": active_quota_rejections,
                     "rate_limit_rejections": rate_limit_rejections,
+                    "retry_attempts": retry_attempts,
+                    "duplicate_delivery_rejections": duplicate_delivery_rejections,
+                    "retry_quota_rejections": retry_quota_rejections,
                     "per_tenant_active_limit": 2,
                     "per_tenant_rate_limit_per_minute": 3,
                     "global_active_job_limit": 20,
@@ -459,9 +568,12 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
             self.assertGreater(
                 report["results"]["throughput_jobs_per_second"], 0
             )
-            self.assertEqual(idempotent_replays, 3)
+            self.assertEqual(idempotent_replays, 4)
             self.assertEqual(active_quota_rejections, 3)
             self.assertEqual(rate_limit_rejections, 3)
+            self.assertEqual(retry_attempts, 1)
+            self.assertEqual(duplicate_delivery_rejections, 2)
+            self.assertEqual(retry_quota_rejections, 1)
             for metric in ("queue_wait_ms", "completion_latency_ms"):
                 values = report["results"][metric]
                 self.assertLessEqual(values["p50"], values["p95"])
