@@ -226,4 +226,29 @@ No separately deployed staging endpoint, deployment/process control plane, exter
 No deployment/image SHA, staging timestamps, non-secret staging configuration, operator identity, or pass result has been invented. Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. Issue #212 is already closed as non-repository deployment acceptance; that closure is not a PASS and does not authorize activation. Do not enable production dispatch until all deployed-staging gates have immutable evidence and authorized operational approval.
 
 
+## 9. Latest recorded AWS-free execution result (2026-12-25)
+
+**AWS-FREE EPHEMERAL INTEGRATION: PASSED. DEPLOYED STAGING ACCEPTANCE: BLOCKED — NOT RUN.**
+
+The dedicated [Durable dispatch AWS-free acceptance workflow](../../.github/workflows/durable-dispatch-acceptance.yml) was dispatched through Gateway and completed successfully on the exact selected branch commit
+[`f984b20782ebf5cb4b1d8a30778ed510cc2fc60a`](https://github.com/mojtaba-arvin/video-service/commit/f984b20782ebf5cb4b1d8a30778ed510cc2fc60a):
+
+- Workflow run: [51787157297](https://github.com/mojtaba-arvin/video-service/actions/runs/51787157297)
+- Job: Docker Compose PostgreSQL + Redis/Celery fault-recovery — **success**
+- Evidence artifact: `durable-dispatch-acceptance-51787157297-1` (artifact ID `17849835571`)
+- Artifact `SHA256SUMS` verification: every listed evidence-file checksum matched.
+- Python lanes: 3.9 and 3.12; 10 suites per lane; 0 failed commands, 0 failed suites, 0 test errors and 0 skipped tests in the acceptance suites.
+- Both lanes passed migration upgrade/current, empty-database upgrade → downgrade → forward-upgrade, and the expected refusal to downgrade away persisted CANCELLED outbox history.
+- The real PostgreSQL repository, outbox lease/fencing, relay/cancellation, operator replay, bounded metrics exporter, Redis/Celery duplicate/retry, and OS-process worker-kill/restart suites passed.
+- The repository suite passed crash-after-package-upload retry with a new namespace; the real Redis/Celery suite passed relay crash after broker acceptance, duplicate delivery, retry idempotency, cancellation suppression and worker-loss redelivery.
+- Manifest classification: `AWS_FREE_EPHEMERAL_INTEGRATION_NOT_STAGING`
+- `aws_account_required=false`, `aws_credentials_used=false`, `feature_gate_environment=false`.
+
+This run proves the repository's AWS-free ephemeral PostgreSQL + Redis/Celery acceptance on source SHA `f984b20782ebf5cb4b1d8a30778ed510cc2fc60a`. The later test-only assertion commit `00ee4bf884d3dbedaf0d5cc31559e806aeed2528` was validated separately by exact-head PR CI [run 51787639201](https://github.com/mojtaba-arvin/video-service/actions/runs/51787639201).
+
+This evidence does **not** prove a separately deployed staging topology, cloud IAM/STS/KMS/S3 workload identity, external operator access controls, callback receiver behavior in a deployed environment, exactly-once delivery, or production readiness.
+
+Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. The deployed staging matrix above remains NOT RUN until a real non-production topology, immutable component image digests, workload identity/storage configuration, operator access, alert receiver and signed evidence bundle are available.
+
+
 Historical umbrella readiness tracking: [Issue #238](https://github.com/mojtaba-arvin/video-service/issues/238) (closed during backlog reconciliation; closure does not satisfy deployed acceptance).
