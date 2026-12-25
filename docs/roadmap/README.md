@@ -29,11 +29,11 @@ The milestone lifecycle follows [Engineering Decision Document v2](../architectu
 
 The Analysis Engine P0–P5 sequence is a separate roadmap and does not change these provider milestone states. Do not mark M2 complete until the explicit T1.7 smoke test #635 passes; the #613 provider implementation is already merged.
 
-## Current execution status — 2026-12-23
+## Current execution status — 2026-12-26
 
 **#622 runtime qualification completed — 2026-12-23:** PR [#646](https://github.com/mojtaba-arvin/video-service/pull/646) merged at `edbec55c1d7a7d9555320511cc404e063ae8aa16`. Exact-main CI [run #51390991519](https://github.com/mojtaba-arvin/video-service/actions/runs/51390991519) completed with Quality Gates success. The production runtime and reproducibility artifacts are [#17688282025](https://github.com/mojtaba-arvin/video-service/actions/runs/51390991519/artifacts/17688282025) and [#17685714812](https://github.com/mojtaba-arvin/video-service/actions/runs/51390991519/artifacts/17685714812); the synthetic JIT CMAF benchmark artifact is [#17687194392](https://github.com/mojtaba-arvin/video-service/actions/runs/51390991519/artifacts/17687194392). The qualified runtime is Python 3.12.11 / Alpine 3.22.2 / FFmpeg and FFprobe 6.1.2 (`ffmpeg-6.1.2-r2`) on x86_64, using base manifest `sha256:efcdfa6a6b2fd2afb9c7dfa9a5b288a6f68338b5cfdebe6b637d986067d85757`. Baseline/current/no-cache-rebuild image sizes are 1,072,837,795 / 1,072,837,804 / 1,072,837,805 bytes (maximum 10-byte / 0.0% delta, within the 1.0% tolerance); baseline and no-cache rebuild durations are 74s and 75s (1s delta). Runtime manifests and base-image digest match. The exact-main run also passed Python 3.9/3.12 gRPC-Celery-FFmpeg-storage, Redis/Celery recovery and worker restart, PostgreSQL durable workflow/outbox, S3/KMS, cgroup-v2, production container build, AWS-free dispatch, Local Compose OIDC/TLS, JIT CMAF, regression and docs links. Hardware encoder runtime validation was not performed and remains a separate provisioned-host gate under #623; no codec default or production flag was changed.
 
-**Next M5 work:** #623 verified encoder/hardware capability discovery, #624 measured per-output resource usage, #625 representative rights-approved codec economics, and #626 artifact byte accounting remain open. M5 therefore remains active. **M2 remains active:** #613 provider contract implementation and its explicit T1.7 cross-repository gate #635 must pass before M2 can close.
+**Next M5 work:** #625 representative codec economics on a rights-approved corpus and qualified hardware remains open; #622–#624 and #626 are completed. M5 remains active only for that evidence gate. **M2 remains active:** the #613 provider adapter implementation is merged in PR #647; its parent Issue remains open only until the real T1.7 cross-repository smoke test #635 passes.
 
 ## Active provider production-readiness backlog — 2026-12-23
 
@@ -42,21 +42,21 @@ The v2 boundary decision makes #613 mandatory provider-contract work; it does no
 ### M5 — Provider Runtime Performance & Cost Baseline
 - [#622](https://github.com/mojtaba-arvin/video-service/issues/622): **Completed 2026-12-23** — exact-main runtime qualification and full CI acceptance passed in [run #51390991519](https://github.com/mojtaba-arvin/video-service/actions/runs/51390991519); artifacts are recorded in the operations qualification document.
 - [#623](https://github.com/mojtaba-arvin/video-service/issues/623): **Completed 2026-12-23** — software capability inventory and verified-profile integration into #613 merged in PR #647; hardware profiles are explicitly unprobed until host-specific execution evidence exists.
-- [#624](https://github.com/mojtaba-arvin/video-service/issues/624): expose measured per-output CPU/GPU/resource usage.
+- [#624](https://github.com/mojtaba-arvin/video-service/issues/624): **Completed** — per-output resource measurements merged in [PR #650](https://github.com/mojtaba-arvin/video-service/pull/650); unknown GPU values remain explicitly unavailable.
 - [#625](https://github.com/mojtaba-arvin/video-service/issues/625): measure codec economics on a representative, rights-approved corpus and qualified hardware.
-- [#626](https://github.com/mojtaba-arvin/video-service/issues/626): publish verified artifact byte accounting and advisory lifecycle metadata.
+- [#626](https://github.com/mojtaba-arvin/video-service/issues/626): **Completed** — verified artifact byte accounting and advisory lifecycle hints merged in [PR #651](https://github.com/mojtaba-arvin/video-service/pull/651).
 
 ### M6 — Provider Production Reliability
 - [#627](https://github.com/mojtaba-arvin/video-service/issues/627): staging durable-dispatch, identity, redelivery, reconciliation and rollback acceptance.
 - [#628](https://github.com/mojtaba-arvin/video-service/issues/628): deployed worker-host cgroup-v2 delegation acceptance.
 - [#629](https://github.com/mojtaba-arvin/video-service/issues/629): select and enforce a hard per-Attempt filesystem byte quota after host inspection.
-- [#630](https://github.com/mojtaba-arvin/video-service/issues/630): deterministic crash/restart, cancellation, timeout and redelivery chaos coverage.
+- [#630](https://github.com/mojtaba-arvin/video-service/issues/630): **Completed 2026-12-26** — repository-level crash/restart, cancellation, timeout and redelivery coverage verified; final timeout/completion boundary test merged in [PR #676](https://github.com/mojtaba-arvin/video-service/pull/676), exact-head CI [#51842060062](https://github.com/mojtaba-arvin/video-service/actions/runs/51842060062) and post-merge `main` CI [#51842488168](https://github.com/mojtaba-arvin/video-service/actions/runs/51842488168) passed. Deployed staging acceptance remains separate.
 - [#631](https://github.com/mojtaba-arvin/video-service/issues/631): tenant-isolation, quota and rate-limit load evidence.
-- [#632](https://github.com/mojtaba-arvin/video-service/issues/632): bounded backpressure and graceful degradation under saturation.
+- [#632](https://github.com/mojtaba-arvin/video-service/issues/632): **Completed** — bounded retry/backpressure and admission controls merged in [PR #653](https://github.com/mojtaba-arvin/video-service/pull/653) and [PR #654](https://github.com/mojtaba-arvin/video-service/pull/654).
 
 ### M7 — Provider Observability & Alerting
 - [#633](https://github.com/mojtaba-arvin/video-service/issues/633): measured provider SLOs and an exercised staging alert receiver.
-- [#634](https://github.com/mojtaba-arvin/video-service/issues/634): verify correlation propagation across gRPC, durable events, Celery, FFmpeg, S3 and callbacks.
+- [#634](https://github.com/mojtaba-arvin/video-service/issues/634): **Completed** — end-to-end provider trace-context propagation merged in [PR #661](https://github.com/mojtaba-arvin/video-service/pull/661).
 
 ### M2 contract completion
 - [#613](https://github.com/mojtaba-arvin/video-service/issues/613) remains the parent provider adapter contract implementation.
