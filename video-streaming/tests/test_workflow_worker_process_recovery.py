@@ -105,6 +105,7 @@ def _worker_process(
         from video_streaming.workflows.publication_handlers import (
             build_publication_handlers,
         )
+        from video_streaming.workflows.artifact_store import artifact_uri
 
         class _FileArtifactStore:
             def __init__(self, root):
@@ -122,8 +123,9 @@ def _worker_process(
                 if payload and on_chunk:
                     on_chunk(len(payload))
                 return {
-                    "uri": "s3://artifacts/{}/{}".format(
-                        attempt_id, logical_key
+                    "uri": artifact_uri(
+                        "artifacts",
+                        "{}/{}".format(attempt_id, logical_key),
                     ),
                     "size_bytes": len(payload),
                     "checksum_sha256": hashlib.sha256(payload).hexdigest(),
