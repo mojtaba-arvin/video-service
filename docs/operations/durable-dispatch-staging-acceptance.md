@@ -230,23 +230,23 @@ No deployment/image SHA, staging timestamps, non-secret staging configuration, o
 
 **AWS-FREE EPHEMERAL INTEGRATION: PASSED. DEPLOYED STAGING ACCEPTANCE: BLOCKED — NOT RUN.**
 
-The dedicated [Durable dispatch AWS-free acceptance workflow](../../.github/workflows/durable-dispatch-acceptance.yml) was dispatched through Gateway and completed successfully on the exact selected branch commit
-[`f984b20782ebf5cb4b1d8a30778ed510cc2fc60a`](https://github.com/mojtaba-arvin/video-service/commit/f984b20782ebf5cb4b1d8a30778ed510cc2fc60a):
+The dedicated [Durable dispatch AWS-free acceptance workflow](../../.github/workflows/durable-dispatch-acceptance.yml) was dispatched through Gateway and completed successfully on exact source and checkout SHA
+[`be9fd5cedeeee6d57df2b450526f2c5f5ebae777`](https://github.com/mojtaba-arvin/video-service/commit/be9fd5cedeeee6d57df2b450526f2c5f5ebae777):
 
-- Workflow run: [51787157297](https://github.com/mojtaba-arvin/video-service/actions/runs/51787157297)
+- Workflow run: [51789084717](https://github.com/mojtaba-arvin/video-service/actions/runs/51789084717)
+- Exact-head PR CI: [run 51788990938](https://github.com/mojtaba-arvin/video-service/actions/runs/51788990938) — all required checks passed.
 - Job: Docker Compose PostgreSQL + Redis/Celery fault-recovery — **success**
-- Evidence artifact: `durable-dispatch-acceptance-51787157297-1` (artifact ID `17849835571`)
+- Evidence artifact: `durable-dispatch-acceptance-51789084717-1` (artifact ID `17850476245`)
 - Artifact `SHA256SUMS` verification: every listed evidence-file checksum matched.
 - Python lanes: 3.9 and 3.12; 10 suites per lane; 0 failed commands, 0 failed suites, 0 test errors and 0 skipped tests in the acceptance suites.
+- The real worker-process recovery suite ran 2 tests in each lane. The added case launched a real FFmpeg child process, waited until FFmpeg reported processing a frame, killed the Celery worker, terminated the child process, recorded an Attempt-bound supervisor receipt, and verified the original broker delivery completed through a replacement worker.
+- Recorded FFmpeg binary: `ffmpeg version 5.1.9-0+deb12u1`.
 - Both lanes passed migration upgrade/current, empty-database upgrade → downgrade → forward-upgrade, and the expected refusal to downgrade away persisted CANCELLED outbox history.
-- The real PostgreSQL repository, outbox lease/fencing, relay/cancellation, operator replay, bounded metrics exporter, Redis/Celery duplicate/retry, and OS-process worker-kill/restart suites passed.
-- The repository suite passed crash-after-package-upload retry with a new namespace; the real Redis/Celery suite passed relay crash after broker acceptance, duplicate delivery, retry idempotency, cancellation suppression and worker-loss redelivery.
+- The real PostgreSQL repository, outbox lease/fencing, relay/cancellation, operator replay, bounded metrics exporter, Redis/Celery duplicate/retry, durable task contract, and OS-process worker-recovery suites passed.
 - Manifest classification: `AWS_FREE_EPHEMERAL_INTEGRATION_NOT_STAGING`
 - `aws_account_required=false`, `aws_credentials_used=false`, `feature_gate_environment=false`.
 
-This run proves the repository's AWS-free ephemeral PostgreSQL + Redis/Celery acceptance on source SHA `f984b20782ebf5cb4b1d8a30778ed510cc2fc60a`. The later test-only assertion commit `00ee4bf884d3dbedaf0d5cc31559e806aeed2528` was validated separately by exact-head PR CI [run 51787639201](https://github.com/mojtaba-arvin/video-service/actions/runs/51787639201).
-
-This evidence does **not** prove a separately deployed staging topology, cloud IAM/STS/KMS/S3 workload identity, external operator access controls, callback receiver behavior in a deployed environment, exactly-once delivery, or production readiness.
+The FFmpeg child-process case uses an acceptance-only test handler that launches the real FFmpeg binary; it does not claim that the production transcode handler, kernel cgroup-v2 supervisor, or a deployed FFmpeg worker topology has been accepted. The evidence also does not prove a separately deployed staging topology, cloud IAM/STS/KMS/S3 workload identity, external operator access controls, callback receiver behavior in a deployed environment, exactly-once delivery, or production readiness.
 
 Keep `WORKFLOW_DURABLE_DISPATCH_ENABLED=false`. The deployed staging matrix above remains NOT RUN until a real non-production topology, immutable component image digests, workload identity/storage configuration, operator access, alert receiver and signed evidence bundle are available.
 
