@@ -258,8 +258,8 @@ Historical umbrella readiness tracking: [Issue #238](https://github.com/mojtaba-
 
 PR [#676](https://github.com/mojtaba-arvin/video-service/pull/676) adds a deterministic process-supervisor boundary test for the timeout/completion race tracked by [Issue #630](https://github.com/mojtaba-arvin/video-service/issues/630):
 
-- The child process completes immediately before its configured deadline.
-- The caller is deliberately rescheduled and observes the successful `communicate()` result immediately after the wall-clock deadline.
+- A deterministic fake process models child completion immediately before its configured deadline (100.999 against a 101.0 deadline).
+- The fake `communicate()` returns the successful result after the caller's observed clock has crossed the deadline (101.001).
 - A completed process result remains successful; it is not retroactively converted into `TimeoutExpired` merely because the caller resumed late.
 - The existing process-tree deadline test continues to verify the opposite case: a child that has not completed by the deadline is terminated with its descendants and raises `TimeoutExpired`.
 
