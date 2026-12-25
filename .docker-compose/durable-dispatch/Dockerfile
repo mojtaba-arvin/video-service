@@ -11,6 +11,10 @@ ARG REQUIREMENTS_FILE=requirements-integration-py39.txt
 
 WORKDIR /workspace
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY ${REQUIREMENTS_FILE} /workspace/requirements.txt
 RUN --mount=type=cache,target=/root/.cache/pip \
     python -m pip install --requirement /workspace/requirements.txt
