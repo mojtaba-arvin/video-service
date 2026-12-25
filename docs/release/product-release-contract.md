@@ -2,16 +2,17 @@
 
 ## Current published release
 
-- GitHub Release: [v0.2.0](https://github.com/mojtaba-arvin/video-service/releases/tag/v0.2.0)
-- Source commit: `44af097dbdd0f719b5f054c9333557801bfff2e7`; exact-source CI [#51167680923](https://github.com/mojtaba-arvin/video-service/actions/runs/51167680923) passed Quality gates.
-- Immutable image: `ghcr.io/mojtaba-arvin/video-service@sha256:963d599e569097eff1b753265009b6179d3e2dc53b5bf8dcc85e948d9e00a307`.
-- Release workflow [#51170532223](https://github.com/mojtaba-arvin/video-service/actions/runs/51170532223) succeeded, including pre-push and post-push digest smoke tests, signed Sigstore provenance verification, and release-manifest validation/publication.
-- Anonymous public pull [#51172721882](https://github.com/mojtaba-arvin/video-service/actions/runs/51172721882) succeeded with credentials removed and verified the exact digest plus OCI version/source labels.
+- GitHub Release: [v0.2.1](https://github.com/mojtaba-arvin/video-service/releases/tag/v0.2.1), published 2026-12-25 UTC from protected-main source commit `3eeeefb0703790647ee5cbd89915fb5896b97df7`.
+- Exact-source full Runtime CI: [run #51855259389](https://github.com/mojtaba-arvin/video-service/actions/runs/51855259389) passed on the exact release source SHA. The manually dispatched workflow ran the complete Python 3.9/3.12 regression, gRPC/Celery/FFmpeg/storage, Redis/Celery recovery, PostgreSQL durable workflow, AWS-free dispatch, Local Docker Compose, FFmpeg reproducibility, cgroup-v2 and synthetic JIT lanes; no runtime lane was skipped.
+- Immutable image: `ghcr.io/mojtaba-arvin/video-service@sha256:48d8a22cc55b2ed4c7847a1be312da50476e4664b511ec63f4c8a534b9a5c07d`.
+- Release workflow: [run #51856479642](https://github.com/mojtaba-arvin/video-service/actions/runs/51856479642) succeeded, including pre-push and post-push digest smoke tests, registry publication, signed provenance creation and independent verification, release-manifest validation/publication, and GitHub Release publication.
+- Signed build provenance: [attestation #86905692](https://github.com/mojtaba-arvin/video-service/attestations/86905692); its subject is the immutable OCI digest above.
+- Release manifest: [release-manifest.json](https://github.com/mojtaba-arvin/video-service/releases/download/v0.2.1/release-manifest.json); asset digest `sha256:415c5ba15e214ca5ef056155598b99b4983530c3a3d77f0491452e2a581c4357`.
+- Anonymous public pull: [run #51857096315](https://github.com/mojtaba-arvin/video-service/actions/runs/51857096315) succeeded after removing GHCR credentials and verified the exact digest plus OCI version `0.2.1` and source revision `3eeeefb0703790647ee5cbd89915fb5896b97df7`.
 - Package retention remains unresolved by owner decision in [Issue #430](https://github.com/mojtaba-arvin/video-service/issues/430); no automated expiry/deletion is configured.
 
-
-**Status:** stable `v0.2.0` published; immutable digest, signed provenance, release manifest and anonymous public pull verified  
-**Current product version:** `0.2.0` (published as `v0.2.0` from protected-main source `44af097dbdd0f719b5f054c9333557801bfff2e7`)
+**Status:** stable `v0.2.1` published; exact-source full Runtime CI, immutable OCI digest, signed provenance, release manifest and anonymous public pull verified.  
+**Current product version:** `0.2.1` (published as `v0.2.1` from protected-main source `3eeeefb0703790647ee5cbd89915fb5896b97df7`)
 
 ## Identity model
 
