@@ -475,8 +475,6 @@ class ProcessTreeTerminationTests(unittest.TestCase):
             )
         self.assertEqual(result, (b"", b""))
 
-
-
     def test_process_completion_observed_at_deadline_wins_timeout_race(self):
         from video_streaming.execution.process_control import run_cancellable_process
 
