@@ -44,7 +44,6 @@ Implementation does not imply production activation. In particular, durable disp
 
 > **Pre-migration state:** This section reflects the pre-migration state. A migration document is pending to be added to this repository; once present, it governs the target architecture (Temporal, Go, AV1, cgroup v2, PlanOutputs, OTel v2). Until then, the existing runtime remains unchanged.
 
-
 The canonical [roadmap](docs/roadmap/README.md) tracks the six outcome areas and their remaining evidence. The [verified current-state architecture](docs/architecture/current-state.md) distinguishes merged implementation from disabled rollout paths and external acceptance. The [execution plan](docs/product/EXECUTION_PLAN.md) owns delivery sequencing and release gates.
 
 Current high-level boundaries:
