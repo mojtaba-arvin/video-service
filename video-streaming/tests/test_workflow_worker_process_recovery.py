@@ -20,6 +20,7 @@ import time
 import unittest
 import urllib.request
 import uuid
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -183,23 +184,22 @@ def _worker_process(
         broker_transport_options={"visibility_timeout": 2},
     )
     try:
-        with (
-            patch.object(
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(
                 child_settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", True
-            ),
-            patch.object(
+            ))
+            stack.enter_context(patch.object(
                 child_settings, "WORKFLOW_ATTEMPT_LEASE_TTL_SECONDS", 2
-            ),
-            patch.object(
+            ))
+            stack.enter_context(patch.object(
                 tasks, "get_workflow_repository", return_value=repository
-            ),
-            patch.object(
+            ))
+            stack.enter_context(patch.object(
                 tasks, "_build_artifact_store", return_value=artifact_store
-            ),
-            patch.object(
+            ))
+            stack.enter_context(patch.object(
                 tasks, "_load_handler_factory", return_value=handler_factory
-            ),
-        ):
+            ))
             client.set(marker_prefix + ":ready", "1", ex=60)
             celery_app.worker_main([
                 "worker", "--pool=solo", "--concurrency=1",
