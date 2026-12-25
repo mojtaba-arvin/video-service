@@ -2949,5 +2949,87 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 ).one_or_none()
             )
 
+
+    def test_cancellation_racing_with_handler_completion_fences_success(self):
+        # The default in-memory SQLite fixture is connection-local. Use a
+        # temporary file-backed database so the executor and the cancelling
+        # thread observe the same durable state through independent sessions.
+        self.repository.close()
+        database_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(database_directory.cleanup)
+        self.engine = create_engine(
+            "sqlite:///" + os.path.join(database_directory.name, "race.sqlite3"),
+            connect_args={"check_same_thread": False},
+            future=True,
+        )
+
+        @event.listens_for(self.engine, "connect")
+        def enable_race_foreign_keys(connection, _record):
+            cursor = connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        self.repository = WorkflowRepository(
+            None, engine=self.engine, create_schema=True
+        )
+        self.job_id = str(uuid4())
+        self.plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": self.job_id,
+            "nodes": [
+                node("check", "video.input.check"),
+                node("analyze", "video.input.analyze", ["check"]),
+            ],
+        }
+        self.repository.create_job(
+            job_id=self.job_id,
+            idempotency_key="executor-race-" + self.job_id,
+            request_hash="e" * 64,
+            execution_plan=self.plan,
+            execution_backend="durable_vod_v1",
+        )
+
+        entered = threading.Event()
+        release = threading.Event()
+        handler_completed = threading.Event()
+        context_holder = {}
+
+        def handler(_node, context):
+            context_holder["context"] = context
+            entered.set()
+            if not release.wait(timeout=5):
+                raise TimeoutError("test did not release the in-flight handler")
+            handler_completed.set()
+            return {"validation_report": dict(VALID)}
+
+        executor = self.executor(handler)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(executor.execute, self.job_id, "check")
+            try:
+                self.assertTrue(
+                    entered.wait(timeout=5),
+                    "handler did not reach the in-flight cancellation boundary",
+                )
+                context_holder["context"].cancel(
+                    reason="operator cancellation raced with handler completion"
+                )
+            finally:
+                release.set()
+            result = future.result(timeout=10)
+
+        self.assertTrue(
+            handler_completed.is_set(),
+            "handler did not return successfully after cancellation",
+        )
+        self.assertEqual(result["status"], "cancelled")
+        snapshot = self.repository.get_job_snapshot(self.job_id)
+        self.assertEqual(snapshot["status"], "CANCELLED")
+        self.assertEqual(snapshot["stages"][0]["status"], "CANCELLED")
+        self.assertEqual(
+            snapshot["stages"][0]["attempts"][-1]["status"], "CANCELLED"
+        )
+
 if __name__ == "__main__":
     unittest.main()
