@@ -61,14 +61,24 @@ def _worker_process(
                     [
                         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
                         "-f", "lavfi", "-re", "-i", "testsrc=size=64x64:rate=1",
-                        "-t", "120", "-f", "null", "-",
+                        "-t", "120", "-progress", "pipe:1", "-stats_period", "0.1",
+                        "-f", "null", "-",
                     ],
-                    stdout=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
+                    text=True,
                     start_new_session=True,
                 )
                 client.set(marker_prefix + ":ffmpeg_pid", str(process.pid), ex=60)
                 client.set(marker_prefix + ":entered", "1", ex=60)
+                for line in process.stdout:
+                    if line.startswith("frame="):
+                        try:
+                            frame = int(line.split("=", 1)[1].strip())
+                        except ValueError:
+                            continue
+                        if frame >= 1:
+                            client.set(marker_prefix + ":ffmpeg_frame_seen", "1", ex=60)
                 exit_code = process.wait()
                 client.set(marker_prefix + ":ffmpeg_exit", str(exit_code), ex=60)
                 if exit_code != 0:
@@ -166,6 +176,7 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
             self.marker + ":release", self.marker + ":invocations",
             self.marker + ":ffmpeg_pid", self.marker + ":ffmpeg_exit",
             self.marker + ":ffmpeg_missing", self.marker + ":ffmpeg_version",
+            self.marker + ":ffmpeg_frame_seen",
         )
         self.redis.close()
 
@@ -362,11 +373,17 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         first_worker = self._start_worker("ffmpeg-first", run_ffmpeg=True)
         first_delivery = tasks.execute_node.apply_async(args=args, queue=self.queue)
         deadline = time.monotonic() + 20
-        while time.monotonic() < deadline and not self.redis.exists(self.marker + ":entered"):
+        while time.monotonic() < deadline and not self.redis.exists(
+            self.marker + ":ffmpeg_frame_seen"
+        ):
             if not first_worker.is_alive():
-                self.fail("first worker exited before starting the FFmpeg child")
+                self.fail("first worker exited before FFmpeg processed a frame")
             time.sleep(0.05)
         self.assertTrue(self.redis.exists(self.marker + ":entered"))
+        self.assertTrue(
+            self.redis.exists(self.marker + ":ffmpeg_frame_seen"),
+            "FFmpeg did not report processing a frame before worker termination",
+        )
         self.assertFalse(self.redis.exists(self.marker + ":ffmpeg_missing"))
         ffmpeg_pid_value = self.redis.get(self.marker + ":ffmpeg_pid")
         self.assertIsNotNone(ffmpeg_pid_value, "worker did not publish its FFmpeg child PID")
