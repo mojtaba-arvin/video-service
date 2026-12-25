@@ -1,15 +1,16 @@
 """OS-process crash/restart acceptance test for durable Celery execution.
 
 The first worker is a separate OS process using the solo pool. It is killed
-while a handler owns a committed Attempt. After the Attempt lease and Redis visibility timeout expire, a replacement
-worker process must consume the broker-redelivered original message and recover
-the abandoned Attempt without the test publishing a replacement message.
+while a handler owns a committed Attempt, including a variant with a real
+FFmpeg child process. After the Attempt lease and Redis visibility timeout
+expire, a replacement worker must consume the original redelivered message
+without the test publishing a replacement message.
 """
 import multiprocessing
 from datetime import datetime, timezone
 import os
-import signal
 import shutil
+import signal
 import subprocess
 import time
 import unittest
@@ -29,7 +30,10 @@ from video_streaming.workflows.repository import (
 from video_streaming.execution.termination_receipts import sign_termination_receipt
 
 
-def _worker_process(database_url, broker_url, result_backend, queue, marker_prefix, run_ffmpeg=False):
+def _worker_process(
+        database_url, broker_url, result_backend, queue, marker_prefix,
+        run_ffmpeg=False,
+):
     """Start a real Celery worker process with an isolated test handler."""
     from unittest.mock import patch
 
@@ -47,7 +51,10 @@ def _worker_process(database_url, broker_url, result_backend, queue, marker_pref
                     client.set(marker_prefix + ":ffmpeg_missing", "1", ex=60)
                     raise RuntimeError("ffmpeg is required for process-recovery acceptance")
                 version = subprocess.run(
-                    [ffmpeg, "-version"], check=True, capture_output=True, text=True
+                    [ffmpeg, "-version"],
+                    check=True,
+                    capture_output=True,
+                    text=True,
                 ).stdout.splitlines()[0]
                 client.set(marker_prefix + ":ffmpeg_version", version, ex=60)
                 process = subprocess.Popen(
@@ -65,7 +72,9 @@ def _worker_process(database_url, broker_url, result_backend, queue, marker_pref
                 exit_code = process.wait()
                 client.set(marker_prefix + ":ffmpeg_exit", str(exit_code), ex=60)
                 if exit_code != 0:
-                    raise RuntimeError("ffmpeg child exited unexpectedly: {}".format(exit_code))
+                    raise RuntimeError(
+                        "ffmpeg child exited unexpectedly: {}".format(exit_code)
+                    )
             else:
                 client.set(marker_prefix + ":entered", "1", ex=60)
                 while not client.exists(marker_prefix + ":release"):
@@ -313,7 +322,7 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         second_worker.terminate()
         second_worker.join(timeout=10)
 
-    def test_killed_worker_during_real_ffmpeg_process_is_recovered_by_restarted_process(self):
+    def test_worker_kill_during_ffmpeg_recovers_after_restart(self):
         from video_streaming.workflows import tasks
 
         job_id = str(uuid.uuid4())
@@ -362,7 +371,9 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         ffmpeg_pid_value = self.redis.get(self.marker + ":ffmpeg_pid")
         self.assertIsNotNone(ffmpeg_pid_value, "worker did not publish its FFmpeg child PID")
         ffmpeg_pid = int(ffmpeg_pid_value)
-        ffmpeg_version = self.redis.get(self.marker + ":ffmpeg_version").decode("utf-8")
+        ffmpeg_version = self.redis.get(
+            self.marker + ":ffmpeg_version"
+        ).decode("utf-8")
         self.assertIn("ffmpeg version", ffmpeg_version.lower())
         print("FFMPEG_PROCESS_RECOVERY_VERSION=" + ffmpeg_version)
 
@@ -374,7 +385,10 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
             except FileNotFoundError:
                 return False
 
-        self.assertTrue(ffmpeg_is_running(ffmpeg_pid), "FFmpeg child exited before worker kill")
+        self.assertTrue(
+            ffmpeg_is_running(ffmpeg_pid),
+            "FFmpeg child exited before worker kill",
+        )
 
         # Kill the real Celery worker while its handler is blocked in wait() on
         # a separately sessioned FFmpeg child process.
@@ -390,7 +404,10 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and ffmpeg_is_running(ffmpeg_pid):
             time.sleep(0.05)
-        self.assertFalse(ffmpeg_is_running(ffmpeg_pid), "FFmpeg child survived supervisor kill")
+        self.assertFalse(
+            ffmpeg_is_running(ffmpeg_pid),
+            "FFmpeg child survived supervisor kill",
+        )
 
         with self.repository._session() as session:
             attempt = session.query(AttemptRecord).join(
