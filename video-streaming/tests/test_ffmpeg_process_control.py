@@ -476,5 +476,52 @@ class ProcessTreeTerminationTests(unittest.TestCase):
         self.assertEqual(result, (b"", b""))
 
 
+
+    def test_process_completion_observed_at_deadline_wins_timeout_race(self):
+        from video_streaming.execution.process_control import run_cancellable_process
+
+        clock = [100.0]
+
+        class CompletedProcess:
+            pid = 12345
+
+            def __init__(self):
+                self.returncode = None
+                self.communicate_timeout = None
+                self.completed_at = None
+
+            def communicate(self, timeout=None):
+                self.communicate_timeout = timeout
+                # The child exits just before the deadline. The caller is
+                # deliberately rescheduled just after it, when communicate()
+                # returns the already-completed process result.
+                self.completed_at = 100.999
+                clock[0] = 101.001
+                self.returncode = 0
+                return b"completed", b""
+
+        process = CompletedProcess()
+        with mock.patch(
+            "video_streaming.execution.process_control._start_managed_process",
+            return_value=process,
+        ), mock.patch(
+            "video_streaming.execution.process_control._sample_process_group_usage",
+            return_value=(0.0, 0),
+        ), mock.patch(
+            "video_streaming.execution.process_control.time.monotonic",
+            side_effect=lambda: clock[0],
+        ):
+            stdout, stderr = run_cancellable_process(
+                ["synthetic-completion-boundary"],
+                timeout_seconds=1.0,
+                poll_interval=0.1,
+            )
+
+        self.assertEqual(process.communicate_timeout, 1.0)
+        self.assertLessEqual(process.completed_at, 101.0)
+        self.assertGreater(clock[0], 101.0)
+        self.assertEqual((stdout, stderr), (b"completed", b""))
+        self.assertEqual(process.returncode, 0)
+
 if __name__ == "__main__":
     unittest.main()
