@@ -39,7 +39,7 @@ SUITES = (
     ("outbox_metrics_exporter", "test_workflow_outbox_metrics.py", 1, ()),
     ("real_redis_celery", "test_workflow_redis_celery.py", 12, ()),
     ("durable_celery_task_contracts", "test_workflow_tasks.py", 1, ()),
-    ("real_worker_process_recovery", "test_workflow_worker_process_recovery.py", 1, ()),
+    ("real_worker_process_recovery", "test_workflow_worker_process_recovery.py", 2, ("test_killed_worker_during_real_ffmpeg_process_is_recovered_by_restarted_process",)),
     ("postgres_migration_guards", "test_migration_downgrade_postgres.py", 1, ()),
 )
 
@@ -55,7 +55,7 @@ SMOKE_SUITES = (
             "test_redelivery_recovers_an_expired_attempt_after_worker_loss",
         ),
     ),
-    ("real_worker_process_recovery", "test_workflow_worker_process_recovery.py", 1, ()),
+    ("real_worker_process_recovery", "test_workflow_worker_process_recovery.py", 2, ("test_killed_worker_during_real_ffmpeg_process_is_recovered_by_restarted_process",)),
 )
 
 
