@@ -4,23 +4,24 @@ The first worker is a separate OS process using the solo pool. It is killed
 while a handler owns a committed Attempt, including a variant with a real
 FFmpeg child process. After the Attempt lease and Redis visibility timeout
 expire, a replacement worker must consume the original redelivered message
-without the test publishing a replacement message.
+without the test publishing a replacement message. The acceptance cases also
+cover a real FFmpeg child and a callback accepted before worker termination.
 """
 import hashlib
 import json
 import multiprocessing
 import os
-import tempfile
-import threading
-import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from datetime import datetime, timezone
 import shutil
 import signal
 import subprocess
+import tempfile
+import threading
 import time
 import unittest
+import urllib.request
 import uuid
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import redis
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -221,6 +222,8 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
             broker_transport_options={"visibility_timeout": 2},
         )
         self.workers = []
+        self.callback_server = None
+        self.callback_server_thread = None
 
     def tearDown(self):
         for process in self.workers:
@@ -636,7 +639,7 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
                     "initial_delay_seconds": 0,
                     "max_delay_seconds": 1,
                 },
-                "resource_profile": "network",
+                "resource_profile": "upload",
             }],
         }
         self.repository.create_job(
