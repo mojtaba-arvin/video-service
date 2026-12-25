@@ -512,7 +512,8 @@ class ProcessTreeTerminationTests(unittest.TestCase):
             stdout, stderr = run_cancellable_process(
                 ["synthetic-completion-boundary"],
                 timeout_seconds=1.0,
-                poll_interval=0.1,
+                # A single communicate wait spans the full execution deadline.
+                poll_interval=2.0,
             )
 
         self.assertEqual(process.communicate_timeout, 1.0)
