@@ -150,13 +150,23 @@ def _worker_process(
             return response
 
         def handler_factory(repository, artifact_store):
-            return build_publication_handlers(
-                s3_client=object(),
-                repository=repository,
-                artifact_store=artifact_store,
-                webhook_requester=webhook_requester,
-                webhook_secret_resolver=lambda _job_id, _secret_ref: webhook_url,
+            handlers = {
+                operation: handler
+                for operation in __import__(
+                    "video_streaming.workflows.execution_plan",
+                    fromlist=["PLAN_OPERATIONS"],
+                ).PLAN_OPERATIONS
+            }
+            handlers.update(
+                build_publication_handlers(
+                    s3_client=object(),
+                    repository=repository,
+                    artifact_store=artifact_store,
+                    webhook_requester=webhook_requester,
+                    webhook_secret_resolver=lambda _job_id, _secret_ref: webhook_url,
+                )
             )
+            return handlers
 
         artifact_store = _FileArtifactStore(artifact_dir)
     else:
