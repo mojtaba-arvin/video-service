@@ -56,7 +56,9 @@ def _worker_process(
                 ffmpeg = shutil.which("ffmpeg")
                 if not ffmpeg:
                     client.set(marker_prefix + ":ffmpeg_missing", "1", ex=60)
-                    raise RuntimeError("ffmpeg is required for process-recovery acceptance")
+                    raise RuntimeError(
+                        "ffmpeg is required for process-recovery acceptance"
+                    )
                 version = subprocess.run(
                     [ffmpeg, "-version"],
                     check=True,
@@ -181,11 +183,23 @@ def _worker_process(
         broker_transport_options={"visibility_timeout": 2},
     )
     try:
-        with patch.object(child_settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", True), \
-             patch.object(child_settings, "WORKFLOW_ATTEMPT_LEASE_TTL_SECONDS", 2), \
-             patch.object(tasks, "get_workflow_repository", return_value=repository), \
-             patch.object(tasks, "_build_artifact_store", return_value=artifact_store), \
-             patch.object(tasks, "_load_handler_factory", return_value=handler_factory):
+        with (
+            patch.object(
+                child_settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", True
+            ),
+            patch.object(
+                child_settings, "WORKFLOW_ATTEMPT_LEASE_TTL_SECONDS", 2
+            ),
+            patch.object(
+                tasks, "get_workflow_repository", return_value=repository
+            ),
+            patch.object(
+                tasks, "_build_artifact_store", return_value=artifact_store
+            ),
+            patch.object(
+                tasks, "_load_handler_factory", return_value=handler_factory
+            ),
+        ):
             client.set(marker_prefix + ":ready", "1", ex=60)
             celery_app.worker_main([
                 "worker", "--pool=solo", "--concurrency=1",
@@ -257,7 +271,9 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         )
         self.redis.close()
 
-    def _start_worker(self, suffix, run_ffmpeg=False, webhook_url=None, artifact_dir=None):
+    def _start_worker(
+        self, suffix, run_ffmpeg=False, webhook_url=None, artifact_dir=None
+    ):
         process = multiprocessing.get_context("spawn").Process(
             target=_worker_process,
             args=(
@@ -319,7 +335,10 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         first_worker = self._start_worker("first")
         first_delivery = tasks.execute_node.apply_async(args=args, queue=self.queue)
         deadline = time.monotonic() + 20
-        while time.monotonic() < deadline and not self.redis.exists(self.marker + ":entered"):
+        while (
+            time.monotonic() < deadline
+            and not self.redis.exists(self.marker + ":entered")
+        ):
             if not first_worker.is_alive():
                 self.fail("first worker exited before entering the handler")
             time.sleep(0.05)
@@ -463,7 +482,9 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         )
         self.assertFalse(self.redis.exists(self.marker + ":ffmpeg_missing"))
         ffmpeg_pid_value = self.redis.get(self.marker + ":ffmpeg_pid")
-        self.assertIsNotNone(ffmpeg_pid_value, "worker did not publish its FFmpeg child PID")
+        self.assertIsNotNone(
+            ffmpeg_pid_value, "worker did not publish its FFmpeg child PID"
+        )
         ffmpeg_pid = int(ffmpeg_pid_value)
         ffmpeg_version = self.redis.get(
             self.marker + ":ffmpeg_version"
