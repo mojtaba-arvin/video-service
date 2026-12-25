@@ -46,6 +46,10 @@ def _worker_process(database_url, broker_url, result_backend, queue, marker_pref
                 if not ffmpeg:
                     client.set(marker_prefix + ":ffmpeg_missing", "1", ex=60)
                     raise RuntimeError("ffmpeg is required for process-recovery acceptance")
+                version = subprocess.run(
+                    [ffmpeg, "-version"], check=True, capture_output=True, text=True
+                ).stdout.splitlines()[0]
+                client.set(marker_prefix + ":ffmpeg_version", version, ex=60)
                 process = subprocess.Popen(
                     [
                         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
@@ -152,7 +156,7 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
             self.marker + ":ready", self.marker + ":entered",
             self.marker + ":release", self.marker + ":invocations",
             self.marker + ":ffmpeg_pid", self.marker + ":ffmpeg_exit",
-            self.marker + ":ffmpeg_missing",
+            self.marker + ":ffmpeg_missing", self.marker + ":ffmpeg_version",
         )
         self.redis.close()
 
@@ -358,6 +362,9 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         ffmpeg_pid_value = self.redis.get(self.marker + ":ffmpeg_pid")
         self.assertIsNotNone(ffmpeg_pid_value, "worker did not publish its FFmpeg child PID")
         ffmpeg_pid = int(ffmpeg_pid_value)
+        ffmpeg_version = self.redis.get(self.marker + ":ffmpeg_version").decode("utf-8")
+        self.assertIn("ffmpeg version", ffmpeg_version.lower())
+        print("FFMPEG_PROCESS_RECOVERY_VERSION=" + ffmpeg_version)
 
         def ffmpeg_is_running(pid):
             try:
