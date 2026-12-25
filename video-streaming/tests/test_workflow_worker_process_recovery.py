@@ -568,3 +568,222 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         second_worker.terminate()
         second_worker.join(timeout=10)
 
+    def test_worker_crash_after_callback_acceptance_retries_same_delivery_key(self):
+        from video_streaming.workflows import tasks
+
+        receiver_state = {
+            "requests": [],
+            "keys": set(),
+            "logical_deliveries": 0,
+            "duplicate_attempts": 0,
+        }
+        receiver_lock = threading.Lock()
+
+        class IdempotentReceiver(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = self.rfile.read(length)
+                delivery_key = self.headers.get("Idempotency-Key")
+                with receiver_lock:
+                    receiver_state["requests"].append({
+                        "key": delivery_key,
+                        "body": payload,
+                    })
+                    if delivery_key in receiver_state["keys"]:
+                        receiver_state["duplicate_attempts"] += 1
+                    else:
+                        receiver_state["keys"].add(delivery_key)
+                        receiver_state["logical_deliveries"] += 1
+                self.send_response(202)
+                self.send_header("Content-Length", "8")
+                self.end_headers()
+                self.wfile.write(b"accepted")
+
+            def log_message(self, _format, *_args):
+                return
+
+        self.callback_server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), IdempotentReceiver
+        )
+        self.callback_server_thread = threading.Thread(
+            target=self.callback_server.serve_forever, daemon=True
+        )
+        self.callback_server_thread.start()
+        callback_url = "http://127.0.0.1:{}/callback".format(
+            self.callback_server.server_address[1]
+        )
+        artifact_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(artifact_directory.cleanup)
+
+        job_id = str(uuid.uuid4())
+        plan = {
+            "schema_version": 1,
+            "workflow_name": "video.vod",
+            "workflow_version": "1",
+            "job_id": job_id,
+            "nodes": [{
+                "node_id": "webhook",
+                "operation": "video.webhook.deliver",
+                "stage_key": "webhook",
+                "depends_on": [],
+                "parameters": {
+                    "enabled": True,
+                    "webhook_secret_ref": "acceptance-webhook-secret",
+                },
+                "retry_policy": {
+                    "max_attempts": 3,
+                    "backoff": "exponential",
+                    "initial_delay_seconds": 0,
+                    "max_delay_seconds": 1,
+                },
+                "resource_profile": "network",
+            }],
+        }
+        self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="webhook-crash-recovery-" + job_id,
+            request_hash="a" * 64,
+            execution_plan=plan,
+            execution_backend="durable_vod_v1",
+        )
+        plan_snapshot = self.repository.get_execution_plan(job_id)
+        args = (
+            job_id, "webhook", plan_snapshot["workflow_id"],
+            plan_snapshot["workflow_version"], plan_snapshot["fingerprint"],
+        )
+
+        first_worker = self._start_worker(
+            "callback-first",
+            webhook_url=callback_url,
+            artifact_dir=artifact_directory.name,
+        )
+        first_delivery = tasks.execute_node.apply_async(args=args, queue=self.queue)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not self.redis.exists(
+            self.marker + ":callback_waiting"
+        ):
+            if not first_worker.is_alive():
+                self.fail("first worker exited before callback acceptance")
+            time.sleep(0.05)
+        self.assertTrue(
+            self.redis.exists(self.marker + ":callback_waiting"),
+            "callback was not accepted before worker termination",
+        )
+        with receiver_lock:
+            self.assertEqual(len(receiver_state["requests"]), 1)
+            self.assertEqual(receiver_state["logical_deliveries"], 1)
+            first_delivery_key = receiver_state["requests"][0]["key"]
+        self.assertTrue(first_delivery_key)
+
+        # The receiver has accepted the callback, but the requester wrapper is
+        # blocked before the production handler can persist its success event
+        # or receipt artifact. Kill the worker in that exact crash window.
+        os.kill(first_worker.pid, signal.SIGKILL)
+        first_worker.join(timeout=10)
+        self.assertFalse(first_worker.is_alive())
+        self.assertEqual(first_worker.exitcode, -signal.SIGKILL)
+
+        with self.repository._session() as session:
+            attempt = session.query(AttemptRecord).join(
+                StageRecord, StageRecord.id == AttemptRecord.stage_id
+            ).join(
+                WorkflowRecord, WorkflowRecord.id == StageRecord.workflow_id
+            ).filter(
+                WorkflowRecord.job_id == job_id,
+                StageRecord.stage_key == "webhook",
+            ).one()
+            stage = session.get(StageRecord, attempt.stage_id)
+            workflow = session.get(WorkflowRecord, stage.workflow_id)
+            lease_hash = attempt.lease_token_hash
+            lease_owner = attempt.lease_owner
+            attempt_id = attempt.id
+            workflow_id = workflow.id
+            stage_id = stage.id
+        private_key = Ed25519PrivateKey.generate()
+        private_seed = private_key.private_bytes(
+            Encoding.Raw, PrivateFormat.Raw, NoEncryption()
+        )
+        public_key = private_key.public_key().public_bytes(
+            Encoding.Raw, PublicFormat.Raw
+        )
+        proc_stat = os.stat("/proc")
+        key_id = "callback-crash-recovery-supervisor"
+        receipt_payload = {
+            "schema_version": 1,
+            "attempt_id": attempt_id,
+            "job_id": job_id,
+            "workflow_id": workflow_id,
+            "stage_id": stage_id,
+            "lease_identity_sha256": lease_hash,
+            "worker_id": lease_owner,
+            "scope_id": "attempt-" + attempt_id,
+            "scope_device": max(1, int(proc_stat.st_dev)),
+            "scope_inode": max(1, int(proc_stat.st_ino)),
+            "boot_id": str(uuid.uuid4()),
+            "monotonic_ns": max(1, time.monotonic_ns()),
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "outcome": "SUPERVISOR_RESTART",
+            "process_exit_codes": [-int(signal.SIGKILL)],
+        }
+        receipt = sign_termination_receipt(receipt_payload, key_id, private_seed)
+        self.repository.record_supervisor_termination_receipt(
+            receipt, {key_id: public_key}
+        )
+
+        time.sleep(2.5)
+        self.redis.delete(self.marker + ":ready")
+        second_worker = self._start_worker(
+            "callback-replacement",
+            webhook_url=callback_url,
+            artifact_dir=artifact_directory.name,
+        )
+        outcome = first_delivery.get(timeout=30)
+        self.assertEqual(outcome["status"], "completed")
+
+        deadline = time.monotonic() + 15
+        finished = None
+        while time.monotonic() < deadline:
+            finished = self.repository.get_job_snapshot(job_id)
+            if finished and finished["status"] == "FINISHED":
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(finished)
+        self.assertEqual(finished["status"], "FINISHED")
+        attempts = finished["stages"][0]["attempts"]
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0]["status"], "RETRYABLE")
+        self.assertEqual(attempts[1]["status"], "SUCCEEDED")
+
+        with receiver_lock:
+            self.assertEqual(len(receiver_state["requests"]), 2)
+            self.assertEqual(len(receiver_state["keys"]), 1)
+            self.assertEqual(receiver_state["logical_deliveries"], 1)
+            self.assertEqual(receiver_state["duplicate_attempts"], 1)
+            self.assertEqual(
+                receiver_state["requests"][1]["key"], first_delivery_key
+            )
+        self.assertEqual(
+            int(self.redis.get(self.marker + ":callback_requests")), 2
+        )
+
+        receipt_artifacts = [
+            item for item in finished["stages"][0]["artifacts"]
+            if item["type"] == "webhook_receipt"
+            and item["logical_name"] == "webhook.delivery_receipt"
+        ]
+        self.assertEqual(len(receipt_artifacts), 1)
+        artifact_uri = receipt_artifacts[0]["uri"]
+        prefix = "s3://artifacts/"
+        self.assertTrue(artifact_uri.startswith(prefix))
+        artifact_path = os.path.join(
+            artifact_directory.name,
+            *artifact_uri[len(prefix):].split("/"),
+        )
+        with open(artifact_path, "r", encoding="utf-8") as stream:
+            receipt_document = json.load(stream)
+        self.assertEqual(receipt_document["status"], "delivered")
+        self.assertEqual(receipt_document["delivery_id"], first_delivery_key)
+        self.assertTrue(second_worker.is_alive())
+        second_worker.terminate()
+        second_worker.join(timeout=10)
+
