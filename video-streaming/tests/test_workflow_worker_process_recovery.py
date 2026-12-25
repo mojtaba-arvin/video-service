@@ -827,12 +827,14 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
             and item["logical_name"] == "webhook.delivery_receipt"
         ]
         self.assertEqual(len(receipt_artifacts), 1)
+        from video_streaming.workflows.artifact_store import parse_artifact_uri
+
         artifact_uri = receipt_artifacts[0]["uri"]
-        prefix = "s3://artifacts/"
-        self.assertTrue(artifact_uri.startswith(prefix))
+        bucket, object_key = parse_artifact_uri(artifact_uri)
+        self.assertEqual(bucket, "artifacts")
         artifact_path = os.path.join(
             artifact_directory.name,
-            *artifact_uri[len(prefix):].split("/"),
+            *object_key.split("/"),
         )
         with open(artifact_path, "r", encoding="utf-8") as stream:
             receipt_document = json.load(stream)
