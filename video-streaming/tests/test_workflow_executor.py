@@ -2949,5 +2949,41 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 ).one_or_none()
             )
 
+
+    def test_cancellation_racing_with_handler_completion_fences_success(self):
+        entered = threading.Event()
+        release = threading.Event()
+        context_holder = {}
+
+        def handler(_node, context):
+            context_holder["context"] = context
+            entered.set()
+            if not release.wait(timeout=5):
+                raise TimeoutError("test did not release the in-flight handler")
+            return {"validation_report": dict(VALID)}
+
+        executor = self.executor(handler)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(executor.execute, self.job_id, "check")
+            try:
+                self.assertTrue(
+                    entered.wait(timeout=5),
+                    "handler did not reach the in-flight cancellation boundary",
+                )
+                context_holder["context"].cancel(
+                    reason="operator cancellation raced with handler completion"
+                )
+            finally:
+                release.set()
+            result = future.result(timeout=10)
+
+        self.assertEqual(result["status"], "cancelled")
+        snapshot = self.repository.get_job_snapshot(self.job_id)
+        self.assertEqual(snapshot["status"], "CANCELLED")
+        self.assertEqual(snapshot["stages"][0]["status"], "CANCELLED")
+        self.assertEqual(
+            snapshot["stages"][0]["attempts"][-1]["status"], "CANCELLED"
+        )
+
 if __name__ == "__main__":
     unittest.main()
