@@ -2993,6 +2993,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
 
         entered = threading.Event()
         release = threading.Event()
+        handler_completed = threading.Event()
         context_holder = {}
 
         def handler(_node, context):
@@ -3000,6 +3001,7 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
             entered.set()
             if not release.wait(timeout=5):
                 raise TimeoutError("test did not release the in-flight handler")
+            handler_completed.set()
             return {"validation_report": dict(VALID)}
 
         executor = self.executor(handler)
@@ -3017,6 +3019,10 @@ class WorkflowNodeExecutorTests(unittest.TestCase):
                 release.set()
             result = future.result(timeout=10)
 
+        self.assertTrue(
+            handler_completed.is_set(),
+            "handler did not return successfully after cancellation",
+        )
         self.assertEqual(result["status"], "cancelled")
         snapshot = self.repository.get_job_snapshot(self.job_id)
         self.assertEqual(snapshot["status"], "CANCELLED")
