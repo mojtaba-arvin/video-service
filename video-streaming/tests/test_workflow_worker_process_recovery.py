@@ -151,6 +151,7 @@ def _worker_process(
 
         def handler_factory(repository, artifact_store):
             return build_publication_handlers(
+                s3_client=object(),
                 repository=repository,
                 artifact_store=artifact_store,
                 webhook_requester=webhook_requester,
