@@ -6,9 +6,15 @@ FFmpeg child process. After the Attempt lease and Redis visibility timeout
 expire, a replacement worker must consume the original redelivered message
 without the test publishing a replacement message.
 """
+import hashlib
+import json
 import multiprocessing
-from datetime import datetime, timezone
 import os
+import tempfile
+import threading
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from datetime import datetime, timezone
 import shutil
 import signal
 import subprocess
@@ -32,7 +38,7 @@ from video_streaming.execution.termination_receipts import sign_termination_rece
 
 def _worker_process(
         database_url, broker_url, result_backend, queue, marker_prefix,
-        run_ffmpeg=False,
+        run_ffmpeg=False, webhook_url=None, artifact_dir=None,
 ):
     """Start a real Celery worker process with an isolated test handler."""
     from unittest.mock import patch
@@ -91,13 +97,70 @@ def _worker_process(
                     time.sleep(0.05)
         return {"validation_report": {"valid": True, "errors": []}}
 
-    handlers = {
-        operation: handler
-        for operation in __import__(
-            "video_streaming.workflows.execution_plan",
-            fromlist=["PLAN_OPERATIONS"],
-        ).PLAN_OPERATIONS
-    }
+    if webhook_url:
+        from video_streaming.workflows.publication_handlers import (
+            build_publication_handlers,
+        )
+
+        class _FileArtifactStore:
+            def __init__(self, root):
+                self.root = root
+
+            def put_bytes(
+                self, payload, logical_key, attempt_id, media_type=None,
+                on_chunk=None,
+            ):
+                relative = os.path.join(attempt_id, *logical_key.split("/"))
+                path = os.path.join(self.root, relative)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as target:
+                    target.write(payload)
+                if payload and on_chunk:
+                    on_chunk(len(payload))
+                return {
+                    "uri": "s3://artifacts/{}/{}".format(
+                        attempt_id, logical_key
+                    ),
+                    "size_bytes": len(payload),
+                    "checksum_sha256": hashlib.sha256(payload).hexdigest(),
+                    "media_type": media_type,
+                }
+
+        def webhook_requester(
+            destination, body, connect_timeout, read_timeout,
+            allow_loopback, headers,
+        ):
+            request = urllib.request.Request(
+                destination, data=body, headers=headers, method="POST"
+            )
+            response = urllib.request.urlopen(request, timeout=read_timeout)
+            callback_count = client.incr(marker_prefix + ":callback_requests")
+            if callback_count == 1:
+                client.set(marker_prefix + ":callback_accepted", "1", ex=60)
+                client.set(marker_prefix + ":callback_waiting", "1", ex=60)
+                while not client.exists(marker_prefix + ":release"):
+                    time.sleep(0.05)
+            return response
+
+        def handler_factory(repository, artifact_store):
+            return build_publication_handlers(
+                repository=repository,
+                artifact_store=artifact_store,
+                webhook_requester=webhook_requester,
+                webhook_secret_resolver=lambda _job_id, _secret_ref: webhook_url,
+            )
+
+        artifact_store = _FileArtifactStore(artifact_dir)
+    else:
+        handlers = {
+            operation: handler
+            for operation in __import__(
+                "video_streaming.workflows.execution_plan",
+                fromlist=["PLAN_OPERATIONS"],
+            ).PLAN_OPERATIONS
+        }
+        handler_factory = lambda **_kwargs: handlers
+        artifact_store = object()
 
     repository = WorkflowRepository(
         database_url, create_schema=True, pool_size=2, max_overflow=2
@@ -116,8 +179,8 @@ def _worker_process(
         with patch.object(child_settings, "WORKFLOW_DURABLE_DISPATCH_ENABLED", True), \
              patch.object(child_settings, "WORKFLOW_ATTEMPT_LEASE_TTL_SECONDS", 2), \
              patch.object(tasks, "get_workflow_repository", return_value=repository), \
-             patch.object(tasks, "_build_artifact_store", return_value=object()), \
-             patch.object(tasks, "_load_handler_factory", return_value=lambda **_kw: handlers):
+             patch.object(tasks, "_build_artifact_store", return_value=artifact_store), \
+             patch.object(tasks, "_load_handler_factory", return_value=handler_factory):
             client.set(marker_prefix + ":ready", "1", ex=60)
             celery_app.worker_main([
                 "worker", "--pool=solo", "--concurrency=1",
@@ -170,6 +233,11 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
                 os.killpg(int(ffmpeg_pid), signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        if self.callback_server is not None:
+            self.callback_server.shutdown()
+            self.callback_server.server_close()
+            if self.callback_server_thread is not None:
+                self.callback_server_thread.join(timeout=5)
         self.repository.close()
         self.redis.delete(
             self.marker + ":ready", self.marker + ":entered",
@@ -180,12 +248,12 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         )
         self.redis.close()
 
-    def _start_worker(self, suffix, run_ffmpeg=False):
+    def _start_worker(self, suffix, run_ffmpeg=False, webhook_url=None, artifact_dir=None):
         process = multiprocessing.get_context("spawn").Process(
             target=_worker_process,
             args=(
                 self.database_url, self.broker_url, self.result_backend,
-                self.queue, self.marker, run_ffmpeg,
+                self.queue, self.marker, run_ffmpeg, webhook_url, artifact_dir,
             ),
             name="durable-celery-" + suffix,
         )
