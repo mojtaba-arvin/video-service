@@ -134,7 +134,10 @@ def _worker_process(
             request = urllib.request.Request(
                 destination, data=body, headers=headers, method="POST"
             )
-            response = urllib.request.urlopen(request, timeout=read_timeout)
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({})
+            )
+            response = opener.open(request, timeout=read_timeout)
             callback_count = client.incr(marker_prefix + ":callback_requests")
             if callback_count == 1:
                 client.set(marker_prefix + ":callback_accepted", "1", ex=60)
@@ -174,6 +177,7 @@ def _worker_process(
         task_ignore_result=False,
         worker_prefetch_multiplier=1,
         task_acks_late=True,
+        task_reject_on_worker_lost=True,
         broker_transport_options={"visibility_timeout": 2},
     )
     try:
@@ -248,6 +252,8 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
             self.marker + ":ffmpeg_pid", self.marker + ":ffmpeg_exit",
             self.marker + ":ffmpeg_missing", self.marker + ":ffmpeg_version",
             self.marker + ":ffmpeg_frame_seen",
+            self.marker + ":callback_requests", self.marker + ":callback_accepted",
+            self.marker + ":callback_waiting",
         )
         self.redis.close()
 
