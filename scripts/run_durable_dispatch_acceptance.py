@@ -42,8 +42,11 @@ SUITES = (
     (
         "real_worker_process_recovery",
         "test_workflow_worker_process_recovery.py",
-        2,
-        ("test_worker_kill_during_ffmpeg_recovers_after_restart",),
+        3,
+        (
+            "test_worker_kill_during_ffmpeg_recovers_after_restart",
+            "test_worker_crash_after_callback_acceptance_retries_same_delivery_key",
+        ),
     ),
     ("postgres_migration_guards", "test_migration_downgrade_postgres.py", 1, ()),
 )
@@ -63,8 +66,11 @@ SMOKE_SUITES = (
     (
         "real_worker_process_recovery",
         "test_workflow_worker_process_recovery.py",
-        2,
-        ("test_worker_kill_during_ffmpeg_recovers_after_restart",),
+        3,
+        (
+            "test_worker_kill_during_ffmpeg_recovers_after_restart",
+            "test_worker_crash_after_callback_acceptance_retries_same_delivery_key",
+        ),
     ),
 )
 
