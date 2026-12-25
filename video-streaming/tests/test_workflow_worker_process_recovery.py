@@ -785,7 +785,13 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
             artifact_dir=artifact_directory.name,
         )
         outcome = first_delivery.get(timeout=30)
-        self.assertEqual(outcome["status"], "completed")
+        self.assertEqual(
+            outcome["status"],
+            "completed",
+            "callback redelivery did not complete; executor outcome={!r}".format(
+                outcome
+            ),
+        )
 
         deadline = time.monotonic() + 15
         finished = None
