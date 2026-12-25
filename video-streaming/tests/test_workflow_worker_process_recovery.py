@@ -419,7 +419,13 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         self.redis.delete(self.marker + ":ready")
         second_worker = self._start_worker("replacement")
         outcome = first_delivery.get(timeout=30)
-        self.assertEqual(outcome["status"], "completed")
+        self.assertEqual(
+            outcome["status"],
+            "completed",
+            "callback redelivery did not complete; executor outcome={!r}".format(
+                outcome
+            ),
+        )
 
         deadline = time.monotonic() + 15
         finished = None
