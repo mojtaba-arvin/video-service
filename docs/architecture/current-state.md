@@ -3,7 +3,7 @@
 > **Scope clarification:** This is the factual inventory of the existing Transcode Provider implementation only. It is not the target architecture for the greenfield Analysis Engine. The Engine boundary and mandatory provider integration are governed by [Engineering Decision Document v2](video-intelligence-infrastructure-v2.md); its technical design is governed by [the Video Intelligence architecture](video-intelligence-infrastructure.md). Current Celery/Redis/PostgreSQL/FFmpeg facts must not be interpreted as a mandate or foundation for the Engine's Temporal/three-queue design. Conversely, Engine separation does not remove the required provider-side implementation in #613.
 
 **Snapshot:** 2026-12-26  
-**Provider runtime baseline:** protected `main` at `a23b33bc54b25e8527cf84a68a213791e0d62883`, after PR #676. Stable release `v0.2.0` remains pinned to source `44af097dbdd0f719b5f054c9333557801bfff2e7`; `main` is newer than the published release. The live branch inventory contains only `main` and no open PRs.  
+**Provider code baseline:** protected `main` at `a23b33bc54b25e8527cf84a68a213791e0d62883`, after PR #676. Stable release `v0.2.0` remains pinned to source `44af097dbdd0f719b5f054c9333557801bfff2e7`; subsequent closeout changes are documentation-only. Use GitHub `main` for the live branch head. The merged closeout leaves only `main` and no open PRs.  
 **Authority:** merged source and tests describe implementation; [roadmap](../roadmap/README.md) and [execution plan](../product/EXECUTION_PLAN.md) describe delivery state.
 
 This document is an implementation inventory. It is not the target architecture and does not claim production deployment acceptance.
