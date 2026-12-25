@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.2.1] - 2026-12-26
+
+### Added
+- Completed the repository-owned Transcode Provider v1 contract implementation through T1.1–T1.6, including versioned gRPC submission/status/cancel behavior, capability discovery, verified encoder-profile admission, tenant boundaries, and compatibility coverage.
+- Added provider-side tenant-load, retry/redelivery, durable recovery, resource-accounting, and trace-context regression evidence.
+- Consolidated external staging and worker-host acceptance checklists so the Celery-era baseline has a clear, non-duplicated blocked backlog.
+
+### Changed
+- Reconciled the provider roadmap and execution plan to distinguish completed repository software from external T1.7, staging, worker-host, and licensed-media/hardware acceptance.
+- Clarified that this release is the final pre-migration Celery-era baseline for this repository; the planned Temporal/Go/AV1/PlanOutputs/OTel v2 migration is a later architecture change, not an Analysis Engine migration.
+
+### Compatibility and rollout
+- No intentional breaking change to the existing VOD API or versioned Transcode Provider gRPC contract is introduced by this release.
+- This release does not migrate orchestration to Temporal, replace the current Python/Celery runtime with Go, change codec defaults to AV1, or claim PlanOutputs/OTel v2 migration is complete.
+- Durable-dispatch, cgroup-v2 enforcement, filesystem byte quotas, scratch reapers, and production codec-default changes remain disabled unless their separate owner-approved acceptance gates pass.
+- All repository-level software work for this Celery-era baseline is complete; remaining items are blocked on external prerequisites. This is not a claim that all Issues are closed or that staging/production acceptance has passed.
+
+### Outstanding external acceptance gates
+- **#613 / #635 — T1.7:** a real, independently maintained Analysis Engine client must exercise the published Provider gRPC contract. A fake consumer is not sufficient. The Analysis Engine remains a separate system and is not implemented here.
+- **#627 — staging:** provisioned PostgreSQL/broker/worker topology, workload identity, durable-dispatch kill/restart and redelivery, tenant-load evidence, measured SLO baselines, real alert receiver acknowledgement, and rollback/forward-recovery rehearsal.
+- **#628 — worker host:** deployed delegated cgroup-v2 acceptance and hard per-Attempt filesystem byte-quota backend/limits on a real quota-capable filesystem. Keep `ATTEMPT_CGROUP_V2_ENABLED=false` and quota/reaper enforcement disabled until owner sign-off.
+- **#625 — codec economics:** rights-approved representative short-form, long-form, HDR and low-light/motion-heavy corpus plus qualified CPU/GPU hardware and reproducible raw measurements.
+
+The former tracking Issues #629, #631 and #633 were closed as not planned after their remaining external acceptance checklists were consolidated into #628 and #627. Their closure is not acceptance evidence.
+
+
 All notable product changes are recorded here. The versioned section in this file is the cumulative change history; the matching file under docs/release/ is the curated body used for the GitHub Release.
 
 ## [0.2.0] - 2026-12-23
