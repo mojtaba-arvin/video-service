@@ -417,7 +417,10 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
         # The worker's FFmpeg child is intentionally outside the worker process
         # group. The test supervisor must terminate that process tree before it
         # signs the Attempt-bound termination receipt.
-        os.killpg(ffmpeg_pid, signal.SIGKILL)
+        try:
+            os.killpg(ffmpeg_pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and ffmpeg_is_running(ffmpeg_pid):
             time.sleep(0.05)
@@ -464,7 +467,7 @@ class DurableWorkerProcessRecoveryTests(unittest.TestCase):
             "monotonic_ns": max(1, time.monotonic_ns()),
             "observed_at": datetime.now(timezone.utc).isoformat(),
             "outcome": "SUPERVISOR_RESTART",
-            "process_exit_codes": [-int(signal.SIGKILL), -int(signal.SIGKILL)],
+            "process_exit_codes": [-int(signal.SIGKILL), None],
         }
         receipt = sign_termination_receipt(receipt_payload, key_id, private_seed)
         self.repository.record_supervisor_termination_receipt(
