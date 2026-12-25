@@ -94,6 +94,66 @@ def _relay_publish_then_exit(database_url, broker_url, outbox_id, queue, publish
     relay.run_once()
     os._exit(74)
 
+def _api_process_create_job_then_pause(
+        database_url, broker_url, job_id, marker_key, pause_before_commit):
+    """Create one durable Job, then block at the requested API commit boundary."""
+    import redis
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+    from video_streaming.workflows.repository import WorkflowRepository
+
+    client = redis.Redis.from_url(broker_url)
+    repository = WorkflowRepository(
+        database_url, create_schema=True, pool_size=2, max_overflow=2
+    )
+
+    if pause_before_commit:
+        def pause_before_commit_handler(session):
+            bind = session.get_bind()
+            if getattr(bind, "engine", bind) is repository.engine:
+                client.set(marker_key, "1", ex=60)
+                while not client.exists(marker_key + ":release"):
+                    time.sleep(0.05)
+
+        event.listen(Session, "before_commit", pause_before_commit_handler)
+
+    plan = {
+        "schema_version": 1,
+        "workflow_name": "video.vod",
+        "workflow_version": "1",
+        "job_id": job_id,
+        "nodes": [{
+            "node_id": "root",
+            "operation": "video.input.check",
+            "stage_key": "root",
+            "depends_on": [],
+            "parameters": {},
+            "retry_policy": {
+                "max_attempts": 3,
+                "backoff": "exponential",
+                "initial_delay_seconds": 0,
+                "max_delay_seconds": 1,
+            },
+            "resource_profile": "control",
+        }],
+    }
+    repository.create_job(
+        job_id=job_id,
+        idempotency_key="api-crash-" + job_id,
+        request_hash="f" * 64,
+        execution_plan=plan,
+        execution_backend="durable_vod_v1",
+        enqueue_dispatch=True,
+    )
+
+    if not pause_before_commit:
+        client.set(marker_key, "1", ex=60)
+        while not client.exists(marker_key + ":release"):
+            time.sleep(0.05)
+
+    # The parent test kills this API process at the selected boundary.
+    os._exit(73)
+
 @unittest.skipUnless(
     importlib.util.find_spec("celery") and importlib.util.find_spec("redis"),
     "Celery and Redis are installed only in the integration environment",
@@ -278,6 +338,112 @@ class DurableWorkflowRedisCeleryTests(unittest.TestCase):
                 job_id=job_id
             ).scalar()
         return job_id, self.repository.get_execution_plan(job_id), outbox_id
+
+    def _kill_api_process_at_marker(self, process, marker_key):
+        process.start()
+        try:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                if self.redis.exists(marker_key):
+                    break
+                if not process.is_alive():
+                    break
+                time.sleep(0.05)
+            self.assertTrue(
+                self.redis.exists(marker_key),
+                "API process did not reach crash boundary; exitcode={!r}".format(
+                    process.exitcode
+                ),
+            )
+        finally:
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=10)
+        self.assertFalse(process.is_alive())
+        self.assertEqual(process.exitcode, -9)
+
+    def test_api_process_crash_before_commit_leaves_no_accepted_job(self):
+        job_id = str(uuid.uuid4())
+        marker_key = "api-before-commit-" + uuid.uuid4().hex
+        process = multiprocessing.get_context("fork").Process(
+            target=_api_process_create_job_then_pause,
+            args=(
+                os.environ["WORKFLOW_DATABASE_URL"],
+                self.broker_url,
+                job_id,
+                marker_key,
+                True,
+            ),
+        )
+        self._kill_api_process_at_marker(process, marker_key)
+
+        deadline = time.monotonic() + 5
+        snapshot = self.repository.get_job_snapshot(job_id)
+        while snapshot is not None and time.monotonic() < deadline:
+            time.sleep(0.05)
+            snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertIsNone(snapshot)
+        with self.repository._session() as session:
+            self.assertEqual(
+                session.query(OutboxRecord).filter_by(job_id=job_id).count(), 0
+            )
+        self.redis.delete(marker_key, marker_key + ":release")
+
+    def test_api_process_crash_after_commit_before_publish_is_recovered_by_relay(self):
+        job_id = str(uuid.uuid4())
+        marker_key = "api-after-commit-" + uuid.uuid4().hex
+        process = multiprocessing.get_context("fork").Process(
+            target=_api_process_create_job_then_pause,
+            args=(
+                os.environ["WORKFLOW_DATABASE_URL"],
+                self.broker_url,
+                job_id,
+                marker_key,
+                False,
+            ),
+        )
+        self._kill_api_process_at_marker(process, marker_key)
+
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertIsNotNone(snapshot)
+        self.assertEqual(snapshot["status"], "QUEUED")
+        with self.repository._session() as session:
+            outbox_id = session.query(OutboxRecord.id).filter_by(
+                job_id=job_id
+            ).scalar()
+        self.assertIsNotNone(outbox_id)
+        self.assertEqual(
+            self.repository.get_outbox_snapshot(outbox_id)["state"], "PENDING"
+        )
+
+        self.handlers = {
+            operation: (
+                lambda _node, _context: {
+                    "validation_report": {"valid": True, "errors": []}
+                }
+            )
+            for operation in PLAN_OPERATIONS
+        }
+        relay = WorkflowOutboxRelay(
+            repository=self.repository,
+            publisher=celery_app,
+            owner="api-crash-outbox-recovery",
+            queue=self.queue,
+            lease_ttl_seconds=30,
+            batch_size=1,
+        )
+        result = relay.run_once()
+        self.assertEqual(result["published"], 1)
+        task_id = "workflow-plan-" + outbox_id
+        celery_app.AsyncResult(task_id).get(timeout=30)
+        finished = self._wait_for_finished(job_id, timeout=30)
+        self.assertEqual(finished["status"], "FINISHED")
+        self.assertEqual(len(finished["stages"][0]["attempts"]), 1)
+        self.assertEqual(len(finished["stages"][0]["artifacts"]), 1)
+        self.assertEqual(
+            self.repository.get_outbox_snapshot(outbox_id)["state"], "PUBLISHED"
+        )
+        self.redis.delete(marker_key, marker_key + ":release")
 
     def test_relay_process_crash_after_real_broker_acceptance_republishes_same_task_id(self):
         job_id, _snapshot, outbox_id = self._create_dispatch_job()
