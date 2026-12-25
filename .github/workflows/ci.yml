@@ -742,7 +742,7 @@ jobs:
           python video-streaming/scripts/run_required_unittest.py \
             video-streaming/tests \
             test_workflow_worker_process_recovery.py \
-            1
+            3
 
       - name: Run durable S3 publication and webhook retry contract tests
         env:
