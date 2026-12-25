@@ -513,7 +513,7 @@ class ProcessTreeTerminationTests(unittest.TestCase):
                 ["synthetic-completion-boundary"],
                 timeout_seconds=1.0,
                 # A single communicate wait spans the full execution deadline.
-                poll_interval=2.0,
+                poll_interval=1.0,
             )
 
         self.assertEqual(process.communicate_timeout, 1.0)
