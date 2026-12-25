@@ -23,9 +23,9 @@ The milestone lifecycle follows [Engineering Decision Document v2](../architectu
 | M2 — Transcode Provider Adapter Contract | **Active — implementation merged; #635 remains** | Versioned provider-side gRPC contract and adapter merged in [PR #647](https://github.com/mojtaba-arvin/video-service/pull/647). [Issue #613](https://github.com/mojtaba-arvin/video-service/issues/613) remains open for the required T1.7 cross-repository smoke test [#635](https://github.com/mojtaba-arvin/video-service/issues/635); [Issue #620](https://github.com/mojtaba-arvin/video-service/issues/620) tracks the boundary/documentation correction. |
 | M3 — Cost & QoE Evidence | Closed | Historical research/evidence remains preserved; it is not the active provider implementation queue. |
 | M4 — Delivery Extensions | Closed | Edge/JIT delivery extensions remain research/optional scope, not active execution work. |
-| M5 — Provider Runtime Performance & Cost Baseline | Active — #622 and #623 complete; #624–#626 remain | Verified runtime baseline and software capability matrix are complete; per-output resource measurement, representative codec economics and artifact accounting remain. Hardware profiles remain unprobed and are not advertised. |
-| M6 — Provider Production Reliability | Active — native GitHub milestone #6 | #627–#632; staging dispatch, deployed isolation, hard disk quotas, chaos, tenant load and saturation behavior. |
-| M7 — Provider Observability & Alerting | Active — native GitHub milestone #7 | #633–#634; measured SLO/alert acceptance and end-to-end correlation. |
+| M5 — Provider Runtime Performance & Cost Baseline | Active — #622–#624 and #626 complete; #625 remains | Verified runtime, software capability discovery, per-output resource measurements and artifact accounting are complete; representative rights-approved codec economics on qualified hardware remain. Hardware profiles remain unprobed and are not advertised. |
+| M6 — Provider Production Reliability | Active — #627–#629 and #631 remain; #630/#632 complete | Remaining work is deployed staging/host/quota and tenant-load evidence; repository-level chaos coverage and bounded backpressure/admission are complete. |
+| M7 — Provider Observability & Alerting | Active — #633 remains; #634 complete | Measured staging SLO and exercised alert receiver remain; end-to-end trace-context propagation is complete. |
 
 The Analysis Engine P0–P5 sequence is a separate roadmap and does not change these provider milestone states. Do not mark M2 complete until the explicit T1.7 smoke test #635 passes; the #613 provider implementation is already merged.
 
@@ -35,7 +35,7 @@ The Analysis Engine P0–P5 sequence is a separate roadmap and does not change t
 
 **Next M5 work:** #625 representative codec economics on a rights-approved corpus and qualified hardware remains open; #622–#624 and #626 are completed. M5 remains active only for that evidence gate. **M2 remains active:** the #613 provider adapter implementation is merged in PR #647; its parent Issue remains open only until the real T1.7 cross-repository smoke test #635 passes.
 
-## Active provider production-readiness backlog — 2026-12-23
+## Active provider production-readiness backlog — 2026-12-26
 
 The v2 boundary decision makes #613 mandatory provider-contract work; it does not mean that #613 is the only remaining provider production-readiness work. The following independent provider-owned work is now tracked:
 
@@ -69,7 +69,7 @@ The v2 boundary decision makes #613 mandatory provider-contract work; it does no
 - Keep durable dispatch, cgroup-v2 enforcement, reapers, disk enforcement and production codec-default changes disabled until their individual acceptance evidence and owner approval exist.
 - The Analysis Engine owns orchestration, ASR/OCR/VLM, embeddings, Qdrant, Evidence and Engine cost/SLO decisions. This provider backlog must not absorb those responsibilities.
 
-The v0.2.0 release is complete and publicly pull-verified by immutable digest. #622 is now complete on exact-main CI; the remaining provider production-readiness backlog is #623–#634, grouped under M5–M7. This does not deliver the separate Engine or the mandatory provider adapter contract in #613. Keep #613 and #635 active in M2 until their acceptance criteria pass. #636 coordinates documentation and milestone administration. These tracks are independent of release publication; do not activate optional runtime paths based on a successful release alone. Issue #430 was closed by the repository owner on 2026-12-22. No time-based retention or legal-hold policy was approved; the conservative default remains no automated expiry/deletion and preservation of published version tags/digests. Any future time-based cleanup policy should be tracked in a new owner-approved issue.
+The v0.2.0 release remains complete and publicly pull-verified by immutable digest. Completed provider work includes #622–#624, #626, #630, #632 and #634. The remaining provider production-readiness gates are #625 (rights-approved corpus and qualified hardware), #627–#629 (staging, worker-host and filesystem-quota acceptance), #631 (deployed tenant-load evidence), and #633 (measured staging SLO/alert delivery). #613's provider adapter implementation is merged in PR #647; M2 remains open only until the separate Analysis Engine passes T1.7 smoke test #635. #636/#637 completed documentation and native milestone administration. These tracks are independent of release publication; do not activate optional runtime paths based on a successful release alone. Issue #430 was closed by the repository owner on 2026-12-22. No time-based retention or legal-hold policy was approved; the conservative default remains no automated expiry/deletion and preservation of published version tags/digests. Any future time-based cleanup policy should be tracked in a new owner-approved issue.
 
 
 ## Historical live reconciliation — 2026-12-22
