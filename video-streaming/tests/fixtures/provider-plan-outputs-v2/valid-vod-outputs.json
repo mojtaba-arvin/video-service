@@ -1,0 +1,67 @@
+{
+  "schema_version": 2,
+  "contract": "provider.plan_outputs",
+  "job_id": "00000000-0000-4000-8000-000000000001",
+  "workflow_name": "video.vod",
+  "workflow_version": "1",
+  "outputs": [
+    {
+      "output_id": "playlist-0",
+      "stage_key": "playlist.master",
+      "kind": "playlist",
+      "destination": {
+        "bucket": "video-output",
+        "key": "jobs/job-1/hls/master.m3u8"
+      },
+      "publication": {
+        "create_bucket": false,
+        "dont_replace": false
+      },
+      "use_watermark": false,
+      "media": {
+        "protocol": "hls",
+        "quality_names": [
+          "360p",
+          "720p"
+        ],
+        "custom_qualities": [],
+        "encode_format": "h264",
+        "video_codec": "libx264",
+        "audio_codec": "aac",
+        "fragmented": false
+      }
+    },
+    {
+      "output_id": "thumbnail-0",
+      "stage_key": "thumbnail.preview",
+      "kind": "thumbnail",
+      "destination": {
+        "bucket": "video-output",
+        "key": "jobs/job-1/thumbnails/preview.jpg"
+      },
+      "publication": {
+        "create_bucket": false,
+        "dont_replace": true
+      },
+      "use_watermark": true,
+      "media": {
+        "thumbnail_time": 10,
+        "scale_width": 640,
+        "scale_height": 360
+      }
+    },
+    {
+      "output_id": "watermarked-video",
+      "kind": "watermarked_video",
+      "destination": {
+        "bucket": "video-output",
+        "key": "jobs/job-1/watermarked/output.mp4"
+      },
+      "publication": {
+        "create_bucket": false,
+        "dont_replace": false
+      },
+      "use_watermark": true
+    }
+  ]
+}
