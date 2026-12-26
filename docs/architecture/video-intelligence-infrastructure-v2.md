@@ -132,7 +132,7 @@ The Analysis Engine knows only the published contract, never Celery, FFmpeg comm
 
 ### 2.9 Explicit non-goals for #613
 
-#613 does not add Temporal, ASR, OCR, VLM inference, EmbeddingGemma 2, Qdrant, AnalysisRun/Artifact/Evidence storage, Analysis Engine GPU scheduling, or Analysis Engine cost/SLO accounting to `video-service`. It does not migrate the provider's Celery runtime or change existing VOD APIs except for the additive provider contract needed by the adapter.
+#613 does not add Temporal, ASR, OCR, VLM inference, EmbeddingGemma 2, Qdrant, AnalysisRun/Artifact/Evidence storage, Analysis Engine GPU scheduling, or Analysis Engine cost/SLO accounting to `video-service`. It does not migrate the provider's Celery runtime or change existing VOD APIs except for the additive provider contract needed by the adapter. This is the scope boundary of #613, not a cancellation of the separate post-v0.2.1 provider-runtime migration identified by #679; that later provider-owned work is governed by [Provider Runtime Migration Plan](provider-runtime-migration.md) and must not absorb Analysis Engine responsibilities.
 
 ### 2.10 Bootstrap Issue #617
 
