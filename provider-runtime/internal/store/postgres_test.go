@@ -30,18 +30,18 @@ func validStoreFixture(t *testing.T) ([]byte, []byte, temporalcontract.WorkflowE
 		t.Fatal(err)
 	}
 	plan := map[string]any{
-		"schema_version": 1,
-		"workflow_name": identity.WorkflowName,
+		"schema_version":   1,
+		"workflow_name":    identity.WorkflowName,
 		"workflow_version": identity.WorkflowVersion,
-		"job_id": identity.JobID,
+		"job_id":           identity.JobID,
 		"nodes": []any{
 			map[string]any{
 				"operation": "video.output.upload_directory",
 				"stage_key": "playlist.master",
 				"parameters": map[string]any{
-					"output_id": "playlist-0",
-					"bucket": "video-output",
-					"key": "jobs/job-1/hls/master.m3u8",
+					"output_id":    "playlist-0",
+					"bucket":       "video-output",
+					"key":          "jobs/job-1/hls/master.m3u8",
 					"dont_replace": false,
 				},
 			},
@@ -49,9 +49,9 @@ func validStoreFixture(t *testing.T) ([]byte, []byte, temporalcontract.WorkflowE
 				"operation": "video.output.upload_file",
 				"stage_key": "thumbnail.preview",
 				"parameters": map[string]any{
-					"output_id": "thumbnail-0",
-					"bucket": "video-output",
-					"key": "jobs/job-1/thumbnails/preview.jpg",
+					"output_id":    "thumbnail-0",
+					"bucket":       "video-output",
+					"key":          "jobs/job-1/thumbnails/preview.jpg",
 					"dont_replace": true,
 				},
 			},
@@ -59,9 +59,9 @@ func validStoreFixture(t *testing.T) ([]byte, []byte, temporalcontract.WorkflowE
 				"operation": "video.output.upload_file",
 				"stage_key": "watermarked-video-upload",
 				"parameters": map[string]any{
-					"output_id": "watermarked-video",
-					"bucket": "video-output",
-					"key": "jobs/job-1/watermarked/output.mp4",
+					"output_id":    "watermarked-video",
+					"bucket":       "video-output",
+					"key":          "jobs/job-1/watermarked/output.mp4",
 					"dont_replace": false,
 				},
 			},
@@ -159,10 +159,10 @@ func TestLoadWorkflowVerifiesImmutablePostgresSnapshots(t *testing.T) {
 func TestLoadWorkflowRejectsCeleryBackendAndFingerprintDrift(t *testing.T) {
 	executionPlanRaw, planOutputsRaw, envelope, executionPlanDigest, planOutputsDigest := validStoreFixture(t)
 	for _, testCase := range []struct {
-		name string
-		backend string
+		name        string
+		backend     string
 		fingerprint string
-		wantError bool
+		wantError   bool
 	}{
 		{name: "celery backend", backend: "durable_vod_v1", fingerprint: executionPlanDigest, wantError: true},
 		{name: "plan fingerprint drift", backend: temporalcontract.ExecutionBackend, fingerprint: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", wantError: true},
@@ -225,4 +225,3 @@ func TestCancellationRequestedReadsPostgresJobState(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-

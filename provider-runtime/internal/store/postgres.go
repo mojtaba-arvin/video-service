@@ -18,10 +18,10 @@ type PostgresStore struct {
 }
 
 type LoadedWorkflow struct {
-	Envelope           temporalcontract.WorkflowEnvelope
-	ExecutionPlan      json.RawMessage
-	PlanOutputs        contract.PlanOutputs
-	PlanOutputsSHA256  string
+	Envelope          temporalcontract.WorkflowEnvelope
+	ExecutionPlan     json.RawMessage
+	PlanOutputs       contract.PlanOutputs
+	PlanOutputsSHA256 string
 }
 
 func NewPostgresStore(db *sql.DB) (*PostgresStore, error) {
@@ -162,8 +162,8 @@ func (s *PostgresStore) LoadWorkflow(
 	}
 
 	return LoadedWorkflow{
-		Envelope:      envelope,
-		ExecutionPlan: append(json.RawMessage(nil), executionPlanJSON...),
+		Envelope:          envelope,
+		ExecutionPlan:     append(json.RawMessage(nil), executionPlanJSON...),
 		PlanOutputs:       planOutputs,
 		PlanOutputsSHA256: planOutputsDigest,
 	}, nil

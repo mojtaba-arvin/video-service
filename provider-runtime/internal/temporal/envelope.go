@@ -10,18 +10,18 @@ import (
 
 const (
 	EnvelopeSchemaVersion = 1
-	WorkflowName           = "ProviderWorkflow"
-	ExecutionBackend       = "temporal_go_v1"
+	WorkflowName          = "ProviderWorkflow"
+	ExecutionBackend      = "temporal_go_v1"
 )
 
 type WorkflowEnvelope struct {
-	SchemaVersion               int    `json:"schema_version"`
-	JobID                       string `json:"job_id"`
-	WorkflowID                  string `json:"workflow_id"`
-	WorkflowName                string `json:"workflow_name"`
-	WorkflowVersion             string `json:"workflow_version"`
-	ExecutionPlanFingerprint    string `json:"execution_plan_fingerprint"`
-	PlanOutputsSHA256           string `json:"plan_outputs_sha256"`
+	SchemaVersion            int    `json:"schema_version"`
+	JobID                    string `json:"job_id"`
+	WorkflowID               string `json:"workflow_id"`
+	WorkflowName             string `json:"workflow_name"`
+	WorkflowVersion          string `json:"workflow_version"`
+	ExecutionPlanFingerprint string `json:"execution_plan_fingerprint"`
+	PlanOutputsSHA256        string `json:"plan_outputs_sha256"`
 }
 
 func (e WorkflowEnvelope) Validate() error {
@@ -29,9 +29,9 @@ func (e WorkflowEnvelope) Validate() error {
 		return fmt.Errorf("unsupported Temporal envelope schema version %d", e.SchemaVersion)
 	}
 	for name, value := range map[string]string{
-		"job_id": e.JobID,
-		"workflow_id": e.WorkflowID,
-		"workflow_name": e.WorkflowName,
+		"job_id":           e.JobID,
+		"workflow_id":      e.WorkflowID,
+		"workflow_name":    e.WorkflowName,
 		"workflow_version": e.WorkflowVersion,
 	} {
 		if strings.TrimSpace(value) == "" {
