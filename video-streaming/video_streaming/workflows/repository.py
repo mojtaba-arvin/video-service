@@ -16967,6 +16967,7 @@ class WorkflowRepository:
                     "artifacts": [{
                         "id": item.id,
                         "attempt_id": item.attempt_id,
+                        "output_id": item.output_id,
                         "type": item.artifact_type,
                         "logical_name": item.logical_name,
                         "uri": item.uri,
