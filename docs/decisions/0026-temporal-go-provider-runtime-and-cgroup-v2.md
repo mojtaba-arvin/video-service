@@ -20,8 +20,9 @@ The migration must not introduce two competing authorities for Job state, retrie
 
 - Temporal is the provider's durable workflow orchestrator. Go owns the provider Workflow and Activity workers and the target provider execution runtime.
 - The provider owns its Temporal namespace, task queues, worker identities, credentials, retention and operational lifecycle. Do not reuse the Analysis Engine's namespace, queues, database, credentials, worker pool or deployment lifecycle.
+- The existing Python gRPC server remains the public ingress adapter for the first migration increment. It may validate/admit Submit, read Status and signal Cancel through a Temporal Python client, but it must commit business state/dispatch intent in PostgreSQL and must not execute media operations or dispatch Temporal-bound Jobs to Celery. Porting the gRPC ingress itself to Go is out of scope unless a separate ADR/Issue explicitly approves it.
 - The target Go Activity implementation executes the provider's typed operation contracts and invokes pinned FFmpeg/media tools through the provider process runner. The target production path does not depend on a Python/Celery worker to perform a new Job.
-- Existing Python/Celery workers remain available only to drain work accepted before the migration boundary. Do not add a production bridge that dispatches the same mutating operation through both Celery and Temporal.
+- Existing Python/Celery execution workers remain available only to drain Jobs accepted before the migration boundary. The Python gRPC adapter is not an execution worker. Do not add a production bridge that dispatches the same mutating operation through both Celery and Temporal.
 - Preserve the existing versioned public gRPC Transcode Provider contract. The Analysis Engine and other supported clients must not depend on Temporal IDs, histories, task queues or provider-internal database tables.
 
 ### 2. PostgreSQL and Temporal have distinct ownership
