@@ -61,9 +61,9 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
             "workflow_version": "1",
             "job_id": job_id,
             "nodes": [{
-                "node_id": "probe-input",
+                "node_id": "input-video-analyze",
                 "operation": "video.input.analyze",
-                "stage_key": "probe-input",
+                "stage_key": "input-video-analyze",
                 "depends_on": [],
                 "parameters": {"input_name": "source"},
                 "retry_policy": {
@@ -329,7 +329,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                         first_attempt_id, first_attempt_number, first_token, _ = (
                             repository.claim_node_attempt(
                                 job_id,
-                                "probe-input",
+                                "input-video-analyze",
                                 lease_owner="synthetic-retry-worker",
                                 lease_ttl_seconds=30,
                             )
@@ -339,14 +339,14 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                         with self.assertRaises(StageAlreadyRunning):
                             repository.claim_node_attempt(
                                 job_id,
-                                "probe-input",
+                                "input-video-analyze",
                                 lease_owner="synthetic-duplicate-delivery",
                                 lease_ttl_seconds=30,
                             )
                         duplicate_delivery_rejections += 1
                         self.assertTrue(repository.fail_attempt(
                             job_id,
-                            "probe-input",
+                            "input-video-analyze",
                             first_attempt_id,
                             retryable=True,
                             error_code="SYNTHETIC_TRANSIENT_FAILURE",
@@ -402,7 +402,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                         attempt_id, attempt_number, lease_token, _expiry = (
                             repository.claim_node_attempt(
                                 job_id,
-                                "probe-input",
+                                "input-video-analyze",
                                 lease_owner="synthetic-retry-worker-2",
                                 lease_ttl_seconds=30,
                             )
@@ -413,7 +413,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                         with self.assertRaises(StageAlreadyRunning):
                             repository.claim_node_attempt(
                                 job_id,
-                                "probe-input",
+                                "input-video-analyze",
                                 lease_owner="synthetic-redelivered-copy",
                                 lease_ttl_seconds=30,
                             )
@@ -423,7 +423,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                         attempt_id, _attempt_number, lease_token, _expiry = (
                             repository.claim_node_attempt(
                                 job_id,
-                                "probe-input",
+                                "input-video-analyze",
                                 lease_owner="synthetic-worker",
                                 lease_ttl_seconds=30,
                             )
@@ -438,7 +438,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                     )
                     repository.complete_node_attempt(
                         job_id,
-                        "probe-input",
+                        "input-video-analyze",
                         attempt_id,
                         {"valid": True, "errors": []},
                         lease_token,
