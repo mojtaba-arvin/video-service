@@ -25,6 +25,10 @@ from .execution_plan import (
     execution_plan_sha256,
     validate_execution_plan,
 )
+from .plan_outputs import (
+    plan_outputs_sha256,
+    validate_provider_plan_outputs,
+)
 from .artifacts import attempt_scoped_object_key
 from .scheduling import fair_queue_order
 from video_streaming.execution.termination_receipts import verify_termination_receipt
@@ -1117,6 +1121,30 @@ class JobSecretRecord(Base):
     deleted_at = Column(DateTime(timezone=True), nullable=True)
 
 
+class PlanOutputsRecord(Base):
+    """Immutable provider-owned output declarations accepted with a Workflow."""
+
+    __tablename__ = "workflow_plan_outputs"
+    __table_args__ = (
+        CheckConstraint("schema_version = 2", name="ck_workflow_plan_outputs_schema_version"),
+        CheckConstraint("length(sha256) = 64", name="ck_workflow_plan_outputs_sha256_length"),
+    )
+
+    workflow_id = Column(
+        String(36), ForeignKey("workflow_workflows.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    schema_version = Column(Integer, nullable=False, default=2)
+    sha256 = Column(String(64), nullable=False)
+    document_json = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+@event.listens_for(PlanOutputsRecord, "before_update")
+def _reject_plan_outputs_update(mapper, connection, target):
+    raise ValueError("accepted PlanOutputs v2 documents are immutable")
+
+
 class WorkflowRecord(Base):
     __tablename__ = "workflow_workflows"
     __table_args__ = (
@@ -1391,6 +1419,7 @@ class ArtifactRecord(Base):
             name="uq_workflow_artifact_execution_identity",
         ),
         Index("ix_workflow_artifacts_job_type", "job_id", "artifact_type"),
+        Index("ix_workflow_artifacts_output_id", "output_id"),
     )
 
     id = Column(String(36), primary_key=True)
@@ -1407,6 +1436,7 @@ class ArtifactRecord(Base):
         nullable=True,
     )
     artifact_type = Column(String(64), nullable=False)
+    output_id = Column(String(128), nullable=True)
     logical_name = Column(String(255), nullable=False)
     uri = Column(Text, nullable=True)
     media_type = Column(String(128), nullable=True)
@@ -9320,7 +9350,8 @@ class WorkflowRepository:
             quota_enforcement_enabled=False,
             project_id=None,
             project_revision_id=None,
-            global_active_job_limit=None):
+            global_active_job_limit=None,
+            plan_outputs=None):
         """Atomically create job, workflow, stages and optional owner/plan.
 
         owner_principal must be a trusted RequestPrincipal established by the
@@ -9432,6 +9463,17 @@ class WorkflowRepository:
                 # the validated plan-derived stage identity and operation.
                 stage_specs = plan_stage_specs
         stage_specs = list(stage_specs or [])
+        accepted_plan_outputs = None
+        plan_outputs_fingerprint = None
+        if plan_outputs is not None:
+            accepted_plan_outputs = validate_provider_plan_outputs(plan_outputs)
+            if accepted_plan_outputs["job_id"] != job_id:
+                raise ValueError("PlanOutputs job_id must match the accepted Job")
+            if accepted_plan_outputs["workflow_name"] != workflow_name:
+                raise ValueError("PlanOutputs workflow_name must match workflow_name")
+            if plan is None or accepted_plan_outputs["workflow_version"] != plan["workflow_version"]:
+                raise ValueError("PlanOutputs workflow_version must match the immutable execution plan")
+            plan_outputs_fingerprint = plan_outputs_sha256(accepted_plan_outputs)
         if execution_backend is not None and (
                 not isinstance(execution_backend, str)
                 or not execution_backend.strip()
@@ -9517,6 +9559,21 @@ class WorkflowRepository:
                         execution_plan_sha256(replay_plan)
                         if replay_plan is not None else None
                     )
+                    existing_plan_outputs = session.get(
+                        PlanOutputsRecord, existing_workflow.id
+                    )
+                    if accepted_plan_outputs is not None:
+                        if (
+                            existing_plan_outputs is None
+                            or existing_plan_outputs.sha256 != plan_outputs_fingerprint
+                        ):
+                            raise IdempotencyConflict(
+                                "Idempotency key resolves to a different PlanOutputs document"
+                            )
+                    elif existing_plan_outputs is not None:
+                        raise IdempotencyConflict(
+                            "Idempotent replay must include the accepted PlanOutputs document"
+                        )
                     if (
                             replay_fingerprint is not None
                             and existing_workflow.execution_plan_fingerprint
@@ -9778,6 +9835,13 @@ class WorkflowRepository:
                     execution_plan_json=plan,
                 )
                 session.add_all([job, workflow])
+                if accepted_plan_outputs is not None:
+                    session.add(PlanOutputsRecord(
+                        workflow_id=workflow_id,
+                        schema_version=2,
+                        sha256=plan_outputs_fingerprint,
+                        document_json=accepted_plan_outputs,
+                    ))
                 # Tenant cursor membership is created only in the same
                 # transaction that inserts the first pending Outbox row below.
                 # Parent rows, immutable plan and all stage projections commit
@@ -9796,6 +9860,7 @@ class WorkflowRepository:
                             plan["schema_version"] if plan else None
                         ),
                         "execution_plan_fingerprint": plan_fingerprint,
+                        "plan_outputs_sha256": plan_outputs_fingerprint,
                     },
                 )
                 from video_streaming.workflows.operation_contracts import (
