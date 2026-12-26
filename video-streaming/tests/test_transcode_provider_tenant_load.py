@@ -26,6 +26,7 @@ from video_streaming.workflows.transcode_provider import (
     TranscodeProviderError,
     get_supported_output_profiles,
 )
+from video_streaming.workflows.vod_plan import build_vod_execution_plan
 
 
 class FakePublisher:
@@ -177,7 +178,9 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                 return_value=(profile,),
             ), patch(
                 "video_streaming.workflows.transcode_provider.build_vod_execution_plan",
-                side_effect=lambda job_id, *_args, **_kwargs: self._plan(job_id),
+                side_effect=lambda job_id, normalized_request, **kwargs: (
+                    build_vod_execution_plan(job_id, normalized_request, **kwargs)
+                ),
             ):
                 # Three independent tenant producers submit concurrently.
                 def submit_pair(tenant):
