@@ -179,7 +179,7 @@ func writeJSONString(buffer *bytes.Buffer, value string, escapeUnicode bool) {
 				buffer.WriteString("\\u00")
 				buffer.WriteByte(hexDigits[byte(character)>>4])
 				buffer.WriteByte(hexDigits[byte(character)&0x0f])
-			} else if escapeUnicode && character > 0x7f {
+			} else if escapeUnicode && character >= 0x7f {
 				if character <= 0xffff {
 					buffer.WriteString(fmt.Sprintf("\\u%04x", character))
 				} else {
