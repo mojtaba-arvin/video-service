@@ -390,6 +390,47 @@ class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
         finally:
             repository.engine.dispose()
 
+    def test_optional_stage_key_binds_by_provider_output_id(self):
+        document = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        execution_plan = {
+            "nodes": [
+                {
+                    "operation": "video.output.upload_directory",
+                    "stage_key": "playlist.master",
+                    "parameters": {
+                        "output_id": "playlist-0",
+                        "bucket": "video-output",
+                        "key": "jobs/job-1/hls/master.m3u8",
+                        "dont_replace": False,
+                    },
+                },
+                {
+                    "operation": "video.output.upload_file",
+                    "stage_key": "thumbnail.preview",
+                    "parameters": {
+                        "output_id": "thumbnail-0",
+                        "bucket": "video-output",
+                        "key": "jobs/job-1/thumbnails/preview.jpg",
+                        "dont_replace": True,
+                    },
+                },
+                {
+                    "operation": "video.output.upload_file",
+                    "stage_key": "watermarked-video-upload",
+                    "parameters": {
+                        "output_id": "watermarked-video",
+                        "bucket": "video-output",
+                        "key": "jobs/job-1/watermarked/output.mp4",
+                        "dont_replace": False,
+                    },
+                },
+            ]
+        }
+        self.assertEqual(
+            validate_plan_outputs_match_execution_plan(document, execution_plan),
+            document,
+        )
+
     def test_accepted_plan_outputs_reject_orm_updates(self):
         job_id = str(uuid4())
         request = sample_request()
