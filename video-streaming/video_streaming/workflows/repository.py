@@ -13084,6 +13084,11 @@ class WorkflowRepository:
                 raise ValueError("node artifacts must be dictionaries")
             logical_name = item.get("logical_name")
             artifact_type = item.get("artifact_type")
+            output_id = item.get("output_id")
+            if output_id is not None and (
+                    not isinstance(output_id, str) or not output_id.strip()
+                    or len(output_id) > 128):
+                raise ValueError("artifact output_id must contain 1 to 128 characters")
             uri = item.get("uri")
             media_type = item.get("media_type")
             size_bytes = item.get("size_bytes")
@@ -13106,6 +13111,7 @@ class WorkflowRepository:
             normalized_artifacts.append({
                 "logical_name": logical_name,
                 "artifact_type": artifact_type,
+                "output_id": output_id,
                 "uri": uri,
                 "media_type": media_type,
                 "size_bytes": size_bytes,
@@ -13113,6 +13119,21 @@ class WorkflowRepository:
             })
         with self._session.begin() as session:
             stage = self._find_stage(session, job_id, stage_key, lock=True)
+            if stage.operation in (
+                    "video.output.upload_file",
+                    "video.output.upload_directory"):
+                plan_outputs_record = session.get(
+                    PlanOutputsRecord, stage.workflow_id
+                )
+                if plan_outputs_record is not None:
+                    declared_ids = {
+                        item["output_id"]
+                        for item in plan_outputs_record.document_json["outputs"]
+                    }
+                    if any(item["output_id"] not in declared_ids for item in normalized_artifacts):
+                        raise ValueError("published artifact output_id is not declared by PlanOutputs v2")
+                    if any(item["output_id"] is None for item in normalized_artifacts):
+                        raise ValueError("PlanOutputs v2 published artifacts require output_id")
             attempt = session.get(AttemptRecord, attempt_id)
             if attempt is None or attempt.stage_id != stage.id:
                 raise ValueError("Attempt does not belong to workflow stage")
@@ -13214,8 +13235,8 @@ class WorkflowRepository:
                     stage_id=stage.id,
                     attempt_id=attempt_id,
                     artifact_type=published["artifact_type"],
-                    logical_name=published["logical_name"],
-                    uri=published["uri"],
+                    output_id=published["output_id"],
+                    logical_name=published["logical_name"],                    uri=published["uri"],
                     media_type=published["media_type"],
                     size_bytes=published["size_bytes"],
                     checksum_sha256=published["checksum_sha256"],
