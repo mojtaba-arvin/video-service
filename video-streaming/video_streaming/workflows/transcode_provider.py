@@ -47,7 +47,10 @@ from video_streaming.workflows.domain import (
 from video_streaming.workflows.secret_runtime import get_workflow_secret_key_provider
 from video_streaming.workflows.tracing import validate_trace_context
 from video_streaming.workflows.service import get_workflow_repository
-from video_streaming.workflows.vod_plan import build_vod_execution_plan
+from video_streaming.workflows.vod_plan import (
+    build_provider_plan_outputs_v2,
+    build_vod_execution_plan,
+)
 
 
 IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
@@ -879,12 +882,18 @@ class TranscodeProviderApplicationService:
             }],
             "thumbnails": [],
         }
+        if lifecycle_hint is not None:
+            normalized_request["lifecycle_hint"] = lifecycle_hint
         try:
             execution_plan = build_vod_execution_plan(
                 job_id,
                 normalized_request,
                 webhook_secret_ref=webhook_secret_ref,
                 webhook_signing_secret_ref=webhook_signing_secret_ref,
+            )
+            plan_outputs = build_provider_plan_outputs_v2(
+                job_id, normalized_request,
+                workflow_version=execution_plan["workflow_version"],
             )
         except (TypeError, ValueError):
             raise TranscodeProviderError(
@@ -913,6 +922,7 @@ class TranscodeProviderApplicationService:
             request_hash=request_hash,
             reference_id=reference_id,
             execution_plan=execution_plan,
+            plan_outputs=plan_outputs,
             execution_backend="durable_vod_v1",
             enqueue_dispatch=True,
             outbox_dedupe_key="workflow.dispatch:{}".format(job_id),
