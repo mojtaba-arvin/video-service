@@ -126,7 +126,7 @@ def _event_timestamps(snapshot):
     return min(values), max(values)
 
 
-def _latest_output_artifact_records(snapshot):
+def _latest_output_artifact_records(snapshot, output_id=None):
     selected = []
     provenance_complete = True
     selected_by_uri = {}
@@ -154,6 +154,10 @@ def _latest_output_artifact_records(snapshot):
             )
             and str(item.get("status") or "").upper()
             in ("AVAILABLE", "PUBLISHED")
+            and (
+                output_id is None
+                or item.get("output_id") == output_id
+            )
         ]
         if any(
             not isinstance(item.get("uri"), str)
@@ -286,8 +290,12 @@ def _output_resource_usage(snapshot):
     if not isinstance(profile, dict):
         profile = {}
 
+    provider_output_id = metadata.get("provider_output_id")
+    if not isinstance(provider_output_id, str) or not provider_output_id:
+        # Legacy jobs retain their historical stage-key identity.
+        provider_output_id = metadata.get("output_id") or "output-0"
     usage = transcode_provider_pb2.OutputResourceUsage(
-        output_id=str(metadata.get("output_id") or "output-0"),
+        output_id=str(provider_output_id),
         measurement_source=(
             "attempt_resource_meter+ffprobe+object_store_head"
         ),
@@ -302,7 +310,13 @@ def _output_resource_usage(snapshot):
     gpu_values = []
     input_duration = None
     output_artifacts, output_measurement_complete = (
-        _latest_output_artifact_records(snapshot)
+        _latest_output_artifact_records(
+            snapshot,
+            output_id=(
+                provider_output_id
+                if metadata.get("provider_output_id") else None
+            ),
+        )
     )
     output_artifact_ids = [item["id"] for item in output_artifacts]
     output_sizes = []
