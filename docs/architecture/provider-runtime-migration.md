@@ -77,12 +77,12 @@ Define the provider's OTel v2 semantic contract before instrumenting the new run
 | Phase | Deliverable | Exit evidence | Depends on |
 |---|---|---|---|
 | P0 — Baseline lock | v0.2.1 release, exact-source full Runtime CI, signed provenance, immutable image digest and anonymous pull verification | Existing release and CI evidence recorded in the Roadmap | Complete |
-| P1 — Contracts and ADRs | Provider target architecture; Temporal/Go state mapping; cgroup v2 worker-isolation contract; provider-owned PlanOutputs v2 schema; AV1 capability matrix; OTel v2 contract; compatibility and rollback decisions | Reviewed ADRs, schemas/fixtures, dependency graph and implementation Issues | P0 |
-| P2 — Temporal/Go and cgroup v2 foundation | Go worker/runtime packaging, Temporal integration, PostgreSQL mapping, deterministic Activities, retries, cancellation, recovery, and attempt-scoped cgroup v2 CPU/memory/PID isolation | Full CI exercises Temporal + PostgreSQL + worker kill/restart + duplicate/retry/cancel cases, cgroup v2 admission/limit/termination/cleanup, and evidence upload/read-back for host operations; no production cutover | P1 |
-| P3 — PlanOutputs v2 | Versioned output model, producer/consumer adapters, immutable artifact metadata and compatibility tests | Schema compatibility suite, artifact digest/read-back tests, partial/retry/cancel tests | P1; can proceed independently of P2 after schema freeze |
-| P4 — AV1 capability | Reproducible AV1 software/hardware paths, capability discovery, quality and compatibility evidence, explicit fallback | Rights-approved representative corpus, repeated matched-quality results, player/device matrix, qualified hardware evidence | P1; qualified hardware/corpus gate #625 |
-| P5 — OTel v2 | Provider-wide trace, metric and log contracts across gRPC, Temporal, workers, FFmpeg and storage | Collector-backed CI assertions, bounded-cardinality checks, context propagation and redaction tests | P1; integrate with P2/P3/P4 |
-| P6 — Controlled migration and cutover | Versioned state/message mapping, drain procedure, canary, rollback and release procedure | Exact-source full CI; staging fault/recovery/alert/rollback acceptance; deployed-host acceptance; immutable release evidence | P2, P3, P5, and staging/host gates #627/#628; AV1 enablement separately depends on P4/#625; Engine interoperability remains separate under #613/#635 |
+| P1 — Contracts and ADRs | Provider target architecture; Temporal/Go state mapping; cgroup v2 worker-isolation contract; provider-owned PlanOutputs v2 schema; AV1 capability matrix; OTel v2 contract; compatibility and rollback decisions | [ADRs 0026–0029](../decisions/README.md), [schema and fixtures](../../schemas/provider-plan-outputs-v2.schema.json), contract tests and issue decomposition | P0 |
+| P2 — Temporal/Go and cgroup v2 foundation | Go worker/runtime packaging, Temporal integration, PostgreSQL mapping, deterministic Activities, retries, cancellation, recovery, and attempt-scoped cgroup v2 CPU/memory/PID isolation | Full CI exercises Temporal + PostgreSQL + worker kill/restart + duplicate/retry/cancel cases, cgroup v2 admission/limit/termination/cleanup, and evidence upload/read-back for host operations; no production cutover | P1; [#688](https://github.com/mojtaba-arvin/video-service/issues/688) and [#689](https://github.com/mojtaba-arvin/video-service/issues/689) |
+| P3 — PlanOutputs v2 | Versioned output model, producer/consumer adapters, immutable artifact metadata and compatibility tests | Schema compatibility suite, artifact digest/read-back tests, partial/retry/cancel tests | P1; can proceed independently of P2 after schema freeze; [#690](https://github.com/mojtaba-arvin/video-service/issues/690) |
+| P4 — AV1 capability | Reproducible AV1 software/hardware paths, capability discovery, quality and compatibility evidence, explicit fallback | Rights-approved representative corpus, repeated matched-quality results, player/device matrix, qualified hardware evidence | P1; [#691](https://github.com/mojtaba-arvin/video-service/issues/691); qualified hardware/corpus gate #625 |
+| P5 — OTel v2 | Provider-wide trace, metric and log contracts across gRPC, Temporal, workers, FFmpeg and storage | Collector-backed CI assertions, bounded-cardinality checks, context propagation and redaction tests | P1; integrate with P2/P3/P4; [#692](https://github.com/mojtaba-arvin/video-service/issues/692) |
+| P6 — Controlled migration and cutover | Versioned state/message mapping, drain procedure, canary, rollback and release procedure | Exact-source full CI; staging fault/recovery/alert/rollback acceptance; deployed-host acceptance; immutable release evidence | P2/P3/P5; [#693](https://github.com/mojtaba-arvin/video-service/issues/693); staging/host gates #627/#628; AV1 enablement separately depends on P4/#625; Engine interoperability remains separate under #613/#635 |
 
 P2–P5 may be developed in parallel only after P1 freezes shared interfaces. Schema, protobuf, database migration, and shared runtime configuration each have one writer at a time. Integrate and rerun affected tests in dependency order.
 
@@ -130,17 +130,17 @@ The staging and deployed-host gates #627/#628 constrain production worker cutove
 
 ## 8. Follow-up work decomposition
 
-After P1 contract decisions are frozen, create separate issue-linked implementation slices for:
+P1 contract decisions are frozen in [ADR 0026](../decisions/0026-temporal-go-provider-runtime-and-cgroup-v2.md), [ADR 0027](../decisions/0027-provider-plan-outputs-v2.md), [ADR 0028](../decisions/0028-av1-capability-qualification-and-fallback.md), [ADR 0029](../decisions/0029-provider-opentelemetry-v2-contract.md), and the [PlanOutputs v2 schema](../../schemas/provider-plan-outputs-v2.schema.json). Implementation is split into the following issue-linked slices:
 
-1. Temporal/Go provider workflow and Activity foundation.
-2. Provider PostgreSQL state mapping, migration and compatibility.
-3. PlanOutputs v2 schema, producer/consumer adapters and compatibility.
-4. AV1 capability discovery, reproducible encoder paths and fallback.
-5. OTel v2 instrumentation and telemetry contract.
-6. Controlled Celery drain, state reconciliation, canary, rollback and retirement.
+1. [#688](https://github.com/mojtaba-arvin/video-service/issues/688) — Go Temporal provider Workflow/Activity runtime and PostgreSQL state adapter.
+2. [#689](https://github.com/mojtaba-arvin/video-service/issues/689) — attempt-scoped cgroup v2 process execution in Go.
+3. [#690](https://github.com/mojtaba-arvin/video-service/issues/690) — immutable PlanOutputs v2 persistence and Artifact/output association.
+4. [#691](https://github.com/mojtaba-arvin/video-service/issues/691) — AV1 capability discovery, reproducible encoder paths and fail-closed fallback.
+5. [#692](https://github.com/mojtaba-arvin/video-service/issues/692) — OTel v2 instrumentation and telemetry contract.
+6. [#693](https://github.com/mojtaba-arvin/video-service/issues/693) — controlled Celery drain, state reconciliation, canary, rollback and retirement.
 
 Each Issue must name its owned interfaces/files, dependencies, tests, operational evidence, and rollback. Do not combine unrelated schema, runtime and rollout changes into one unreviewable PR.
 
 ## 9. Current disposition
 
-This document is a planning baseline only. P0 is complete. P1 contract/ADR work is the next provider-owned step and is tracked by [Issue #687](https://github.com/mojtaba-arvin/video-service/issues/687); this migration charter and documentation reconciliation are tracked by [Issue #685](https://github.com/mojtaba-arvin/video-service/issues/685). P2–P6 are not implemented or production-ready by virtue of this document. The v0.2.1 Celery-era release remains immutable; the gRPC provider contract remains in force; production flags remain unchanged. The external gates in #625, #627, #628 and #635 remain open until their exact acceptance evidence exists.
+This document is a planning baseline only. P0 and the P1 contract/ADR baseline are complete; the provider-owned decisions are recorded in ADRs 0026–0029 and the versioned PlanOutputs v2 schema. [Issue #687](https://github.com/mojtaba-arvin/video-service/issues/687) tracks P1 closeout, while implementation is tracked by [Issues #688–#693](https://github.com/mojtaba-arvin/video-service/issues/688). P2–P6 are not implemented or production-ready by virtue of this document. The v0.2.1 Celery-era release remains immutable; the gRPC provider contract remains in force; production flags remain unchanged. The external gates in #625, #627, #628 and #635 remain open until their exact acceptance evidence exists.
