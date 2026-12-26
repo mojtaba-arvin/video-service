@@ -73,3 +73,61 @@ def plan_outputs_sha256(document):
         allow_nan=False,
     ).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()
+
+
+def validate_plan_outputs_match_execution_plan(document, execution_plan):
+    """Prove every declared output maps one-to-one to its immutable upload node."""
+    normalized = validate_provider_plan_outputs(document)
+    if not isinstance(execution_plan, dict):
+        raise TypeError("ExecutionPlan must be an object")
+    nodes = execution_plan.get("nodes")
+    if not isinstance(nodes, list):
+        raise ValueError("ExecutionPlan nodes must be a list")
+    upload_nodes = [
+        node for node in nodes
+        if isinstance(node, dict)
+        and node.get("operation") in (
+            "video.output.upload_file",
+            "video.output.upload_directory",
+        )
+    ]
+    by_stage_key = {}
+    for node in upload_nodes:
+        stage_key = node.get("stage_key")
+        if not isinstance(stage_key, str) or not stage_key:
+            raise ValueError("upload node requires a stable stage_key")
+        if stage_key in by_stage_key:
+            raise ValueError("ExecutionPlan contains duplicate upload stage keys")
+        by_stage_key[stage_key] = node
+
+    if len(upload_nodes) != len(normalized["outputs"]):
+        raise ValueError(
+            "PlanOutputs declarations must match the ExecutionPlan upload nodes"
+        )
+
+    matched_stage_keys = set()
+    for output in normalized["outputs"]:
+        stage_key = output["stage_key"]
+        node = by_stage_key.get(stage_key)
+        if node is None or stage_key in matched_stage_keys:
+            raise ValueError("PlanOutputs stage_key does not identify one upload node")
+        parameters = node.get("parameters")
+        if not isinstance(parameters, dict):
+            raise ValueError("upload node parameters must be an object")
+        destination = output["destination"]
+        if (
+            parameters.get("output_id") != output["output_id"]
+            or parameters.get("bucket") != destination["bucket"]
+            or parameters.get("key") != destination["key"]
+            or parameters.get("dont_replace")
+            != output["publication"]["dont_replace"]
+        ):
+            raise ValueError(
+                "PlanOutputs output identity, destination or publication policy "
+                "does not match its ExecutionPlan upload node"
+            )
+        matched_stage_keys.add(stage_key)
+
+    if matched_stage_keys != set(by_stage_key):
+        raise ValueError("ExecutionPlan contains an undeclared output upload node")
+    return normalized
