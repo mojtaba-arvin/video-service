@@ -44,8 +44,6 @@ def validate_provider_plan_outputs(document):
             or "\\" in key
             or "\x00" in key
             or "://" in key
-            or "?" in key
-            or "#" in key
             or any(part in (".", "..") for part in key.split("/"))
         ):
             raise ValueError("destination.key must be a safe relative object key")
