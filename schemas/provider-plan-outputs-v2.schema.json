@@ -110,7 +110,8 @@
             "hot",
             "warm",
             "cold"
-          ]
+          ],
+          "description": "Optional caller advisory from SubmitTranscodeRequest; it does not mutate object-store lifecycle policy."
         }
       }
     },
