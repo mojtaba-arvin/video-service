@@ -42,6 +42,7 @@ Temporal is the provider's target durable orchestrator; Go owns provider Workflo
 [ADR 0026](../decisions/0026-temporal-go-provider-runtime-and-cgroup-v2.md) freezes the provider-owned runtime and state-mapping contract. Implementation must preserve:
 
 - Workflow and Activity boundaries for VOD/transcode jobs, stages, attempts, retries, cancellation and terminal reconciliation.
+- Cross-language Python gRPC → Temporal Go handoff: pinned Python client and a versioned bounded JSON envelope containing only provider identifiers and immutable plan digests/references; Go loads plans from PostgreSQL.
 - Task Queue topology and worker capability routing for CPU/software and hardware-backed encoding.
 - How provider PostgreSQL Job/Workflow/Stage/Attempt/Artifact state relates to Temporal Workflow IDs, Run IDs, histories and visibility.
 - How existing Celery messages, queued work, in-flight tasks, retries and terminal states are drained or mapped.
