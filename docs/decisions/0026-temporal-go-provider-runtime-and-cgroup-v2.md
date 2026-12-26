@@ -107,3 +107,12 @@ Every operation intended for a dedicated host must first be exercised end-to-end
 ## Consequences
 
 The provider has one durable orchestration authority per admitted Job, one business-state authority, and explicit adapter identity across the migration. Temporal history can be replayed without becoming a second business ledger. Celery remains available only for legacy drain until a separately evidenced retirement. The target Go runtime must pass the same repository state-machine, process-isolation and artifact-integrity tests before production cutover.
+
+
+## Implementation status — 2026-12-26
+
+- The Python persistence prerequisite from ADR-0027 is merged in PR #695.
+- A Go module now packages the shared PlanOutputs v2 schema/fixtures, validates Python-compatible canonical hashes, binds output declarations to upload nodes, and verifies immutable PostgreSQL snapshots in PR #696.
+- The Temporal worker, PostgreSQL attempt/lease state transitions, Python Temporal client/outbox routing, cgroup-v2 process runner, typed operation handlers, restart/kill acceptance, and staging gate are not yet complete.
+- `WORKFLOW_TEMPORAL_DISPATCH_ENABLED` remains false. Do not enable it until the full #688/#689 acceptance and staging evidence pass.
+- The separate T1.7 interoperability gate remains external in #635; it is recorded separately from provider-side code completion.
