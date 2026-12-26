@@ -38,7 +38,7 @@ No replacement of the provider's existing Celery runtime with Temporal is author
 
 ## 5. Codec and preprocessing boundary
 
-The Analysis Engine source architecture defines AV1-first target policy and explicit HEVC/H.264 compatibility fallbacks. This provider must expose actual qualified codec/profile capabilities through its adapter contract. The provider's own AV1 capability work is separately governed by [Provider Runtime Migration Plan](provider-runtime-migration.md) and Issue #687, and remains subject to #625 licensed-corpus and qualified-hardware acceptance. It must not claim universal AV1 support, nor silently reinterpret the Engine's policy as proof that this repository already supports every requested profile.
+The Analysis Engine source architecture defines AV1-first target policy and explicit HEVC/H.264 compatibility fallbacks. This provider must expose actual qualified codec/profile capabilities through its adapter contract. The provider's own AV1 capability work is separately governed by [Provider Runtime Migration Plan](provider-runtime-migration.md) and implementation Issue #691, and remains subject to #625 licensed-corpus and qualified-hardware acceptance. It must not claim universal AV1 support, nor silently reinterpret the Engine's policy as proof that this repository already supports every requested profile.
 
 The Analysis Engine's P0/P1 raw-input path does not depend on transcoding. P2 visual preprocessing and P5 product integrations depend on the provider contract. Whenever the Engine invokes this provider, it must use the versioned gRPC contract delivered by #613; direct internal calls are forbidden.
 
