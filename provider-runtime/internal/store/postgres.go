@@ -116,6 +116,24 @@ func (s *PostgresStore) LoadWorkflow(
 		)
 	}
 
+	var planIdentity struct {
+		SchemaVersion   int    `json:"schema_version"`
+		JobID           string `json:"job_id"`
+		WorkflowName    string `json:"workflow_name"`
+		WorkflowVersion string `json:"workflow_version"`
+	}
+	if err := json.Unmarshal(executionPlanJSON, &planIdentity); err != nil {
+		return LoadedWorkflow{}, fmt.Errorf("decode persisted ExecutionPlan identity: %w", err)
+	}
+	if planIdentity.SchemaVersion != executionPlanSchemaVersion ||
+		planIdentity.JobID != jobID ||
+		planIdentity.WorkflowName != workflowName ||
+		planIdentity.WorkflowVersion != workflowVersion {
+		return LoadedWorkflow{}, errors.New(
+			"persisted ExecutionPlan identity does not match the Workflow row",
+		)
+	}
+
 	executionPlanDigest, err := contract.SHA256CanonicalExecutionPlan(executionPlanJSON)
 	if err != nil {
 		return LoadedWorkflow{}, fmt.Errorf("canonicalize persisted ExecutionPlan: %w", err)
