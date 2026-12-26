@@ -34,7 +34,7 @@ Those are governed by the authoritative architecture document, not by this provi
 
 The current repository uses its existing gRPC, Celery, PostgreSQL, Redis/RabbitMQ, FFmpeg/FFprobe, and S3-compatible storage implementation. These facts are recorded in [verified current state](current-state.md). They describe the provider's present implementation; they do not justify selecting Celery for the Analysis Engine or migrating the Analysis Engine onto this provider's internal database, queue, task, or deployment model.
 
-No replacement of the provider's existing Celery runtime with Temporal is authorized by the Analysis Engine decision. Temporal belongs to the separate greenfield Engine.
+No replacement of the provider's existing Celery runtime with Temporal is authorized by the Analysis Engine decision. The Engine's Temporal cluster, workflows and three-queue topology remain independently owned. The provider's own post-v0.2.1 Temporal/Go migration is a separate provider workstream governed by [Provider Runtime Migration Plan](provider-runtime-migration.md) and tracked by [Issue #687](https://github.com/mojtaba-arvin/video-service/issues/687); it does not merge the two systems or import Engine internals.
 
 ## 5. Codec and preprocessing boundary
 
