@@ -111,6 +111,25 @@ func TestCanonicalJSONSortsKeysAndRemovesWhitespace(t *testing.T) {
 	}
 }
 
+func TestCanonicalExecutionPlanJSONMatchesPythonSerializer(t *testing.T) {
+	raw := []byte(`{"unicode":"café","escaped":"<&>","n":1.0}`)
+	got, err := CanonicalExecutionPlanJSON(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte(`{"escaped":"<&>","n":1.0,"unicode":"caf\\u00e9"}`)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("ExecutionPlan canonical JSON mismatch: got %s want %s", got, want)
+	}
+	digest, err := SHA256CanonicalExecutionPlan(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest != "7c200a54f52b11d5bb10edce81780caee7b9dcf56a6077b2d14f7a931e8468ae" {
+		t.Fatalf("ExecutionPlan digest mismatch: %s", digest)
+	}
+}
+
 func TestSafeRelativeObjectKeyRejectsUnsafeReferences(t *testing.T) {
 	for _, key := range []string{
 		"",
