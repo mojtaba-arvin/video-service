@@ -2345,21 +2345,18 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
         self.assertEqual(coordinator.get_state(request_b), "EXPIRED")
         self.assertEqual(holder["calls"], [request_a, request_b])
 
-    def test_accept_chunk_skips_reaper_when_scheduler_is_contended(self):
-        job_id, ingestion_id = self._create_tenant_ingestion("tenant-reaper-contention", "a")
-        coordinator, _acquired, _released = self._upload_admission_coordinator(
-            reconcile_object=lambda _snapshot: "CLEANED",
+    def test_accept_chunk_does_not_require_terminal_reaper_progress(self):
+        _job_id, ingestion_id = self._create_tenant_ingestion(
+            "tenant-reaper-contention", "a"
         )
-        original_lock = coordinator._scheduler_lock
-        lock_calls = {"count": 0}
+        coordinator, _acquired, _released = self._upload_admission_coordinator()
+        reaper_calls = []
 
-        def contend_once(session):
-            if lock_calls["count"] == 0:
-                lock_calls["count"] += 1
-                raise UploadAdmissionBackpressure("simulated scheduler contention")
-            return original_lock(session)
+        def skip_reaper():
+            reaper_calls.append(True)
+            return 0
 
-        coordinator._scheduler_lock = contend_once
+        coordinator.reap_terminal = skip_reaper
         self.service._upload_admission = coordinator
         payload = b"12345678"
         result = self.service.accept_chunk(
@@ -2371,7 +2368,7 @@ class IncrementalIngestionPostgresS3Tests(unittest.TestCase):
             hashlib.sha256(payload).hexdigest(),
         )
         self.assertTrue(result["accepted"])
-        self.assertEqual(lock_calls["count"], 1)
+        self.assertEqual(reaper_calls, [True])
 
     def test_accept_chunk_persists_admission_before_upload_and_releases_after_commit(self):
         job_id, ingestion_id = self._create_tenant_ingestion("tenant-service", "a")
