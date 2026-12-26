@@ -95,6 +95,12 @@ class ProviderPlanOutputsV2SchemaTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             validate_provider_plan_outputs(document, self.validator)
 
+    def test_unknown_requested_lifecycle_hint_is_rejected(self):
+        document = _load_json(FIXTURE_DIR / "valid-vod-outputs.json")
+        document["outputs"][0]["publication"]["requested_lifecycle_hint"] = "forever"
+        with self.assertRaises(ValidationError):
+            validate_provider_plan_outputs(document, self.validator)
+
     def test_unknown_schema_version_is_rejected(self):
         document = _load_json(FIXTURE_DIR / "valid-vod-outputs.json")
         document["schema_version"] = 3
