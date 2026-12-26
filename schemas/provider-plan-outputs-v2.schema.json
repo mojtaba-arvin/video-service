@@ -104,6 +104,13 @@
         },
         "dont_replace": {
           "type": "boolean"
+        },
+        "requested_lifecycle_hint": {
+          "enum": [
+            "hot",
+            "warm",
+            "cold"
+          ]
         }
       }
     },
