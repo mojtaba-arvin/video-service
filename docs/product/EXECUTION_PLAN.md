@@ -10,7 +10,7 @@
 - **Published image:** `ghcr.io/mojtaba-arvin/video-service@sha256:48d8a22cc55b2ed4c7847a1be312da50476e4664b511ec63f4c8a534b9a5c07d`.
 - **Provenance and manifest:** [attestation #86905692](https://github.com/mojtaba-arvin/video-service/attestations/86905692); [release manifest](https://github.com/mojtaba-arvin/video-service/releases/download/v0.2.1/release-manifest.json) with asset digest `sha256:415c5ba15e214ca5ef056155598b99b4983530c3a3d77f0491452e2a581c4357`.
 - **Public availability:** [anonymous GHCR pull run #51857096315](https://github.com/mojtaba-arvin/video-service/actions/runs/51857096315) succeeded with credentials removed and verified the exact digest and OCI version/source labels.
-- **Migration boundary:** this is the final Celery-era baseline before the migration of this repository itself to Temporal/Go/AV1/PlanOutputs/OTel v2. It is not a migration to the Analysis Engine; that remains a separate system.
+- **Migration boundary:** this is the final Celery-era baseline before the migration of this repository itself to Temporal/Go/cgroup v2/AV1/PlanOutputs/OTel v2. It is not a migration to the Analysis Engine; that remains a separate system.
 - **Still independent of this release:** T1.7 real Engine-client acceptance (#613/#635), staging/tenant-load/SLO/alert acceptance (#627), deployed worker-host/cgroup-v2/filesystem-quota acceptance (#628), and licensed corpus/qualified CPU-GPU codec economics (#625) remain blocked on external prerequisites. The release does not enable disabled-by-default runtime flags or claim those gates are accepted.
 
 ## Current execution status — 2026-12-26
