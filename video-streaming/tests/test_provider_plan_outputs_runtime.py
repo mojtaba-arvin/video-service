@@ -302,6 +302,81 @@ class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
         finally:
             repository.engine.dispose()
 
+    def test_legacy_and_mixed_version_replays_preserve_accepted_plan_state(self):
+        repository = WorkflowRepository(
+            "sqlite:///:memory:", create_schema=True
+        )
+        request = sample_request()
+        try:
+            # A pre-migration Job has an ExecutionPlan but no PlanOutputs row.
+            legacy_job_id = str(uuid4())
+            legacy_plan = build_vod_execution_plan(legacy_job_id, request)
+            created_id, created = repository.create_job(
+                job_id=legacy_job_id,
+                idempotency_key="legacy-plan-" + legacy_job_id,
+                request_hash="c" * 64,
+                workflow_name="video.vod",
+                execution_plan=legacy_plan,
+            )
+            self.assertTrue(created)
+            self.assertEqual(created_id, legacy_job_id)
+
+            replay_job_id = str(uuid4())
+            replay_plan = build_vod_execution_plan(replay_job_id, request)
+            replay_outputs = build_provider_plan_outputs_v2(
+                replay_job_id, request,
+                workflow_version=replay_plan["workflow_version"],
+            )
+            replay_id, replay_created = repository.create_job(
+                job_id=replay_job_id,
+                idempotency_key="legacy-plan-" + legacy_job_id,
+                request_hash="c" * 64,
+                workflow_name="video.vod",
+                execution_plan=replay_plan,
+                plan_outputs=replay_outputs,
+            )
+            self.assertEqual(replay_id, legacy_job_id)
+            self.assertFalse(replay_created)
+            with repository._session() as session:
+                legacy_workflow = session.query(WorkflowRecord).filter_by(
+                    job_id=legacy_job_id
+                ).one()
+                self.assertIsNone(
+                    session.get(PlanOutputsRecord, legacy_workflow.id)
+                )
+
+            # An older ingress version may replay a new Job without the
+            # additive PlanOutputs argument; the accepted row stays unchanged.
+            current_job_id = str(uuid4())
+            current_plan = build_vod_execution_plan(current_job_id, request)
+            current_outputs = build_provider_plan_outputs_v2(
+                current_job_id, request,
+                workflow_version=current_plan["workflow_version"],
+            )
+            repository.create_job(
+                job_id=current_job_id,
+                idempotency_key="current-plan-" + current_job_id,
+                request_hash="d" * 64,
+                workflow_name="video.vod",
+                execution_plan=current_plan,
+                plan_outputs=current_outputs,
+            )
+            old_ingress_job_id = str(uuid4())
+            old_ingress_plan = build_vod_execution_plan(
+                old_ingress_job_id, request
+            )
+            replay_id, replay_created = repository.create_job(
+                job_id=old_ingress_job_id,
+                idempotency_key="current-plan-" + current_job_id,
+                request_hash="d" * 64,
+                workflow_name="video.vod",
+                execution_plan=old_ingress_plan,
+            )
+            self.assertEqual(replay_id, current_job_id)
+            self.assertFalse(replay_created)
+        finally:
+            repository.engine.dispose()
+
     def test_accepted_plan_outputs_reject_orm_updates(self):
         job_id = str(uuid4())
         request = sample_request()
