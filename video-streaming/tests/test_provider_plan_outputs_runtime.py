@@ -66,6 +66,19 @@ def sample_request():
 
 
 class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
+    def test_shared_fixture_digests_match_cross_language_contract(self):
+        expected = {
+            "valid-vod-outputs.json": (
+                "925fb5b3930f2ea8e8d7238d5756f1afbe67ce2f7414922fbe66a90889c3270f"
+            ),
+            "valid-dash-custom-quality.json": (
+                "ff27c273f80d04814fffcaffc429f6494f22f1347b4e2c65e33ad82b11e98d57"
+            ),
+        }
+        for name, digest in expected.items():
+            document = json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+            self.assertEqual(plan_outputs_sha256(document), digest)
+
     def test_packaged_schema_is_identical_to_canonical_contract(self):
         canonical = ROOT / "schemas" / "provider-plan-outputs-v2.schema.json"
         packaged = (
