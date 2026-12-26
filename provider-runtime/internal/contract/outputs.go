@@ -26,13 +26,13 @@ type PlanOutputs struct {
 }
 
 type Output struct {
-	OutputID    string      `json:"output_id"`
-	StageKey    string      `json:"stage_key,omitempty"`
-	Kind        string      `json:"kind"`
-	Destination Destination `json:"destination"`
-	Publication Publication `json:"publication"`
-	UseWatermark bool       `json:"use_watermark"`
-	Media       json.RawMessage `json:"media,omitempty"`
+	OutputID     string          `json:"output_id"`
+	StageKey     string          `json:"stage_key,omitempty"`
+	Kind         string          `json:"kind"`
+	Destination  Destination     `json:"destination"`
+	Publication  Publication     `json:"publication"`
+	UseWatermark bool            `json:"use_watermark"`
+	Media        json.RawMessage `json:"media,omitempty"`
 }
 
 type Destination struct {
@@ -47,9 +47,9 @@ type Publication struct {
 }
 
 var (
-	schemaOnce sync.Once
+	schemaOnce     sync.Once
 	compiledSchema *jsonschema.Schema
-	schemaErr error
+	schemaErr      error
 )
 
 func providerSchema() (*jsonschema.Schema, error) {
@@ -75,10 +75,12 @@ func providerSchema() (*jsonschema.Schema, error) {
 func CanonicalJSON(raw []byte) ([]byte, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
+
 	var value any
 	if err := decoder.Decode(&value); err != nil {
 		return nil, fmt.Errorf("decode JSON document: %w", err)
 	}
+
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		if err == nil {
@@ -86,6 +88,7 @@ func CanonicalJSON(raw []byte) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("decode trailing JSON: %w", err)
 	}
+
 	var buffer bytes.Buffer
 	encoder := json.NewEncoder(&buffer)
 	encoder.SetEscapeHTML(false)
@@ -104,11 +107,17 @@ func SHA256CanonicalJSON(raw []byte) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func ValidatePlanOutputs(raw []byte, expectedJobID, expectedWorkflowName, expectedWorkflowVersion string) (PlanOutputs, string, error) {
+func ValidatePlanOutputs(
+	raw []byte,
+	expectedJobID string,
+	expectedWorkflowName string,
+	expectedWorkflowVersion string,
+) (PlanOutputs, string, error) {
 	var document PlanOutputs
 	if err := json.Unmarshal(raw, &document); err != nil {
 		return document, "", fmt.Errorf("decode PlanOutputs v2: %w", err)
 	}
+
 	schema, err := providerSchema()
 	if err != nil {
 		return document, "", fmt.Errorf("load PlanOutputs v2 schema: %w", err)
@@ -120,14 +129,18 @@ func ValidatePlanOutputs(raw []byte, expectedJobID, expectedWorkflowName, expect
 	if err := schema.Validate(schemaValue); err != nil {
 		return document, "", fmt.Errorf("PlanOutputs v2 schema validation failed: %w", err)
 	}
+
 	if document.JobID != expectedJobID ||
 		document.WorkflowName != expectedWorkflowName ||
 		document.WorkflowVersion != expectedWorkflowVersion {
-		return document, "", errors.New("PlanOutputs identity does not match the accepted Workflow")
+		return document, "", errors.New(
+			"PlanOutputs identity does not match the accepted Workflow",
+		)
 	}
 	if err := validateCrossItemInvariants(document); err != nil {
 		return document, "", err
 	}
+
 	digest, err := SHA256CanonicalJSON(raw)
 	if err != nil {
 		return document, "", err
@@ -138,6 +151,7 @@ func ValidatePlanOutputs(raw []byte, expectedJobID, expectedWorkflowName, expect
 func validateCrossItemInvariants(document PlanOutputs) error {
 	outputIDs := make(map[string]struct{}, len(document.Outputs))
 	destinations := make(map[string]struct{}, len(document.Outputs))
+
 	for index, output := range document.Outputs {
 		if _, exists := outputIDs[output.OutputID]; exists {
 			return fmt.Errorf("duplicate PlanOutputs output_id at index %d", index)
@@ -156,14 +170,17 @@ func validateCrossItemInvariants(document PlanOutputs) error {
 
 		if output.Kind == "playlist" {
 			var media struct {
-				QualityNames    []string        `json:"quality_names"`
+				QualityNames    []string          `json:"quality_names"`
 				CustomQualities []json.RawMessage `json:"custom_qualities"`
 			}
 			if err := json.Unmarshal(output.Media, &media); err != nil {
 				return fmt.Errorf("decode playlist media at index %d: %w", index, err)
 			}
 			if len(media.QualityNames)+len(media.CustomQualities) > 127 {
-				return fmt.Errorf("playlist output %q exceeds the 127-rendition limit", output.OutputID)
+				return fmt.Errorf(
+					"playlist output %q exceeds the 127-rendition limit",
+					output.OutputID,
+				)
 			}
 		}
 	}
@@ -171,14 +188,16 @@ func validateCrossItemInvariants(document PlanOutputs) error {
 }
 
 func safeRelativeObjectKey(key string) bool {
-	if key == "" || strings.HasPrefix(key, "/") ||
+	if key == "" ||
+		strings.HasPrefix(key, "/") ||
 		strings.Contains(key, "\\") ||
 		strings.Contains(key, "\x00") ||
 		strings.Contains(key, "://") {
 		return false
 	}
-	for _, r := range key {
-		if r < 0x20 || r == 0x7f {
+
+	for _, character := range key {
+		if character < 0x20 || character == 0x7f {
 			return false
 		}
 	}
