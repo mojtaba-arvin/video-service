@@ -1415,7 +1415,7 @@ class ArtifactRecord(Base):
             name="uq_workflow_artifact_execution_identity",
         ),
         Index("ix_workflow_artifacts_job_type", "job_id", "artifact_type"),
-        Index("ix_workflow_artifacts_output_id", "output_id"),
+        Index("ix_workflow_artifacts_job_output_attempt", "job_id", "output_id", "attempt_id"),
     )
 
     id = Column(String(36), primary_key=True)
