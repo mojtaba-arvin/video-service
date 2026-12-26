@@ -117,7 +117,7 @@ func TestCanonicalExecutionPlanJSONMatchesPythonSerializer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []byte(`{"escaped":"<&>","n":1.0,"unicode":"caf\\u00e9"}`)
+	want := []byte(`{"escaped":"<&>","n":1.0,"unicode":"caf\u00e9"}`)
 	if !bytes.Equal(got, want) {
 		t.Fatalf("ExecutionPlan canonical JSON mismatch: got %s want %s", got, want)
 	}
