@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"sync"
 
@@ -70,9 +71,19 @@ func providerSchema() (*jsonschema.Schema, error) {
 	return compiledSchema, schemaErr
 }
 
-// CanonicalJSON matches the provider's UTF-8, sorted-key, compact JSON digest
-// contract. json.Number preserves lexical integer/decimal form across runtimes.
+// CanonicalJSON matches the provider PlanOutputs UTF-8, sorted-key, compact
+// JSON digest contract. json.Number preserves lexical integer/decimal form.
 func CanonicalJSON(raw []byte) ([]byte, error) {
+	return canonicalJSON(raw, false)
+}
+
+// CanonicalExecutionPlanJSON matches Python's ExecutionPlan serializer,
+// including ensure_ascii=True. The two contracts intentionally differ.
+func CanonicalExecutionPlanJSON(raw []byte) ([]byte, error) {
+	return canonicalJSON(raw, true)
+}
+
+func canonicalJSON(raw []byte, escapeUnicode bool) ([]byte, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 
@@ -80,7 +91,6 @@ func CanonicalJSON(raw []byte) ([]byte, error) {
 	if err := decoder.Decode(&value); err != nil {
 		return nil, fmt.Errorf("decode JSON document: %w", err)
 	}
-
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		if err == nil {
@@ -90,16 +100,113 @@ func CanonicalJSON(raw []byte) ([]byte, error) {
 	}
 
 	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return nil, fmt.Errorf("encode canonical JSON: %w", err)
+	if err := writeCanonicalValue(&buffer, value, escapeUnicode); err != nil {
+		return nil, err
 	}
-	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
+	return buffer.Bytes(), nil
+}
+
+func writeCanonicalValue(buffer *bytes.Buffer, value any, escapeUnicode bool) error {
+	switch typed := value.(type) {
+	case nil:
+		buffer.WriteString("null")
+	case bool:
+		if typed {
+			buffer.WriteString("true")
+		} else {
+			buffer.WriteString("false")
+		}
+	case string:
+		writeJSONString(buffer, typed, escapeUnicode)
+	case json.Number:
+		buffer.WriteString(typed.String())
+	case []any:
+		buffer.WriteByte('[')
+		for index, item := range typed {
+			if index > 0 {
+				buffer.WriteByte(',')
+			}
+			if err := writeCanonicalValue(buffer, item, escapeUnicode); err != nil {
+				return err
+			}
+		}
+		buffer.WriteByte(']')
+	case map[string]any:
+		keys := make([]string, 0, len(typed))
+		for key := range typed {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		buffer.WriteByte('{')
+		for index, key := range keys {
+			if index > 0 {
+				buffer.WriteByte(',')
+			}
+			writeJSONString(buffer, key, escapeUnicode)
+			buffer.WriteByte(':')
+			if err := writeCanonicalValue(buffer, typed[key], escapeUnicode); err != nil {
+				return err
+			}
+		}
+		buffer.WriteByte('}')
+	default:
+		return fmt.Errorf("unsupported canonical JSON value %T", value)
+	}
+	return nil
+}
+
+func writeJSONString(buffer *bytes.Buffer, value string, escapeUnicode bool) {
+	const hexDigits = "0123456789abcdef"
+	buffer.WriteByte('"')
+	for _, character := range value {
+		switch character {
+		case '"':
+			buffer.WriteString("\\\"")
+		case '\\':
+			buffer.WriteString("\\\\")
+		case '\b':
+			buffer.WriteString("\\b")
+		case '\f':
+			buffer.WriteString("\\f")
+		case '\n':
+			buffer.WriteString("\\n")
+		case '\r':
+			buffer.WriteString("\\r")
+		case '\t':
+			buffer.WriteString("\\t")
+		default:
+			if character < 0x20 {
+				buffer.WriteString("\\u00")
+				buffer.WriteByte(hexDigits[byte(character)>>4])
+				buffer.WriteByte(hexDigits[byte(character)&0x0f])
+			} else if escapeUnicode && character > 0x7f {
+				if character <= 0xffff {
+					buffer.WriteString(fmt.Sprintf("\\u%04x", character))
+				} else {
+					adjusted := character - 0x10000
+					high := rune(0xd800 + (adjusted >> 10))
+					low := rune(0xdc00 + (adjusted & 0x3ff))
+					buffer.WriteString(fmt.Sprintf("\\u%04x\\u%04x", high, low))
+				}
+			} else {
+				buffer.WriteRune(character)
+			}
+		}
+	}
+	buffer.WriteByte('"')
 }
 
 func SHA256CanonicalJSON(raw []byte) (string, error) {
 	canonical, err := CanonicalJSON(raw)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func SHA256CanonicalExecutionPlan(raw []byte) (string, error) {
+	canonical, err := CanonicalExecutionPlanJSON(raw)
 	if err != nil {
 		return "", err
 	}
