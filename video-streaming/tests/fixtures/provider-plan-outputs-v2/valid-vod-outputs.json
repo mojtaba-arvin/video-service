@@ -15,7 +15,8 @@
       },
       "publication": {
         "create_bucket": false,
-        "dont_replace": false
+        "dont_replace": false,
+        "requested_lifecycle_hint": "warm"
       },
       "use_watermark": false,
       "media": {
@@ -41,7 +42,8 @@
       },
       "publication": {
         "create_bucket": false,
-        "dont_replace": true
+        "dont_replace": true,
+        "requested_lifecycle_hint": "cold"
       },
       "use_watermark": true,
       "media": {
