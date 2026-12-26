@@ -247,7 +247,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
     def test_submit_uses_durable_plan_tenant_storage_and_idempotency(
         self, submit_service_class, build_plan
     ):
-        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        build_plan.return_value = {"schema_version": 1, "workflow_name": "video.vod", "workflow_version": "1", "job_id": "job-test", "nodes": []}
         submit_service_class.return_value.execute.return_value = SimpleNamespace(
             job_id="job-accepted", created=True
         )
@@ -297,7 +297,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
     def test_omitted_lifecycle_hint_preserves_legacy_idempotency_fingerprint(
         self, submit_service_class, build_plan
     ):
-        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        build_plan.return_value = {"schema_version": 1, "workflow_name": "video.vod", "workflow_version": "1", "job_id": "job-test", "nodes": []}
         submit_service_class.return_value.execute.return_value = SimpleNamespace(
             job_id="job-without-lifecycle-hint", created=True
         )
@@ -347,7 +347,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
     def test_lifecycle_hint_changes_request_fingerprint(
         self, submit_service_class, build_plan
     ):
-        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        build_plan.return_value = {"schema_version": 1, "workflow_name": "video.vod", "workflow_version": "1", "job_id": "job-test", "nodes": []}
         submit_service_class.return_value.execute.return_value = SimpleNamespace(
             job_id="job-lifecycle-hint", created=True
         )
@@ -384,7 +384,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
     def test_callback_url_and_signing_secret_are_encrypted_and_referenced(
         self, submit_service_class, resolve_target, prepare, build_plan
     ):
-        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        build_plan.return_value = {"schema_version": 1, "workflow_name": "video.vod", "workflow_version": "1", "job_id": "job-test", "nodes": []}
         submit_service_class.return_value.execute.return_value = SimpleNamespace(
             job_id="job-callback", created=True
         )
@@ -425,7 +425,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
     def test_idempotency_key_is_scoped_to_authenticated_caller(
         self, submit_service_class, build_plan
     ):
-        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        build_plan.return_value = {"schema_version": 1, "workflow_name": "video.vod", "workflow_version": "1", "job_id": "job-test", "nodes": []}
         submit_service_class.return_value.execute.return_value = SimpleNamespace(
             job_id="job-accepted", created=True
         )
@@ -499,7 +499,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
     def test_rolling_submission_limit_is_retryable(
         self, submit_service_class, build_plan
     ):
-        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        build_plan.return_value = {"schema_version": 1, "workflow_name": "video.vod", "workflow_version": "1", "job_id": "job-test", "nodes": []}
         submit_service_class.return_value.execute.side_effect = (
             TenantSubmissionRateExceeded("rate window full")
         )
@@ -521,7 +521,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
     def test_provider_global_saturation_maps_to_retryable_unavailable(
         self, submit_service_class, build_plan
     ):
-        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        build_plan.return_value = {"schema_version": 1, "workflow_name": "video.vod", "workflow_version": "1", "job_id": "job-test", "nodes": []}
         submit_service_class.return_value.execute.side_effect = (
             ProviderAdmissionCapacityExceeded("provider queue full")
         )
@@ -557,7 +557,7 @@ class TranscodeProviderApplicationTests(unittest.TestCase):
     def test_active_job_quota_rejection_is_retryable(
         self, submit_service_class, build_plan
     ):
-        build_plan.return_value = {"schema_version": 1, "nodes": []}
+        build_plan.return_value = {"schema_version": 1, "workflow_name": "video.vod", "workflow_version": "1", "job_id": "job-test", "nodes": []}
         submit_service_class.return_value.execute.side_effect = (
             TenantQuotaExceeded("active quota full")
         )

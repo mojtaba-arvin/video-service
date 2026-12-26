@@ -32,6 +32,7 @@ class SubmitJobCommand:
     quota_enforcement_enabled: bool
     metadata: Dict[str, Any]
     global_active_job_limit: Optional[int] = None
+    plan_outputs: Optional[Dict[str, Any]] = None
 
 
 @dataclass(frozen=True)
@@ -313,6 +314,8 @@ class SubmitJobService:
             create_job_args["global_active_job_limit"] = (
                 command.global_active_job_limit
             )
+        if command.plan_outputs is not None:
+            create_job_args["plan_outputs"] = command.plan_outputs
         job_id, created = self._repository.create_job(**create_job_args)
         return SubmitJobResult(job_id=job_id, created=created)
 

@@ -589,3 +589,117 @@ def build_vod_execution_plan(
         "nodes": nodes,
     }
     return validate_execution_plan(plan)
+
+
+def build_provider_plan_outputs_v2(job_id, request, workflow_version="1"):
+    """Adapt a normalized v1 VOD request into the provider-owned output contract.
+
+    Legacy caller output_id values remain logical Stage keys; provider output_id
+    values are deterministic identities derived from output kind and order.
+    """
+    if not isinstance(request, dict):
+        raise VODPlanBuildError("request must be an object")
+    _required_text(job_id, "job_id")
+    _required_text(workflow_version, "workflow_version")
+    default_lifecycle_hint = request.get("lifecycle_hint")
+    if isinstance(default_lifecycle_hint, str):
+        default_lifecycle_hint = default_lifecycle_hint.strip().lower()
+    if default_lifecycle_hint not in (None, "hot", "warm", "cold"):
+        raise VODPlanBuildError("lifecycle_hint must be hot, warm, cold, or omitted")
+
+    outputs = []
+
+    def publication(item):
+        hint = item.get("lifecycle_hint", default_lifecycle_hint)
+        if isinstance(hint, str):
+            hint = hint.strip().lower()
+        if hint not in (None, "hot", "warm", "cold"):
+            raise VODPlanBuildError(
+                "lifecycle_hint must be hot, warm, cold, or omitted"
+            )
+        value = {
+            "create_bucket": _as_bool(
+                item.get("create_bucket", False), "output.create_bucket"
+            ),
+            "dont_replace": _as_bool(
+                item.get("dont_replace", False), "output.dont_replace"
+            ),
+        }
+        if hint is not None:
+            value["requested_lifecycle_hint"] = hint
+        return value
+
+    playlists = request.get("playlists", [])
+    thumbnails = request.get("thumbnails", [])
+    if not isinstance(playlists, list) or not isinstance(thumbnails, list):
+        raise VODPlanBuildError("playlists and thumbnails must be lists")
+
+    for index, raw in enumerate(playlists):
+        item = _normalize_output(raw, "playlists", index)
+        outputs.append({
+            "output_id": "playlist-{}".format(index),
+            "stage_key": item.get("output_id") or "playlist-{}-upload".format(index),
+            "kind": "playlist",
+            "destination": {"bucket": item["bucket"], "key": item["key"]},
+            "publication": publication(raw),
+            "use_watermark": item["use_watermark"],
+            "media": {
+                "protocol": item["protocol"],
+                "quality_names": item["quality_names"],
+                "custom_qualities": item["custom_qualities"],
+                "encode_format": item["encode_format"],
+                "video_codec": item["video_codec"],
+                "audio_codec": item["audio_codec"],
+                "fragmented": item["fragmented"],
+            },
+        })
+
+    for index, raw in enumerate(thumbnails):
+        item = _normalize_output(raw, "thumbnails", index)
+        outputs.append({
+            "output_id": "thumbnail-{}".format(index),
+            "stage_key": item.get("output_id") or "thumbnail-{}-upload".format(index),
+            "kind": "thumbnail",
+            "destination": {"bucket": item["bucket"], "key": item["key"]},
+            "publication": publication(raw),
+            "use_watermark": item["use_watermark"],
+            "media": {
+                "thumbnail_time": item["thumbnail_time"],
+                "scale_width": item["scale_width"],
+                "scale_height": item["scale_height"],
+            },
+        })
+
+    watermark = request.get("watermark") or {}
+    if not isinstance(watermark, dict):
+        raise VODPlanBuildError("watermark must be an object")
+    if watermark.get("output_key"):
+        outputs.append({
+            "output_id": "watermarked-video",
+            "stage_key": watermark.get("output_id") or "watermarked-video-upload",
+            "kind": "watermarked_video",
+            "destination": {
+                "bucket": _required_text(
+                    watermark.get("output_bucket"), "watermark.output_bucket"
+                ),
+                "key": _required_text(
+                    watermark.get("output_key"), "watermark.output_key"
+                ),
+            },
+            "publication": publication(watermark),
+            "use_watermark": True,
+        })
+
+    document = {
+        "schema_version": 2,
+        "contract": "provider.plan_outputs",
+        "job_id": job_id,
+        "workflow_name": "video.vod",
+        "workflow_version": workflow_version,
+        "outputs": outputs,
+    }
+    from video_streaming.workflows.plan_outputs import validate_provider_plan_outputs
+    try:
+        return validate_provider_plan_outputs(document)
+    except (TypeError, ValueError):
+        raise VODPlanBuildError("normalized VOD request cannot form valid PlanOutputs v2") from None
