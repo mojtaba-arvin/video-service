@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-This is the canonical index of accepted and proposed architecture decisions for the video-service product. ADR identifiers are unique; do not reuse an identifier. Status describes the repository decision/implementation boundary, not production readiness. [Engineering Decision Document v2](../architecture/video-intelligence-infrastructure-v2.md) is authoritative for the two-system boundary and mandatory provider-side Issue #613. The [Video Intelligence Infrastructure architecture](../architecture/video-intelligence-infrastructure.md) remains authoritative for the separate greenfield Analysis Engine's technical design; ADR 0023 records the boundary and defers to v2.
+This is the canonical index of accepted and proposed architecture decisions for the video-service product. ADR identifiers are unique; do not reuse an identifier. Status describes the repository decision/implementation boundary, not production readiness. [Engineering Decision Document v2](../architecture/video-intelligence-infrastructure-v2.md) is authoritative for the two-system boundary and mandatory provider-side Issue #613. The [Video Intelligence Infrastructure architecture](../architecture/video-intelligence-infrastructure.md) remains authoritative for the separate greenfield Analysis Engine's technical design; ADR 0023 records the boundary and defers to v2. The provider's separate post-v0.2.1 Temporal/Go/cgroup v2/AV1/PlanOutputs/OTel v2 migration is governed by [Provider Runtime Migration Plan](../architecture/provider-runtime-migration.md) and tracked by Issue #687; it is not an extension of the Analysis Engine.
 
 ## Product and runtime decisions
 
@@ -22,6 +22,10 @@ This is the canonical index of accepted and proposed architecture decisions for 
 | [0015](0015-provisional-input-contract-dispatch.md) | Versioned provisional-input gates for durable Stage dispatch | Implemented on main; no production performance acceptance is claimed |
 | [0016](0016-tenant-head-fair-dispatch.md) | Tenant-head discovery for bounded outbox fairness | Implemented on main; repository fairness tests are merged; production durable dispatch remains disabled pending deployment acceptance |
 | [0024](0024-fair-incremental-upload-admission.md) | Fair admission for incremental uploads | Implemented on main; rollout remains disabled pending external host/deployment acceptance |
+| [0025](0025-per-tenant-submission-rate-limits.md) | Per-tenant rolling submission rate limits | Accepted; implementation in progress under Issue #613 |
+| [0027](0027-provider-plan-outputs-v2.md) | Provider-owned PlanOutputs v2 output contract | Accepted schema and compatibility contract; runtime persistence/use pending |
+| [0028](0028-av1-capability-qualification-and-fallback.md) | AV1 capability states, qualification and fallback | Accepted policy; provider profile integration and external qualification pending #625 |
+| [0029](0029-provider-opentelemetry-v2-contract.md) | Provider OpenTelemetry v2 semantic contract | Accepted contract; Go instrumentation and collector-backed rollout pending |
 
 ## Identity, execution, and integration decisions
 
@@ -35,6 +39,7 @@ This is the canonical index of accepted and proposed architecture decisions for 
 | [0021](0021-provider-neutral-cdn-delivery-event-contract.md) | Provider-neutral CDN delivery event contract | Normalized persistence/query path implemented; provider source integration deferred |
 | [0022](0022-legacy-celery-execution-scratch-ownership.md) | Durable ownership and portable handoff for legacy Celery scratch | Repository code migration merged on main; owning-host/mixed-version acceptance remains external; legacy roots remain active pending acceptance |
 | [0023](0023-greenfield-video-intelligence-analysis-engine.md) | Greenfield Video Intelligence Analysis Engine and Transcode Provider boundary | Accepted boundary decision only; the canonical architecture document owns all Engine design detail; provider adapter tracked by #613 |
+| [0026](0026-temporal-go-provider-runtime-and-cgroup-v2.md) | Temporal/Go provider runtime and attempt-scoped cgroup v2 | Accepted target contract; implementation and production cutover pending #627/#628 |
 
 ## Status rules
 
@@ -44,4 +49,3 @@ This is the canonical index of accepted and proposed architecture decisions for 
 - **Superseded** decisions remain linked for history but must point to the replacing ADR.
 - Use [verified current state](../architecture/current-state.md) for implementation facts, [roadmap](../roadmap/README.md) for outcome maturity, and [execution plan](../product/EXECUTION_PLAN.md) for sequencing and release gates.
 
-- [ADR 0025 — Per-tenant rolling submission rate limits](0025-per-tenant-submission-rate-limits.md)
