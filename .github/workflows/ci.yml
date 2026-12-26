@@ -434,9 +434,9 @@ jobs:
           gofmt -w .
           if [[ -n "$files" ]]; then
             while IFS= read -r file; do
-              printf 'GOFMT_FILE_BEGIN:%s\\n' "$file"
+              printf 'GOFMT_FILE_BEGIN:%s\n' "$file"
               cat "$file"
-              printf 'GOFMT_FILE_END:%s\\n' "$file"
+              printf 'GOFMT_FILE_END:%s\n' "$file"
             done <<< "$files"
           fi
 
@@ -444,9 +444,9 @@ jobs:
         working-directory: provider-runtime
         run: |
           go mod tidy
-          printf 'GO_SUM_BEGIN\\n'
+          printf 'GO_SUM_BEGIN\n'
           cat go.sum
-          printf 'GO_SUM_END\\n'
+          printf 'GO_SUM_END\n'
 
       - name: Run Go unit and shared-contract tests
         working-directory: provider-runtime
