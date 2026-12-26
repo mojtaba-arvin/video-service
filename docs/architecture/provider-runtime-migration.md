@@ -19,7 +19,7 @@ The explicit statement in v2 that #613 does not migrate Celery is retained: #613
 
 ## 2. Migration outcome
 
-Move the provider's internal execution orchestration from the Celery-era runtime to a Temporal-based Go runtime, add a verified AV1 execution capability, adopt the versioned PlanOutputs v2 output contract, and standardize provider telemetry on OTel v2.
+Move the provider's internal execution orchestration from the Celery-era runtime to a Temporal-based Go runtime, carry forward attempt-scoped cgroup v2 isolation, add a verified AV1 execution capability, adopt the provider-owned versioned PlanOutputs v2 output contract, and standardize provider telemetry on OTel v2.
 
 The migration must preserve:
 
@@ -29,6 +29,7 @@ The migration must preserve:
 - Exactly-once *logical effects* through idempotency and fencing; Temporal retries must not duplicate publication, billing/accounting, callbacks, or other externally visible effects.
 - PostgreSQL as the provider's durable business-state store unless a reviewed ADR explicitly changes ownership. Temporal persistence and provider business state are separate concerns and must not be conflated.
 - Existing artifact integrity, source provenance, tenant isolation, cancellation, process supervision, and rollback guarantees.
+- Attempt-scoped cgroup v2 isolation with CPU, memory and PID limits applied at process creation, verified resource accounting, admission sealing, cgroup-wide termination and safe cleanup. Unsupported kernel/controller/launcher behavior remains fail-closed; there is no post-fork migration fallback.
 
 This is an orchestration/runtime migration, not a rewrite of the Analysis Engine and not permission to remove the existing provider contract.
 
@@ -57,7 +58,7 @@ Production selection requires repeated, rights-approved representative media, ma
 
 ### PlanOutputs v2
 
-The repository references PlanOutputs v2 as a migration target but does not yet contain a canonical schema/compatibility contract. Before any producer or consumer changes, define:
+The repository references PlanOutputs v2 as a migration target but does not yet contain a canonical provider-owned schema/compatibility contract. This provider contract must not be assumed identical to the Analysis Engine's Phase 2 PlanOutputs defined in [the Engine architecture](video-intelligence-infrastructure.md); that Engine output-planning schema remains Engine-owned. Any deliberate cross-system schema sharing requires an explicit versioned contract and compatibility tests. Before any provider producer or consumer changes, define:
 
 - A versioned schema and compatibility/deprecation policy.
 - Stable output identity, ordering, required/optional fields and typed failure representation.
@@ -77,7 +78,7 @@ Define the provider's OTel v2 semantic contract before instrumenting the new run
 |---|---|---|---|
 | P0 — Baseline lock | v0.2.1 release, exact-source full Runtime CI, signed provenance, immutable image digest and anonymous pull verification | Existing release and CI evidence recorded in the Roadmap | Complete |
 | P1 — Contracts and ADRs | Provider target architecture; Temporal/Go state mapping; PlanOutputs v2 schema; AV1 capability matrix; OTel v2 contract; compatibility and rollback decisions | Reviewed ADRs, schemas/fixtures, dependency graph and implementation Issues | P0 |
-| P2 — Temporal/Go foundation | Go worker/runtime packaging, Temporal integration, PostgreSQL mapping, deterministic Activities, retries, cancellation and recovery | Full CI exercises Temporal + PostgreSQL + worker kill/restart + duplicate/retry/cancel cases; no production cutover | P1 |
+ | P2 — Temporal/Go and cgroup v2 foundation | Go worker/runtime packaging, Temporal integration, PostgreSQL mapping, deterministic Activities, retries, cancellation, recovery, and attempt-scoped cgroup v2 CPU/memory/PID isolation | Full CI exercises Temporal + PostgreSQL + worker kill/restart + duplicate/retry/cancel cases, cgroup v2 admission/limit/termination/cleanup, and evidence upload/read-back for host operations; no production cutover | P1 |
 | P3 — PlanOutputs v2 | Versioned output model, producer/consumer adapters, immutable artifact metadata and compatibility tests | Schema compatibility suite, artifact digest/read-back tests, partial/retry/cancel tests | P1; can proceed independently of P2 after schema freeze |
 | P4 — AV1 capability | Reproducible AV1 software/hardware paths, capability discovery, quality and compatibility evidence, explicit fallback | Rights-approved representative corpus, repeated matched-quality results, player/device matrix, qualified hardware evidence | P1; qualified hardware/corpus gate #625 |
 | P5 — OTel v2 | Provider-wide trace, metric and log contracts across gRPC, Temporal, workers, FFmpeg and storage | Collector-backed CI assertions, bounded-cardinality checks, context propagation and redaction tests | P1; integrate with P2/P3/P4 |
@@ -93,6 +94,7 @@ At minimum, the migration CI matrix must cover:
 
 - Go formatting, static analysis, race detection, unit tests and reproducible builds.
 - Temporal integration with PostgreSQL, deterministic workflow tests, replay/compatibility tests and worker kill/restart.
+- cgroup v2 tests for atomic process admission, CPU/memory/PID limits, resource-exceeded mapping, cgroup sealing/kill, termination receipts and cleanup; fully rehearse every intended host operation in CI, including evidence upload and read-back, before any deployed-host execution.
 - Duplicate submission, activity retry, timeout, cancellation, heartbeat loss, worker loss, partial completion and terminal reconciliation.
 - Up/down migration safety and old/new state mapping, including mixed-version fixtures and rollback.
 - Existing Python 3.9/3.12 provider compatibility until its retirement is explicitly accepted.
@@ -110,7 +112,7 @@ These remain independent prerequisites; no document, local test, or CI run may c
 
 - **#625 — licensed codec economics:** rights-approved representative media and qualified CPU/GPU hardware, repeated matched-quality results and resource/cost accounting. The existing single-source Sintel pilot is insufficient.
 - **#627 — real staging:** provisioned PostgreSQL/broker/worker topology, workload identity and secret resolution, immutable image/source/config fingerprints, kill/restart/redelivery/reconciliation, alert acknowledgement and rollback/forward-recovery rehearsal.
-- **#628 — deployed worker host:** exact worker image, kernel/systemd, delegated cgroup-v2 configuration, CPU/Memory/Tasks isolation, resource-exceeded mapping, cleanup/recovery, hard filesystem-byte quota backend and mixed-version rollback.
+- **#628 — deployed worker host:** exact worker image, kernel/systemd, delegated cgroup-v2 configuration, CPU/Memory/Tasks isolation, resource-exceeded mapping, cleanup/recovery, hard filesystem-byte quota backend and mixed-version rollback. CI rehearsal is mandatory before host execution but does not replace this host acceptance.
 - **#613/#635 — provider contract interoperability:** #613 T1.1–T1.6 provider implementation is complete; #635 still requires a real independently maintained Analysis Engine client and exact provider/Engine CI evidence. The Engine must use only the versioned gRPC contract.
 
 These gates may constrain production cutover and particular capabilities; they do not justify inventing evidence or implementing Engine responsibilities in this repository.
