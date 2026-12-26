@@ -37,7 +37,7 @@ This is an orchestration/runtime migration, not a rewrite of the Analysis Engine
 
 ### Temporal / Go
 
-Temporal is the provider's target durable orchestrator; Go owns provider Workflow/Activity execution in the target runtime. The existing Python gRPC server remains a thin public ingress adapter for the first migration increment: it may admit Submit, read Status and signal Cancel through the Temporal Python client, but it must not execute media work or dispatch Temporal-bound Jobs to Celery. Porting the gRPC ingress itself to Go is out of scope unless a separate ADR/Issue approves it. The provider and Analysis Engine remain independently owned systems. Do not assume they share a Temporal cluster, namespace, task queues, database, deployment, credentials, or lifecycle.
+Temporal is the provider's target durable orchestrator; Go owns provider Workflow/Activity execution in the target runtime. The existing Python gRPC server remains a thin public ingress adapter for the first migration increment: it may admit Submit and signal Cancel through the Temporal Python client, read Status from PostgreSQL, and serve GetCapabilities from the provider capability registry, but it must not execute media work or dispatch Temporal-bound Jobs to Celery. Porting the gRPC ingress itself to Go is out of scope unless a separate ADR/Issue approves it. The provider and Analysis Engine remain independently owned systems. Do not assume they share a Temporal cluster, namespace, task queues, database, deployment, credentials, or lifecycle.
 
 [ADR 0026](../decisions/0026-temporal-go-provider-runtime-and-cgroup-v2.md) freezes the provider-owned runtime and state-mapping contract. Implementation must preserve:
 
