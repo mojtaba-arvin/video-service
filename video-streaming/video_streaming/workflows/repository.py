@@ -9568,25 +9568,24 @@ class WorkflowRepository:
                     existing_plan_outputs = session.get(
                         PlanOutputsRecord, existing_workflow.id
                     )
-                    replay_plan_outputs_fingerprint = None
-                    if accepted_plan_outputs is not None:
+                    if (
+                        accepted_plan_outputs is not None
+                        and existing_plan_outputs is not None
+                    ):
                         replay_plan_outputs = deepcopy(accepted_plan_outputs)
                         replay_plan_outputs["job_id"] = existing.id
                         replay_plan_outputs_fingerprint = plan_outputs_sha256(
                             replay_plan_outputs
                         )
-                        if (
-                            existing_plan_outputs is None
-                            or existing_plan_outputs.sha256
-                            != replay_plan_outputs_fingerprint
-                        ):
+                        if existing_plan_outputs.sha256 != replay_plan_outputs_fingerprint:
                             raise IdempotencyConflict(
                                 "Idempotency key resolves to a different PlanOutputs document"
                             )
-                    elif existing_plan_outputs is not None:
-                        raise IdempotencyConflict(
-                            "Idempotent replay must include the accepted PlanOutputs document"
-                        )
+                    # A replay of a pre-PlanOutputs Job must not backfill or
+                    # invent an immutable document. Likewise, an older ingress
+                    # version may replay a new Job without knowing this additive
+                    # field; the request and ExecutionPlan fingerprints below
+                    # still have to match before the existing Job is returned.
                     if (
                             replay_fingerprint is not None
                             and existing_workflow.execution_plan_fingerprint
@@ -13253,7 +13252,8 @@ class WorkflowRepository:
                     attempt_id=attempt_id,
                     artifact_type=published["artifact_type"],
                     output_id=published["output_id"],
-                    logical_name=published["logical_name"],                    uri=published["uri"],
+                    logical_name=published["logical_name"],
+                    uri=published["uri"],
                     media_type=published["media_type"],
                     size_bytes=published["size_bytes"],
                     checksum_sha256=published["checksum_sha256"],
