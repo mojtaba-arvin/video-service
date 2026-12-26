@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -109,7 +108,7 @@ func TestLoadWorkflowVerifiesImmutablePostgresSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT")).
+	mock.ExpectQuery(`(?s)SELECT.*workflow_plan_outputs.*WHERE w.id = \\$1`).
 		WithArgs(envelope.WorkflowID).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id",
@@ -143,10 +142,11 @@ func TestLoadWorkflowVerifiesImmutablePostgresSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Envelope.WorkflowID != envelope.WorkflowID ||
-		loaded.PlanOutputsSHA256 != "" {
-		// The PlanOutputs digest is carried by the validated document's digest
-		// in the envelope; no second mutable copy is returned from the store.
+	if loaded.Envelope.WorkflowID != envelope.WorkflowID {
+		t.Fatalf("loaded Workflow %q, want %q", loaded.Envelope.WorkflowID, envelope.WorkflowID)
+	}
+	if loaded.PlanOutputsSHA256 != envelope.PlanOutputsSHA256 {
+		t.Fatalf("loaded PlanOutputs digest %q, want %q", loaded.PlanOutputsSHA256, envelope.PlanOutputsSHA256)
 	}
 	if loaded.PlanOutputs.JobID != envelope.JobID {
 		t.Fatalf("loaded PlanOutputs for Job %q, want %q", loaded.PlanOutputs.JobID, envelope.JobID)
@@ -226,4 +226,3 @@ func TestCancellationRequestedReadsPostgresJobState(t *testing.T) {
 	}
 }
 
-var _ = sql.ErrNoRows
