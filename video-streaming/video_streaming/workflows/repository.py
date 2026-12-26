@@ -25,10 +25,6 @@ from .execution_plan import (
     execution_plan_sha256,
     validate_execution_plan,
 )
-from .plan_outputs import (
-    plan_outputs_sha256,
-    validate_provider_plan_outputs,
-)
 from .artifacts import attempt_scoped_object_key
 from .scheduling import fair_queue_order
 from video_streaming.execution.termination_receipts import verify_termination_receipt
@@ -9466,6 +9462,12 @@ class WorkflowRepository:
         accepted_plan_outputs = None
         plan_outputs_fingerprint = None
         if plan_outputs is not None:
+            # Keep JSON Schema as an optional submission-time dependency; the
+            # migration environment imports this module without the test extras.
+            from .plan_outputs import (
+                plan_outputs_sha256,
+                validate_provider_plan_outputs,
+            )
             accepted_plan_outputs = validate_provider_plan_outputs(plan_outputs)
             if accepted_plan_outputs["job_id"] != job_id:
                 raise ValueError("PlanOutputs job_id must match the accepted Job")
