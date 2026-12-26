@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/mojtaba-arvin/video-service/blob/main/schemas/provider-plan-outputs-v2.schema.json",
+  "$id": "urn:video-service:provider:plan-outputs:2",
   "title": "Video Service Provider PlanOutputs v2",
   "description": "Immutable provider-owned declarations of expected VOD outputs. This is distinct from the Analysis Engine's Phase 2 PlanOutputs.",
   "type": "object",
