@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -35,6 +37,12 @@ func (e WorkflowEnvelope) Validate() error {
 		if strings.TrimSpace(value) == "" {
 			return fmt.Errorf("Temporal envelope %s is required", name)
 		}
+	}
+	if _, err := uuid.Parse(e.JobID); err != nil {
+		return fmt.Errorf("Temporal envelope job_id must be a UUID: %w", err)
+	}
+	if _, err := uuid.Parse(e.WorkflowID); err != nil {
+		return fmt.Errorf("Temporal envelope workflow_id must be a UUID: %w", err)
 	}
 	if !isSHA256(e.ExecutionPlanFingerprint) || !isSHA256(e.PlanOutputsSHA256) {
 		return errors.New("Temporal envelope requires lowercase SHA-256 plan fingerprints")
