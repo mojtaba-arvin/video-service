@@ -121,10 +121,21 @@ def validate_plan_outputs_match_execution_plan(document, execution_plan):
 
     matched_stage_keys = set()
     for output in normalized["outputs"]:
-        stage_key = output["stage_key"]
-        node = by_stage_key.get(stage_key)
-        if node is None or stage_key in matched_stage_keys:
-            raise ValueError("PlanOutputs stage_key does not identify one upload node")
+        stage_key = output.get("stage_key")
+        if stage_key:
+            node = by_stage_key.get(stage_key)
+        else:
+            candidates = [
+                candidate for candidate in upload_nodes
+                if isinstance(candidate.get("parameters"), dict)
+                and candidate["parameters"].get("output_id") == output["output_id"]
+            ]
+            node = candidates[0] if len(candidates) == 1 else None
+        if (
+            node is None
+            or node.get("stage_key") in matched_stage_keys
+        ):
+            raise ValueError("PlanOutputs identity does not identify one upload node")
         parameters = node.get("parameters")
         if not isinstance(parameters, dict):
             raise ValueError("upload node parameters must be an object")
@@ -140,7 +151,7 @@ def validate_plan_outputs_match_execution_plan(document, execution_plan):
                 "PlanOutputs output identity, destination or publication policy "
                 "does not match its ExecutionPlan upload node"
             )
-        matched_stage_keys.add(stage_key)
+        matched_stage_keys.add(node["stage_key"])
 
     if matched_stage_keys != set(by_stage_key):
         raise ValueError("ExecutionPlan contains an undeclared output upload node")
