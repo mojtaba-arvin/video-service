@@ -1,0 +1,43 @@
+{
+  "schema_version": 2,
+  "contract": "provider.plan_outputs",
+  "job_id": "job-2",
+  "workflow_name": "video.vod",
+  "workflow_version": "1.1",
+  "outputs": [
+    {
+      "output_id": "playlist-dash-0",
+      "kind": "playlist",
+      "destination": {
+        "bucket": "video-output",
+        "key": "jobs/job-2/dash"
+      },
+      "publication": {
+        "create_bucket": true,
+        "dont_replace": true
+      },
+      "use_watermark": false,
+      "media": {
+        "protocol": "dash",
+        "quality_names": [],
+        "custom_qualities": [
+          {
+            "size": [
+              256,
+              144
+            ],
+            "bitrate": [
+              97280,
+              65536,
+              163840
+            ]
+          }
+        ],
+        "encode_format": "hevc",
+        "video_codec": "libx265",
+        "audio_codec": "aac",
+        "fragmented": true
+      }
+    }
+  ]
+}

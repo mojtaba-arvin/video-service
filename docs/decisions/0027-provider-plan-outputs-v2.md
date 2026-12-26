@@ -82,3 +82,11 @@ Produced Artifacts are separate immutable records linked to `output_id` and the 
 ## Verification
 
 The checked-in JSON Schema and fixtures cover HLS playlists, DASH/custom renditions, thumbnails, watermark outputs, safe destinations and version rejection. Unit tests additionally cover duplicate output IDs/destinations and the combined rendition limit. The runtime implementation must reuse these fixtures and pass the same contract suite in Go before cutover.
+
+
+## Implementation status — 2026-12-26
+
+- Python provider persistence and the v1 adapter's immutable PlanOutputs v2 write path merged in PR #695 (merge commit `995e8ddae7c0757c7b954c4f80b5b99ca04151e0`).
+- The Go consumer contract, shared-fixture validator, canonical digest parity, upload-node binding, and PostgreSQL immutable-snapshot reader are under review in PR #696.
+- The Go Temporal worker, state-transition activities, and end-to-end recovery acceptance remain tracked by #688. Temporal dispatch stays disabled; no v2 admission or production cutover is authorized by these implementation slices.
+- Legacy jobs/artifacts remain readable without PlanOutputs backfill. The separate T1.7 Analysis Engine smoke gate remains tracked by #635 and does not stop independent provider-side implementation.

@@ -66,6 +66,19 @@ def sample_request():
 
 
 class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
+    def test_shared_fixture_digests_match_cross_language_contract(self):
+        expected = {
+            "valid-vod-outputs.json": (
+                "925fb5b3930f2ea8e8d7238d5756f1afbe67ce2f7414922fbe66a90889c3270f"
+            ),
+            "valid-dash-custom-quality.json": (
+                "ff27c273f80d04814fffcaffc429f6494f22f1347b4e2c65e33ad82b11e98d57"
+            ),
+        }
+        for name, digest in expected.items():
+            document = json.loads((FIXTURE.parent / name).read_text(encoding="utf-8"))
+            self.assertEqual(plan_outputs_sha256(document), digest)
+
     def test_packaged_schema_is_identical_to_canonical_contract(self):
         canonical = ROOT / "schemas" / "provider-plan-outputs-v2.schema.json"
         packaged = (
@@ -376,6 +389,51 @@ class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
             self.assertFalse(replay_created)
         finally:
             repository.engine.dispose()
+
+    def test_optional_stage_key_binds_by_provider_output_id(self):
+        document = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        execution_plan = {
+            "nodes": [
+                {
+                    "operation": "video.output.upload_directory",
+                    "stage_key": "playlist.master",
+                    "parameters": {
+                        "output_id": "playlist-0",
+                        "bucket": "video-output",
+                        "key": "jobs/job-1/hls/master.m3u8",
+                        "dont_replace": False,
+                    },
+                },
+                {
+                    "operation": "video.output.upload_file",
+                    "stage_key": "thumbnail.preview",
+                    "parameters": {
+                        "output_id": "thumbnail-0",
+                        "bucket": "video-output",
+                        "key": "jobs/job-1/thumbnails/preview.jpg",
+                        "dont_replace": True,
+                    },
+                },
+                {
+                    "operation": "video.output.upload_file",
+                    "stage_key": "watermarked-video-upload",
+                    "parameters": {
+                        "output_id": "watermarked-video",
+                        "bucket": "video-output",
+                        "key": "jobs/job-1/watermarked/output.mp4",
+                        "dont_replace": False,
+                    },
+                },
+            ]
+        }
+        self.assertEqual(
+            validate_plan_outputs_match_execution_plan(document, execution_plan),
+            document,
+        )
+        wrong_operation = copy.deepcopy(execution_plan)
+        wrong_operation["nodes"][0]["operation"] = "video.output.upload_file"
+        with self.assertRaisesRegex(ValueError, "kind"):
+            validate_plan_outputs_match_execution_plan(document, wrong_operation)
 
     def test_accepted_plan_outputs_reject_orm_updates(self):
         job_id = str(uuid4())
