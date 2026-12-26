@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from video_streaming.workflows.domain import IdempotencyConflict
+from video_streaming.workflows.executor import _bind_declared_output_identity
 from video_streaming.workflows.plan_outputs import (
     plan_outputs_sha256,
     validate_provider_plan_outputs,
@@ -80,6 +81,27 @@ class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
             with self.subTest(key=key):
                 with self.assertRaises(ValueError):
                     validate_provider_plan_outputs(candidate)
+
+    def test_upload_node_binds_provider_output_id_to_each_artifact(self):
+        node = {"parameters": {"output_id": "playlist-0"}}
+        artifacts = [{
+            "logical_name": "master.m3u8",
+            "artifact_type": "playlist",
+            "uri": "s3://output/master.m3u8",
+            "media_type": "application/vnd.apple.mpegurl",
+            "size_bytes": 10,
+            "checksum_sha256": "a" * 64,
+        }]
+        bound = _bind_declared_output_identity(
+            "video.output.upload_directory", node, artifacts
+        )
+        self.assertEqual(bound[0]["output_id"], "playlist-0")
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            _bind_declared_output_identity(
+                "video.output.upload_directory",
+                node,
+                [{**artifacts[0], "output_id": "thumbnail-0"}],
+            )
 
     def test_v1_adapter_keeps_legacy_output_id_as_stage_key(self):
         job_id = str(uuid4())
