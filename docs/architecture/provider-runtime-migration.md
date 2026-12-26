@@ -82,7 +82,7 @@ Define the provider's OTel v2 semantic contract before instrumenting the new run
 | P3 — PlanOutputs v2 | Versioned output model, producer/consumer adapters, immutable artifact metadata and compatibility tests | Schema compatibility suite, artifact digest/read-back tests, partial/retry/cancel tests | P1; can proceed independently of P2 after schema freeze |
 | P4 — AV1 capability | Reproducible AV1 software/hardware paths, capability discovery, quality and compatibility evidence, explicit fallback | Rights-approved representative corpus, repeated matched-quality results, player/device matrix, qualified hardware evidence | P1; qualified hardware/corpus gate #625 |
 | P5 — OTel v2 | Provider-wide trace, metric and log contracts across gRPC, Temporal, workers, FFmpeg and storage | Collector-backed CI assertions, bounded-cardinality checks, context propagation and redaction tests | P1; integrate with P2/P3/P4 |
-| P6 — Controlled migration and cutover | Versioned state/message mapping, drain procedure, canary, rollback and release procedure | Exact-source full CI; staging fault/recovery/alert/rollback acceptance; deployed-host acceptance; immutable release evidence | P2–P5 and external gates below |
+| P6 — Controlled migration and cutover | Versioned state/message mapping, drain procedure, canary, rollback and release procedure | Exact-source full CI; staging fault/recovery/alert/rollback acceptance; deployed-host acceptance; immutable release evidence | P2, P3, P5, and staging/host gates #627/#628; AV1 enablement separately depends on P4/#625; Engine interoperability remains separate under #613/#635 |
 
 P2–P5 may be developed in parallel only after P1 freezes shared interfaces. Schema, protobuf, database migration, and shared runtime configuration each have one writer at a time. Integrate and rerun affected tests in dependency order.
 
@@ -110,12 +110,12 @@ Skipped or unexecuted lanes are not passes. Keep host-specific and staging accep
 
 These remain independent prerequisites; no document, local test, or CI run may close them:
 
-- **#625 — licensed codec economics:** rights-approved representative media and qualified CPU/GPU hardware, repeated matched-quality results and resource/cost accounting. The existing single-source Sintel pilot is insufficient.
+- **#625 — licensed codec economics:** rights-approved representative media and qualified CPU/GPU hardware, repeated matched-quality results and resource/cost accounting. The existing single-source Sintel pilot is insufficient. This gate blocks AV1 qualification and production enablement, not a Temporal/Go cutover that keeps AV1 disabled.
 - **#627 — real staging:** provisioned PostgreSQL/broker/worker topology, workload identity and secret resolution, immutable image/source/config fingerprints, kill/restart/redelivery/reconciliation, alert acknowledgement and rollback/forward-recovery rehearsal.
 - **#628 — deployed worker host:** exact worker image, kernel/systemd, delegated cgroup-v2 configuration, CPU/Memory/Tasks isolation, resource-exceeded mapping, cleanup/recovery, hard filesystem-byte quota backend and mixed-version rollback. CI rehearsal is mandatory before host execution but does not replace this host acceptance.
-- **#613/#635 — provider contract interoperability:** #613 T1.1–T1.6 provider implementation is complete; #635 still requires a real independently maintained Analysis Engine client and exact provider/Engine CI evidence. The Engine must use only the versioned gRPC contract.
+- **#613/#635 — provider contract interoperability:** #613 T1.1–T1.6 provider implementation is complete; #635 still requires a real independently maintained Analysis Engine client and exact provider/Engine CI evidence. The Engine must use only the versioned gRPC contract. This is an independent Engine-integration gate, not a dependency for the provider's internal runtime migration while the public gRPC contract remains compatible.
 
-These gates may constrain production cutover and particular capabilities; they do not justify inventing evidence or implementing Engine responsibilities in this repository.
+The staging and deployed-host gates #627/#628 constrain production worker cutover. #625 constrains AV1 qualification/enablement, and #635 constrains real Engine-client integration. Keep those gates distinct; none justifies inventing evidence or implementing Engine responsibilities in this repository.
 
 ## 7. Rollout and rollback invariants
 
