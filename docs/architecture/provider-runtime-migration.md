@@ -1,0 +1,144 @@
+# Provider Runtime Migration Plan
+
+**Status:** Planning baseline — not a deployment or cutover authorization  
+**Date:** 2026-12-26  
+**Scope:** This repository's Transcode Provider only
+
+## 1. Purpose and authority
+
+Issue [#679](https://github.com/mojtaba-arvin/video-service/issues/679) defines v0.2.1 as the final Celery-era baseline before this repository's own migration to **Temporal / Go / AV1 / PlanOutputs / OTel v2**. The migration is distinct from the greenfield Video Intelligence Analysis Engine.
+
+This document supplies the provider-specific migration plan that was missing from the repository. It must be read with these authority boundaries:
+
+1. [Engineering Decision Document v2](video-intelligence-infrastructure-v2.md) governs the provider's versioned gRPC contract and the boundary with the Analysis Engine. The contract implemented by #613 remains the only provider integration path.
+2. [Video Intelligence Infrastructure](video-intelligence-infrastructure.md) governs the separate Analysis Engine. Its Temporal workflows, analysis queues, ASR/OCR/VLM, embeddings, Qdrant, AnalysisRun/Artifact/Evidence model, and Engine cost/SLO ownership are **not** provider migration requirements.
+3. [Current Provider State](current-state.md) records the existing Celery-era implementation and evidence. It is an inventory, not the target architecture.
+4. [Provider Roadmap](../roadmap/README.md) and [Execution Plan](../product/EXECUTION_PLAN.md) track delivery and external acceptance. This document governs the provider's post-v0.2.1 runtime migration sequence.
+
+The explicit statement in v2 that #613 does not migrate Celery is retained: #613 delivers the additive provider contract over the existing Celery/FFmpeg path. The separate post-v0.2.1 migration described here is a later provider workstream.
+
+## 2. Migration outcome
+
+Move the provider's internal execution orchestration from the Celery-era runtime to a Temporal-based Go runtime, add a verified AV1 execution capability, adopt the versioned PlanOutputs v2 output contract, and standardize provider telemetry on OTel v2.
+
+The migration must preserve:
+
+- Existing public VOD behavior and compatibility for callers not yet migrated.
+- The versioned gRPC Transcode Provider contract, including tenant-scoped identity, idempotency, Submit/Status/Cancel semantics, structured errors, and artifact references.
+- Stable Job, Workflow, Stage, Attempt, Artifact and correlation identities, or an explicit, reversible mapping where a new identifier is unavoidable.
+- Exactly-once *logical effects* through idempotency and fencing; Temporal retries must not duplicate publication, billing/accounting, callbacks, or other externally visible effects.
+- PostgreSQL as the provider's durable business-state store unless a reviewed ADR explicitly changes ownership. Temporal persistence and provider business state are separate concerns and must not be conflated.
+- Existing artifact integrity, source provenance, tenant isolation, cancellation, process supervision, and rollback guarantees.
+
+This is an orchestration/runtime migration, not a rewrite of the Analysis Engine and not permission to remove the existing provider contract.
+
+## 3. Target boundaries and unresolved contracts
+
+### Temporal / Go
+
+Temporal is the provider's target durable orchestrator; Go owns provider Workflow/Activity orchestration in the target runtime. The provider and Analysis Engine remain independently owned systems. Do not assume they share a Temporal cluster, namespace, task queues, database, deployment, credentials, or lifecycle.
+
+Before implementation, an ADR must specify:
+
+- Workflow and Activity boundaries for VOD/transcode jobs, stages, attempts, retries, cancellation and terminal reconciliation.
+- Task Queue topology and worker capability routing for CPU/software and hardware-backed encoding.
+- How provider PostgreSQL Job/Workflow/Stage/Attempt/Artifact state relates to Temporal Workflow IDs, Run IDs, histories and visibility.
+- How existing Celery messages, queued work, in-flight tasks, retries and terminal states are drained or mapped.
+- Idempotency keys, activity retry policy, external-side-effect fencing, heartbeat/checkpoint semantics and worker-loss recovery.
+- Temporal server deployment/backup/upgrade ownership, namespace isolation, authentication, retention and operational recovery.
+
+Do not run the same mutating job through Celery and Temporal concurrently. Any shadow comparison must be side-effect-free and use immutable inputs.
+
+### AV1
+
+AV1 is a target capability, not a default-selection claim. Define an explicit capability/profile matrix for software and hardware encoders, runtime/library versions, supported bit depth/chroma/profile, rate-control behavior, container/packaging compatibility, decoder/player support and fallback behavior.
+
+Production selection requires repeated, rights-approved representative media, matched quality targets, player/device compatibility, qualified CPU/GPU measurements, and transparent resource/cost accounting. The existing Sintel pilot is single-source CPU/software evidence only; it is not sufficient to select an AV1 production default or claim savings. Keep current defaults until the independent acceptance is complete.
+
+### PlanOutputs v2
+
+The repository references PlanOutputs v2 as a migration target but does not yet contain a canonical schema/compatibility contract. Before any producer or consumer changes, define:
+
+- A versioned schema and compatibility/deprecation policy.
+- Stable output identity, ordering, required/optional fields and typed failure representation.
+- Artifact URI, digest, byte length, media/container/codec metadata and provenance requirements.
+- Idempotent publication, partial output, retry, cancellation and cleanup semantics.
+- Mapping from current provider outputs and the public gRPC contract without leaking provider-internal database or Celery concepts.
+
+Do not invent a schema from a name or silently reinterpret existing output payloads. The schema ADR and fixtures are prerequisites for implementation.
+
+### OTel v2
+
+Define the provider's OTel v2 semantic contract before instrumenting the new runtime: trace/span boundaries, context propagation across gRPC and Temporal, stable resource attributes, bounded-cardinality metrics, structured logs, error/status mapping, exemplars, sampling and sensitive-data redaction. Job IDs, tenant IDs, URLs, filenames and user-controlled values must not become metric labels. Preserve correlation across the old/new runtime boundary during migration.
+
+## 4. Phased execution and dependencies
+
+| Phase | Deliverable | Exit evidence | Depends on |
+|---|---|---|---|
+| P0 — Baseline lock | v0.2.1 release, exact-source full Runtime CI, signed provenance, immutable image digest and anonymous pull verification | Existing release and CI evidence recorded in the Roadmap | Complete |
+| P1 — Contracts and ADRs | Provider target architecture; Temporal/Go state mapping; PlanOutputs v2 schema; AV1 capability matrix; OTel v2 contract; compatibility and rollback decisions | Reviewed ADRs, schemas/fixtures, dependency graph and implementation Issues | P0 |
+| P2 — Temporal/Go foundation | Go worker/runtime packaging, Temporal integration, PostgreSQL mapping, deterministic Activities, retries, cancellation and recovery | Full CI exercises Temporal + PostgreSQL + worker kill/restart + duplicate/retry/cancel cases; no production cutover | P1 |
+| P3 — PlanOutputs v2 | Versioned output model, producer/consumer adapters, immutable artifact metadata and compatibility tests | Schema compatibility suite, artifact digest/read-back tests, partial/retry/cancel tests | P1; can proceed independently of P2 after schema freeze |
+| P4 — AV1 capability | Reproducible AV1 software/hardware paths, capability discovery, quality and compatibility evidence, explicit fallback | Rights-approved representative corpus, repeated matched-quality results, player/device matrix, qualified hardware evidence | P1; qualified hardware/corpus gate #625 |
+| P5 — OTel v2 | Provider-wide trace, metric and log contracts across gRPC, Temporal, workers, FFmpeg and storage | Collector-backed CI assertions, bounded-cardinality checks, context propagation and redaction tests | P1; integrate with P2/P3/P4 |
+| P6 — Controlled migration and cutover | Versioned state/message mapping, drain procedure, canary, rollback and release procedure | Exact-source full CI; staging fault/recovery/alert/rollback acceptance; deployed-host acceptance; immutable release evidence | P2–P5 and external gates below |
+
+P2–P5 may be developed in parallel only after P1 freezes shared interfaces. Schema, protobuf, database migration, and shared runtime configuration each have one writer at a time. Integrate and rerun affected tests in dependency order.
+
+## 5. CI and evidence requirements
+
+CI must fully exercise every operation intended for a dedicated host before that operation is attempted on a host. The rehearsal must include the complete end-to-end operation, evidence upload, artifact integrity verification, and read-back verification. CI rehearsal is classified as CI evidence only; it never substitutes for capacity or deployed-host acceptance.
+
+At minimum, the migration CI matrix must cover:
+
+- Go formatting, static analysis, race detection, unit tests and reproducible builds.
+- Temporal integration with PostgreSQL, deterministic workflow tests, replay/compatibility tests and worker kill/restart.
+- Duplicate submission, activity retry, timeout, cancellation, heartbeat loss, worker loss, partial completion and terminal reconciliation.
+- Up/down migration safety and old/new state mapping, including mixed-version fixtures and rollback.
+- Existing Python 3.9/3.12 provider compatibility until its retirement is explicitly accepted.
+- gRPC contract compatibility, tenant isolation, auth, idempotency and Submit/Status/Cancel behavior.
+- PlanOutputs schema fixtures, version negotiation, artifact digest/read-back and publication fencing.
+- FFmpeg/AV1 real-media tests with pinned toolchain and reproducible manifests; quality/compatibility results must identify corpus rights and provenance.
+- OTel collector-backed trace propagation, metric cardinality, error mapping and sensitive-data redaction.
+- Container/image provenance, Dependency Review, documentation links and the required Quality gates aggregate.
+
+Skipped or unexecuted lanes are not passes. Keep host-specific and staging acceptance separate from CI results.
+
+## 6. External acceptance gates
+
+These remain independent prerequisites; no document, local test, or CI run may close them:
+
+- **#625 — licensed codec economics:** rights-approved representative media and qualified CPU/GPU hardware, repeated matched-quality results and resource/cost accounting. The existing single-source Sintel pilot is insufficient.
+- **#627 — real staging:** provisioned PostgreSQL/broker/worker topology, workload identity and secret resolution, immutable image/source/config fingerprints, kill/restart/redelivery/reconciliation, alert acknowledgement and rollback/forward-recovery rehearsal.
+- **#628 — deployed worker host:** exact worker image, kernel/systemd, delegated cgroup-v2 configuration, CPU/Memory/Tasks isolation, resource-exceeded mapping, cleanup/recovery, hard filesystem-byte quota backend and mixed-version rollback.
+- **#613/#635 — provider contract interoperability:** #613 T1.1–T1.6 provider implementation is complete; #635 still requires a real independently maintained Analysis Engine client and exact provider/Engine CI evidence. The Engine must use only the versioned gRPC contract.
+
+These gates may constrain production cutover and particular capabilities; they do not justify inventing evidence or implementing Engine responsibilities in this repository.
+
+## 7. Rollout and rollback invariants
+
+- Keep all production feature flags and defaults unchanged until their independent acceptance gates pass.
+- Do not remove Celery workers, queues, schemas or compatibility paths while any accepted, in-flight, retryable or rollback-relevant work can still depend on them.
+- Define a durable drain boundary and prove no accepted Job can be lost or executed twice across the boundary.
+- Keep publication and callback side effects idempotent and fenced across both runtimes.
+- Keep a reversible state mapping and a tested rollback path until the new runtime has passed its full observation window and reconciliation checks.
+- Never perform a destructive schema/data migration before a restore/recovery rehearsal and an exact rollback test.
+- Deploy by immutable image digest with provenance; never infer production readiness from a merged PR or a successful CI run.
+- Retire Celery and legacy resources only in a separate, evidence-backed terminal phase after zero live references and rollback closure are verified.
+
+## 8. Follow-up work decomposition
+
+After P1 contract decisions are frozen, create separate issue-linked implementation slices for:
+
+1. Temporal/Go provider workflow and Activity foundation.
+2. Provider PostgreSQL state mapping, migration and compatibility.
+3. PlanOutputs v2 schema, producer/consumer adapters and compatibility.
+4. AV1 capability discovery, reproducible encoder paths and fallback.
+5. OTel v2 instrumentation and telemetry contract.
+6. Controlled Celery drain, state reconciliation, canary, rollback and retirement.
+
+Each Issue must name its owned interfaces/files, dependencies, tests, operational evidence, and rollback. Do not combine unrelated schema, runtime and rollout changes into one unreviewable PR.
+
+## 9. Current disposition
+
+This document is a planning baseline only. P0 is complete. P1 contract/ADR work is the next provider-owned step. P2–P6 are not implemented or production-ready by virtue of this document. The v0.2.1 Celery-era release remains immutable; the gRPC provider contract remains in force; production flags remain unchanged. The external gates in #625, #627, #628 and #635 remain open until their exact acceptance evidence exists.
