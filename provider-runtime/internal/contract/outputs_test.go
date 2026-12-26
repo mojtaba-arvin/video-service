@@ -64,6 +64,10 @@ func TestGoSchemaAndFixturesMatchCanonicalRepositoryCopies(t *testing.T) {
 
 func TestSharedPlanOutputsFixturesValidateAndHash(t *testing.T) {
 	root := repositoryRoot(t)
+	expectedDigests := map[string]string{
+		"valid-vod-outputs.json": "925fb5b3930f2ea8e8d7238d5756f1afbe67ce2f7414922fbe66a90889c3270f",
+		"valid-dash-custom-quality.json": "ff27c273f80d04814fffcaffc429f6494f22f1347b4e2c65e33ad82b11e98d57",
+	}
 	fixtures := []string{
 		filepath.Join(root, "provider-runtime", "testdata", "fixtures", "valid-vod-outputs.json"),
 		filepath.Join(root, "provider-runtime", "testdata", "fixtures", "valid-dash-custom-quality.json"),
@@ -89,6 +93,9 @@ func TestSharedPlanOutputsFixturesValidateAndHash(t *testing.T) {
 		}
 		if len(digest) != 64 || strings.ToLower(digest) != digest {
 			t.Fatalf("%s returned a malformed SHA-256 digest %q", filepath.Base(path), digest)
+		}
+		if digest != expectedDigests[filepath.Base(path)] {
+			t.Fatalf("%s digest mismatch: got %s want %s", filepath.Base(path), digest, expectedDigests[filepath.Base(path)])
 		}
 	}
 }
