@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
 
 _REPOSITORY_SCHEMA_PATH = (
     Path(__file__).resolve().parents[3]
@@ -40,7 +40,10 @@ def validate_provider_plan_outputs(document):
     if not isinstance(document, dict):
         raise TypeError("PlanOutputs must be a JSON object")
     normalized = copy.deepcopy(document)
-    _VALIDATOR.validate(normalized)
+    try:
+        _VALIDATOR.validate(normalized)
+    except ValidationError as exc:
+        raise ValueError("PlanOutputs v2 schema validation failed") from exc
 
     output_ids = [item["output_id"] for item in normalized["outputs"]]
     if len(output_ids) != len(set(output_ids)):
