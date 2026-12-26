@@ -26,7 +26,6 @@ from video_streaming.workflows.transcode_provider import (
     TranscodeProviderError,
     get_supported_output_profiles,
 )
-from video_streaming.workflows.vod_plan import build_vod_execution_plan
 
 
 class FakePublisher:
@@ -54,25 +53,32 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
         )
 
     @staticmethod
-    def _plan(job_id):
+    def _plan(job_id, normalized_request, **_kwargs):
+        output = normalized_request["playlists"][0]
         return {
             "schema_version": 1,
             "workflow_name": "video.vod",
             "workflow_version": "1",
             "job_id": job_id,
             "nodes": [{
-                "node_id": "input-video-check",
-                "operation": "video.input.analyze",
-                "stage_key": "input-video-check",
+                "node_id": "playlist-0-upload",
+                "operation": "video.output.upload_directory",
+                "stage_key": output.get("output_id") or "playlist-0-upload",
                 "depends_on": [],
-                "parameters": {"input_name": "source"},
+                "parameters": {
+                    "bucket": output["bucket"],
+                    "key": output["key"],
+                    "output_id": "playlist-0",
+                    "protocol": output["protocol"],
+                    "dont_replace": output["dont_replace"],
+                },
                 "retry_policy": {
                     "max_attempts": 3,
                     "backoff": "exponential",
-                    "initial_delay_seconds": 1,
-                    "max_delay_seconds": 60,
+                    "initial_delay_seconds": 2,
+                    "max_delay_seconds": 120,
                 },
-                "resource_profile": "probe",
+                "resource_profile": "upload",
             }],
         }
 
@@ -178,9 +184,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                 return_value=(profile,),
             ), patch(
                 "video_streaming.workflows.transcode_provider.build_vod_execution_plan",
-                side_effect=lambda job_id, normalized_request, **kwargs: (
-                    build_vod_execution_plan(job_id, normalized_request, **kwargs)
-                ),
+                side_effect=self._plan,
             ):
                 # Three independent tenant producers submit concurrently.
                 def submit_pair(tenant):
@@ -319,6 +323,14 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                 queue_wait_ms = []
                 completion_latency_ms = []
                 artifact_uris = {}
+                stage_keys = {
+                    job_id: next(
+                        stage["key"]
+                        for stage in repository.get_job_snapshot(job_id)["stages"]
+                        if stage["operation"] == "video.output.upload_directory"
+                    )
+                    for job_id in dispatched
+                }
                 retry_attempts = 0
                 duplicate_delivery_rejections = 0
                 retry_quota_rejections = 0
@@ -329,7 +341,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                         first_attempt_id, first_attempt_number, first_token, _ = (
                             repository.claim_node_attempt(
                                 job_id,
-                                "input-video-check",
+                                stage_keys[job_id],
                                 lease_owner="synthetic-retry-worker",
                                 lease_ttl_seconds=30,
                             )
@@ -339,14 +351,14 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                         with self.assertRaises(StageAlreadyRunning):
                             repository.claim_node_attempt(
                                 job_id,
-                                "input-video-check",
+                                stage_keys[job_id],
                                 lease_owner="synthetic-duplicate-delivery",
                                 lease_ttl_seconds=30,
                             )
                         duplicate_delivery_rejections += 1
                         self.assertTrue(repository.fail_attempt(
                             job_id,
-                            "input-video-check",
+                            stage_keys[job_id],
                             first_attempt_id,
                             retryable=True,
                             error_code="SYNTHETIC_TRANSIENT_FAILURE",
@@ -402,7 +414,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                         attempt_id, attempt_number, lease_token, _expiry = (
                             repository.claim_node_attempt(
                                 job_id,
-                                "input-video-check",
+                                stage_keys[job_id],
                                 lease_owner="synthetic-retry-worker-2",
                                 lease_ttl_seconds=30,
                             )
@@ -413,7 +425,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                         with self.assertRaises(StageAlreadyRunning):
                             repository.claim_node_attempt(
                                 job_id,
-                                "input-video-check",
+                                stage_keys[job_id],
                                 lease_owner="synthetic-redelivered-copy",
                                 lease_ttl_seconds=30,
                             )
@@ -423,7 +435,7 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                         attempt_id, _attempt_number, lease_token, _expiry = (
                             repository.claim_node_attempt(
                                 job_id,
-                                "input-video-check",
+                                stage_keys[job_id],
                                 lease_owner="synthetic-worker",
                                 lease_ttl_seconds=30,
                             )
@@ -438,13 +450,14 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                     )
                     repository.complete_node_attempt(
                         job_id,
-                        "input-video-check",
+                        stage_keys[job_id],
                         attempt_id,
                         {"valid": True, "errors": []},
                         lease_token,
                         artifacts=[{
                             "logical_name": "master",
                             "artifact_type": "manifest",
+                            "output_id": "playlist-0",
                             "uri": artifact_uri,
                             "media_type": "application/vnd.apple.mpegurl",
                             "size_bytes": 64,
