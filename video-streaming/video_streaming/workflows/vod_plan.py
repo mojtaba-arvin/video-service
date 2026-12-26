@@ -614,8 +614,12 @@ def build_provider_plan_outputs_v2(job_id, request, workflow_version="1"):
                 "lifecycle_hint must be hot, warm, cold, or omitted"
             )
         value = {
-            "create_bucket": bool(item.get("create_bucket", False)),
-            "dont_replace": bool(item.get("dont_replace", False)),
+            "create_bucket": _as_bool(
+                item.get("create_bucket", False), "output.create_bucket"
+            ),
+            "dont_replace": _as_bool(
+                item.get("dont_replace", False), "output.dont_replace"
+            ),
         }
         if hint is not None:
             value["requested_lifecycle_hint"] = hint
