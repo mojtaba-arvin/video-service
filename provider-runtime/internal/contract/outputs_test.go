@@ -158,6 +158,15 @@ func TestPlanOutputsMatchExecutionPlanWithOptionalStageKey(t *testing.T) {
 		t.Fatalf("valid PlanOutputs/ExecutionPlan pair rejected: %v", err)
 	}
 
+	plan["nodes"].([]any)[0].(map[string]any)["operation"] = "video.output.upload_file"
+	planRaw, err = json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidatePlanOutputsAgainstExecutionPlan(document, planRaw); err == nil {
+		t.Fatal("mismatched output kind/upload operation must be rejected")
+	}
+	plan["nodes"].([]any)[0].(map[string]any)["operation"] = "video.output.upload_directory"
 	plan["nodes"].([]any)[0].(map[string]any)["parameters"].(map[string]any)["key"] = "jobs/job-1/hls/other.m3u8"
 	planRaw, err = json.Marshal(plan)
 	if err != nil {
