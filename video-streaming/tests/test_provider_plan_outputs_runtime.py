@@ -73,7 +73,7 @@ class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
         for key in (
             "s3://bucket/key",
             "../private/output.m3u8",
-            "tenant/output.m3u8?signature=secret",
+            "https://bucket/output.m3u8?signature=secret",
             "tenant\\output.m3u8",
         ):
             candidate = copy.deepcopy(document)
