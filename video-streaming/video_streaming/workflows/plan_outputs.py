@@ -136,6 +136,13 @@ def validate_plan_outputs_match_execution_plan(document, execution_plan):
             or node.get("stage_key") in matched_stage_keys
         ):
             raise ValueError("PlanOutputs identity does not identify one upload node")
+        expected_operation = (
+            "video.output.upload_directory"
+            if output["kind"] == "playlist"
+            else "video.output.upload_file"
+        )
+        if node.get("operation") != expected_operation:
+            raise ValueError("PlanOutputs kind does not match its ExecutionPlan upload operation")
         parameters = node.get("parameters")
         if not isinstance(parameters, dict):
             raise ValueError("upload node parameters must be an object")
