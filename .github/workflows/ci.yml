@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       runtime: ${{ steps.classify.outputs.runtime }}
+      go_runtime: ${{ steps.classify.outputs.go_runtime }}
       runtime_qualification: ${{ steps.classify.outputs.runtime_qualification }}
       docs: ${{ steps.classify.outputs.docs }}
       local_compose: ${{ steps.classify.outputs.local_compose }}
@@ -55,6 +56,7 @@ jobs:
           if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]] || ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
             echo "Unable to determine a safe diff base; running all checks."
             echo "runtime=true" >> "$GITHUB_OUTPUT"
+            echo "go_runtime=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
             echo "local_compose=true" >> "$GITHUB_OUTPUT"
             echo "durable_dispatch=true" >> "$GITHUB_OUTPUT"
@@ -67,6 +69,7 @@ jobs:
           if [[ ! -s "$RUNNER_TEMP/changed-paths" ]]; then
             echo "No changed paths were returned; running all checks defensively."
             echo "runtime=true" >> "$GITHUB_OUTPUT"
+            echo "go_runtime=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
             echo "local_compose=true" >> "$GITHUB_OUTPUT"
             echo "durable_dispatch=true" >> "$GITHUB_OUTPUT"
@@ -80,6 +83,7 @@ jobs:
           durable_dispatch_changed=false
           jit_cmaf_changed=false
           runtime_qualification_changed=false
+          go_runtime_changed=false
           while IFS= read -r -d '' path; do
             case "$path" in
               video-streaming/tests/test_jit_cmaf_packaging.py|video-streaming/tests/test_jit_packaging.py|video-streaming/video_streaming/ffmpeg/jit_packaging.py|video-streaming/tools/benchmark_jit_packaging.py|video-streaming/tests/fixtures/synthetic-vod-v1/*|docs/research/2026-11-28-jit-cmaf-packaging-evaluation.md)
@@ -99,7 +103,11 @@ jobs:
                 runtime_changed=true
                 runtime_qualification_changed=true
                 ;;
+              provider-runtime/*|go.mod|go.sum)
+                go_runtime_changed=true
+                ;;
               .github/workflows/ci.yml)
+                go_runtime_changed=true
                 # Workflow routing changes require the fast PR gates, local
                 # Compose smoke, and default-branch durable-dispatch acceptance.
                 runtime_changed=true
@@ -154,8 +162,10 @@ jobs:
           echo "durable_dispatch=$durable_dispatch_changed" >> "$GITHUB_OUTPUT"
           echo "jit_cmaf=$jit_cmaf_changed" >> "$GITHUB_OUTPUT"
           echo "runtime_qualification=$runtime_qualification_changed" >> "$GITHUB_OUTPUT"
+          echo "go_runtime=$go_runtime_changed" >> "$GITHUB_OUTPUT"
           echo "Runtime checks required: $runtime_changed"
           echo "Documentation checks required: $docs_changed"
+          echo "Go provider runtime checks required: $go_runtime_changed"
           echo "Durable dispatch acceptance required on integration events: $durable_dispatch_changed"
 
   documentation:
@@ -397,6 +407,37 @@ jobs:
         run: |
           python3 scripts/check_product_version.py
           python3 -m unittest discover -s scripts -p 'test_release_contract.py' -v
+
+  go-runtime:
+    name: Go provider runtime contract
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.go_runtime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.0.2
+        with:
+          go-version-file: provider-runtime/go.mod
+          cache: true
+          cache-dependency-path: provider-runtime/go.sum
+
+      - name: Verify formatting
+        working-directory: provider-runtime
+        run: test -z "$(gofmt -l .)"
+
+      - name: Run Go unit and shared-contract tests
+        working-directory: provider-runtime
+        run: go test -race ./...
+
+      - name: Run Go static analysis
+        working-directory: provider-runtime
+        run: go vet ./...
 
   compatibility:
     name: Regression suite (Python 3.12)
@@ -1724,6 +1765,7 @@ jobs:
       - vod-e2e
       - durable-workflow-state
       - durable-dispatch-integration
+      - go-runtime
       - jit-cmaf-benchmark
       - ffmpeg-runtime-reproducibility
       - container-runtime
@@ -1740,6 +1782,8 @@ jobs:
     env:
       CHANGES_RESULT: ${{ needs.detect-changes.result }}
       RUNTIME_CHANGED: ${{ needs.detect-changes.outputs.runtime }}
+      GO_RUNTIME_CHANGED: ${{ needs.detect-changes.outputs.go_runtime }}
+      GO_RUNTIME_RESULT: ${{ needs.go-runtime.result }}
       RUNTIME_QUALIFICATION_CHANGED: ${{ needs.detect-changes.outputs.runtime_qualification }}
       DOCS_CHANGED: ${{ needs.detect-changes.outputs.docs }}
       LOCAL_COMPOSE_CHANGED: ${{ needs.detect-changes.outputs.local_compose }}
@@ -1785,6 +1829,10 @@ jobs:
 
           if [[ "$DOCS_CHANGED" == "true" ]]; then
             [[ "$DOCS_RESULT" == "success" ]] || fail "Documentation link validation did not pass."
+          fi
+
+          if [[ "$GO_RUNTIME_CHANGED" == "true" ]]; then
+            [[ "$GO_RUNTIME_RESULT" == "success" ]] || fail "Go provider runtime contract tests did not pass."
           fi
 
           if [[ "$IS_PULL_REQUEST" != "true" && "$DURABLE_DISPATCH_CHANGED" == "true" ]]; then
