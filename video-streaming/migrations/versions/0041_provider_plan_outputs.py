@@ -50,9 +50,9 @@ def upgrade():
         sa.Column("output_id", sa.String(length=128), nullable=True),
     )
     op.create_index(
-        "ix_workflow_artifacts_output_id",
+        "ix_workflow_artifacts_job_output_attempt",
         "workflow_artifacts",
-        ["output_id"],
+        ["job_id", "output_id", "attempt_id"],
         unique=False,
     )
 
@@ -94,7 +94,7 @@ def downgrade():
     ))
     op.execute(sa.text("DROP FUNCTION reject_workflow_plan_outputs_update()"))
     op.drop_index(
-        "ix_workflow_artifacts_output_id",
+        "ix_workflow_artifacts_job_output_attempt",
         table_name="workflow_artifacts",
     )
     op.drop_column("workflow_artifacts", "output_id")
