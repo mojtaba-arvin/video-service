@@ -255,6 +255,94 @@ func ValidatePlanOutputs(
 	return document, digest, nil
 }
 
+// ValidatePlanOutputsAgainstExecutionPlan binds every planned output to
+// exactly one immutable upload node. A missing stage_key is resolved by the
+// provider-owned output_id; legacy stage keys remain separate identifiers.
+func ValidatePlanOutputsAgainstExecutionPlan(
+	document PlanOutputs,
+	executionPlanRaw []byte,
+) error {
+	var plan struct {
+		Nodes []struct {
+			Operation string         `json:"operation"`
+			StageKey  string         `json:"stage_key"`
+			Parameters map[string]any `json:"parameters"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(executionPlanRaw, &plan); err != nil {
+		return fmt.Errorf("decode ExecutionPlan for output binding: %w", err)
+	}
+
+	uploadNodes := make([]struct {
+		Operation string         `json:"operation"`
+		StageKey  string         `json:"stage_key"`
+		Parameters map[string]any `json:"parameters"`
+	}, 0, len(document.Outputs))
+	byStageKey := make(map[string]int, len(document.Outputs))
+	for index, node := range plan.Nodes {
+		if node.Operation != "video.output.upload_file" &&
+			node.Operation != "video.output.upload_directory" {
+			continue
+		}
+		if node.StageKey == "" {
+			return errors.New("ExecutionPlan upload node is missing stage_key")
+		}
+		if _, exists := byStageKey[node.StageKey]; exists {
+			return errors.New("ExecutionPlan contains duplicate upload stage_key")
+		}
+		byStageKey[node.StageKey] = len(uploadNodes)
+		uploadNodes = append(uploadNodes, plan.Nodes[index])
+	}
+	if len(uploadNodes) != len(document.Outputs) {
+		return errors.New("PlanOutputs declarations must match ExecutionPlan upload nodes")
+	}
+
+	matched := make(map[string]struct{}, len(uploadNodes))
+	for _, output := range document.Outputs {
+		var nodeIndex int
+		var found bool
+		if output.StageKey != "" {
+			nodeIndex, found = byStageKey[output.StageKey]
+		} else {
+			for index, node := range uploadNodes {
+				if node.Parameters["output_id"] == output.OutputID {
+					if found {
+						return errors.New("PlanOutputs output_id matches multiple upload nodes")
+					}
+					nodeIndex = index
+					found = true
+				}
+			}
+		}
+		if !found {
+			return fmt.Errorf("PlanOutputs output %q does not identify an upload node", output.OutputID)
+		}
+		node := uploadNodes[nodeIndex]
+		if _, exists := matched[node.StageKey]; exists {
+			return errors.New("multiple PlanOutputs declarations identify one upload node")
+		}
+		bucket, bucketOK := node.Parameters["bucket"].(string)
+		key, keyOK := node.Parameters["key"].(string)
+		outputID, outputIDOK := node.Parameters["output_id"].(string)
+		dontReplace, dontReplaceOK := node.Parameters["dont_replace"].(bool)
+		if !bucketOK || !keyOK || !outputIDOK || !dontReplaceOK ||
+			outputID != output.OutputID ||
+			bucket != output.Destination.Bucket ||
+			key != output.Destination.Key ||
+			dontReplace != output.Publication.DontReplace {
+			return fmt.Errorf(
+				"PlanOutputs output %q identity, destination or publication policy differs from its upload node",
+				output.OutputID,
+			)
+		}
+		matched[node.StageKey] = struct{}{}
+	}
+	if len(matched) != len(byStageKey) {
+		return errors.New("ExecutionPlan contains an undeclared output upload node")
+	}
+	return nil
+}
+
 func validateCrossItemInvariants(document PlanOutputs) error {
 	outputIDs := make(map[string]struct{}, len(document.Outputs))
 	destinations := make(map[string]struct{}, len(document.Outputs))
