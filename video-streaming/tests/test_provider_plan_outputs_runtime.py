@@ -66,6 +66,17 @@ def sample_request():
 
 
 class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
+    def test_packaged_schema_is_identical_to_canonical_contract(self):
+        canonical = ROOT / "schemas" / "provider-plan-outputs-v2.schema.json"
+        packaged = (
+            ROOT / "video-streaming" / "video_streaming" / "workflows"
+            / "provider-plan-outputs-v2.schema.json"
+        )
+        self.assertEqual(
+            canonical.read_bytes(),
+            packaged.read_bytes(),
+        )
+
     def test_canonical_digest_is_independent_of_object_key_order(self):
         with FIXTURE.open("r", encoding="utf-8") as handle:
             document = json.load(handle)
