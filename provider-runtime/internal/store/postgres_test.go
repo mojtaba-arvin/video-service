@@ -108,7 +108,7 @@ func TestLoadWorkflowVerifiesImmutablePostgresSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mock.ExpectQuery(`(?s)SELECT.*workflow_plan_outputs.*WHERE w.id = \\$1`).
+	mock.ExpectQuery(`(?s)SELECT.*workflow_plan_outputs.*WHERE w.id = \$1`).
 		WithArgs(envelope.WorkflowID).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id",
