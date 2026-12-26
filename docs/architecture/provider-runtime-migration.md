@@ -6,7 +6,7 @@
 
 ## 1. Purpose and authority
 
-Issue [#679](https://github.com/mojtaba-arvin/video-service/issues/679) defines v0.2.1 as the final Celery-era baseline before this repository's own migration to **Temporal / Go / AV1 / PlanOutputs / OTel v2**. The migration is distinct from the greenfield Video Intelligence Analysis Engine.
+Issue [#679](https://github.com/mojtaba-arvin/video-service/issues/679) defines v0.2.1 as the final Celery-era baseline before this repository's own migration to **Temporal / Go / cgroup v2 / AV1 / PlanOutputs / OTel v2**. The migration is distinct from the greenfield Video Intelligence Analysis Engine.
 
 This document supplies the provider-specific migration plan that was missing from the repository. It must be read with these authority boundaries:
 
