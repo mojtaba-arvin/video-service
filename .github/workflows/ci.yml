@@ -425,7 +425,7 @@ jobs:
         with:
           go-version-file: provider-runtime/go.mod
           cache: true
-          cache-dependency-path: provider-runtime/go.sum
+          cache-dependency-path: provider-runtime/go.mod
 
       - name: Verify formatting
         working-directory: provider-runtime
