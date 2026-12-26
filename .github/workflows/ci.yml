@@ -427,26 +427,15 @@ jobs:
           cache: true
           cache-dependency-path: provider-runtime/go.mod
 
-      - name: Normalize Go formatting before static checks
+      - name: Verify Go formatting
         working-directory: provider-runtime
-        run: |
-          files="$(gofmt -l .)"
-          gofmt -w .
-          if [[ -n "$files" ]]; then
-            while IFS= read -r file; do
-              printf 'GOFMT_FILE_BEGIN:%s\n' "$file"
-              cat "$file"
-              printf 'GOFMT_FILE_END:%s\n' "$file"
-            done <<< "$files"
-          fi
+        run: test -z "$(gofmt -l .)"
 
-      - name: Resolve Go module checksums
+      - name: Verify Go module lockfile
         working-directory: provider-runtime
         run: |
           go mod tidy
-          printf 'GO_SUM_BEGIN\n'
-          cat go.sum
-          printf 'GO_SUM_END\n'
+          git diff --exit-code -- go.mod go.sum
 
       - name: Run Go unit and shared-contract tests
         working-directory: provider-runtime
