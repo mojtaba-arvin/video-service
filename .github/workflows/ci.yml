@@ -440,6 +440,14 @@ jobs:
             done <<< "$files"
           fi
 
+      - name: Resolve Go module checksums
+        working-directory: provider-runtime
+        run: |
+          go mod tidy
+          printf 'GO_SUM_BEGIN\\n'
+          cat go.sum
+          printf 'GO_SUM_END\\n'
+
       - name: Run Go unit and shared-contract tests
         working-directory: provider-runtime
         run: go test -race ./...
