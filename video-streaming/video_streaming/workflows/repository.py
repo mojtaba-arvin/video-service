@@ -9562,10 +9562,17 @@ class WorkflowRepository:
                     existing_plan_outputs = session.get(
                         PlanOutputsRecord, existing_workflow.id
                     )
+                    replay_plan_outputs_fingerprint = None
                     if accepted_plan_outputs is not None:
+                        replay_plan_outputs = deepcopy(accepted_plan_outputs)
+                        replay_plan_outputs["job_id"] = existing.id
+                        replay_plan_outputs_fingerprint = plan_outputs_sha256(
+                            replay_plan_outputs
+                        )
                         if (
                             existing_plan_outputs is None
-                            or existing_plan_outputs.sha256 != plan_outputs_fingerprint
+                            or existing_plan_outputs.sha256
+                            != replay_plan_outputs_fingerprint
                         ):
                             raise IdempotencyConflict(
                                 "Idempotency key resolves to a different PlanOutputs document"
