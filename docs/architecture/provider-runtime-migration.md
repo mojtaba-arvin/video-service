@@ -66,6 +66,7 @@ The provider-owned `provider.plan_outputs` v2 contract is defined by [ADR 0027](
 - The separation between planned outputs and produced Artifact records: Artifact URI, digest, byte length, media/container/codec metadata and provenance are stored with produced Artifacts, not duplicated in the planned-output document.
 - Idempotent publication, partial output, retry, cancellation and cleanup semantics, as defined jointly by ADRs 0026 and 0027.
 - Mapping from current provider outputs and the public gRPC contract without leaking provider-internal database or Celery concepts.
+- Advisory lifecycle-hint preservation from the public Submit contract without mutating object-store lifecycle policy; the produced Artifact records the effective hint and source.
 
 The v1 adapter maps existing VOD requests to the v2 document without mutating accepted v1 plans. The schema and fixtures are frozen prerequisites for producer/consumer implementation.
 
