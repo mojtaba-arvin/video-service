@@ -75,8 +75,8 @@ class ProviderTenantLoadAcceptanceTests(unittest.TestCase):
                 "retry_policy": {
                     "max_attempts": 3,
                     "backoff": "exponential",
-                    "initial_delay_seconds": 2,
-                    "max_delay_seconds": 120,
+                    "initial_delay_seconds": 1,
+                    "max_delay_seconds": 60,
                 },
                 "resource_profile": "upload",
             }],
