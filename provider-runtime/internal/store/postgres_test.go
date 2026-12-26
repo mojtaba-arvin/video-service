@@ -177,7 +177,7 @@ func TestLoadWorkflowRejectsCeleryBackendAndFingerprintDrift(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			mock.ExpectQuery(regexp.QuoteMeta("SELECT")).
+			mock.ExpectQuery(`(?s)SELECT.*workflow_plan_outputs.*WHERE w.id = \\$1`).
 				WithArgs(envelope.WorkflowID).
 				WillReturnRows(sqlmock.NewRows([]string{
 					"id", "job_id", "name", "workflow_version",
