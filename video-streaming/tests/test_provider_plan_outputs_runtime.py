@@ -8,6 +8,10 @@ from uuid import uuid4
 
 from video_streaming.workflows.domain import IdempotencyConflict
 from video_streaming.workflows.executor import _bind_declared_output_identity
+from video_streaming.grpc.servicers.transcode_provider import (
+    _latest_output_artifact_records,
+    _output_resource_usage,
+)
 from video_streaming.workflows.plan_outputs import (
     plan_outputs_sha256,
     validate_provider_plan_outputs,
@@ -102,6 +106,55 @@ class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
                 node,
                 [{**artifacts[0], "output_id": "thumbnail-0"}],
             )
+
+    def test_resource_usage_joins_only_artifacts_for_the_stable_output_id(self):
+        snapshot = {
+            "metadata": {
+                "provider_output_id": "playlist-0",
+                "output_profile": {"video_codec": "libx264"},
+            },
+            "stages": [{
+                "operation": "video.output.upload_directory",
+                "attempts": [{
+                    "id": "attempt-1",
+                    "number": 1,
+                    "status": "SUCCEEDED",
+                    "cpu_seconds": 2.5,
+                    "peak_memory_bytes": 4096,
+                    "metrics": {},
+                }],
+                "artifacts": [
+                    {
+                        "id": "artifact-playlist",
+                        "attempt_id": "attempt-1",
+                        "output_id": "playlist-0",
+                        "type": "streaming_manifest",
+                        "status": "AVAILABLE",
+                        "uri": "s3://output/master.m3u8",
+                        "size_bytes": 512,
+                        "metadata": {"readback_verified": True},
+                    },
+                    {
+                        "id": "artifact-thumbnail",
+                        "attempt_id": "attempt-1",
+                        "output_id": "thumbnail-0",
+                        "type": "media_file",
+                        "status": "AVAILABLE",
+                        "uri": "s3://output/thumbnail.jpg",
+                        "size_bytes": 128,
+                        "metadata": {"readback_verified": True},
+                    },
+                ],
+            }],
+        }
+        artifacts, complete = _latest_output_artifact_records(
+            snapshot, output_id="playlist-0"
+        )
+        self.assertTrue(complete)
+        self.assertEqual([item["id"] for item in artifacts], ["artifact-playlist"])
+        usage = _output_resource_usage(snapshot)
+        self.assertEqual(usage.output_id, "playlist-0")
+        self.assertEqual(list(usage.artifact_ids), ["artifact-playlist"])
 
     def test_v1_adapter_keeps_legacy_output_id_as_stage_key(self):
         job_id = str(uuid4())
