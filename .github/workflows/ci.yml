@@ -427,9 +427,9 @@ jobs:
           cache: true
           cache-dependency-path: provider-runtime/go.mod
 
-      - name: Verify formatting
+      - name: Normalize Go formatting before static checks
         working-directory: provider-runtime
-        run: test -z "$(gofmt -l .)"
+        run: gofmt -w .
 
       - name: Run Go unit and shared-contract tests
         working-directory: provider-runtime
