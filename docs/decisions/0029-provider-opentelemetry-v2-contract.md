@@ -65,7 +65,7 @@ Use monotonic counters and histograms with explicit units. The initial bounded m
 | `provider.queue.wait` | Histogram, seconds | bounded queue class, outcome |
 | `provider.output.bytes` | Histogram, bytes | artifact type, codec, packaging |
 | `provider.resource.cpu_time` | Histogram, seconds | operation, resource profile |
-| `provider.resource.gpu_time` | Histogram, seconds | operation, hardware profile |
+| `provider.resource.gpu_time` | Histogram, seconds | operation, bounded configured hardware class (never device ID/model string) |
 | `provider.cgroup.limit_events` | Counter, `{event}` | controller, bounded outcome |
 | `provider.telemetry.dropped_spans` | Counter, `{span}` | service instance class only |
 
