@@ -48,7 +48,7 @@ Supported output kinds are:
 - `stage_key` is an optional, separate logical Stage correlation value. It is not the output identity. When omitted, the adapter derives the stable upload-stage key from the generated operation node.
 - The legacy request's optional `output_id` field maps to `stage_key` during v1-to-v2 adaptation because that is how the current VOD plan builder uses it. The provider-generated output identity is deterministic by output kind and request order (for example, `playlist-0`, `thumbnail-0`, `watermarked-video`).
 - Existing ExecutionPlan schema v1 documents and already accepted Jobs remain readable by the legacy runtime. Do not silently reinterpret v1 as v2 or mutate an accepted plan in place.
-- The public gRPC `OutputArtifact` remains a produced-artifact result: `artifact_id`, `attempt_id`, URI, size, checksum and read-back status are not fields in the planned-output document. The `Artifact` table remains authoritative for produced objects; `OutputResourceUsage` correlates measurements using the stable `output_id`.
+- The public gRPC `OutputArtifact` remains a produced-artifact result: `artifact_id`, `attempt_id`, URI, size, checksum and read-back status are not fields in the planned-output document. The `workflow_artifacts` table remains authoritative for produced objects; `OutputResourceUsage` correlates measurements using the stable `output_id` and the referenced Artifact IDs. In the v2 storage migration, add a nullable `output_id` column to `workflow_artifacts`: v2 artifacts require it, legacy rows remain `NULL`, and `logical_name` continues to identify an individual file/object within an output.
 - The PlanOutputs document is immutable once the provider accepts the Job. Compute its SHA-256 over canonical UTF-8 JSON (sorted object keys, compact separators, finite JSON numbers only) and persist the digest separately from the document; do not embed a self-referential digest in the document.
 
 ### 4. Cross-item invariants
@@ -64,7 +64,7 @@ JSON Schema validates each output shape. The provider validator must additionall
 
 ### 5. Persistence and migration
 
-Persist one immutable PlanOutputs document per provider Workflow in a provider-owned PostgreSQL record keyed by `workflow_id`, with `schema_version`, canonical `sha256`, JSON document and creation timestamp. Enforce one document per Workflow and prohibit updates after acceptance. A later database migration may choose the physical table/column layout, but it must preserve this logical uniqueness and immutability contract.
+Persist one immutable PlanOutputs document per provider Workflow in a provider-owned PostgreSQL record keyed by `workflow_id`, with `schema_version`, canonical `sha256`, JSON document and creation timestamp. Enforce one document per Workflow and prohibit updates after acceptance. Add the v2 `output_id` association to `workflow_artifacts` without rewriting legacy rows; keep per-file `logical_name`, Attempt fencing and existing Artifact IDs unchanged. Index the new association for bounded lookup by Workflow/output/Attempt. The database migration must preserve this logical uniqueness and immutability contract.
 
 The v1 adapter constructs the v2 document from the existing normalized VOD request before dispatch. The v2 document and its digest are committed in the same PostgreSQL transaction as the accepted Job/Workflow and dispatch intent. A failed transaction must not publish work or leave an orphaned accepted output plan.
 
