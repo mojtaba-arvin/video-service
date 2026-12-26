@@ -33,13 +33,13 @@ The migration must preserve:
 
 This is an orchestration/runtime migration, not a rewrite of the Analysis Engine and not permission to remove the existing provider contract.
 
-## 3. Target boundaries and unresolved contracts
+## 3. Target boundaries and frozen contracts
 
 ### Temporal / Go
 
 Temporal is the provider's target durable orchestrator; Go owns provider Workflow/Activity orchestration in the target runtime. The provider and Analysis Engine remain independently owned systems. Do not assume they share a Temporal cluster, namespace, task queues, database, deployment, credentials, or lifecycle.
 
-Before implementation, an ADR must specify:
+[ADR 0026](../decisions/0026-temporal-go-provider-runtime-and-cgroup-v2.md) freezes the provider-owned runtime and state-mapping contract. Implementation must preserve:
 
 - Workflow and Activity boundaries for VOD/transcode jobs, stages, attempts, retries, cancellation and terminal reconciliation.
 - Task Queue topology and worker capability routing for CPU/software and hardware-backed encoding.
@@ -52,25 +52,25 @@ Do not run the same mutating job through Celery and Temporal concurrently. Any s
 
 ### AV1
 
-AV1 is a target capability, not a default-selection claim. Define an explicit capability/profile matrix for software and hardware encoders, runtime/library versions, supported bit depth/chroma/profile, rate-control behavior, container/packaging compatibility, decoder/player support and fallback behavior.
+AV1 is a target capability, not a default-selection claim. [ADR 0028](../decisions/0028-av1-capability-qualification-and-fallback.md) defines the candidate/verified/qualified/enabled states, evidence identity, software/hardware separation and fail-closed fallback. The implementation must maintain an explicit capability/profile matrix for runtime/library versions, bit depth/chroma/profile, rate-control behavior, container/packaging compatibility and decoder/player support.
 
 Production selection requires repeated, rights-approved representative media, matched quality targets, player/device compatibility, qualified CPU/GPU measurements, and transparent resource/cost accounting. The existing Sintel pilot is single-source CPU/software evidence only; it is not sufficient to select an AV1 production default or claim savings. Keep current defaults until the independent acceptance is complete.
 
 ### PlanOutputs v2
 
-The repository references PlanOutputs v2 as a migration target but does not yet contain a canonical provider-owned schema/compatibility contract. This provider contract must not be assumed identical to the Analysis Engine's Phase 2 PlanOutputs defined in [the Engine architecture](video-intelligence-infrastructure.md); that Engine output-planning schema remains Engine-owned. Any deliberate cross-system schema sharing requires an explicit versioned contract and compatibility tests. Before any provider producer or consumer changes, define:
+The provider-owned `provider.plan_outputs` v2 contract is defined by [ADR 0027](../decisions/0027-provider-plan-outputs-v2.md), its [JSON Schema](../../schemas/provider-plan-outputs-v2.schema.json) and checked-in fixtures. It is not identical to the Analysis Engine's Phase 2 PlanOutputs defined in [the Engine architecture](video-intelligence-infrastructure.md); that Engine output-planning schema remains Engine-owned. Any deliberate cross-system schema sharing requires a separate explicit versioned contract and compatibility tests. The provider contract defines:
 
 - A versioned schema and compatibility/deprecation policy.
 - Stable output identity, ordering, required/optional fields and typed failure representation.
-- Artifact URI, digest, byte length, media/container/codec metadata and provenance requirements.
-- Idempotent publication, partial output, retry, cancellation and cleanup semantics.
+- The separation between planned outputs and produced Artifact records: Artifact URI, digest, byte length, media/container/codec metadata and provenance are stored with produced Artifacts, not duplicated in the planned-output document.
+- Idempotent publication, partial output, retry, cancellation and cleanup semantics, as defined jointly by ADRs 0026 and 0027.
 - Mapping from current provider outputs and the public gRPC contract without leaking provider-internal database or Celery concepts.
 
-Do not invent a schema from a name or silently reinterpret existing output payloads. The schema ADR and fixtures are prerequisites for implementation.
+The v1 adapter maps existing VOD requests to the v2 document without mutating accepted v1 plans. The schema and fixtures are frozen prerequisites for producer/consumer implementation.
 
 ### OTel v2
 
-Define the provider's OTel v2 semantic contract before instrumenting the new runtime: trace/span boundaries, context propagation across gRPC and Temporal, stable resource attributes, bounded-cardinality metrics, structured logs, error/status mapping, exemplars, sampling and sensitive-data redaction. Job IDs, tenant IDs, URLs, filenames and user-controlled values must not become metric labels. Preserve correlation across the old/new runtime boundary during migration.
+The provider's OTel v2 semantic contract is defined by [ADR 0029](../decisions/0029-provider-opentelemetry-v2-contract.md). OTel v2 is the provider's telemetry-contract version, not a required SDK major-version upgrade. Implementation must preserve trace/span boundaries, traceparent propagation across gRPC and Temporal, stable resource attributes, bounded-cardinality metrics, structured redacted logs, error/status mapping, sampling and sensitive-data controls. Job IDs, tenant IDs, URLs, filenames and user-controlled values must not become metric labels. Preserve correlation across the old/new runtime boundary during migration.
 
 ## 4. Phased execution and dependencies
 
