@@ -19,7 +19,7 @@ The Analysis Engine has separate observability ownership. The provider must not 
 ### 1. Contract version and resource identity
 
 - The provider telemetry contract is version `2`, independently versioned from the OpenTelemetry SDK.
-- Every resource identifies `service.name=video-service`, the immutable `service.version`/image version, `deployment.environment.name`, and the telemetry contract version.
+- Every resource identifies `service.name=video-service`, the immutable `service.version`/image version, `deployment.environment.name`, and `video_service.telemetry.contract_version=2`.
 - SDK language/version and exporter identity use standard OTel resource attributes.
 - Provider and Analysis Engine telemetry remain independently owned; trace context may cross the public gRPC boundary, but provider credentials, collectors and operational dashboards are not implicitly shared.
 
