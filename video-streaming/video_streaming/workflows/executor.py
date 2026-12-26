@@ -58,6 +58,28 @@ class OperationContractVersionMismatch(RuntimeError):
     retryable = False
 
 
+def _bind_declared_output_identity(operation, node, artifacts):
+    """Attach the immutable PlanOutputs identity to produced upload artifacts."""
+    values = list(artifacts or [])
+    if operation not in (
+            "video.output.upload_file",
+            "video.output.upload_directory"):
+        return values
+    parameters = node.get("parameters") or {}
+    output_id = parameters.get("output_id")
+    if not isinstance(output_id, str) or not output_id.strip() or len(output_id) > 128:
+        raise ValueError("upload node is missing its provider output_id")
+    bound = []
+    for item in values:
+        if not isinstance(item, dict):
+            raise ValueError("node artifacts must be dictionaries")
+        supplied = item.get("output_id")
+        if supplied is not None and supplied != output_id:
+            raise ValueError("artifact output_id does not match its upload node")
+        bound.append({**item, "output_id": output_id})
+    return bound
+
+
 class WorkflowNodeExecutor:
     """Execute one persisted node after its dependencies and lease are checked."""
 
@@ -405,6 +427,9 @@ class WorkflowNodeExecutor:
             validation_report = result.get("validation_report")
             if not isinstance(validation_report, dict):
                 raise ValueError("node handler omitted validation_report")
+            output_artifacts = _bind_declared_output_identity(
+                operation, node, result.get("artifacts")
+            )
             completed = self.repository.complete_node_attempt(
                 job_id,
                 stage_key,
@@ -412,7 +437,7 @@ class WorkflowNodeExecutor:
                 validation_report,
                 lease_token=token,
                 metrics=result.get("metrics"),
-                artifacts=result.get("artifacts"),
+                artifacts=output_artifacts,
             )
             if not completed:
                 return {"status": "cancelled", "node_id": node_id}
