@@ -903,7 +903,10 @@ class TranscodeProviderApplicationService:
 
         metadata = {
             "provider_contract_version": CONTRACT_VERSION,
+            # Keep the legacy Stage key for progress/revocation; expose the
+            # provider-owned output identity separately for artifact joins.
             "output_id": OUTPUT_ID,
+            "provider_output_id": plan_outputs["outputs"][0]["output_id"],
             "output_profile": {
                 **profile.to_contract_dict(),
                 "encoder": profile.video_codec,
