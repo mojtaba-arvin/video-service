@@ -145,7 +145,8 @@ class CreatePlaylistMixin(BaseOutputMixin):
             )
 
         # custom_qualities is like :
-        # [dict(size=[256, 144], bitrate=[97280, 65536])]
+        # [dict(size=[256, 144], bitrate=[97280, 65536, 163840])]
+        # bitrate is a three-value tuple; see the pinned Bitrate constructor contract.
         for quality in custom_qualities:
             size = quality.get('size', None)
             bitrate = quality.get('bitrate', None)

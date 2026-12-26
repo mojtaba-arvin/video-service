@@ -6,7 +6,7 @@
 
 ## 1. Purpose and authority
 
-Issue [#679](https://github.com/mojtaba-arvin/video-service/issues/679) defines v0.2.1 as the final Celery-era baseline before this repository's own migration to **Temporal / Go / AV1 / PlanOutputs / OTel v2**. The migration is distinct from the greenfield Video Intelligence Analysis Engine.
+Issue [#679](https://github.com/mojtaba-arvin/video-service/issues/679) defines v0.2.1 as the final Celery-era baseline before this repository's own migration to **Temporal / Go / cgroup v2 / AV1 / PlanOutputs / OTel v2**. The migration is distinct from the greenfield Video Intelligence Analysis Engine.
 
 This document supplies the provider-specific migration plan that was missing from the repository. It must be read with these authority boundaries:
 
@@ -19,7 +19,7 @@ The explicit statement in v2 that #613 does not migrate Celery is retained: #613
 
 ## 2. Migration outcome
 
-Move the provider's internal execution orchestration from the Celery-era runtime to a Temporal-based Go runtime, add a verified AV1 execution capability, adopt the versioned PlanOutputs v2 output contract, and standardize provider telemetry on OTel v2.
+Move the provider's internal execution orchestration from the Celery-era runtime to a Temporal-based Go runtime, carry forward attempt-scoped cgroup v2 isolation, add a verified AV1 execution capability, adopt the provider-owned versioned PlanOutputs v2 output contract, and standardize provider telemetry on OTel v2.
 
 The migration must preserve:
 
@@ -29,18 +29,20 @@ The migration must preserve:
 - Exactly-once *logical effects* through idempotency and fencing; Temporal retries must not duplicate publication, billing/accounting, callbacks, or other externally visible effects.
 - PostgreSQL as the provider's durable business-state store unless a reviewed ADR explicitly changes ownership. Temporal persistence and provider business state are separate concerns and must not be conflated.
 - Existing artifact integrity, source provenance, tenant isolation, cancellation, process supervision, and rollback guarantees.
+- Attempt-scoped cgroup v2 isolation with CPU, memory and PID limits applied at process creation, verified resource accounting, admission sealing, cgroup-wide termination and safe cleanup. Unsupported kernel/controller/launcher behavior remains fail-closed; there is no post-fork migration fallback.
 
 This is an orchestration/runtime migration, not a rewrite of the Analysis Engine and not permission to remove the existing provider contract.
 
-## 3. Target boundaries and unresolved contracts
+## 3. Target boundaries and frozen contracts
 
 ### Temporal / Go
 
-Temporal is the provider's target durable orchestrator; Go owns provider Workflow/Activity orchestration in the target runtime. The provider and Analysis Engine remain independently owned systems. Do not assume they share a Temporal cluster, namespace, task queues, database, deployment, credentials, or lifecycle.
+Temporal is the provider's target durable orchestrator; Go owns provider Workflow/Activity execution in the target runtime. The existing Python gRPC server remains a thin public ingress adapter for the first migration increment: it may admit Submit and signal Cancel through the Temporal Python client, read Status from PostgreSQL, and serve GetCapabilities from the provider capability registry, but it must not execute media work or dispatch Temporal-bound Jobs to Celery. Porting the gRPC ingress itself to Go is out of scope unless a separate ADR/Issue approves it. The provider and Analysis Engine remain independently owned systems. Do not assume they share a Temporal cluster, namespace, task queues, database, deployment, credentials, or lifecycle.
 
-Before implementation, an ADR must specify:
+[ADR 0026](../decisions/0026-temporal-go-provider-runtime-and-cgroup-v2.md) freezes the provider-owned runtime and state-mapping contract. Implementation must preserve:
 
 - Workflow and Activity boundaries for VOD/transcode jobs, stages, attempts, retries, cancellation and terminal reconciliation.
+- Cross-language Python gRPC → Temporal Go handoff: pinned Python client and a versioned bounded JSON envelope containing only provider identifiers and immutable plan digests/references; Go loads plans from PostgreSQL.
 - Task Queue topology and worker capability routing for CPU/software and hardware-backed encoding.
 - How provider PostgreSQL Job/Workflow/Stage/Attempt/Artifact state relates to Temporal Workflow IDs, Run IDs, histories and visibility.
 - How existing Celery messages, queued work, in-flight tasks, retries and terminal states are drained or mapped.
@@ -51,37 +53,38 @@ Do not run the same mutating job through Celery and Temporal concurrently. Any s
 
 ### AV1
 
-AV1 is a target capability, not a default-selection claim. Define an explicit capability/profile matrix for software and hardware encoders, runtime/library versions, supported bit depth/chroma/profile, rate-control behavior, container/packaging compatibility, decoder/player support and fallback behavior.
+AV1 is a target capability, not a default-selection claim. [ADR 0028](../decisions/0028-av1-capability-qualification-and-fallback.md) defines the candidate/verified/qualified/enabled/unsupported states, evidence identity, software/hardware separation and fail-closed fallback. The implementation must maintain an explicit capability/profile matrix for runtime/library versions, bit depth/chroma/profile, rate-control behavior, container/packaging compatibility and decoder/player support.
 
 Production selection requires repeated, rights-approved representative media, matched quality targets, player/device compatibility, qualified CPU/GPU measurements, and transparent resource/cost accounting. The existing Sintel pilot is single-source CPU/software evidence only; it is not sufficient to select an AV1 production default or claim savings. Keep current defaults until the independent acceptance is complete.
 
 ### PlanOutputs v2
 
-The repository references PlanOutputs v2 as a migration target but does not yet contain a canonical schema/compatibility contract. Before any producer or consumer changes, define:
+The provider-owned `provider.plan_outputs` v2 contract is defined by [ADR 0027](../decisions/0027-provider-plan-outputs-v2.md), its [JSON Schema](../../schemas/provider-plan-outputs-v2.schema.json) and checked-in fixtures. It is not identical to the Analysis Engine's Phase 2 PlanOutputs defined in [the Engine architecture](video-intelligence-infrastructure.md); that Engine output-planning schema remains Engine-owned. Any deliberate cross-system schema sharing requires a separate explicit versioned contract and compatibility tests. The provider contract defines:
 
 - A versioned schema and compatibility/deprecation policy.
-- Stable output identity, ordering, required/optional fields and typed failure representation.
-- Artifact URI, digest, byte length, media/container/codec metadata and provenance requirements.
-- Idempotent publication, partial output, retry, cancellation and cleanup semantics.
+- Stable output identity, ordering, required/optional fields and validation/compatibility failure semantics; execution failures remain in Workflow/Stage/Attempt/Artifact state, not in the plan document.
+- The separation between planned outputs and produced Artifact records: Artifact URI, digest, byte length, media/container/codec metadata and provenance are stored with produced Artifacts, not duplicated in the planned-output document.
+- Idempotent publication, partial output, retry, cancellation and cleanup semantics, as defined jointly by ADRs 0026 and 0027.
 - Mapping from current provider outputs and the public gRPC contract without leaking provider-internal database or Celery concepts.
+- Advisory lifecycle-hint preservation from the public Submit contract without mutating object-store lifecycle policy; the produced Artifact records the effective hint and source.
 
-Do not invent a schema from a name or silently reinterpret existing output payloads. The schema ADR and fixtures are prerequisites for implementation.
+The v1 adapter maps existing VOD requests to the v2 document without mutating accepted v1 plans. The schema and fixtures are frozen prerequisites for producer/consumer implementation.
 
 ### OTel v2
 
-Define the provider's OTel v2 semantic contract before instrumenting the new runtime: trace/span boundaries, context propagation across gRPC and Temporal, stable resource attributes, bounded-cardinality metrics, structured logs, error/status mapping, exemplars, sampling and sensitive-data redaction. Job IDs, tenant IDs, URLs, filenames and user-controlled values must not become metric labels. Preserve correlation across the old/new runtime boundary during migration.
+The provider's OTel v2 semantic contract is defined by [ADR 0029](../decisions/0029-provider-opentelemetry-v2-contract.md). OTel v2 is the provider's telemetry-contract version, not a required SDK major-version upgrade. Implementation must preserve trace/span boundaries, traceparent propagation across gRPC and Temporal, stable resource attributes, bounded-cardinality metrics, structured redacted logs, error/status mapping, sampling and sensitive-data controls. Job IDs, tenant IDs, URLs, filenames and user-controlled values must not become metric labels. Preserve correlation across the old/new runtime boundary during migration.
 
 ## 4. Phased execution and dependencies
 
 | Phase | Deliverable | Exit evidence | Depends on |
 |---|---|---|---|
 | P0 — Baseline lock | v0.2.1 release, exact-source full Runtime CI, signed provenance, immutable image digest and anonymous pull verification | Existing release and CI evidence recorded in the Roadmap | Complete |
-| P1 — Contracts and ADRs | Provider target architecture; Temporal/Go state mapping; PlanOutputs v2 schema; AV1 capability matrix; OTel v2 contract; compatibility and rollback decisions | Reviewed ADRs, schemas/fixtures, dependency graph and implementation Issues | P0 |
-| P2 — Temporal/Go foundation | Go worker/runtime packaging, Temporal integration, PostgreSQL mapping, deterministic Activities, retries, cancellation and recovery | Full CI exercises Temporal + PostgreSQL + worker kill/restart + duplicate/retry/cancel cases; no production cutover | P1 |
-| P3 — PlanOutputs v2 | Versioned output model, producer/consumer adapters, immutable artifact metadata and compatibility tests | Schema compatibility suite, artifact digest/read-back tests, partial/retry/cancel tests | P1; can proceed independently of P2 after schema freeze |
-| P4 — AV1 capability | Reproducible AV1 software/hardware paths, capability discovery, quality and compatibility evidence, explicit fallback | Rights-approved representative corpus, repeated matched-quality results, player/device matrix, qualified hardware evidence | P1; qualified hardware/corpus gate #625 |
-| P5 — OTel v2 | Provider-wide trace, metric and log contracts across gRPC, Temporal, workers, FFmpeg and storage | Collector-backed CI assertions, bounded-cardinality checks, context propagation and redaction tests | P1; integrate with P2/P3/P4 |
-| P6 — Controlled migration and cutover | Versioned state/message mapping, drain procedure, canary, rollback and release procedure | Exact-source full CI; staging fault/recovery/alert/rollback acceptance; deployed-host acceptance; immutable release evidence | P2–P5 and external gates below |
+| P1 — Contracts and ADRs | Provider target architecture; Temporal/Go state mapping; cgroup v2 worker-isolation contract; provider-owned PlanOutputs v2 schema; AV1 capability matrix; OTel v2 contract; compatibility and rollback decisions | [ADRs 0026–0029](../decisions/README.md), [schema](../../schemas/provider-plan-outputs-v2.schema.json), [contract tests](../../video-streaming/tests/test_provider_plan_outputs_v2_schema.py), fixtures and issue decomposition | P0 |
+| P2 — Temporal/Go and cgroup v2 foundation | Go Temporal Workflow/Activity worker and PostgreSQL mapping; thin Python gRPC ingress routed to Temporal; deterministic Activities, retries, cancellation, recovery, and attempt-scoped cgroup v2 CPU/memory/PID isolation | Full CI exercises Temporal + PostgreSQL + worker kill/restart + duplicate/retry/cancel cases, cgroup v2 admission/limit/termination/cleanup, and evidence upload/read-back for host operations; no production cutover | P1; [#688](https://github.com/mojtaba-arvin/video-service/issues/688) and [#689](https://github.com/mojtaba-arvin/video-service/issues/689) |
+| P3 — PlanOutputs v2 | Versioned output model, producer/consumer adapters, immutable artifact metadata and compatibility tests | Schema compatibility suite, artifact digest/read-back tests, partial/retry/cancel tests | P1; can proceed independently of P2 after schema freeze; [#690](https://github.com/mojtaba-arvin/video-service/issues/690) |
+| P4 — AV1 capability | Reproducible AV1 software/hardware paths, capability discovery, quality and compatibility evidence, explicit fallback | Rights-approved representative corpus, repeated matched-quality results, player/device matrix, qualified hardware evidence | P1; [#691](https://github.com/mojtaba-arvin/video-service/issues/691); qualified hardware/corpus gate #625 |
+| P5 — OTel v2 | Provider-wide trace, metric and log contracts across gRPC, Temporal, workers, FFmpeg and storage | Collector-backed CI assertions, bounded-cardinality checks, context propagation and redaction tests | P1; integrate with P2/P3/P4; [#692](https://github.com/mojtaba-arvin/video-service/issues/692) |
+| P6 — Controlled migration and cutover | Versioned state/message mapping, drain procedure, canary, rollback and release procedure | Exact-source full CI; staging fault/recovery/alert/rollback acceptance; deployed-host acceptance; immutable release evidence | P2/P3/P5; [#693](https://github.com/mojtaba-arvin/video-service/issues/693); staging/host gates #627/#628; AV1 enablement separately depends on P4/#625; Engine interoperability remains separate under #613/#635 |
 
 P2–P5 may be developed in parallel only after P1 freezes shared interfaces. Schema, protobuf, database migration, and shared runtime configuration each have one writer at a time. Integrate and rerun affected tests in dependency order.
 
@@ -93,6 +96,7 @@ At minimum, the migration CI matrix must cover:
 
 - Go formatting, static analysis, race detection, unit tests and reproducible builds.
 - Temporal integration with PostgreSQL, deterministic workflow tests, replay/compatibility tests and worker kill/restart.
+- cgroup v2 tests for atomic process admission, CPU/memory/PID limits, resource-exceeded mapping, cgroup sealing/kill, termination receipts and cleanup; fully rehearse every intended host operation in CI, including evidence upload and read-back, before any deployed-host execution.
 - Duplicate submission, activity retry, timeout, cancellation, heartbeat loss, worker loss, partial completion and terminal reconciliation.
 - Up/down migration safety and old/new state mapping, including mixed-version fixtures and rollback.
 - Existing Python 3.9/3.12 provider compatibility until its retirement is explicitly accepted.
@@ -108,12 +112,12 @@ Skipped or unexecuted lanes are not passes. Keep host-specific and staging accep
 
 These remain independent prerequisites; no document, local test, or CI run may close them:
 
-- **#625 — licensed codec economics:** rights-approved representative media and qualified CPU/GPU hardware, repeated matched-quality results and resource/cost accounting. The existing single-source Sintel pilot is insufficient.
+- **#625 — licensed codec economics:** rights-approved representative media and qualified CPU/GPU hardware, repeated matched-quality results and resource/cost accounting. The existing single-source Sintel pilot is insufficient. This gate blocks AV1 qualification and production enablement, not a Temporal/Go cutover that keeps AV1 disabled.
 - **#627 — real staging:** provisioned PostgreSQL/broker/worker topology, workload identity and secret resolution, immutable image/source/config fingerprints, kill/restart/redelivery/reconciliation, alert acknowledgement and rollback/forward-recovery rehearsal.
-- **#628 — deployed worker host:** exact worker image, kernel/systemd, delegated cgroup-v2 configuration, CPU/Memory/Tasks isolation, resource-exceeded mapping, cleanup/recovery, hard filesystem-byte quota backend and mixed-version rollback.
-- **#613/#635 — provider contract interoperability:** #613 T1.1–T1.6 provider implementation is complete; #635 still requires a real independently maintained Analysis Engine client and exact provider/Engine CI evidence. The Engine must use only the versioned gRPC contract.
+- **#628 — deployed worker host:** exact worker image, kernel/systemd, delegated cgroup-v2 configuration, CPU/Memory/Tasks isolation, resource-exceeded mapping, cleanup/recovery, hard filesystem-byte quota backend and mixed-version rollback. CI rehearsal is mandatory before host execution but does not replace this host acceptance.
+- **#613/#635 — provider contract interoperability:** #613 T1.1–T1.6 provider implementation is complete; #635 still requires a real independently maintained Analysis Engine client and exact provider/Engine CI evidence. The Engine must use only the versioned gRPC contract. This is an independent Engine-integration gate, not a dependency for the provider's internal runtime migration while the public gRPC contract remains compatible.
 
-These gates may constrain production cutover and particular capabilities; they do not justify inventing evidence or implementing Engine responsibilities in this repository.
+The staging and deployed-host gates #627/#628 constrain production worker cutover. #625 constrains AV1 qualification/enablement, and #635 constrains real Engine-client integration. Keep those gates distinct; none justifies inventing evidence or implementing Engine responsibilities in this repository.
 
 ## 7. Rollout and rollback invariants
 
@@ -128,17 +132,17 @@ These gates may constrain production cutover and particular capabilities; they d
 
 ## 8. Follow-up work decomposition
 
-After P1 contract decisions are frozen, create separate issue-linked implementation slices for:
+P1 contract decisions are frozen in [ADR 0026](../decisions/0026-temporal-go-provider-runtime-and-cgroup-v2.md), [ADR 0027](../decisions/0027-provider-plan-outputs-v2.md), [ADR 0028](../decisions/0028-av1-capability-qualification-and-fallback.md), [ADR 0029](../decisions/0029-provider-opentelemetry-v2-contract.md), and the [PlanOutputs v2 schema](../../schemas/provider-plan-outputs-v2.schema.json). Implementation is split into the following issue-linked slices:
 
-1. Temporal/Go provider workflow and Activity foundation.
-2. Provider PostgreSQL state mapping, migration and compatibility.
-3. PlanOutputs v2 schema, producer/consumer adapters and compatibility.
-4. AV1 capability discovery, reproducible encoder paths and fallback.
-5. OTel v2 instrumentation and telemetry contract.
-6. Controlled Celery drain, state reconciliation, canary, rollback and retirement.
+1. [#688](https://github.com/mojtaba-arvin/video-service/issues/688) — Go Temporal provider Workflow/Activity runtime and PostgreSQL state adapter.
+2. [#689](https://github.com/mojtaba-arvin/video-service/issues/689) — attempt-scoped cgroup v2 process execution in Go.
+3. [#690](https://github.com/mojtaba-arvin/video-service/issues/690) — immutable PlanOutputs v2 persistence and Artifact/output association.
+4. [#691](https://github.com/mojtaba-arvin/video-service/issues/691) — AV1 capability discovery, reproducible encoder paths and fail-closed fallback.
+5. [#692](https://github.com/mojtaba-arvin/video-service/issues/692) — OTel v2 instrumentation and telemetry contract.
+6. [#693](https://github.com/mojtaba-arvin/video-service/issues/693) — controlled Celery drain, state reconciliation, canary, rollback and retirement.
 
 Each Issue must name its owned interfaces/files, dependencies, tests, operational evidence, and rollback. Do not combine unrelated schema, runtime and rollout changes into one unreviewable PR.
 
 ## 9. Current disposition
 
-This document is a planning baseline only. P0 is complete. P1 contract/ADR work is the next provider-owned step and is tracked by [Issue #687](https://github.com/mojtaba-arvin/video-service/issues/687); this migration charter and documentation reconciliation are tracked by [Issue #685](https://github.com/mojtaba-arvin/video-service/issues/685). P2–P6 are not implemented or production-ready by virtue of this document. The v0.2.1 Celery-era release remains immutable; the gRPC provider contract remains in force; production flags remain unchanged. The external gates in #625, #627, #628 and #635 remain open until their exact acceptance evidence exists.
+This document is a planning baseline only. P0 and the P1 contract/ADR baseline are complete; the provider-owned decisions are recorded in ADRs 0026–0029 and the versioned PlanOutputs v2 schema. [Issue #687](https://github.com/mojtaba-arvin/video-service/issues/687) tracks P1 closeout, while implementation is tracked by [#688](https://github.com/mojtaba-arvin/video-service/issues/688), [#689](https://github.com/mojtaba-arvin/video-service/issues/689), [#690](https://github.com/mojtaba-arvin/video-service/issues/690), [#691](https://github.com/mojtaba-arvin/video-service/issues/691), [#692](https://github.com/mojtaba-arvin/video-service/issues/692) and [#693](https://github.com/mojtaba-arvin/video-service/issues/693). P2–P6 are not implemented or production-ready by virtue of this document. The v0.2.1 Celery-era release remains immutable; the gRPC provider contract remains in force; production flags remain unchanged. The external gates in #625, #627, #628 and #635 remain open until their exact acceptance evidence exists.

@@ -34,11 +34,11 @@ Those are governed by the authoritative architecture document, not by this provi
 
 The current repository uses its existing gRPC, Celery, PostgreSQL, Redis/RabbitMQ, FFmpeg/FFprobe, and S3-compatible storage implementation. These facts are recorded in [verified current state](current-state.md). They describe the provider's present implementation; they do not justify selecting Celery for the Analysis Engine or migrating the Analysis Engine onto this provider's internal database, queue, task, or deployment model.
 
-No replacement of the provider's existing Celery runtime with Temporal is authorized by the Analysis Engine decision. Temporal belongs to the separate greenfield Engine.
+No replacement of the provider's existing Celery runtime with Temporal is authorized by the Analysis Engine decision. The Engine's Temporal cluster, workflows and three-queue topology remain independently owned. The provider's own post-v0.2.1 Temporal/Go/cgroup v2 migration is a separate provider workstream governed by [Provider Runtime Migration Plan](provider-runtime-migration.md), with P1 contracts in #687 and implementation in #688–#693; it does not merge the two systems or import Engine internals.
 
 ## 5. Codec and preprocessing boundary
 
-The Analysis Engine source architecture defines AV1-first target policy and explicit HEVC/H.264 compatibility fallbacks. This provider must expose actual qualified codec/profile capabilities through its adapter contract. It must not claim universal AV1 support, nor silently reinterpret the Engine's policy as proof that this repository already supports every requested profile.
+The Analysis Engine source architecture defines AV1-first target policy and explicit HEVC/H.264 compatibility fallbacks. This provider must expose actual qualified codec/profile capabilities through its adapter contract. The provider's own AV1 capability work is separately governed by [Provider Runtime Migration Plan](provider-runtime-migration.md) and implementation Issue #691, and remains subject to #625 licensed-corpus and qualified-hardware acceptance. It must not claim universal AV1 support, nor silently reinterpret the Engine's policy as proof that this repository already supports every requested profile.
 
 The Analysis Engine's P0/P1 raw-input path does not depend on transcoding. P2 visual preprocessing and P5 product integrations depend on the provider contract. Whenever the Engine invokes this provider, it must use the versioned gRPC contract delivered by #613; direct internal calls are forbidden.
 

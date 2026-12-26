@@ -15,7 +15,7 @@ This directory contains two different kinds of material. They must not be confus
 - [Verified current state](current-state.md) inventories what is actually implemented in this repository. It is not the Analysis Engine target architecture.
 - [Roadmap](../roadmap/README.md) and [execution plan](../product/EXECUTION_PLAN.md) track this provider's existing implementation and operational work only. They do not replace or redefine the Analysis Engine's P0–P5 build sequence.
 
-The existing provider's Celery, Redis, PostgreSQL, FFmpeg and gRPC implementation is not to be silently migrated into the Analysis Engine. However, the provider must implement #613: the Engine depends on its versioned gRPC contract for the transcode/preprocessing steps defined by v2. Conversely, the Analysis Engine's Temporal, three-queue, GPU, EmbeddingGemma 2 and Qdrant decisions must not be misrepresented as already implemented by this repository.
+The existing provider's Celery, Redis, PostgreSQL, FFmpeg and gRPC implementation is not to be silently migrated into the Analysis Engine. The provider's own post-v0.2.1 Temporal/Go/cgroup v2/AV1/PlanOutputs/OTel v2 migration is separately governed by [Provider Runtime Migration Plan](provider-runtime-migration.md), with P1 contracts in Issue #687 and implementation phases in Issues #688–#693. The provider must also implement #613: the Engine depends on its versioned gRPC contract for the transcode/preprocessing steps defined by v2. Conversely, the Analysis Engine's Temporal, three-queue, GPU, EmbeddingGemma 2 and Qdrant decisions must not be misrepresented as already implemented by this repository or as the provider's internal runtime design.
 
 ## Repository-engineering and Bootstrap policy material
 
