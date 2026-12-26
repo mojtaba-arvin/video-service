@@ -54,7 +54,7 @@ Do not store media bytes, signed URLs, customer secrets or unrestricted input me
 - A request for an explicit codec/profile is exact. The provider must not silently substitute H.264/HEVC, change resolution/bitrate, or downgrade quality when AV1 is unavailable.
 - An unavailable or unqualified explicit request returns the existing structured unsupported-profile/invalid-input result; clients may submit a separate request using an explicitly supported fallback profile.
 - Automatic selection may choose only a profile that is both verified and enabled by provider policy. The selection reason and exact profile ID are recorded.
-- Existing H.264/HEVC behavior remains the compatibility fallback. The provider's current default is unchanged by this ADR.
+- Existing H.264/HEVC/VP9 profiles remain the compatibility set; the provider's current default is unchanged by this ADR.
 - AV1 may be smoke-verified and advertised as a non-default capability before the external economics gate, but production-default selection, hardware savings claims and broad enablement require #625 plus the relevant staging/host acceptance.
 
 ### 5. Acceptance and rollout gates
