@@ -1,0 +1,352 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:video-service:provider:plan-outputs:2",
+  "title": "Video Service Provider PlanOutputs v2",
+  "description": "Immutable provider-owned declarations of expected VOD outputs. This is distinct from the Analysis Engine's Phase 2 PlanOutputs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "contract",
+    "job_id",
+    "workflow_name",
+    "workflow_version",
+    "outputs"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "contract": {
+      "const": "provider.plan_outputs"
+    },
+    "job_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 36,
+      "pattern": "^[A-Za-z0-9_-]{1,36}$"
+    },
+    "workflow_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9._-]{0,127}$"
+    },
+    "workflow_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[0-9][A-Za-z0-9._+-]{0,63}$"
+    },
+    "outputs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 127,
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/playlistOutput"
+          },
+          {
+            "$ref": "#/$defs/thumbnailOutput"
+          },
+          {
+            "$ref": "#/$defs/watermarkedVideoOutput"
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "outputId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "stageKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._-]{1,128}$"
+    },
+    "destination": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bucket",
+        "key"
+      ],
+      "properties": {
+        "bucket": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.\\.?(/|$)).+$"
+        }
+      }
+    },
+    "publication": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "create_bucket",
+        "dont_replace"
+      ],
+      "properties": {
+        "create_bucket": {
+          "type": "boolean"
+        },
+        "dont_replace": {
+          "type": "boolean"
+        },
+        "requested_lifecycle_hint": {
+          "enum": [
+            "hot",
+            "warm",
+            "cold"
+          ],
+          "description": "Optional caller advisory from SubmitTranscodeRequest; it does not mutate object-store lifecycle policy."
+        }
+      }
+    },
+    "customQuality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "size",
+        "bitrate"
+      ],
+      "properties": {
+        "size": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "bitrate": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contains": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "minContains": 1
+        }
+      }
+    },
+    "playlistMedia": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocol",
+        "quality_names",
+        "custom_qualities",
+        "fragmented"
+      ],
+      "properties": {
+        "protocol": {
+          "enum": [
+            "hls",
+            "dash"
+          ]
+        },
+        "quality_names": {
+          "type": "array",
+          "maxItems": 127,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "custom_qualities": {
+          "type": "array",
+          "maxItems": 127,
+          "items": {
+            "$ref": "#/$defs/customQuality"
+          }
+        },
+        "encode_format": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "video_codec": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "audio_codec": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "fragmented": {
+          "type": "boolean"
+        }
+      }
+    },
+    "thumbnailMedia": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "thumbnail_time",
+        "scale_width",
+        "scale_height"
+      ],
+      "properties": {
+        "thumbnail_time": {
+          "oneOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^(?:[0-9]{1,3}:)?[0-5]?[0-9]:[0-5]?[0-9](?:\\.[0-9]{1,3})?$"
+            }
+          ]
+        },
+        "scale_width": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scale_height": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "playlistOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "output_id",
+        "kind",
+        "destination",
+        "publication",
+        "use_watermark",
+        "media"
+      ],
+      "properties": {
+        "output_id": {
+          "$ref": "#/$defs/outputId"
+        },
+        "stage_key": {
+          "$ref": "#/$defs/stageKey"
+        },
+        "kind": {
+          "const": "playlist"
+        },
+        "destination": {
+          "$ref": "#/$defs/destination"
+        },
+        "publication": {
+          "$ref": "#/$defs/publication"
+        },
+        "use_watermark": {
+          "type": "boolean"
+        },
+        "media": {
+          "$ref": "#/$defs/playlistMedia"
+        }
+      }
+    },
+    "thumbnailOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "output_id",
+        "kind",
+        "destination",
+        "publication",
+        "use_watermark",
+        "media"
+      ],
+      "properties": {
+        "output_id": {
+          "$ref": "#/$defs/outputId"
+        },
+        "stage_key": {
+          "$ref": "#/$defs/stageKey"
+        },
+        "kind": {
+          "const": "thumbnail"
+        },
+        "destination": {
+          "$ref": "#/$defs/destination"
+        },
+        "publication": {
+          "$ref": "#/$defs/publication"
+        },
+        "use_watermark": {
+          "type": "boolean"
+        },
+        "media": {
+          "$ref": "#/$defs/thumbnailMedia"
+        }
+      }
+    },
+    "watermarkedVideoOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "output_id",
+        "kind",
+        "destination",
+        "publication",
+        "use_watermark"
+      ],
+      "properties": {
+        "output_id": {
+          "$ref": "#/$defs/outputId"
+        },
+        "stage_key": {
+          "$ref": "#/$defs/stageKey"
+        },
+        "kind": {
+          "const": "watermarked_video"
+        },
+        "destination": {
+          "$ref": "#/$defs/destination"
+        },
+        "publication": {
+          "$ref": "#/$defs/publication"
+        },
+        "use_watermark": {
+          "const": true
+        }
+      }
+    }
+  }
+}
