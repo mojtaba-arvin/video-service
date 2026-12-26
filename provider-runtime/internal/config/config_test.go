@@ -22,7 +22,7 @@ func TestEnabledWorkerRequiresAllConnectionSettings(t *testing.T) {
 
 func TestEnabledWorkerRejectsURLAddress(t *testing.T) {
 	values := map[string]string{
-		"WORKFLOW_TEMPORAL_DISPATCH_ENABLED":       "true",
+		"WORKFLOW_TEMPORAL_DISPATCH_ENABLED": "true",
 		"DATABASE_URL":                       "postgres://db/video",
 		"WORKFLOW_TEMPORAL_ADDRESS":          "http://temporal:7233",
 		"WORKFLOW_TEMPORAL_NAMESPACE":        "default",
@@ -37,7 +37,7 @@ func TestEnabledWorkerRejectsURLAddress(t *testing.T) {
 
 func TestEnabledWorkerAcceptsCompleteConfig(t *testing.T) {
 	values := map[string]string{
-		"WORKFLOW_TEMPORAL_DISPATCH_ENABLED":       "true",
+		"WORKFLOW_TEMPORAL_DISPATCH_ENABLED": "true",
 		"DATABASE_URL":                       "postgres://db/video",
 		"WORKFLOW_TEMPORAL_ADDRESS":          "temporal:7233",
 		"WORKFLOW_TEMPORAL_NAMESPACE":        "video",

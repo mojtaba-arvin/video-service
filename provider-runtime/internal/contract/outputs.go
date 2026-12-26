@@ -55,11 +55,23 @@ var (
 
 func providerSchema() (*jsonschema.Schema, error) {
 	schemaOnce.Do(func() {
+		var schemaDocument any
+		if err := json.Unmarshal(schemas.ProviderPlanOutputsV2(), &schemaDocument); err != nil {
+			schemaErr = err
+			return
+		}
+		adaptSchemaRegexes(schemaDocument)
+		adaptedSchema, err := json.Marshal(schemaDocument)
+		if err != nil {
+			schemaErr = err
+			return
+		}
+
 		compiler := jsonschema.NewCompiler()
 		compiler.Draft = jsonschema.Draft2020
 		if err := compiler.AddResource(
 			"provider-plan-outputs-v2.schema.json",
-			bytes.NewReader(schemas.ProviderPlanOutputsV2()),
+			bytes.NewReader(adaptedSchema),
 		); err != nil {
 			schemaErr = err
 			return
@@ -69,6 +81,28 @@ func providerSchema() (*jsonschema.Schema, error) {
 		)
 	})
 	return compiledSchema, schemaErr
+}
+
+// adaptSchemaRegexes adapts ECMA-262 constructs that Go's RE2 engine cannot
+// compile. The destination-key lookaheads are enforced by safeRelativeObjectKey.
+func adaptSchemaRegexes(value any) {
+	switch typed := value.(type) {
+	case map[string]any:
+		if pattern, ok := typed["pattern"].(string); ok {
+			if strings.Contains(pattern, "(?!") || strings.Contains(pattern, "(?=") {
+				delete(typed, "pattern")
+			} else {
+				typed["pattern"] = strings.ReplaceAll(pattern, "(?:", "(")
+			}
+		}
+		for _, child := range typed {
+			adaptSchemaRegexes(child)
+		}
+	case []any:
+		for _, child := range typed {
+			adaptSchemaRegexes(child)
+		}
+	}
 }
 
 // CanonicalJSON matches the provider PlanOutputs UTF-8, sorted-key, compact
@@ -264,8 +298,8 @@ func ValidatePlanOutputsAgainstExecutionPlan(
 ) error {
 	var plan struct {
 		Nodes []struct {
-			Operation string         `json:"operation"`
-			StageKey  string         `json:"stage_key"`
+			Operation  string         `json:"operation"`
+			StageKey   string         `json:"stage_key"`
 			Parameters map[string]any `json:"parameters"`
 		} `json:"nodes"`
 	}
@@ -274,8 +308,8 @@ func ValidatePlanOutputsAgainstExecutionPlan(
 	}
 
 	uploadNodes := make([]struct {
-		Operation string         `json:"operation"`
-		StageKey  string         `json:"stage_key"`
+		Operation  string         `json:"operation"`
+		StageKey   string         `json:"stage_key"`
 		Parameters map[string]any `json:"parameters"`
 	}, 0, len(document.Outputs))
 	byStageKey := make(map[string]int, len(document.Outputs))

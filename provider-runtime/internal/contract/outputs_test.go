@@ -65,7 +65,7 @@ func TestGoSchemaAndFixturesMatchCanonicalRepositoryCopies(t *testing.T) {
 func TestSharedPlanOutputsFixturesValidateAndHash(t *testing.T) {
 	root := repositoryRoot(t)
 	expectedDigests := map[string]string{
-		"valid-vod-outputs.json": "925fb5b3930f2ea8e8d7238d5756f1afbe67ce2f7414922fbe66a90889c3270f",
+		"valid-vod-outputs.json":         "925fb5b3930f2ea8e8d7238d5756f1afbe67ce2f7414922fbe66a90889c3270f",
 		"valid-dash-custom-quality.json": "ff27c273f80d04814fffcaffc429f6494f22f1347b4e2c65e33ad82b11e98d57",
 	}
 	fixtures := []string{
@@ -122,9 +122,9 @@ func TestPlanOutputsMatchExecutionPlanWithOptionalStageKey(t *testing.T) {
 				"operation": "video.output.upload_directory",
 				"stage_key": "playlist.master",
 				"parameters": map[string]any{
-					"output_id": "playlist-0",
-					"bucket": "video-output",
-					"key": "jobs/job-1/hls/master.m3u8",
+					"output_id":    "playlist-0",
+					"bucket":       "video-output",
+					"key":          "jobs/job-1/hls/master.m3u8",
 					"dont_replace": false,
 				},
 			},
@@ -132,9 +132,9 @@ func TestPlanOutputsMatchExecutionPlanWithOptionalStageKey(t *testing.T) {
 				"operation": "video.output.upload_file",
 				"stage_key": "thumbnail.preview",
 				"parameters": map[string]any{
-					"output_id": "thumbnail-0",
-					"bucket": "video-output",
-					"key": "jobs/job-1/thumbnails/preview.jpg",
+					"output_id":    "thumbnail-0",
+					"bucket":       "video-output",
+					"key":          "jobs/job-1/thumbnails/preview.jpg",
 					"dont_replace": true,
 				},
 			},
@@ -142,9 +142,9 @@ func TestPlanOutputsMatchExecutionPlanWithOptionalStageKey(t *testing.T) {
 				"operation": "video.output.upload_file",
 				"stage_key": "watermarked-video-upload",
 				"parameters": map[string]any{
-					"output_id": "watermarked-video",
-					"bucket": "video-output",
-					"key": "jobs/job-1/watermarked/output.mp4",
+					"output_id":    "watermarked-video",
+					"bucket":       "video-output",
+					"key":          "jobs/job-1/watermarked/output.mp4",
 					"dont_replace": false,
 				},
 			},

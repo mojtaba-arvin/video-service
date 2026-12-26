@@ -7,12 +7,12 @@ import (
 )
 
 type Config struct {
-	Enabled          bool
-	DatabaseURL      string
-	TemporalAddress  string
+	Enabled           bool
+	DatabaseURL       string
+	TemporalAddress   string
 	TemporalNamespace string
-	TaskQueue        string
-	WorkerIdentity   string
+	TaskQueue         string
+	WorkerIdentity    string
 }
 
 func Load() (Config, error) {
@@ -40,10 +40,10 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	cfg.WorkerIdentity = strings.TrimSpace(getenv("WORKFLOW_TEMPORAL_WORKER_IDENTITY"))
 
 	required := map[string]string{
-		"DATABASE_URL":                    cfg.DatabaseURL,
-		"WORKFLOW_TEMPORAL_ADDRESS":       cfg.TemporalAddress,
-		"WORKFLOW_TEMPORAL_NAMESPACE":     cfg.TemporalNamespace,
-		"WORKFLOW_TEMPORAL_TASK_QUEUE":    cfg.TaskQueue,
+		"DATABASE_URL":                      cfg.DatabaseURL,
+		"WORKFLOW_TEMPORAL_ADDRESS":         cfg.TemporalAddress,
+		"WORKFLOW_TEMPORAL_NAMESPACE":       cfg.TemporalNamespace,
+		"WORKFLOW_TEMPORAL_TASK_QUEUE":      cfg.TaskQueue,
 		"WORKFLOW_TEMPORAL_WORKER_IDENTITY": cfg.WorkerIdentity,
 	}
 	for name, value := range required {
