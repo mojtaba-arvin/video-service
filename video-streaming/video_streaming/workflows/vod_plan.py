@@ -602,6 +602,8 @@ def build_provider_plan_outputs_v2(job_id, request, workflow_version="1"):
     _required_text(job_id, "job_id")
     _required_text(workflow_version, "workflow_version")
     default_lifecycle_hint = request.get("lifecycle_hint")
+    if isinstance(default_lifecycle_hint, str):
+        default_lifecycle_hint = default_lifecycle_hint.strip().lower()
     if default_lifecycle_hint not in (None, "hot", "warm", "cold"):
         raise VODPlanBuildError("lifecycle_hint must be hot, warm, cold, or omitted")
 
@@ -609,6 +611,8 @@ def build_provider_plan_outputs_v2(job_id, request, workflow_version="1"):
 
     def publication(item):
         hint = item.get("lifecycle_hint", default_lifecycle_hint)
+        if isinstance(hint, str):
+            hint = hint.strip().lower()
         if hint not in (None, "hot", "warm", "cold"):
             raise VODPlanBuildError(
                 "lifecycle_hint must be hot, warm, cold, or omitted"
