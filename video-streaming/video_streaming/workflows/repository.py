@@ -13135,6 +13135,10 @@ class WorkflowRepository:
                     PlanOutputsRecord, stage.workflow_id
                 )
                 if plan_outputs_record is not None:
+                    if not normalized_artifacts:
+                        raise ValueError(
+                            "PlanOutputs v2 upload completion requires at least one Artifact"
+                        )
                     declared_ids = {
                         item["output_id"]
                         for item in plan_outputs_record.document_json["outputs"]
