@@ -14,6 +14,7 @@ from video_streaming.grpc.servicers.transcode_provider import (
 )
 from video_streaming.workflows.plan_outputs import (
     plan_outputs_sha256,
+    validate_plan_outputs_match_execution_plan,
     validate_provider_plan_outputs,
 )
 from video_streaming.workflows.repository import (
@@ -172,6 +173,29 @@ class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
             output["publication"]["requested_lifecycle_hint"], "warm"
         )
         self.assertEqual(output["destination"]["key"], request["playlists"][0]["key"])
+
+    def test_plan_outputs_must_match_immutable_upload_nodes(self):
+        job_id = str(uuid4())
+        request = sample_request()
+        execution_plan = build_vod_execution_plan(job_id, request)
+        document = build_provider_plan_outputs_v2(
+            job_id, request,
+            workflow_version=execution_plan["workflow_version"],
+        )
+        self.assertEqual(
+            validate_plan_outputs_match_execution_plan(
+                document, execution_plan
+            ),
+            document,
+        )
+        mismatched = copy.deepcopy(document)
+        mismatched["outputs"][0]["destination"]["key"] = (
+            "tenant/jobs/output/other.m3u8"
+        )
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            validate_plan_outputs_match_execution_plan(
+                mismatched, execution_plan
+            )
 
     def test_job_workflow_and_plan_outputs_commit_atomically_and_replay_exactly(self):
         job_id = str(uuid4())
