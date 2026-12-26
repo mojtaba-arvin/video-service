@@ -9466,6 +9466,7 @@ class WorkflowRepository:
             # migration environment imports this module without the test extras.
             from .plan_outputs import (
                 plan_outputs_sha256,
+                validate_plan_outputs_match_execution_plan,
                 validate_provider_plan_outputs,
             )
             accepted_plan_outputs = validate_provider_plan_outputs(plan_outputs)
@@ -9475,6 +9476,9 @@ class WorkflowRepository:
                 raise ValueError("PlanOutputs workflow_name must match workflow_name")
             if plan is None or accepted_plan_outputs["workflow_version"] != plan["workflow_version"]:
                 raise ValueError("PlanOutputs workflow_version must match the immutable execution plan")
+            accepted_plan_outputs = validate_plan_outputs_match_execution_plan(
+                accepted_plan_outputs, plan
+            )
             plan_outputs_fingerprint = plan_outputs_sha256(accepted_plan_outputs)
         if execution_backend is not None and (
                 not isinstance(execution_backend, str)
