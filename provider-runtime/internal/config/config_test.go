@@ -13,7 +13,7 @@ func TestWorkerIsDisabledByDefault(t *testing.T) {
 }
 
 func TestEnabledWorkerRequiresAllConnectionSettings(t *testing.T) {
-	values := map[string]string{"WORKFLOW_TEMPORAL_GO_ENABLED": "true"}
+	values := map[string]string{"WORKFLOW_TEMPORAL_DISPATCH_ENABLED": "true"}
 	_, err := LoadFrom(func(key string) string { return values[key] })
 	if err == nil {
 		t.Fatal("expected missing connection settings to fail closed")
@@ -22,7 +22,7 @@ func TestEnabledWorkerRequiresAllConnectionSettings(t *testing.T) {
 
 func TestEnabledWorkerRejectsURLAddress(t *testing.T) {
 	values := map[string]string{
-		"WORKFLOW_TEMPORAL_GO_ENABLED":       "true",
+		"WORKFLOW_TEMPORAL_DISPATCH_ENABLED":       "true",
 		"DATABASE_URL":                       "postgres://db/video",
 		"WORKFLOW_TEMPORAL_ADDRESS":          "http://temporal:7233",
 		"WORKFLOW_TEMPORAL_NAMESPACE":        "default",
@@ -37,7 +37,7 @@ func TestEnabledWorkerRejectsURLAddress(t *testing.T) {
 
 func TestEnabledWorkerAcceptsCompleteConfig(t *testing.T) {
 	values := map[string]string{
-		"WORKFLOW_TEMPORAL_GO_ENABLED":       "true",
+		"WORKFLOW_TEMPORAL_DISPATCH_ENABLED":       "true",
 		"DATABASE_URL":                       "postgres://db/video",
 		"WORKFLOW_TEMPORAL_ADDRESS":          "temporal:7233",
 		"WORKFLOW_TEMPORAL_NAMESPACE":        "video",
