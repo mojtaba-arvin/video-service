@@ -22,7 +22,7 @@ func Load() (Config, error) {
 // LoadFrom keeps environment parsing deterministic and directly testable.
 func LoadFrom(getenv func(string) string) (Config, error) {
 	var cfg Config
-	enabled := strings.TrimSpace(getenv("WORKFLOW_TEMPORAL_GO_ENABLED"))
+	enabled := strings.TrimSpace(getenv("WORKFLOW_TEMPORAL_DISPATCH_ENABLED"))
 	switch strings.ToLower(enabled) {
 	case "", "0", "false", "no", "off":
 		cfg.Enabled = false
@@ -30,7 +30,7 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	case "1", "true", "yes", "on":
 		cfg.Enabled = true
 	default:
-		return cfg, fmt.Errorf("WORKFLOW_TEMPORAL_GO_ENABLED must be a boolean")
+		return cfg, fmt.Errorf("WORKFLOW_TEMPORAL_DISPATCH_ENABLED must be a boolean")
 	}
 
 	cfg.DatabaseURL = strings.TrimSpace(getenv("DATABASE_URL"))
