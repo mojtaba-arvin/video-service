@@ -100,6 +100,74 @@ func TestSharedPlanOutputsFixturesValidateAndHash(t *testing.T) {
 	}
 }
 
+func TestPlanOutputsMatchExecutionPlanWithOptionalStageKey(t *testing.T) {
+	root := repositoryRoot(t)
+	raw, err := os.ReadFile(filepath.Join(
+		root,
+		"provider-runtime",
+		"testdata",
+		"fixtures",
+		"valid-vod-outputs.json",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document PlanOutputs
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	plan := map[string]any{
+		"nodes": []any{
+			map[string]any{
+				"operation": "video.output.upload_directory",
+				"stage_key": "playlist.master",
+				"parameters": map[string]any{
+					"output_id": "playlist-0",
+					"bucket": "video-output",
+					"key": "jobs/job-1/hls/master.m3u8",
+					"dont_replace": false,
+				},
+			},
+			map[string]any{
+				"operation": "video.output.upload_file",
+				"stage_key": "thumbnail.preview",
+				"parameters": map[string]any{
+					"output_id": "thumbnail-0",
+					"bucket": "video-output",
+					"key": "jobs/job-1/thumbnails/preview.jpg",
+					"dont_replace": true,
+				},
+			},
+			map[string]any{
+				"operation": "video.output.upload_file",
+				"stage_key": "watermarked-video-upload",
+				"parameters": map[string]any{
+					"output_id": "watermarked-video",
+					"bucket": "video-output",
+					"key": "jobs/job-1/watermarked/output.mp4",
+					"dont_replace": false,
+				},
+			},
+		},
+	}
+	planRaw, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidatePlanOutputsAgainstExecutionPlan(document, planRaw); err != nil {
+		t.Fatalf("valid PlanOutputs/ExecutionPlan pair rejected: %v", err)
+	}
+
+	plan["nodes"].([]any)[0].(map[string]any)["parameters"].(map[string]any)["key"] = "jobs/job-1/hls/other.m3u8"
+	planRaw, err = json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidatePlanOutputsAgainstExecutionPlan(document, planRaw); err == nil {
+		t.Fatal("mismatched output destination must be rejected")
+	}
+}
+
 func TestCanonicalJSONSortsKeysAndRemovesWhitespace(t *testing.T) {
 	got, err := CanonicalJSON([]byte(`{"z": 2, "a": {"d":true,"b":"ok"}}`))
 	if err != nil {
