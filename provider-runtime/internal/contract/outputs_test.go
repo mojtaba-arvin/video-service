@@ -207,6 +207,40 @@ func TestCanonicalExecutionPlanJSONMatchesPythonSerializer(t *testing.T) {
 	}
 }
 
+func TestValidatePlanOutputsRejectsUnsafeObjectKey(t *testing.T) {
+	root := repositoryRoot(t)
+	raw, err := os.ReadFile(filepath.Join(
+		root,
+		"provider-runtime",
+		"testdata",
+		"fixtures",
+		"valid-vod-outputs.json",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	outputs := document["outputs"].([]any)
+	destination := outputs[0].(map[string]any)["destination"].(map[string]any)
+	destination["key"] = "../private/master.m3u8"
+	mutated, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = ValidatePlanOutputs(
+		mutated,
+		"00000000-0000-4000-8000-000000000001",
+		"video.vod",
+		"1",
+	)
+	if err == nil {
+		t.Fatal("unsafe object key must be rejected even when the JSON Schema regex is adapted")
+	}
+}
+
 func TestSafeRelativeObjectKeyRejectsUnsafeReferences(t *testing.T) {
 	for _, key := range []string{
 		"",
