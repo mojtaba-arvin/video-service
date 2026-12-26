@@ -10,7 +10,7 @@ Issue [#679](https://github.com/mojtaba-arvin/video-service/issues/679) defines 
 
 This document supplies the provider-specific migration plan that was missing from the repository. It must be read with these authority boundaries:
 
-1. [Engineering Decision Document v2](video-intelligence-infrastructure-v2.md) governs the provider's versioned gRPC contract and the boundary with the Analysis Engine. The contract implemented by #613 remains the only provider integration path.
+1. [Engineering Decision Document v2](video-intelligence-infrastructure-v2.md) governs the provider's versioned gRPC contract and the boundary with the Analysis Engine. The Analysis Engine must integrate with this provider only through the versioned gRPC contract implemented by #613; this restriction does not prohibit existing VOD callers or other supported provider integrations from using their documented public interfaces.
 2. [Video Intelligence Infrastructure](video-intelligence-infrastructure.md) governs the separate Analysis Engine. Its Temporal workflows, analysis queues, ASR/OCR/VLM, embeddings, Qdrant, AnalysisRun/Artifact/Evidence model, and Engine cost/SLO ownership are **not** provider migration requirements.
 3. [Current Provider State](current-state.md) records the existing Celery-era implementation and evidence. It is an inventory, not the target architecture.
 4. [Provider Roadmap](../roadmap/README.md) and [Execution Plan](../product/EXECUTION_PLAN.md) track delivery and external acceptance. This document governs the provider's post-v0.2.1 runtime migration sequence.
@@ -141,4 +141,4 @@ Each Issue must name its owned interfaces/files, dependencies, tests, operationa
 
 ## 9. Current disposition
 
-This document is a planning baseline only. P0 is complete. P1 contract/ADR work is the next provider-owned step. P2–P6 are not implemented or production-ready by virtue of this document. The v0.2.1 Celery-era release remains immutable; the gRPC provider contract remains in force; production flags remain unchanged. The external gates in #625, #627, #628 and #635 remain open until their exact acceptance evidence exists.
+This document is a planning baseline only. P0 is complete. P1 contract/ADR work is the next provider-owned step and is tracked by [Issue #687](https://github.com/mojtaba-arvin/video-service/issues/687); this migration charter and documentation reconciliation are tracked by [Issue #685](https://github.com/mojtaba-arvin/video-service/issues/685). P2–P6 are not implemented or production-ready by virtue of this document. The v0.2.1 Celery-era release remains immutable; the gRPC provider contract remains in force; production flags remain unchanged. The external gates in #625, #627, #628 and #635 remain open until their exact acceptance evidence exists.
