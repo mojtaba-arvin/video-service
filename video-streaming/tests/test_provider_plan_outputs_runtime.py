@@ -430,6 +430,10 @@ class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
             validate_plan_outputs_match_execution_plan(document, execution_plan),
             document,
         )
+        wrong_operation = copy.deepcopy(execution_plan)
+        wrong_operation["nodes"][0]["operation"] = "video.output.upload_file"
+        with self.assertRaisesRegex(ValueError, "kind"):
+            validate_plan_outputs_match_execution_plan(document, wrong_operation)
 
     def test_accepted_plan_outputs_reject_orm_updates(self):
         job_id = str(uuid4())
