@@ -58,7 +58,7 @@ JSON Schema validates each output shape. The provider validator must additionall
 - `output_id` uniqueness across the document.
 - Unique `(destination.bucket, destination.key)` pairs.
 - At most 127 total playlist renditions per output (`len(quality_names) + len(custom_qualities)`), matching the existing provider package limit.
-- Each custom rendition has a two-positive-integer `size` and a three-element `bitrate` tuple `[video_bps, audio_bps, total_bps]`; at least one bitrate component is present.
+- Each custom rendition has a two-positive-integer `size` and a three-element `bitrate` tuple passed in the pinned `python-ffmpeg-video-streaming` `Bitrate(*values)` constructor order; at least one bitrate component is present. The Go adapter must preserve this exact order and meaning.
 - The output list order is preserved and included in the canonical digest.
 - No secret values, signed URLs, webhook URLs, credentials, raw media, arbitrary headers or caller-controlled extension fields are accepted.
 
