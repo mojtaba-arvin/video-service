@@ -17,7 +17,10 @@ from video_streaming.workflows.plan_outputs import (
     validate_provider_plan_outputs,
 )
 from video_streaming.workflows.repository import (
+    ArtifactRecord,
     PlanOutputsRecord,
+    StageRecord,
+    WorkflowRecord,
     WorkflowRepository,
 )
 from video_streaming.workflows.vod_plan import (
@@ -193,15 +196,40 @@ class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
             self.assertTrue(created)
             self.assertEqual(created_id, job_id)
             with repository._session() as session:
-                workflow = session.query(
-                    __import__(
-                        "video_streaming.workflows.repository",
-                        fromlist=["WorkflowRecord"],
-                    ).WorkflowRecord
-                ).filter_by(job_id=job_id).one()
+                workflow = session.query(WorkflowRecord).filter_by(
+                    job_id=job_id
+                ).one()
                 stored = session.get(PlanOutputsRecord, workflow.id)
                 self.assertEqual(stored.sha256, plan_outputs_sha256(plan_outputs))
                 self.assertEqual(stored.document_json, plan_outputs)
+                upload_stage = session.query(StageRecord).filter_by(
+                    workflow_id=workflow.id,
+                    stage_key=plan_outputs["outputs"][0]["stage_key"],
+                ).one()
+                session.add(ArtifactRecord(
+                    id=str(uuid4()),
+                    job_id=job_id,
+                    stage_id=upload_stage.id,
+                    attempt_id=None,
+                    artifact_type="streaming_manifest",
+                    output_id="playlist-0",
+                    logical_name="master.m3u8",
+                    uri="s3://output/master.m3u8",
+                    media_type="application/vnd.apple.mpegurl",
+                    size_bytes=512,
+                    checksum_sha256="c" * 64,
+                    status="AVAILABLE",
+                    metadata_json={"readback_verified": True},
+                ))
+                session.commit()
+            snapshot = repository.get_job_snapshot(job_id)
+            output_stage = next(
+                item for item in snapshot["stages"]
+                if item["key"] == plan_outputs["outputs"][0]["stage_key"]
+            )
+            self.assertEqual(
+                output_stage["artifacts"][0]["output_id"], "playlist-0"
+            )
 
             replay_job_id = str(uuid4())
             replay_plan = build_vod_execution_plan(replay_job_id, request)
@@ -258,12 +286,9 @@ class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
             )
             self.assertTrue(created)
             with repository._session() as session:
-                workflow = session.query(
-                    __import__(
-                        "video_streaming.workflows.repository",
-                        fromlist=["WorkflowRecord"],
-                    ).WorkflowRecord
-                ).filter_by(job_id=job_id).one()
+                workflow = session.query(WorkflowRecord).filter_by(
+                    job_id=job_id
+                ).one()
                 record = session.get(PlanOutputsRecord, workflow.id)
                 record.document_json = {"tampered": True}
                 with self.assertRaisesRegex(
