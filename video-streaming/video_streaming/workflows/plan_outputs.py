@@ -7,10 +7,21 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-_SCHEMA_PATH = (
+_REPOSITORY_SCHEMA_PATH = (
     Path(__file__).resolve().parents[3]
     / "schemas"
     / "provider-plan-outputs-v2.schema.json"
+)
+_PACKAGED_SCHEMA_PATH = (
+    Path(__file__).resolve().with_name("provider-plan-outputs-v2.schema.json")
+)
+# Prefer the repository's canonical contract in source checkouts. The exact
+# package copy is shipped with runtime images that do not include repository
+# root files; CI verifies byte-for-byte parity between both copies.
+_SCHEMA_PATH = (
+    _REPOSITORY_SCHEMA_PATH
+    if _REPOSITORY_SCHEMA_PATH.is_file()
+    else _PACKAGED_SCHEMA_PATH
 )
 
 
