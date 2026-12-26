@@ -52,7 +52,7 @@ Do not run the same mutating job through Celery and Temporal concurrently. Any s
 
 ### AV1
 
-AV1 is a target capability, not a default-selection claim. [ADR 0028](../decisions/0028-av1-capability-qualification-and-fallback.md) defines the candidate/verified/qualified/enabled states, evidence identity, software/hardware separation and fail-closed fallback. The implementation must maintain an explicit capability/profile matrix for runtime/library versions, bit depth/chroma/profile, rate-control behavior, container/packaging compatibility and decoder/player support.
+AV1 is a target capability, not a default-selection claim. [ADR 0028](../decisions/0028-av1-capability-qualification-and-fallback.md) defines the candidate/verified/qualified/enabled/unsupported states, evidence identity, software/hardware separation and fail-closed fallback. The implementation must maintain an explicit capability/profile matrix for runtime/library versions, bit depth/chroma/profile, rate-control behavior, container/packaging compatibility and decoder/player support.
 
 Production selection requires repeated, rights-approved representative media, matched quality targets, player/device compatibility, qualified CPU/GPU measurements, and transparent resource/cost accounting. The existing Sintel pilot is single-source CPU/software evidence only; it is not sufficient to select an AV1 production default or claim savings. Keep current defaults until the independent acceptance is complete.
 
@@ -61,7 +61,7 @@ Production selection requires repeated, rights-approved representative media, ma
 The provider-owned `provider.plan_outputs` v2 contract is defined by [ADR 0027](../decisions/0027-provider-plan-outputs-v2.md), its [JSON Schema](../../schemas/provider-plan-outputs-v2.schema.json) and checked-in fixtures. It is not identical to the Analysis Engine's Phase 2 PlanOutputs defined in [the Engine architecture](video-intelligence-infrastructure.md); that Engine output-planning schema remains Engine-owned. Any deliberate cross-system schema sharing requires a separate explicit versioned contract and compatibility tests. The provider contract defines:
 
 - A versioned schema and compatibility/deprecation policy.
-- Stable output identity, ordering, required/optional fields and typed failure representation.
+- Stable output identity, ordering, required/optional fields and validation/compatibility failure semantics; execution failures remain in Workflow/Stage/Attempt/Artifact state, not in the plan document.
 - The separation between planned outputs and produced Artifact records: Artifact URI, digest, byte length, media/container/codec metadata and provenance are stored with produced Artifacts, not duplicated in the planned-output document.
 - Idempotent publication, partial output, retry, cancellation and cleanup semantics, as defined jointly by ADRs 0026 and 0027.
 - Mapping from current provider outputs and the public gRPC contract without leaking provider-internal database or Celery concepts.
