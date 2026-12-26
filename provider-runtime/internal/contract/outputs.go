@@ -318,6 +318,17 @@ func ValidatePlanOutputsAgainstExecutionPlan(
 			return fmt.Errorf("PlanOutputs output %q does not identify an upload node", output.OutputID)
 		}
 		node := uploadNodes[nodeIndex]
+		expectedOperation := "video.output.upload_file"
+		if output.Kind == "playlist" {
+			expectedOperation = "video.output.upload_directory"
+		}
+		if node.Operation != expectedOperation {
+			return fmt.Errorf(
+				"PlanOutputs kind %q does not match upload operation %q",
+				output.Kind,
+				node.Operation,
+			)
+		}
 		if _, exists := matched[node.StageKey]; exists {
 			return errors.New("multiple PlanOutputs declarations identify one upload node")
 		}
