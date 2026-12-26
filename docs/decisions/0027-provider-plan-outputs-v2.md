@@ -40,13 +40,14 @@ Supported output kinds are:
 - **thumbnail:** `media.thumbnail_time`, `scale_width` and `scale_height` describe the thumbnail operation.
 - **watermarked_video:** a separate watermarked media output; `use_watermark` must be true.
 
-`destination` is a `bucket` and safe relative object `key`, not an S3 URI, HTTP URL or signed URL. `publication` contains the explicit `create_bucket` and `dont_replace` booleans. Unknown fields fail closed.
+`destination` is a `bucket` and safe relative object `key`, not an S3 URI, HTTP URL or signed URL. `publication` contains the explicit `create_bucket` and `dont_replace` booleans plus an optional `requested_lifecycle_hint` (`hot`, `warm` or `cold`). The hint preserves the caller's advisory request from the public gRPC v1 contract; it does not mutate object-store lifecycle policy. The produced `OutputArtifact` records the effective hint and its source separately. Unknown fields fail closed.
 
 ### 3. Identity and compatibility
 
 - `output_id` is the stable identity used by output resource measurements and produced Artifact references. It is unique within one PlanOutputs document.
 - `stage_key` is an optional, separate logical Stage correlation value. It is not the output identity. When omitted, the adapter derives the stable upload-stage key from the generated operation node.
 - The legacy request's optional `output_id` field maps to `stage_key` during v1-to-v2 adaptation because that is how the current VOD plan builder uses it. The provider-generated output identity is deterministic by output kind and request order (for example, `playlist-0`, `thumbnail-0`, `watermarked-video`).
+- The public Submit request's optional `lifecycle_hint` maps to `publication.requested_lifecycle_hint` for each declared output. Preserve it as an advisory request; do not treat it as an instruction to mutate bucket/object lifecycle policy.
 - Existing ExecutionPlan schema v1 documents and already accepted Jobs remain readable by the legacy runtime. Do not silently reinterpret v1 as v2 or mutate an accepted plan in place.
 - The public gRPC `OutputArtifact` remains a produced-artifact result: `artifact_id`, `attempt_id`, URI, size, checksum and read-back status are not fields in the planned-output document. The `workflow_artifacts` table remains authoritative for produced objects; `OutputResourceUsage` correlates measurements using the stable `output_id` and the referenced Artifact IDs. In the v2 storage migration, add a nullable `output_id` column to `workflow_artifacts`: v2 artifacts require it, legacy rows remain `NULL`, and `logical_name` continues to identify an individual file/object within an output.
 - The PlanOutputs document is immutable once the provider accepts the Job. Compute its SHA-256 over canonical UTF-8 JSON (sorted object keys, compact separators, finite JSON numbers only) and persist the digest separately from the document; do not embed a self-referential digest in the document.
