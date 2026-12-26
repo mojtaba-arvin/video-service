@@ -128,26 +128,37 @@ class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
                 self.assertEqual(stored.sha256, plan_outputs_sha256(plan_outputs))
                 self.assertEqual(stored.document_json, plan_outputs)
 
+            replay_job_id = str(uuid4())
+            replay_plan = build_vod_execution_plan(replay_job_id, request)
+            replay_outputs = build_provider_plan_outputs_v2(
+                replay_job_id, request,
+                workflow_version=replay_plan["workflow_version"],
+            )
             replay_id, replay_created = repository.create_job(
-                job_id=str(uuid4()),
+                job_id=replay_job_id,
                 idempotency_key="plan-outputs-" + job_id,
                 request_hash="a" * 64,
                 workflow_name="video.vod",
-                execution_plan=execution_plan,
-                plan_outputs=plan_outputs,
+                execution_plan=replay_plan,
+                plan_outputs=replay_outputs,
             )
             self.assertEqual(replay_id, job_id)
             self.assertFalse(replay_created)
 
-            changed = copy.deepcopy(plan_outputs)
+            changed_job_id = str(uuid4())
+            changed_plan = build_vod_execution_plan(changed_job_id, request)
+            changed = build_provider_plan_outputs_v2(
+                changed_job_id, request,
+                workflow_version=changed_plan["workflow_version"],
+            )
             changed["outputs"][0]["publication"]["requested_lifecycle_hint"] = "cold"
             with self.assertRaises(IdempotencyConflict):
                 repository.create_job(
-                    job_id=str(uuid4()),
+                    job_id=changed_job_id,
                     idempotency_key="plan-outputs-" + job_id,
                     request_hash="a" * 64,
                     workflow_name="video.vod",
-                    execution_plan=execution_plan,
+                    execution_plan=changed_plan,
                     plan_outputs=changed,
                 )
         finally:
