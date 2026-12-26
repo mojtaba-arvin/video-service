@@ -76,7 +76,7 @@ class ProviderPlanOutputsRuntimeTests(unittest.TestCase):
             ),
         }
         for name, digest in expected.items():
-            document = json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+            document = json.loads((FIXTURE.parent / name).read_text(encoding="utf-8"))
             self.assertEqual(plan_outputs_sha256(document), digest)
 
     def test_packaged_schema_is_identical_to_canonical_contract(self):
