@@ -429,7 +429,16 @@ jobs:
 
       - name: Normalize Go formatting before static checks
         working-directory: provider-runtime
-        run: gofmt -w .
+        run: |
+          files="$(gofmt -l .)"
+          gofmt -w .
+          if [[ -n "$files" ]]; then
+            while IFS= read -r file; do
+              printf 'GOFMT_FILE_BEGIN:%s\\n' "$file"
+              cat "$file"
+              printf 'GOFMT_FILE_END:%s\\n' "$file"
+            done <<< "$files"
+          fi
 
       - name: Run Go unit and shared-contract tests
         working-directory: provider-runtime
