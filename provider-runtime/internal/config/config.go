@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -14,6 +15,8 @@ type Config struct {
 	ControlTaskQueue   string
 	TranscodeTaskQueue string
 	WorkerIdentity     string
+	ControlWorkflowConcurrency int
+	TranscodeActivityConcurrency int
 }
 
 func Load() (Config, error) {
@@ -22,7 +25,7 @@ func Load() (Config, error) {
 
 // LoadFrom keeps environment parsing deterministic and directly testable.
 func LoadFrom(getenv func(string) string) (Config, error) {
-	var cfg Config
+	cfg := Config{ControlWorkflowConcurrency: 50, TranscodeActivityConcurrency: 12}
 	enabled := strings.TrimSpace(getenv("WORKFLOW_TEMPORAL_DISPATCH_ENABLED"))
 	switch strings.ToLower(enabled) {
 	case "", "0", "false", "no", "off":
@@ -40,6 +43,21 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	cfg.ControlTaskQueue = strings.TrimSpace(getenv("WORKFLOW_TEMPORAL_CONTROL_TASK_QUEUE"))
 	cfg.TranscodeTaskQueue = strings.TrimSpace(getenv("WORKFLOW_TEMPORAL_TRANSCODE_TASK_QUEUE"))
 	cfg.WorkerIdentity = strings.TrimSpace(getenv("WORKFLOW_TEMPORAL_WORKER_IDENTITY"))
+	var err error
+	cfg.ControlWorkflowConcurrency, err = parseConcurrency(
+		getenv("WORKFLOW_TEMPORAL_CONTROL_WORKFLOW_CONCURRENCY"),
+		cfg.ControlWorkflowConcurrency, 1000,
+	)
+	if err != nil {
+		return Config{}, fmt.Errorf("WORKFLOW_TEMPORAL_CONTROL_WORKFLOW_CONCURRENCY: %w", err)
+	}
+	cfg.TranscodeActivityConcurrency, err = parseConcurrency(
+		getenv("WORKFLOW_TEMPORAL_TRANSCODE_ACTIVITY_CONCURRENCY"),
+		cfg.TranscodeActivityConcurrency, 128,
+	)
+	if err != nil {
+		return Config{}, fmt.Errorf("WORKFLOW_TEMPORAL_TRANSCODE_ACTIVITY_CONCURRENCY: %w", err)
+	}
 
 	required := map[string]string{
 		"DATABASE_URL":                           cfg.DatabaseURL,
@@ -61,4 +79,16 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		return Config{}, errors.New("Temporal control and transcode task queues must be distinct")
 	}
 	return cfg, nil
+}
+
+func parseConcurrency(raw string, fallback, maximum int) (int, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed < 1 || parsed > maximum {
+		return 0, fmt.Errorf("must be an integer between 1 and %d", maximum)
+	}
+	return parsed, nil
 }
