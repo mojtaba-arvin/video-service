@@ -12,7 +12,45 @@ import (
 var traceIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var spanIDPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
 var flagsPattern = regexp.MustCompile(`^[0-9a-f]{2}$`)
-var labelValuePattern = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
+var labelValuePattern = regexp.MustCompile(`^[a-z0-9_-]{1,32}package telemetry
+
+import (
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+var traceIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var spanIDPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
+var flagsPattern = regexp.MustCompile(`^[0-9a-f]{2}$`)
+)
+var serviceVersionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9._-]+)?package telemetry
+
+import (
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+var traceIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var spanIDPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
+var flagsPattern = regexp.MustCompile(`^[0-9a-f]{2}$`)
+)
+
+var knownRegions = map[string]bool{
+	"eu-central-1": true,
+	"us-east-1": true,
+	"us-west-2": true,
+	"ap-southeast-1": true,
+	"local": true,
+	"unknown": true,
+}
 
 type SpanContext struct {
 	TraceID   string
@@ -116,7 +154,7 @@ func (l MetricLabels) Validate() error {
 	default:
 		return errors.New("outcome is not a bounded metric value")
 	}
-	if !labelValuePattern.MatchString(l.Region) {
+	if !knownRegions[l.Region] {
 		return errors.New("worker region is not a bounded metric value")
 	}
 	switch l.TenantClass {
@@ -157,14 +195,36 @@ func SanitizeAttributes(input map[string]string) map[string]string {
 		if !spanAttributeAllowlist[key] || strings.TrimSpace(value) == "" {
 			continue
 		}
-		if key == "retry.attempt" {
+		switch key {
+		case "retry.attempt":
 			attempt, err := strconv.Atoi(value)
 			if err != nil || attempt < 1 || attempt > 2 {
 				continue
 			}
-		}
-		if !labelValuePattern.MatchString(value) && key != "service.version" {
-			continue
+		case "service.version":
+			if !serviceVersionPattern.MatchString(value) {
+				continue
+			}
+		case "codec.family":
+			if value != "av1" && value != "hevc" && value != "h264" && value != "unknown" {
+				continue
+			}
+		case "outcome":
+			if value != "success" && value != "failed" && value != "timeout" && value != "resource_exceeded" && value != "cancelled" {
+				continue
+			}
+		case "worker.region":
+			if !knownRegions[value] {
+				continue
+			}
+		case "tenant.class":
+			if value != "free" && value != "standard" && value != "enterprise" && value != "internal" {
+				continue
+			}
+		default:
+			if !labelValuePattern.MatchString(value) {
+				continue
+			}
 		}
 		result[key] = value
 	}
