@@ -192,7 +192,7 @@ def _choose_profiles(profiles, image_identity):
     return speed, storage
 
 
-def _cost_estimate(output_bytes, cpu_seconds, cost_model):
+def _cost_estimate(output_bytes, cpu_seconds, execution_path, cost_model):
     if not isinstance(cost_model, dict):
         cost_model = {}
     currency = cost_model.get("currency", "USD")
@@ -202,30 +202,39 @@ def _cost_estimate(output_bytes, cpu_seconds, cost_model):
     if not isinstance(version, str) or not version.strip() or len(version) > 64:
         raise PlanOutputsError("cost_model.version is required")
 
-    rates = {
-        "encode_compute_cost": cost_model.get("cpu_cost_per_second"),
-        "storage_cost_per_month": cost_model.get("storage_cost_per_gb_month"),
-        "cdn_cost_per_1k_views": cost_model.get("cdn_egress_cost_per_gb"),
-    }
-    names = {
-        "encode_compute_cost": "cpu_cost_per_second",
-        "storage_cost_per_month": "storage_cost_per_gb_month",
-        "cdn_cost_per_1k_views": "cdn_egress_cost_per_gb",
-    }
     values = {}
     unknown = []
-    for field, raw_rate in rates.items():
-        if raw_rate is None:
-            values[field] = None
-            unknown.append(names[field])
-            continue
-        rate = _decimal(raw_rate, names[field])
-        if field == "encode_compute_cost":
-            values[field] = float(rate * cpu_seconds)
-        elif field == "storage_cost_per_month":
-            values[field] = float(rate * Decimal(output_bytes) / _GB)
+    if execution_path == "hardware":
+        values["encode_compute_cost"] = None
+        unknown.append("accelerator_cost_not_modeled")
+    else:
+        raw_cpu_rate = cost_model.get("cpu_cost_per_second")
+        if raw_cpu_rate is None:
+            values["encode_compute_cost"] = None
+            unknown.append("cpu_cost_per_second")
         else:
-            values[field] = float(rate * Decimal(output_bytes) * Decimal(1000) / _GB)
+            cpu_rate = _decimal(raw_cpu_rate, "cpu_cost_per_second")
+            values["encode_compute_cost"] = float(cpu_rate * cpu_seconds)
+
+    storage_rate = cost_model.get("storage_cost_per_gb_month")
+    if storage_rate is None:
+        values["storage_cost_per_month"] = None
+        unknown.append("storage_cost_per_gb_month")
+    else:
+        values["storage_cost_per_month"] = float(
+            _decimal(storage_rate, "storage_cost_per_gb_month")
+            * Decimal(output_bytes) / _GB
+        )
+
+    cdn_rate = cost_model.get("cdn_egress_cost_per_gb")
+    if cdn_rate is None:
+        values["cdn_cost_per_1k_views"] = None
+        unknown.append("cdn_egress_cost_per_gb")
+    else:
+        values["cdn_cost_per_1k_views"] = float(
+            _decimal(cdn_rate, "cdn_egress_cost_per_gb")
+            * Decimal(output_bytes) * Decimal(1000) / _GB
+        )
     total = None if unknown else sum(values.values())
     return {
         **values,
@@ -235,6 +244,7 @@ def _cost_estimate(output_bytes, cpu_seconds, cost_model):
         "unknown_components": unknown,
         "assumptions": [
             "One encode charge per accepted source asset.",
+            "Hardware accelerator pricing is unknown until an explicit GPU price-card rate is supplied.",
             "One month of storage at the supplied immutable price-card rate.",
             "CDN egress assumes 1000 complete views of each planned output.",
             "All prices are estimates; provider invoices are not queried.",
@@ -280,6 +290,7 @@ def _build_plan(plan_type, profile, shots, cost_model):
     plan = {
         "plan_type": plan_type,
         "codec_family": profile["codec_family"],
+        "execution_path": profile["path"],
         "encoder": profile["encoder"],
         "profile_id": profile.get("profile_id"),
         "profile_evidence_id": profile["smoke_test_id"],
