@@ -21,9 +21,13 @@ destinations from request metadata.
   `WORKFLOW_TEMPORAL_TRANSCODE_TASK_QUEUE` values and rejects a shared queue.
 
 The control queue is reserved for Workflow Tasks and the transcode queue for
-media Activities. A saturated transcode queue must not starve Workflow control,
-probe, or callback work. The queue names are explicit deployment configuration,
-not implicit defaults.
+media Activities. Probe, thumbnail, callback and cleanup Activities use the
+`transcode-high` fairness class; PlanOutputs, transcode, package and publish use
+`transcode-standard`. Both classes share the same Temporal priority key with
+weights 2.0 and 1.0 respectively, so standard work retains a positive share
+while high-class work receives preferential dispatch. Fairness is best-effort
+and partition-local, not a hard SLA. The queue names are explicit deployment
+configuration, not implicit defaults.
 
 The dispatch gate remains default-off. The Go worker, state-transition
 activities, and cgroup-v2 process runner are separate implementation steps.
