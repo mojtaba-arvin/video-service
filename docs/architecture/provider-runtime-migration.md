@@ -37,13 +37,21 @@ This is an orchestration/runtime migration, not a rewrite of the Analysis Engine
 
 ### Temporal / Go
 
+The provider uses three explicit Task Queues: `video-control-queue` for
+Workflow Tasks only, `video-transcode-high-queue` for probe, thumbnail,
+callback and cleanup Activities, and `video-transcode-standard-queue` for
+PlanOutputs, transcode, package and publish Activities. High and standard
+Activity queues have independent Worker fleets and reserved concurrency;
+unknown Activity kinds fail closed. This avoids depending on the experimental
+Go SDK Task Queue Priority API for starvation protection. The queue names and
+routing contract are frozen in ADR 0030.
 Temporal is the provider's target durable orchestrator; Go owns provider Workflow/Activity execution in the target runtime. The existing Python gRPC server remains a thin public ingress adapter for the first migration increment: it may admit Submit and signal Cancel through the Temporal Python client, read Status from PostgreSQL, and serve GetCapabilities from the provider capability registry, but it must not execute media work or dispatch Temporal-bound Jobs to Celery. Porting the gRPC ingress itself to Go is out of scope unless a separate ADR/Issue approves it. The provider and Analysis Engine remain independently owned systems. Do not assume they share a Temporal cluster, namespace, task queues, database, deployment, credentials, or lifecycle.
 
 [ADR 0026](../decisions/0026-temporal-go-provider-runtime-and-cgroup-v2.md) freezes the provider-owned runtime and state-mapping contract. Implementation must preserve:
 
 - Workflow and Activity boundaries for VOD/transcode jobs, stages, attempts, retries, cancellation and terminal reconciliation.
 - Cross-language Python gRPC → Temporal Go handoff: pinned Python client and a versioned bounded JSON envelope containing only provider identifiers and immutable plan digests/references; Go loads plans from PostgreSQL.
-- Task Queue topology and worker capability routing for CPU/software and hardware-backed encoding.
+- The canonical three-queue topology defined in [ADR 0030](../decisions/0030-provider-temporal-task-queue-topology.md): `video-control-queue` for Workflow Tasks, `video-transcode-high-queue` for probe/thumbnail/callback/cleanup Activities, and `video-transcode-standard-queue` for PlanOutputs/transcode/package/publish Activities. The Activity lanes use independent Worker fleets and reserved capacity; no shared Activity queue or fairness-class substitute is allowed.
 - How provider PostgreSQL Job/Workflow/Stage/Attempt/Artifact state relates to Temporal Workflow IDs, Run IDs, histories and visibility.
 - How existing Celery messages, queued work, in-flight tasks, retries and terminal states are drained or mapped.
 - Idempotency keys, activity retry policy, external-side-effect fencing, heartbeat/checkpoint semantics and worker-loss recovery.
@@ -140,7 +148,7 @@ The staging and deployed-host gates #627/#628 constrain production worker cutove
 
 ## 8. Follow-up work decomposition
 
-P1 contract decisions are frozen in [ADR 0026](../decisions/0026-temporal-go-provider-runtime-and-cgroup-v2.md), [ADR 0027](../decisions/0027-provider-plan-outputs-v2.md), [ADR 0028](../decisions/0028-av1-capability-qualification-and-fallback.md), [ADR 0029](../decisions/0029-provider-opentelemetry-v2-contract.md), and the [PlanOutputs v2 schema](../../schemas/provider-plan-outputs-v2.schema.json). Implementation is split into the following issue-linked slices:
+P1 contract decisions are frozen in [ADR 0026](../decisions/0026-temporal-go-provider-runtime-and-cgroup-v2.md), [ADR 0027](../decisions/0027-provider-plan-outputs-v2.md), [ADR 0028](../decisions/0028-av1-capability-qualification-and-fallback.md), [ADR 0029](../decisions/0029-provider-opentelemetry-v2-contract.md), [ADR 0030](../decisions/0030-provider-temporal-task-queue-topology.md), and the [PlanOutputs v2 schema](../../schemas/provider-plan-outputs-v2.schema.json). Implementation is split into the following issue-linked slices:
 
 1. [#688](https://github.com/mojtaba-arvin/video-service/issues/688) — Go Temporal provider Workflow/Activity runtime and PostgreSQL state adapter.
 2. [#689](https://github.com/mojtaba-arvin/video-service/issues/689) — attempt-scoped cgroup v2 process execution in Go.
