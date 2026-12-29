@@ -28,7 +28,7 @@ The Analysis Engine has separate observability ownership. The provider must not 
 - Propagate only a validated W3C `traceparent` across provider gRPC calls, Temporal Workflow/Activity headers and child media processes.
 - Do not propagate baggage, arbitrary HTTP/gRPC metadata, vendor-specific state or caller-controlled headers.
 - A missing or invalid traceparent creates a new trace; it must not reject a valid Job.
-- Temporal replay and Activity retry must preserve or link the originating trace context without making a trace ID a Job/Attempt identity.
+- The gRPC request span is short-lived and ends with the response. Long-lived Workflow/Activity execution must not keep that request span open as a parent. Each Activity execution starts a new root span with a new trace ID and links to the originating gRPC/Workflow context; retries and replay preserve causal links without reusing trace IDs as Job/Attempt identities. Use the Temporal Go SDK's replay-safe tracing integration so replay does not generate unstable span identities.
 - Trace export failure, queue saturation or collector outage must never fail, delay or change the durable Job/Workflow/Attempt outcome.
 
 ### 3. Span model and allowlisted attributes
@@ -53,6 +53,8 @@ Trace attributes may include only validated, allowlisted values:
 The provider must not export tenant IDs, input/output object keys, bucket names, local file paths, signed URLs, webhook URLs, secret references, credentials, raw media metadata, arbitrary request fields, exception messages, stack traces or unrestricted exception attributes. Job/Workflow/Attempt IDs may appear on traces and structured logs where required for incident correlation; they must never be metric dimensions.
 
 ### 4. Metrics and cardinality
+
+In addition to the provider lifecycle instruments below, the runtime records server-side QoE proxies: transcode duration, output size, bitrate-deviation distribution and encoder resource efficiency. These are histograms/counters with bounded dimensions such as encoder family, resolution class, preset class, codec, packaging and output type. Actual/target bitrate values are observations, not metric labels. The metric set must not use arbitrary numeric bitrate values, tenant IDs, object keys or other caller-controlled values as dimensions.
 
 Use monotonic counters and histograms with explicit units. The initial bounded metric set is:
 
@@ -88,10 +90,11 @@ No metric may include Job, Workflow, Stage, Attempt, Artifact, tenant, user, URI
 
 ## Verification
 
-- Unit tests use an in-memory exporter to assert fixed span names, allowlisted attributes, W3C traceparent propagation and redaction.
+- Unit tests use an in-memory exporter to assert fixed span names, allowlisted attributes, W3C traceparent propagation, Activity root-span/link relationships, replay-stable span identity and redaction.
 - Collector-backed CI asserts OTLP export, bounded-cardinality metric labels, metric units/buckets, exporter outage behavior, queue saturation and bounded shutdown.
 - Negative tests inject tenant IDs, URLs, object keys, secret references, arbitrary headers and exception messages and prove they are absent from spans/logs/metrics.
-- Temporal replay and Activity retry tests prove trace correlation is preserved without reusing trace IDs as business identities.
+- Temporal replay and Activity retry tests prove trace correlation is preserved through span links without reusing trace IDs as business identities.
+- QoE proxy metrics assert fixed units/buckets and prove raw bitrate values, identifiers and caller-controlled data never become labels.
 - CI telemetry evidence is repository evidence only; it does not claim production SLOs or external collector availability.
 
 ## Consequences
