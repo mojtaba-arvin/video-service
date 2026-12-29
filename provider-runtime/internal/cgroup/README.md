@@ -19,5 +19,6 @@ This package is not yet wired into the Temporal Activity lifecycle. The next
 increment must persist the actual cgroup path, resource counters, memory.events,
 and a durable termination/cleanup receipt; verify cgroup.events reports
 populated=0 before scratch cleanup; and add Linux/systemd integration tests.
+Run the package tests with `go test -race ./...` from the provider-runtime module.
 Synthetic unit tests are not host acceptance. Do not enable Temporal dispatch
 or run on a deployed host from this package alone.
