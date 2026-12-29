@@ -30,7 +30,7 @@ const (
 type ConcurrencyProfile struct {
 	WorkflowTasks          int
 	HighPriorityActivities int
-	StandardActivities    int
+	StandardActivities     int
 }
 
 // ReferenceProfile returns the initial 16-core sizing profile. These are
@@ -39,7 +39,7 @@ func ReferenceProfile() ConcurrencyProfile {
 	return ConcurrencyProfile{
 		WorkflowTasks:          50,
 		HighPriorityActivities: 2,
-		StandardActivities:    10,
+		StandardActivities:     10,
 	}
 }
 
