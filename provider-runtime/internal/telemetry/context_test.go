@@ -60,13 +60,15 @@ func TestAttributeSanitizerUsesAllowlistAndBoundsRetry(t *testing.T) {
 		"source.url":"https://private.invalid/video.mp4",
 		"authorization":"Bearer secret",
 		"retry.attempt.bad":"999",
-		"retry.attempt":"3",
 	})
 	if _, ok := got["workflow.id"]; ok { t.Fatal("workflow ID leaked") }
 	if _, ok := got["source.url"]; ok { t.Fatal("source URL leaked") }
 	if _, ok := got["authorization"]; ok { t.Fatal("authorization leaked") }
-	if _, ok := got["retry.attempt"]; ok { t.Fatal("retry attempt outside bounded range was retained") }
+	if got["retry.attempt"] != "2" { t.Fatal("valid retry attempt was not retained") }
 	if got["service.name"] != "video-service" || got["workflow.type"] != "vod" { t.Fatalf("expected allowlisted attributes, got %#v", got) }
+	if bad := SanitizeAttributes(map[string]string{"retry.attempt":"3"}); bad["retry.attempt"] != "" {
+		t.Fatal("retry attempt outside bounded range was retained")
+	}
 }
 
 func TestActivityTypeAndWorkflowTypeAreBounded(t *testing.T) {
