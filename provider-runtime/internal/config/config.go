@@ -7,12 +7,13 @@ import (
 )
 
 type Config struct {
-	Enabled           bool
-	DatabaseURL       string
-	TemporalAddress   string
-	TemporalNamespace string
-	TaskQueue         string
-	WorkerIdentity    string
+	Enabled            bool
+	DatabaseURL        string
+	TemporalAddress    string
+	TemporalNamespace  string
+	ControlTaskQueue   string
+	TranscodeTaskQueue string
+	WorkerIdentity     string
 }
 
 func Load() (Config, error) {
@@ -36,15 +37,17 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	cfg.DatabaseURL = strings.TrimSpace(getenv("DATABASE_URL"))
 	cfg.TemporalAddress = strings.TrimSpace(getenv("WORKFLOW_TEMPORAL_ADDRESS"))
 	cfg.TemporalNamespace = strings.TrimSpace(getenv("WORKFLOW_TEMPORAL_NAMESPACE"))
-	cfg.TaskQueue = strings.TrimSpace(getenv("WORKFLOW_TEMPORAL_TASK_QUEUE"))
+	cfg.ControlTaskQueue = strings.TrimSpace(getenv("WORKFLOW_TEMPORAL_CONTROL_TASK_QUEUE"))
+	cfg.TranscodeTaskQueue = strings.TrimSpace(getenv("WORKFLOW_TEMPORAL_TRANSCODE_TASK_QUEUE"))
 	cfg.WorkerIdentity = strings.TrimSpace(getenv("WORKFLOW_TEMPORAL_WORKER_IDENTITY"))
 
 	required := map[string]string{
-		"DATABASE_URL":                      cfg.DatabaseURL,
-		"WORKFLOW_TEMPORAL_ADDRESS":         cfg.TemporalAddress,
-		"WORKFLOW_TEMPORAL_NAMESPACE":       cfg.TemporalNamespace,
-		"WORKFLOW_TEMPORAL_TASK_QUEUE":      cfg.TaskQueue,
-		"WORKFLOW_TEMPORAL_WORKER_IDENTITY": cfg.WorkerIdentity,
+		"DATABASE_URL":                           cfg.DatabaseURL,
+		"WORKFLOW_TEMPORAL_ADDRESS":              cfg.TemporalAddress,
+		"WORKFLOW_TEMPORAL_NAMESPACE":            cfg.TemporalNamespace,
+		"WORKFLOW_TEMPORAL_CONTROL_TASK_QUEUE":   cfg.ControlTaskQueue,
+		"WORKFLOW_TEMPORAL_TRANSCODE_TASK_QUEUE": cfg.TranscodeTaskQueue,
+		"WORKFLOW_TEMPORAL_WORKER_IDENTITY":      cfg.WorkerIdentity,
 	}
 	for name, value := range required {
 		if value == "" {
@@ -53,6 +56,9 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	}
 	if strings.Contains(cfg.TemporalAddress, "://") {
 		return Config{}, errors.New("WORKFLOW_TEMPORAL_ADDRESS must be host:port, not a URL")
+	}
+	if cfg.ControlTaskQueue == cfg.TranscodeTaskQueue {
+		return Config{}, errors.New("Temporal control and transcode task queues must be distinct")
 	}
 	return cfg, nil
 }
