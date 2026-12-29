@@ -298,7 +298,7 @@ def _build_plan(plan_type, profile, shots, cost_model):
         "estimated_output_size_bytes": output_bytes,
         "estimated_encode_cpu_seconds": float(cpu_seconds),
         "shots": segments,
-        "tco": _cost_estimate(output_bytes, cpu_seconds, cost_model),
+        "tco": _cost_estimate(output_bytes, cpu_seconds, profile["path"], cost_model),
     }
     plan["plan_id"] = _digest(plan)
     return plan
