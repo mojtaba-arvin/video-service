@@ -93,3 +93,20 @@ func TestEnabledWorkerRejectsInvalidConcurrency(t *testing.T) {
 		}
 	}
 }
+func TestEnabledWorkerRejectsInvalidConcurrency(t *testing.T) {
+	cases := []struct {
+		key   string
+		value string
+	}{
+		{"WORKFLOW_TEMPORAL_CONTROL_WORKFLOW_CONCURRENCY", "0"},
+		{"WORKFLOW_TEMPORAL_CONTROL_WORKFLOW_CONCURRENCY", "not-an-int"},
+		{"WORKFLOW_TEMPORAL_TRANSCODE_ACTIVITY_CONCURRENCY", "129"},
+	}
+	for _, testCase := range cases {
+		values := validEnabledConfig()
+		values[testCase.key] = testCase.value
+		if _, err := LoadFrom(func(name string) string { return values[name] }); err == nil {
+			t.Fatalf("expected invalid concurrency %s=%q to fail", testCase.key, testCase.value)
+		}
+	}
+}
