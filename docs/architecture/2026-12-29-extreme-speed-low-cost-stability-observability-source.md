@@ -1,4 +1,4 @@
-> **Repository authority and reconciliation note (2026-12-29).** This file preserves the supplied decision document in full as a source record. It is not, by itself, an authorization to change provider defaults or production behavior. The provider's accepted and binding contracts remain ADRs 0026–0029 and the [Provider Runtime Migration Plan](provider-runtime-migration.md). Where this source differs, the accepted provider ADRs prevail: (1) AV1 is a candidate capability and the current provider default remains unchanged until #625 and rollout gates pass; (2) provider PlanOutputs v2 is the immutable provider-owned contract in ADR 0027, not a NILO-style per-shot Pareto/TCO schema; (3) cgroup isolation is Attempt-scoped and must use atomic admission, not an unverified post-fork scope wrapper; and (4) provider OTel v2 follows ADR 0029's allowlisted, bounded-cardinality and redacted telemetry contract. The source's quantitative codec, hardware, cost, concurrency and benchmark claims are retained as supplied claims, not independently verified provider evidence. The separate Analysis Engine architecture is out of scope for this repository.
+> **Repository authority and reconciliation note (2026-12-30).** This file preserves the supplied decision document in full as a source record. It is not, by itself, an authorization to change provider defaults or production behavior. The provider's accepted and binding contracts remain ADRs 0026–0030 and the [Provider Runtime Migration Plan](provider-runtime-migration.md). Where this source differs, the accepted provider ADRs prevail: (1) AV1 is a candidate capability and the current provider default remains unchanged until #625 and rollout gates pass; (2) provider PlanOutputs v2 is the immutable provider-owned contract in ADR 0027, not a NILO-style per-shot Pareto/TCO schema; (3) cgroup isolation is Attempt-scoped and must use atomic admission, not an unverified post-fork scope wrapper; (4) provider OTel v2 follows ADR 0029's allowlisted, bounded-cardinality and redacted telemetry contract; and (5) the source's two-queue diagram and single Activity-queue worker examples are retained as supplied claims, while ADR 0030 defines the accepted three-queue provider topology. The source's quantitative codec, hardware, cost, concurrency and benchmark claims are retained as supplied claims, not independently verified provider evidence. The separate Analysis Engine architecture is out of scope for this repository.
 
 ---
 
@@ -51,7 +51,7 @@ FFmpeg process:
     -p CPUQuota=80% -p MemoryMax=2G -p MemorySwapMax=0 -p TasksMax=256
 ```
 
-**Control and media work are isolated.** `video-control-queue` carries Workflow Tasks only. The Activity plane has two independently bounded Task Queues: `video-transcode-high-queue` for probe, thumbnail, callback and cleanup Activities, and `video-transcode-standard-queue` for PlanOutputs, transcode, package and publish. This is three physical Task Queues across two logical planes. Concurrency is bounded per Activity type and resource profile.
+**Two Task Queues, not one.** `video-control-queue` and `video-transcode-queue` are separated so that a saturated transcode queue cannot starve probe or callback Activities. Concurrency is sized **per Activity type by resource profile**: CPU-bound Activities at `2 × CPU cores`, I/O-bound at 50–200, slow I/O at 10–50.
 
 **What is explicitly NOT changing:** gRPC remains the north-south contract; PostgreSQL remains the system of record for product data (Job, Output, Artifact, Event); HLS/DASH/CMAF packaging logic is retained; Python is demoted from orchestration and hot-path scheduling to non-hot-path tooling and migration utilities.
 
@@ -405,7 +405,7 @@ worker.Options{
 
 - **Do not mix `MaxConcurrentXXXTask` options with Worker tuners**; this produces a Worker initialization error.
 - **Poller autoscaling is preferred** over manual poller sizing for the majority of use cases.
-- **Do not depend on experimental Task Queue Priority for isolation.** Use separate high and standard Activity Task Queues with independent Worker fleets and reserved concurrency. This is explicit queue-level isolation rather than a custom scheduler or a fairness hint. The Go SDK's native Priority API is experimental in the pinned SDK line, so it is not the production-critical starvation control. CI must saturate each Activity queue independently and prove the other Activity queue and Workflow control queue continue to make progress.
+- **Priority handling is a Temporal feature, not a custom scheduler.** Separate Task Queues by priority class (`transcode-high`, `transcode-standard`) and let Temporal’s queue-level scheduling provide isolation.
 
 
 ## G. Risks That Remain Real — and Their Exact Mitigations
