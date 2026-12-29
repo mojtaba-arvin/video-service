@@ -126,7 +126,7 @@ func TestRunnerMapsOOMAndTimeoutAndConfirmsTermination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Outcome != "resource_exceeded" || result.ExitCode != 137 {
+	if result.Outcome != "resource_exceeded" || result.ExitCode != 137 || !result.TerminationConfirmed {
 		t.Fatalf("unexpected OOM result: %#v", result)
 	}
 
