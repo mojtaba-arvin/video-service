@@ -171,10 +171,29 @@ func (c Catalog) Resolve(request Request) (Resolution, error) {
 		return Resolution{}, errors.New("minimum dimensions must not be negative")
 	}
 	if request.ExplicitCodec != "" {
+		matching := make([]Profile, 0, len(profiles))
 		for _, profile := range profiles {
-			if profile.CodecFamily != request.ExplicitCodec || !eligible(profile, request) || !matchesDimensions(profile, request) {
-				continue
+			if profile.CodecFamily == request.ExplicitCodec && eligible(profile, request) && matchesDimensions(profile, request) {
+				matching = append(matching, profile)
 			}
+		}
+		encoderRank := func(encoder string) int {
+			for index, preferred := range order {
+				if encoder == preferred {
+					return index
+				}
+			}
+			return len(order)
+		}
+		sort.SliceStable(matching, func(i, j int) bool {
+			left, right := encoderRank(matching[i].Encoder), encoderRank(matching[j].Encoder)
+			if left != right {
+				return left < right
+			}
+			return matching[i].ID < matching[j].ID
+		})
+		if len(matching) > 0 {
+			profile := matching[0]
 			return Resolution{Profile: profile, RequestedCodec: request.ExplicitCodec, SelectedCodec: profile.CodecFamily}, nil
 		}
 		return Resolution{}, fmt.Errorf("explicit codec %q has no eligible verified profile", request.ExplicitCodec)
