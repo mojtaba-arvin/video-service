@@ -37,13 +37,23 @@ This is an orchestration/runtime migration, not a rewrite of the Analysis Engine
 
 ### Temporal / Go
 
+The provider uses exactly two Task Queues. `video-control-queue` is Workflow
+Tasks only; `video-transcode-queue` is Activity Tasks only. Within the Activity
+queue, the deterministic Activity-kind router assigns probe, thumbnail,
+callback and cleanup to the high fairness class, and PlanOutputs, transcode,
+package and publish to the standard class. These classes are Temporal
+priority/fairness metadata, not additional queue names. Both use priority key
+3; the high and standard fairness keys have weights 2.0 and 1.0 respectively.
+This preserves a positive share for standard work while preventing a saturated
+standard backlog from monopolizing dispatch. The queue names and class mapping
+are frozen in ADR 0026.
 Temporal is the provider's target durable orchestrator; Go owns provider Workflow/Activity execution in the target runtime. The existing Python gRPC server remains a thin public ingress adapter for the first migration increment: it may admit Submit and signal Cancel through the Temporal Python client, read Status from PostgreSQL, and serve GetCapabilities from the provider capability registry, but it must not execute media work or dispatch Temporal-bound Jobs to Celery. Porting the gRPC ingress itself to Go is out of scope unless a separate ADR/Issue approves it. The provider and Analysis Engine remain independently owned systems. Do not assume they share a Temporal cluster, namespace, task queues, database, deployment, credentials, or lifecycle.
 
 [ADR 0026](../decisions/0026-temporal-go-provider-runtime-and-cgroup-v2.md) freezes the provider-owned runtime and state-mapping contract. Implementation must preserve:
 
 - Workflow and Activity boundaries for VOD/transcode jobs, stages, attempts, retries, cancellation and terminal reconciliation.
 - Cross-language Python gRPC → Temporal Go handoff: pinned Python client and a versioned bounded JSON envelope containing only provider identifiers and immutable plan digests/references; Go loads plans from PostgreSQL.
-- Task Queue topology and worker capability routing for CPU/software and hardware-backed encoding.
+- The two-queue topology and Activity fairness classes defined in ADR 0026: `video-control-queue` for Workflow Tasks and `video-transcode-queue` for Activities, with bounded `provider-high` / `provider-standard` fairness classes.
 - How provider PostgreSQL Job/Workflow/Stage/Attempt/Artifact state relates to Temporal Workflow IDs, Run IDs, histories and visibility.
 - How existing Celery messages, queued work, in-flight tasks, retries and terminal states are drained or mapped.
 - Idempotency keys, activity retry policy, external-side-effect fencing, heartbeat/checkpoint semantics and worker-loss recovery.
