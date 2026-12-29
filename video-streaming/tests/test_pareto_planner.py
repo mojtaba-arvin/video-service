@@ -91,6 +91,16 @@ class ParetoPlannerTests(unittest.TestCase):
         self.assertIsNone(tco["total_cost_first_month_per_1k_views"])
         self.assertEqual(len(tco["unknown_components"]), 3)
 
+    def test_hardware_accelerator_cost_is_never_misreported_as_cpu_cost(self):
+        result = build_plan_outputs_v3(SHOTS, 30000, PROFILES, IMAGE, COSTS)
+        speed, storage = result["plans"]
+        self.assertEqual(speed["execution_path"], "hardware")
+        self.assertIsNone(speed["tco"]["encode_compute_cost"])
+        self.assertIn("accelerator_cost_not_modeled", speed["tco"]["unknown_components"])
+        self.assertEqual(storage["execution_path"], "software")
+        self.assertIsNotNone(storage["tco"]["encode_compute_cost"])
+        self.assertNotIn("accelerator_cost_not_modeled", storage["tco"]["unknown_components"])
+
     def test_speed_profile_falls_back_to_verified_hevc_only(self):
         profiles = [PROFILES[1], {
             **PROFILES[0],
