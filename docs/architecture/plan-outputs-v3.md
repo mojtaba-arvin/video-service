@@ -44,11 +44,11 @@ These are model estimates, not measured output sizes or benchmark results. The m
 ## TCO
 
 Each plan exposes separate:
-- `encode_compute_cost`: estimated compute duration multiplied by the applicable versioned compute price;
+- `encode_compute_cost`: software profiles use estimated CPU duration multiplied by the versioned CPU price. Hardware profiles leave this value null and list `accelerator_cost_not_modeled` until an explicit GPU price-card rate and measured accelerator duration are available; CPU seconds are never presented as GPU cost;
 - `storage_cost_per_month`: estimated output GiB/GB multiplied by the monthly storage price;
 - `cdn_cost_per_1k_views`: estimated output size multiplied by 1000 complete views and the egress price.
 
-The first-month/1000-view total is emitted only when every component is priced. Missing price-card rates remain null and are listed in `unknown_components`; zero is a real price and must not be used to mean unknown. Currency, price-card version and assumptions are mandatory. The provider does not query customer invoices or silently substitute public cloud list prices.
+The first-month/1000-view total is emitted only when every component is priced. For hardware profiles, accelerator pricing is currently unknown, so the encode cost and total remain null even when CPU, storage and CDN rates are supplied. Missing price-card rates remain null and are listed in `unknown_components`; zero is a real price and must not be used to mean unknown. Currency, price-card version and assumptions are mandatory. The provider does not query customer invoices or silently substitute public cloud list prices.
 
 ## Completion gates
 
