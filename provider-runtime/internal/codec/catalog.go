@@ -121,6 +121,7 @@ type Request struct {
 	UseCase       UseCase
 	ExplicitCodec string
 	Production    bool
+	ImageIdentity string
 	MinimumWidth  int
 	MinimumHeight int
 	RequireTenBit bool
@@ -163,6 +164,9 @@ func (c Catalog) Resolve(request Request) (Resolution, error) {
 		return Resolution{}, err
 	}
 	profiles := SortedProfiles(c.Profiles)
+	if !imageDigestPattern.MatchString(request.ImageIdentity) {
+		return Resolution{}, errors.New("request must include the exact immutable worker image identity")
+	}
 	if request.MinimumWidth < 0 || request.MinimumHeight < 0 {
 		return Resolution{}, errors.New("minimum dimensions must not be negative")
 	}
@@ -191,7 +195,7 @@ func (c Catalog) Resolve(request Request) (Resolution, error) {
 }
 
 func eligible(profile Profile, request Request) bool {
-	if !profile.Enabled || profile.Status == StatusCandidate || profile.Status == StatusUnsupported {
+	if !profile.Enabled || profile.Status == StatusCandidate || profile.Status == StatusUnsupported || profile.ImageIdentity != request.ImageIdentity {
 		return false
 	}
 	if request.Production {
