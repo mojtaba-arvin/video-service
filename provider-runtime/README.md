@@ -30,6 +30,14 @@ prevents saturation in one Activity class from consuming the other class's
 capacity. The queue names are explicit deployment configuration, not implicit
 defaults.
 
+The initial 16-core reference profile is 50 concurrent Workflow Tasks on the
+control queue and 12 concurrent transcode Activities on the media queue. The
+transcode profile budgets 0.8 CPU core per Activity and reserves four cores for
+the OS, Temporal and I/O. Both concurrency values are configurable through
+`WORKFLOW_TEMPORAL_CONTROL_WORKFLOW_CONCURRENCY` and
+`WORKFLOW_TEMPORAL_TRANSCODE_ACTIVITY_CONCURRENCY`; these are host-sizing
+starting points, not universal capacity claims.
+
 The dispatch gate remains default-off. The Go worker, state-transition
 activities, and cgroup-v2 process runner are separate implementation steps.
 Do not enable the Temporal gate until the worker, attempt fencing, cgroup-v2
