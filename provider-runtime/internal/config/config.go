@@ -15,7 +15,7 @@ type Config struct {
 	ControlTaskQueue             string
 	TranscodeTaskQueue           string
 	WorkerIdentity               string
-	ControlWorkflowConcurrency  int
+	ControlWorkflowConcurrency   int
 	TranscodeActivityConcurrency int
 }
 
