@@ -26,6 +26,7 @@ This is the canonical index of accepted and proposed architecture decisions for 
 | [0027](0027-provider-plan-outputs-v2.md) | Provider-owned PlanOutputs v2 output contract | Accepted schema and compatibility contract; runtime persistence/use pending |
 | [0028](0028-av1-capability-qualification-and-fallback.md) | AV1 capability states, qualification and fallback | Accepted policy; provider profile integration and external qualification pending #625 |
 | [0029](0029-provider-opentelemetry-v2-contract.md) | Provider OpenTelemetry v2 semantic contract | Accepted contract; Go instrumentation and collector-backed rollout pending |
+| [0030](0030-provider-temporal-task-queue-topology.md) | Provider Temporal Task Queue isolation and reserved capacity | Accepted topology; worker integration and saturation acceptance pending #723 |
 
 ## Identity, execution, and integration decisions
 

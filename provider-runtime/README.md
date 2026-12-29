@@ -17,13 +17,18 @@ destinations from request metadata.
 - `internal/config` keeps the Temporal dispatch gate disabled unless
   `WORKFLOW_TEMPORAL_DISPATCH_ENABLED=true` and every connection setting is
   present. It requires separate
-  `WORKFLOW_TEMPORAL_CONTROL_TASK_QUEUE` and
-  `WORKFLOW_TEMPORAL_TRANSCODE_TASK_QUEUE` values and rejects a shared queue.
+  `WORKFLOW_TEMPORAL_CONTROL_TASK_QUEUE`,
+  `WORKFLOW_TEMPORAL_HIGH_ACTIVITY_TASK_QUEUE` and
+  `WORKFLOW_TEMPORAL_STANDARD_ACTIVITY_TASK_QUEUE` values and rejects missing or
+  duplicate queue names.
 
-The control queue is reserved for Workflow Tasks and the transcode queue for
-media Activities. A saturated transcode queue must not starve Workflow control,
-probe, or callback work. The queue names are explicit deployment configuration,
-not implicit defaults.
+The control queue is reserved for Workflow Tasks. Probe, thumbnail, callback
+and cleanup Activities run on `video-transcode-high-queue`; PlanOutputs,
+transcode, package and publish run on `video-transcode-standard-queue`. The two
+Activity queues use independent Worker fleets and reserved concurrency. This
+prevents saturation in one Activity class from consuming the other class's
+capacity. The queue names are explicit deployment configuration, not implicit
+defaults.
 
 The initial 16-core reference profile is 50 concurrent Workflow Tasks on the
 control queue and 12 concurrent transcode Activities on the media queue. The
