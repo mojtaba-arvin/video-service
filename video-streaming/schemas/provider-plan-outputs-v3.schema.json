@@ -26,11 +26,12 @@
     "plan": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["plan_type", "plan_id", "codec_family", "encoder", "profile_id", "profile_evidence_id", "image_identity", "estimated_output_size_bytes", "estimated_encode_cpu_seconds", "shots", "tco"],
+      "required": ["plan_type", "plan_id", "codec_family", "execution_path", "encoder", "profile_id", "profile_evidence_id", "image_identity", "estimated_output_size_bytes", "estimated_encode_cpu_seconds", "shots", "tco"],
       "properties": {
         "plan_type": {"enum": ["speed_optimized", "storage_optimized"]},
         "plan_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "codec_family": {"enum": ["av1", "hevc", "h264"]},
+        "execution_path": {"enum": ["software", "hardware"]},
         "encoder": {"type": "string", "minLength": 1, "maxLength": 64},
         "profile_id": {"type": "string", "minLength": 1, "maxLength": 128},
         "profile_evidence_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
@@ -66,7 +67,7 @@
         "total_cost_first_month_per_1k_views": {"type": ["number", "null"], "minimum": 0},
         "currency": {"type": "string", "pattern": "^[A-Z]{3}$"},
         "model_version": {"type": "string", "minLength": 1, "maxLength": 64},
-        "unknown_components": {"type": "array", "uniqueItems": true, "items": {"enum": ["cpu_cost_per_second", "storage_cost_per_gb_month", "cdn_egress_cost_per_gb"]}},
+        "unknown_components": {"type": "array", "uniqueItems": true, "items": {"enum": ["cpu_cost_per_second", "storage_cost_per_gb_month", "cdn_egress_cost_per_gb", "accelerator_cost_not_modeled"]}},
         "assumptions": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "maxLength": 256}}
       }
     }
