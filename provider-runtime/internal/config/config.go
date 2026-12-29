@@ -8,14 +8,14 @@ import (
 )
 
 type Config struct {
-	Enabled            bool
-	DatabaseURL        string
-	TemporalAddress    string
-	TemporalNamespace  string
-	ControlTaskQueue   string
-	TranscodeTaskQueue string
-	WorkerIdentity     string
-	ControlWorkflowConcurrency int
+	Enabled                      bool
+	DatabaseURL                  string
+	TemporalAddress              string
+	TemporalNamespace            string
+	ControlTaskQueue             string
+	TranscodeTaskQueue           string
+	WorkerIdentity               string
+	ControlWorkflowConcurrency  int
 	TranscodeActivityConcurrency int
 }
 
