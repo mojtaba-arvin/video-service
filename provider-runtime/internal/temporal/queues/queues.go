@@ -1,0 +1,60 @@
+// Package queues defines the provider-owned Temporal queue topology.
+// Queue names and activity routing are a versioned internal contract: do not
+// replace the two Activity lanes with Temporal's experimental priority API.
+package queues
+
+import "fmt"
+
+const (
+	// WorkflowTaskQueue carries Workflow Tasks only.
+	WorkflowTaskQueue = "video-control-queue"
+	// HighPriorityActivityTaskQueue carries short, latency-sensitive Activities.
+	HighPriorityActivityTaskQueue = "video-transcode-high-queue"
+	// StandardActivityTaskQueue carries longer media-processing Activities.
+	StandardActivityTaskQueue = "video-transcode-standard-queue"
+)
+
+type ActivityKind string
+
+const (
+	ActivityProbeVideo        ActivityKind = "probe_video"
+	ActivityGenerateThumbnail ActivityKind = "generate_thumbnail"
+	ActivityCallback          ActivityKind = "callback"
+	ActivityCleanup            ActivityKind = "cleanup"
+	ActivityPlanOutputs        ActivityKind = "plan_outputs"
+	ActivityTranscode          ActivityKind = "transcode"
+	ActivityPackage            ActivityKind = "package"
+	ActivityPublish             ActivityKind = "publish"
+)
+
+type ConcurrencyProfile struct {
+	WorkflowTasks           int
+	HighPriorityActivities  int
+	StandardActivities     int
+}
+
+// ReferenceProfile returns the initial 16-core sizing profile. These are
+// bounded starting values, not universal host-capacity guarantees.
+func ReferenceProfile() ConcurrencyProfile {
+	return ConcurrencyProfile{
+		WorkflowTasks:          50,
+		HighPriorityActivities: 2,
+		StandardActivities:    10,
+	}
+}
+
+func QueueForWorkflow() string { return WorkflowTaskQueue }
+
+// QueueForActivity fails closed for an unclassified Activity kind. Every
+// process-bearing Activity must be assigned to exactly one independently
+// bounded lane before it can be scheduled.
+func QueueForActivity(kind ActivityKind) (string, error) {
+	switch kind {
+	case ActivityProbeVideo, ActivityGenerateThumbnail, ActivityCallback, ActivityCleanup:
+		return HighPriorityActivityTaskQueue, nil
+	case ActivityPlanOutputs, ActivityTranscode, ActivityPackage, ActivityPublish:
+		return StandardActivityTaskQueue, nil
+	default:
+		return "", fmt.Errorf("unknown provider Activity kind %q", kind)
+	}
+}
