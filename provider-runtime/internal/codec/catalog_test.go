@@ -159,7 +159,7 @@ func TestHDRRejectsInvalidBitDepthAndDimensionsForAutomaticAndExplicitSelection(
 }
 
 func TestTenBitRequirementsAcceptHigherBitDepth(t *testing.T) {
-	profile := testProfile("hevc-12bit", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, 3840, 2160, 12)
+	profile := testProfile("av1-12bit", "av1", "libsvtav1", "software", StatusVerified, true, 3840, 2160, 12)
 	catalog := Catalog{Profiles: []Profile{profile}}
 	for _, request := range []Request{
 		{UseCase: UseCaseHDR4K, ImageIdentity: image},
