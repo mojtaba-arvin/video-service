@@ -12,49 +12,21 @@ import (
 var traceIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var spanIDPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
 var flagsPattern = regexp.MustCompile(`^[0-9a-f]{2}$`)
-var labelValuePattern = regexp.MustCompile(`^[a-z0-9_-]{1,32}package telemetry
-
-import (
-	"encoding/hex"
-	"errors"
-	"fmt"
-	"regexp"
-	"strconv"
-	"strings"
-)
-
-var traceIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
-var spanIDPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
-var flagsPattern = regexp.MustCompile(`^[0-9a-f]{2}$`)
-)
-var serviceVersionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9._-]+)?package telemetry
-
-import (
-	"encoding/hex"
-	"errors"
-	"fmt"
-	"regexp"
-	"strconv"
-	"strings"
-)
-
-var traceIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
-var spanIDPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
-var flagsPattern = regexp.MustCompile(`^[0-9a-f]{2}$`)
-)
+var labelValuePattern = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
+var serviceVersionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9._-]+)?$`)
 
 var knownRegions = map[string]bool{
-	"eu-central-1": true,
-	"us-east-1": true,
-	"us-west-2": true,
+	"eu-central-1":   true,
+	"us-east-1":      true,
+	"us-west-2":      true,
 	"ap-southeast-1": true,
-	"local": true,
-	"unknown": true,
+	"local":          true,
+	"unknown":        true,
 }
 
 type SpanContext struct {
-	TraceID   string
-	SpanID    string
+	TraceID    string
+	SpanID     string
 	TraceFlags string
 }
 
@@ -108,10 +80,7 @@ type ActivityRootSpan struct {
 	Attributes map[string]string
 }
 
-var activityTypes = map[string]bool{
-	"probe": true, "transcode": true, "package": true,
-	"publish": true, "callback": true, "cleanup": true,
-}
+var activityTypes = map[string]bool{"probe": true, "transcode": true, "package": true, "publish": true, "callback": true, "cleanup": true}
 
 func NewActivityRootSpan(activityType, workflowType string, requestContext SpanContext) (ActivityRootSpan, error) {
 	if !activityTypes[activityType] {
@@ -123,19 +92,7 @@ func NewActivityRootSpan(activityType, workflowType string, requestContext SpanC
 	if err := requestContext.Validate(); err != nil {
 		return ActivityRootSpan{}, err
 	}
-	return ActivityRootSpan{
-		Name:   "provider.activity." + activityType,
-		IsRoot: true,
-		Links: []SpanLink{{
-			Context: requestContext,
-			Attributes: map[string]string{"link.type": "temporal.request_context"},
-		}},
-		Attributes: map[string]string{
-			"span.kind":     "internal",
-			"activity.type": activityType,
-			"workflow.type": workflowType,
-		},
-	}, nil
+	return ActivityRootSpan{Name: "provider.activity." + activityType, IsRoot: true, Links: []SpanLink{{Context: requestContext, Attributes: map[string]string{"link.type": "temporal.request_context"}}}, Attributes: map[string]string{"span.kind": "internal", "activity.type": activityType, "workflow.type": workflowType}}, nil
 }
 
 type MetricLabels struct {
@@ -169,25 +126,10 @@ func (l MetricLabels) Values() (map[string]string, error) {
 	if err := l.Validate(); err != nil {
 		return nil, err
 	}
-	return map[string]string{
-		"codec.family": l.CodecFamily,
-		"outcome": l.Outcome,
-		"worker.region": l.Region,
-		"tenant.class": l.TenantClass,
-	}, nil
+	return map[string]string{"codec.family": l.CodecFamily, "outcome": l.Outcome, "worker.region": l.Region, "tenant.class": l.TenantClass}, nil
 }
 
-var spanAttributeAllowlist = map[string]bool{
-	"service.name": true,
-	"service.version": true,
-	"workflow.type": true,
-	"activity.type": true,
-	"codec.family": true,
-	"outcome": true,
-	"worker.region": true,
-	"tenant.class": true,
-	"retry.attempt": true,
-}
+var spanAttributeAllowlist = map[string]bool{"service.name": true, "service.version": true, "workflow.type": true, "activity.type": true, "codec.family": true, "outcome": true, "worker.region": true, "tenant.class": true, "retry.attempt": true}
 
 func SanitizeAttributes(input map[string]string) map[string]string {
 	result := make(map[string]string)
