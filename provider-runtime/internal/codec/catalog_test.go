@@ -72,7 +72,7 @@ func TestProductionRequiresEnabledAndQualifiedProfile(t *testing.T) {
 	}
 	enabled := testProfile("av1-enabled", "av1", "libsvtav1", "software", StatusEnabled, true, 1920, 1080, 8)
 	catalog = Catalog{Profiles: []Profile{enabled}}
-	if _, err := catalog.Resolve(Request{UseCase: UseCaseVODQuality, Production: true}); err != nil {
+	if _, err := catalog.Resolve(Request{UseCase: UseCaseVODQuality, Production: true, ImageIdentity: image}); err != nil {
 		t.Fatal(err)
 	}
 }
