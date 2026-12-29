@@ -91,9 +91,9 @@ func (p Profile) Validate() error {
 		return errors.New("candidate and unsupported profiles cannot be enabled")
 	}
 	expected := map[string]struct {
-		codec        string
-		path         string
-		maxBitDepth  int
+		codec       string
+		path        string
+		maxBitDepth int
 	}{
 		"av1_nvenc":  {codec: "av1", path: "hardware", maxBitDepth: 10},
 		"libsvtav1":  {codec: "av1", path: "software", maxBitDepth: 10},
