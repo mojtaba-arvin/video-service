@@ -134,7 +134,7 @@ func TestStaleImageProfilesAreNotSelected(t *testing.T) {
 		testProfile("av1", "av1", "libsvtav1", "software", StatusVerified, true, 1920, 1080, 8),
 	}}
 	_, err := catalog.Resolve(Request{
-		UseCase: UseCaseVODQuality,
+		UseCase:       UseCaseVODQuality,
 		ImageIdentity: "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
 	})
 	if err == nil {
