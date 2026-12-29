@@ -1,9 +1,6 @@
 package temporal
 
-import (
-	"errors"
-	"math"
-)
+import "errors"
 
 type ActivityKind string
 
@@ -26,25 +23,18 @@ const (
 )
 
 const (
-	ControlTaskQueue       = "video-control-queue"
-	TranscodeTaskQueue     = "video-transcode-queue"
-	DefaultPriorityKey     = 3
-	HighFairnessKey        = "transcode-high"
-	StandardFairnessKey    = "transcode-standard"
-	HighFairnessWeight     = float32(2.0)
-	StandardFairnessWeight = float32(1.0)
-)
+	ControlTaskQueue          = "video-control-queue"
+	HighActivityTaskQueue     = "video-transcode-high-queue"
+	StandardActivityTaskQueue = "video-transcode-standard-queue"
 
-type DispatchPriority struct {
-	PriorityKey    int
-	FairnessKey    string
-	FairnessWeight float32
-}
+	DefaultHighActivityConcurrency     = 2
+	DefaultStandardActivityConcurrency = 10
+	DefaultProcessActivityConcurrency  = 12
+)
 
 type ActivityRoute struct {
 	TaskQueue string
 	Class     ActivityClass
-	Priority  DispatchPriority
 }
 
 func RouteActivity(kind ActivityKind) (ActivityRoute, error) {
@@ -52,21 +42,11 @@ func RouteActivity(kind ActivityKind) (ActivityRoute, error) {
 	if err != nil {
 		return ActivityRoute{}, err
 	}
-	priority := DispatchPriority{PriorityKey: DefaultPriorityKey}
-	switch class {
-	case ActivityClassHigh:
-		priority.FairnessKey = HighFairnessKey
-		priority.FairnessWeight = HighFairnessWeight
-	case ActivityClassStandard:
-		priority.FairnessKey = StandardFairnessKey
-		priority.FairnessWeight = StandardFairnessWeight
-	default:
-		return ActivityRoute{}, errors.New("unsupported provider Activity class")
-	}
-	if err := priority.Validate(); err != nil {
+	queue, err := ActivityQueueForClass(class)
+	if err != nil {
 		return ActivityRoute{}, err
 	}
-	return ActivityRoute{TaskQueue: TranscodeTaskQueue, Class: class, Priority: priority}, nil
+	return ActivityRoute{TaskQueue: queue, Class: class}, nil
 }
 
 func ClassForActivity(kind ActivityKind) (ActivityClass, error) {
@@ -80,19 +60,27 @@ func ClassForActivity(kind ActivityKind) (ActivityClass, error) {
 	}
 }
 
+func ActivityQueueForClass(class ActivityClass) (string, error) {
+	switch class {
+	case ActivityClassHigh:
+		return HighActivityTaskQueue, nil
+	case ActivityClassStandard:
+		return StandardActivityTaskQueue, nil
+	default:
+		return "", errors.New("unknown provider Activity class")
+	}
+}
+
 func WorkflowTaskQueue() string {
 	return ControlTaskQueue
 }
 
-func (p DispatchPriority) Validate() error {
-	if p.PriorityKey < 1 || p.PriorityKey > 5 {
-		return errors.New("Temporal priority key must be between 1 and 5")
+func ValidateActivityConcurrency(high, standard, processLimit int) error {
+	if high < 1 || standard < 1 || processLimit < 1 {
+		return errors.New("Activity concurrency values must be positive")
 	}
-	if p.FairnessKey == "" || len(p.FairnessKey) > 64 {
-		return errors.New("Temporal fairness key must contain 1 to 64 bytes")
-	}
-	if math.IsNaN(float64(p.FairnessWeight)) || math.IsInf(float64(p.FairnessWeight), 0) || p.FairnessWeight < 0.001 || p.FairnessWeight > 1000 {
-		return errors.New("Temporal fairness weight must be between 0.001 and 1000")
+	if high+standard > processLimit {
+		return errors.New("high and standard Activity concurrency exceed the process budget")
 	}
 	return nil
 }
