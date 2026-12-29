@@ -54,8 +54,9 @@ Do not store media bytes, signed URLs, customer secrets or unrestricted input me
 - A request for an explicit codec/profile is exact. The provider must not silently substitute H.264/HEVC, change resolution/bitrate, or downgrade quality when AV1 is unavailable.
 - An unavailable or unqualified explicit request returns the existing structured unsupported-profile/invalid-input result; clients may submit a separate request using an explicitly supported fallback profile.
 - Automatic selection may choose only a profile that is both verified and enabled by provider policy. The selection reason and exact profile ID are recorded.
-- Existing H.264/HEVC/VP9 profiles remain the compatibility set; the provider's current default is unchanged by this ADR.
-- AV1 may be smoke-verified and advertised as a non-default capability before the external economics gate, but production-default selection, hardware savings claims and broad enablement require #625 plus the relevant staging/host acceptance.
+- AV1 is the preferred/default target for new provider deployments. Existing installations retain their explicitly pinned profile until a reviewed configuration migration is applied; this ADR does not mutate deployed configuration.
+- Automatic selection follows this ordered policy: explicit legacy-device coverage selects a verified HEVC profile; explicit maximum-compatibility selects verified H.264; strict-latency/live profiles may select verified hardware AV1; quality/storage-oriented VOD may select verified software AV1; HDR 4K selects a verified 10-bit compatible profile (HEVC until AV1 10-bit is independently verified). If the preferred AV1 profile is unavailable, automatic selection may choose the first verified-and-enabled compatibility fallback and must record the reason. An explicit AV1 request never silently downgrades.
+- AV1 may be smoke-verified and advertised as a non-default capability before the external economics gate, but production enablement of a profile, hardware savings claims and broad rollout require #625 plus the relevant staging/host acceptance. CI smoke alone is not qualification.
 
 ### 5. Acceptance and rollout gates
 
@@ -66,4 +67,4 @@ Do not store media bytes, signed URLs, customer secrets or unrestricted input me
 
 ## Consequences
 
-The provider can distinguish an encoder that merely exists from a profile that is verified, qualified and explicitly enabled. AV1 implementation can proceed without making unsupported production claims. Existing H.264/HEVC defaults remain stable until exact external evidence and rollout gates pass.
+The provider can distinguish an encoder that merely exists from a profile that is verified, qualified and explicitly enabled. AV1 is the target default for new installations, but automatic selection remains gated by exact profile evidence and explicit enablement; existing deployments retain their pinned profile. Compatibility fallback is deterministic and visible, while explicit unsupported requests fail closed. No production economics or hardware claims are made without #625 and the relevant rollout evidence.
