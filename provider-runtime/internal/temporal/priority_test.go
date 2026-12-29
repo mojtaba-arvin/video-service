@@ -13,9 +13,9 @@ func TestActivityRoutesUseExactlyTwoProviderQueues(t *testing.T) {
 
 func TestActivityKindRoutingIsDeterministic(t *testing.T) {
 	cases := []struct {
-		kind  ActivityKind
-		class ActivityClass
-		key   string
+		kind   ActivityKind
+		class  ActivityClass
+		key    string
 		weight float32
 	}{
 		{ActivityProbe, ActivityClassHigh, HighFairnessKey, HighFairnessWeight},
@@ -46,9 +46,13 @@ func TestActivityKindRoutingIsDeterministic(t *testing.T) {
 
 func TestFairnessClassesSharePriorityAndKeepStandardShare(t *testing.T) {
 	high, err := RouteActivity(ActivityProbe)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	standard, err := RouteActivity(ActivityTranscode)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if high.Priority.PriorityKey != standard.Priority.PriorityKey {
 		t.Fatal("class routing must use the same priority key so fairness can share dispatch")
 	}
