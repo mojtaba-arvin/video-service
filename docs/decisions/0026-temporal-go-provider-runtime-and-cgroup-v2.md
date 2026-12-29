@@ -25,48 +25,46 @@ The migration must not introduce two competing authorities for Job state, retrie
 - Existing Python/Celery execution workers remain available only to drain Jobs accepted before the migration boundary. The Python gRPC adapter is not an execution worker. Do not add a production bridge that dispatches the same mutating operation through both Celery and Temporal.
 - Preserve the existing versioned public gRPC Transcode Provider contract. The Analysis Engine and other supported clients must not depend on Temporal IDs, histories, task queues or provider-internal database tables.
 
-### 1A. Provider Task Queue topology and weighted Activity classes
+### 1A. Provider Task Queue topology and Activity isolation
 
 Issue #723 resolves the conflicting queue descriptions in the 2026-12-29
-engineering source. The provider owns exactly two Temporal Task Queues:
+engineering source. The provider owns three explicit Temporal Task Queues:
 
 - `video-control-queue` carries Workflow Tasks only. It never runs media
-  Activities, so a saturated Activity backlog cannot consume Workflow Worker
+  Activities, so a saturated media backlog cannot consume Workflow Worker
   capacity.
-- `video-transcode-queue` carries all provider Activity Tasks. It uses
-  Temporal-native Task Queue priority/fairness metadata for two bounded
-  service classes; `transcode-high` and `transcode-standard` are fairness
-  keys, not separate Task Queue names.
+- `video-transcode-high-queue` carries short, latency-sensitive Activities:
+  probe, thumbnail, callback and cleanup.
+- `video-transcode-standard-queue` carries PlanOutputs, transcode, package
+  and publish Activities.
 
-Both Activity classes use the same middle priority key (3). The high class
-uses fairness key `transcode-high` with weight 2.0; the standard class uses
-`transcode-standard` with weight 1.0. This is weighted sharing, not strict
-preemption: while both classes are backlogged, high receives a larger
-best-effort dispatch share and standard retains a positive share. Do not assign
-different priority keys to the two classes, because strict priority could
-starve standard work under a continuously replenished high backlog.
+The two Activity queues are separate Worker fleets with independent bounded
+concurrency. They are not merely labels on a shared Activity queue. This is
+the selected isolation mechanism because Temporal's native Task Queue
+Priority API remains experimental in the pinned Go SDK line; it must not be
+the sole production-critical starvation control. See the Go SDK Priority
+reference and Temporal's Task Queue isolation guidance.
 
-Route probe, thumbnail, callback and cleanup Activities to the high class.
-Route PlanOutputs, transcode, package and publish Activities to the standard
-class. The mapping is a closed enum; unknown Activity kinds fail closed.
-Fairness keys are fixed provider-owned strings, never tenant IDs, Job IDs or
-caller-controlled values. Do not use these values as metric labels.
+The 16-core reference profile starts with 50 bounded Workflow Task concurrency
+on the control worker, 2 Activity slots on the high queue and 10 process-bearing
+Activity slots on the standard queue. The combined 12 process-bearing slots at
+the source's 80% CPU quota consume at most 9.6 cores, leaving at least the
+documented 4-core reserve. Host overrides must remain bounded and must not
+increase the combined process-bearing Activity limit beyond the host's
+configured budget. Do not mix `MaxConcurrentXXX` options with Worker tuners.
 
-The 16-core reference profile keeps 50 bounded Workflow Task concurrency on
-the control worker and 12 process-bearing Activity slots on the transcode
-worker (2 high, 10 standard). At the source's 80% CPU quota per process-bearing
-Activity, the aggregate budget is 9.6 cores, leaving at least the documented
-4-core reserve. Host overrides must remain bounded and must not increase the
-combined process-bearing Activity limit beyond the host's configured budget.
-Do not mix `MaxConcurrentXXX` options with Worker tuners.
+Workers register only the Activity types assigned to their queue. Workflow code
+routes each typed Activity kind to exactly one queue; unknown kinds fail closed.
+High and standard workers cannot borrow one another's reserved slots. This
+ensures standard saturation cannot starve probe/callback work, and high
+saturation cannot consume the standard queue's reserved capacity. The control
+queue remains isolated from both.
 
-Temporal priority/fairness is a dispatch policy, not a capacity guarantee.
-The service-level acceptance test must saturate standard work while proving
-Workflow Tasks progress and high-class Activities continue to receive service;
-it must also verify standard work continues to receive a non-zero share. The
-fairness algorithm is best-effort and partition-local, so do not claim a hard
-global dispatch ratio or production SLO from a unit test. The pinned server and
-Go SDK versions must support the selected fields before the worker uses them.
+The saturation integration test must fill the standard queue with long-running
+Activities while proving that high Activities and Workflow Tasks continue to
+complete, then fill the high queue and prove standard Activities still make
+progress. The test uses the pinned self-hosted Temporal service from #722; unit
+routing tests alone are not sufficient acceptance evidence.
 
 The existing Celery path and production dispatch remain unchanged until #693
 passes its independent migration and rollback gates.
