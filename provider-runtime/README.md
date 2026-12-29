@@ -15,13 +15,20 @@ destinations from request metadata.
 - `internal/temporal` defines the versioned, identifier-only workflow
   envelope and deterministic Temporal Workflow/Activity IDs.
 - `internal/config` keeps the Temporal dispatch gate disabled unless
-  `WORKFLOW_TEMPORAL_DISPATCH_ENABLED=true` and every connection
-  setting is present.
+  `WORKFLOW_TEMPORAL_DISPATCH_ENABLED=true` and every connection setting is
+  present. It requires separate
+  `WORKFLOW_TEMPORAL_CONTROL_TASK_QUEUE` and
+  `WORKFLOW_TEMPORAL_TRANSCODE_TASK_QUEUE` values and rejects a shared queue.
 
-The Go worker, state-transition activities, and cgroup-v2 process runner are
-separate implementation steps. This module does not execute media operations.
+The control queue is reserved for Workflow Tasks and the transcode queue for
+media Activities. A saturated transcode queue must not starve Workflow control,
+probe, or callback work. The queue names are explicit deployment configuration,
+not implicit defaults.
+
+The dispatch gate remains default-off. The Go worker, state-transition
+activities, and cgroup-v2 process runner are separate implementation steps.
 Do not enable the Temporal gate until the worker, attempt fencing, cgroup-v2
-runner, recovery tests, and staging acceptance are complete.
+runner, recovery tests, and required acceptance gates are complete.
 
 ## Verification
 
