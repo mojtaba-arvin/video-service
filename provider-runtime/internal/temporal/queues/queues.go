@@ -1,14 +1,17 @@
 // Package queues defines the provider-owned Temporal queue topology.
 // Queue names and activity routing are a versioned internal contract: do not
-// replace the two Activity lanes with Temporal's experimental priority API.
+// replace the three physical queues with Temporal's experimental priority API.
 package queues
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 const (
 	DefaultHighPriorityActivityConcurrency = 2
-	DefaultStandardActivityConcurrency    = 10
-	DefaultProcessActivityConcurrency     = 12
+	DefaultStandardActivityConcurrency     = 10
+	DefaultProcessActivityConcurrency      = 12
 
 	// WorkflowTaskQueue carries Workflow Tasks only.
 	WorkflowTaskQueue = "video-control-queue"
@@ -66,10 +69,10 @@ func QueueForActivity(kind ActivityKind) (string, error) {
 // ValidateActivityConcurrency keeps the two Activity lanes within the process budget.
 func ValidateActivityConcurrency(high, standard, processLimit int) error {
 	if high < 1 || standard < 1 || processLimit < 1 {
-		return fmt.Errorf("Activity concurrency values must be positive")
+		return errors.New("Activity concurrency values must be positive")
 	}
 	if high+standard > processLimit {
-		return fmt.Errorf("high and standard Activity concurrency exceed the process budget")
+		return errors.New("high and standard Activity concurrency exceed the process budget")
 	}
 	return nil
 }
