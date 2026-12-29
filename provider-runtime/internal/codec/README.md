@@ -15,8 +15,8 @@ catalog tied to an immutable worker image and real smoke/corpus evidence.
   present; this is the only production-selectable status;
 - unsupported: never selectable.
 
-Every non-candidate profile must include an immutable image digest and smoke
-evidence digest. Qualified/enabled profiles also require a corpus evidence
+Every verified, qualified, or enabled profile must include an immutable
+image digest and smoke evidence digest. Qualified/enabled profiles also require a corpus evidence
 digest. Hardware profiles must identify their hardware class.
 
 ## Selection order
