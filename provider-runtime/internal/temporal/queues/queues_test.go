@@ -64,3 +64,15 @@ func TestReferenceConcurrencyIsReservedPerQueue(t *testing.T) {
 		t.Fatal("both Activity lanes must retain independent reserved capacity")
 	}
 }
+
+func TestReferenceActivityConcurrencyIsBounded(t *testing.T) {
+	if err := ValidateActivityConcurrency(DefaultHighPriorityActivityConcurrency, DefaultStandardActivityConcurrency, DefaultProcessActivityConcurrency); err != nil {
+		t.Fatalf("reference Activity concurrency is invalid: %v", err)
+	}
+	invalid := [][3]int{{0, 10, 12}, {2, 0, 12}, {2, 10, 0}, {3, 10, 12}, {2, 11, 12}}
+	for _, values := range invalid {
+		if err := ValidateActivityConcurrency(values[0], values[1], values[2]); err == nil {
+			t.Fatalf("expected invalid Activity budget to fail: high=%d standard=%d limit=%d", values[0], values[1], values[2])
+		}
+	}
+}
