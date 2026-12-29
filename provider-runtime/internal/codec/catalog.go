@@ -124,7 +124,7 @@ type Request struct {
 	ImageIdentity string
 	MinimumWidth  int
 	MinimumHeight int
-	RequireTenBit bool
+	RequireTenBit bool // Require at least 10-bit profile precision.
 }
 
 type Resolution struct {
