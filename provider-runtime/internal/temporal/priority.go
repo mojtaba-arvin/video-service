@@ -8,14 +8,14 @@ import (
 type ActivityKind string
 
 const (
-	ActivityProbe      ActivityKind = "probe"
-	ActivityThumbnail  ActivityKind = "thumbnail"
-	ActivityCallback   ActivityKind = "callback"
-	ActivityCleanup    ActivityKind = "cleanup"
+	ActivityProbe       ActivityKind = "probe"
+	ActivityThumbnail   ActivityKind = "thumbnail"
+	ActivityCallback    ActivityKind = "callback"
+	ActivityCleanup     ActivityKind = "cleanup"
 	ActivityPlanOutputs ActivityKind = "plan_outputs"
-	ActivityTranscode  ActivityKind = "transcode"
-	ActivityPackage    ActivityKind = "package"
-	ActivityPublish    ActivityKind = "publish"
+	ActivityTranscode   ActivityKind = "transcode"
+	ActivityPackage     ActivityKind = "package"
+	ActivityPublish     ActivityKind = "publish"
 )
 
 type ActivityClass string
@@ -26,14 +26,13 @@ const (
 )
 
 const (
-	ControlTaskQueue  = "video-control-queue"
-	TranscodeTaskQueue = "video-transcode-queue"
-
-	DefaultPriorityKey       = 3
-	HighFairnessKey          = "transcode-high"
-	StandardFairnessKey      = "transcode-standard"
-	HighFairnessWeight       = float32(2.0)
-	StandardFairnessWeight  = float32(1.0)
+	ControlTaskQueue       = "video-control-queue"
+	TranscodeTaskQueue     = "video-transcode-queue"
+	DefaultPriorityKey     = 3
+	HighFairnessKey        = "transcode-high"
+	StandardFairnessKey    = "transcode-standard"
+	HighFairnessWeight     = float32(2.0)
+	StandardFairnessWeight = float32(1.0)
 )
 
 type DispatchPriority struct {
