@@ -51,7 +51,7 @@ FFmpeg process:
     -p CPUQuota=80% -p MemoryMax=2G -p MemorySwapMax=0 -p TasksMax=256
 ```
 
-**Two Task Queues, not one.** `video-control-queue` carries Workflow Tasks only; `video-transcode-queue` carries all provider Activities. Probe, thumbnail, callback and cleanup Activities use the `transcode-high` fairness key; PlanOutputs, transcode, package and publish use `transcode-standard`. These are weighted service classes within one Activity queue, not additional Task Queues. Concurrency is bounded per Activity type and resource profile.
+**Control and media work are isolated.** `video-control-queue` carries Workflow Tasks only. The Activity plane has two independently bounded Task Queues: `video-transcode-high-queue` for probe, thumbnail, callback and cleanup Activities, and `video-transcode-standard-queue` for PlanOutputs, transcode, package and publish. This is three physical Task Queues across two logical planes. Concurrency is bounded per Activity type and resource profile.
 
 **What is explicitly NOT changing:** gRPC remains the north-south contract; PostgreSQL remains the system of record for product data (Job, Output, Artifact, Event); HLS/DASH/CMAF packaging logic is retained; Python is demoted from orchestration and hot-path scheduling to non-hot-path tooling and migration utilities.
 
@@ -405,7 +405,7 @@ worker.Options{
 
 - **Do not mix `MaxConcurrentXXXTask` options with Worker tuners**; this produces a Worker initialization error.
 - **Poller autoscaling is preferred** over manual poller sizing for the majority of use cases.
-- **Priority handling is Temporal-native, not a custom scheduler.** Keep exactly two Task Queues: `video-control-queue` and `video-transcode-queue`. Within the Activity queue, use the same priority key with `transcode-high` fairness weight 2.0 and `transcode-standard` weight 1.0. This weighted-share policy gives high-class work a larger best-effort dispatch share while preserving a positive standard share; it is not strict preemption or a hard SLA. Fairness is partition-local and probabilistic, so CI must exercise saturation and verify both classes progress.
+- **Do not depend on experimental Task Queue Priority for isolation.** Use separate high and standard Activity Task Queues with independent Worker fleets and reserved concurrency. This is explicit queue-level isolation rather than a custom scheduler or a fairness hint. The Go SDK's native Priority API is experimental in the pinned SDK line, so it is not the production-critical starvation control. CI must saturate each Activity queue independently and prove the other Activity queue and Workflow control queue continue to make progress.
 
 
 ## G. Risks That Remain Real — and Their Exact Mitigations
