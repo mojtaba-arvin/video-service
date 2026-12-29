@@ -9,6 +9,10 @@ This directory contains two different kinds of material. They must not be confus
 - [Architecture authority and contradiction audit](architecture-authority-and-contradiction-audit.md) records the precedence rules and reconciles older documentation.
 - [ADR 0023](../decisions/0023-greenfield-video-intelligence-analysis-engine.md) records the boundary between the separate Analysis Engine and this repository; it is subordinate to the full source document.
 
+## Supplied runtime decision source (non-normative)
+
+- [2026-12-29 supplied engineering decision source](2026-12-29-extreme-speed-low-cost-stability-observability-source.md) preserves the complete submitted document. It is a source record, not a replacement for accepted provider contracts. Where it conflicts with ADRs 0026–0029 or the [Provider Runtime Migration Plan](provider-runtime-migration.md), those accepted provider decisions remain authoritative. In particular, do not enable AV1 as the provider default, replace provider PlanOutputs v2 with the source's NILO-style schema, or weaken Attempt-scoped cgroup and OTel v2 requirements based on this source alone.
+
 ## This repository: external Transcode Provider
 
 - [Transcode Provider vision](vision.md) describes this repository's provider responsibilities only.
