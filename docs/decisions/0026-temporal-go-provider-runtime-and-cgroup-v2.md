@@ -39,8 +39,8 @@ engineering source. The provider owns exactly two Temporal Task Queues:
   keys, not separate Task Queue names.
 
 Both Activity classes use the same middle priority key (3). The high class
-uses fairness key `provider-high` with weight 2.0; the standard class uses
-`provider-standard` with weight 1.0. This is weighted sharing, not strict
+uses fairness key `transcode-high` with weight 2.0; the standard class uses
+`transcode-standard` with weight 1.0. This is weighted sharing, not strict
 preemption: while both classes are backlogged, high receives a larger
 best-effort dispatch share and standard retains a positive share. Do not assign
 different priority keys to the two classes, because strict priority could
