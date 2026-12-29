@@ -158,6 +158,20 @@ func TestHDRRejectsInvalidBitDepthAndDimensionsForAutomaticAndExplicitSelection(
 	}
 }
 
+func TestTenBitRequirementsAcceptHigherBitDepth(t *testing.T) {
+	profile := testProfile("hevc-12bit", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, 3840, 2160, 12)
+	catalog := Catalog{Profiles: []Profile{profile}}
+	for _, request := range []Request{
+		{UseCase: UseCaseHDR4K, ImageIdentity: image},
+		{UseCase: UseCaseHDR4K, RequireTenBit: true, ImageIdentity: image},
+		{UseCase: UseCaseVODQuality, RequireTenBit: true, ImageIdentity: image},
+	} {
+		if _, err := catalog.Resolve(request); err != nil {
+			t.Fatalf("at-least-10-bit profile rejected for request %#v: %v", request, err)
+		}
+	}
+}
+
 func TestQualifiedProfileRequiresCorpusEvidence(t *testing.T) {
 	profile := testProfile("av1", "av1", "libsvtav1", "software", StatusQualified, true, 1920, 1080, 8)
 	profile.CorpusEvidenceSHA256 = ""
