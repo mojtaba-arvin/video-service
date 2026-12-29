@@ -6,6 +6,10 @@ package queues
 import "fmt"
 
 const (
+	DefaultHighPriorityActivityConcurrency = 2
+	DefaultStandardActivityConcurrency    = 10
+	DefaultProcessActivityConcurrency     = 12
+
 	// WorkflowTaskQueue carries Workflow Tasks only.
 	WorkflowTaskQueue = "video-control-queue"
 	// HighPriorityActivityTaskQueue carries short, latency-sensitive Activities.
@@ -57,4 +61,15 @@ func QueueForActivity(kind ActivityKind) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown provider Activity kind %q", kind)
 	}
+}
+
+// ValidateActivityConcurrency keeps the two Activity lanes within the process budget.
+func ValidateActivityConcurrency(high, standard, processLimit int) error {
+	if high < 1 || standard < 1 || processLimit < 1 {
+		return fmt.Errorf("Activity concurrency values must be positive")
+	}
+	if high+standard > processLimit {
+		return fmt.Errorf("high and standard Activity concurrency exceed the process budget")
+	}
+	return nil
 }
