@@ -32,21 +32,21 @@ var imageDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 var evidenceDigestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type Profile struct {
-	ID                  string
-	CodecFamily         string
-	Encoder             string
-	Path                string
-	Preset              string
-	Width               int
-	Height              int
-	BitDepth            int
-	Chroma              string
-	Status              Status
-	Enabled             bool
-	ImageIdentity       string
-	SmokeEvidenceSHA256 string
+	ID                   string
+	CodecFamily          string
+	Encoder              string
+	Path                 string
+	Preset               string
+	Width                int
+	Height               int
+	BitDepth             int
+	Chroma               string
+	Status               Status
+	Enabled              bool
+	ImageIdentity        string
+	SmokeEvidenceSHA256  string
 	CorpusEvidenceSHA256 string
-	HardwareClass       string
+	HardwareClass        string
 }
 
 func (p Profile) Validate() error {
@@ -71,9 +71,7 @@ func (p Profile) Validate() error {
 	if p.Preset == "" || len(p.Preset) > 32 {
 		return errors.New("profile preset is required")
 	}
-	if p.Status != StatusCandidate && p.Status != StatusVerified &&
-		p.Status != StatusQualified && p.Status != StatusEnabled &&
-		p.Status != StatusUnsupported {
+	if p.Status != StatusCandidate && p.Status != StatusVerified && p.Status != StatusQualified && p.Status != StatusEnabled && p.Status != StatusUnsupported {
 		return fmt.Errorf("invalid profile status %q", p.Status)
 	}
 	if p.Status != StatusCandidate && p.Status != StatusUnsupported {
@@ -92,10 +90,7 @@ func (p Profile) Validate() error {
 	if (p.Status == StatusCandidate || p.Status == StatusUnsupported) && p.Enabled {
 		return errors.New("candidate and unsupported profiles cannot be enabled")
 	}
-	expected := map[string]struct {
-		codec string
-		path  string
-	}{
+	expected := map[string]struct{ codec, path string }{
 		"av1_nvenc":  {codec: "av1", path: "hardware"},
 		"libsvtav1":  {codec: "av1", path: "software"},
 		"hevc_nvenc": {codec: "hevc", path: "hardware"},
@@ -123,12 +118,12 @@ func (p Profile) Validate() error {
 }
 
 type Request struct {
-	UseCase          UseCase
-	ExplicitCodec    string
-	Production       bool
-	MinimumWidth     int
-	MinimumHeight    int
-	RequireTenBit    bool
+	UseCase       UseCase
+	ExplicitCodec string
+	Production    bool
+	MinimumWidth  int
+	MinimumHeight int
+	RequireTenBit bool
 }
 
 type Resolution struct {
@@ -147,7 +142,7 @@ func (c Catalog) Validate() error {
 		return errors.New("codec catalog must contain between 1 and 128 profiles")
 	}
 	seen := map[string]bool{}
-	for _, profile := range profiles {
+	for _, profile := range c.Profiles {
 		if err := profile.Validate(); err != nil {
 			return fmt.Errorf("profile %q: %w", profile.ID, err)
 		}
@@ -171,25 +166,17 @@ func (c Catalog) Resolve(request Request) (Resolution, error) {
 	if request.MinimumWidth < 0 || request.MinimumHeight < 0 {
 		return Resolution{}, errors.New("minimum dimensions must not be negative")
 	}
-
 	if request.ExplicitCodec != "" {
-		for _, profile := range c.Profiles {
-			if profile.CodecFamily != request.ExplicitCodec {
+		for _, profile := range profiles {
+			if profile.CodecFamily != request.ExplicitCodec || !eligible(profile, request) || !matchesDimensions(profile, request) {
 				continue
 			}
-			if !eligible(profile, request) || !matchesDimensions(profile, request) {
-				continue
-			}
-			return Resolution{
-				Profile: profile, RequestedCodec: request.ExplicitCodec,
-				SelectedCodec: profile.CodecFamily,
-			}, nil
+			return Resolution{Profile: profile, RequestedCodec: request.ExplicitCodec, SelectedCodec: profile.CodecFamily}, nil
 		}
 		return Resolution{}, fmt.Errorf("explicit codec %q has no eligible verified profile", request.ExplicitCodec)
 	}
-
 	for index, encoder := range order {
-		for _, profile := range c.Profiles {
+		for _, profile := range profiles {
 			if profile.Encoder != encoder || !eligible(profile, request) || !matchesDimensions(profile, request) {
 				continue
 			}
@@ -197,10 +184,7 @@ func (c Catalog) Resolve(request Request) (Resolution, error) {
 			if index > 0 {
 				reason = fmt.Sprintf("preferred encoder unavailable; selected verified fallback %s", encoder)
 			}
-			return Resolution{
-				Profile: profile, RequestedCodec: "", SelectedCodec: profile.CodecFamily,
-				FallbackReason: reason,
-			}, nil
+			return Resolution{Profile: profile, RequestedCodec: "", SelectedCodec: profile.CodecFamily, FallbackReason: reason}, nil
 		}
 	}
 	return Resolution{}, fmt.Errorf("no eligible encoder profile for use case %q", request.UseCase)
