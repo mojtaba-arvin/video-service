@@ -253,6 +253,10 @@ func (r Runner) Run(ctx context.Context, request Request, limits Limits) (Result
 		return result, nil
 	}
 
+	// systemd-run --scope is synchronous: a returned exit status means the
+	// scope command has completed. Timeout/cancellation take the explicit
+	// kill-and-confirm path above.
+	result.TerminationConfirmed = true
 	code := exitCode(runErr)
 	result.ExitCode = code
 	switch code {
