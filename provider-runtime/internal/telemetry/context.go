@@ -82,12 +82,13 @@ type ActivityRootSpan struct {
 }
 
 var activityTypes = map[string]bool{"probe": true, "transcode": true, "package": true, "publish": true, "callback": true, "cleanup": true}
+var workflowTypes = map[string]bool{"vod": true, "live": true, "ingest": true, "maintenance": true}
 
 func NewActivityRootSpan(activityType, workflowType string, requestContext SpanContext) (ActivityRootSpan, error) {
 	if !activityTypes[activityType] {
 		return ActivityRootSpan{}, fmt.Errorf("unsupported Activity type %q", activityType)
 	}
-	if !labelValuePattern.MatchString(workflowType) {
+	if !workflowTypes[workflowType] {
 		return ActivityRootSpan{}, errors.New("workflow type must be a bounded lowercase identifier")
 	}
 	if err := requestContext.Validate(); err != nil {
@@ -162,6 +163,14 @@ func SanitizeAttributes(input map[string]string) map[string]string {
 			}
 		case "tenant.class":
 			if value != "free" && value != "standard" && value != "enterprise" && value != "internal" {
+				continue
+			}
+		case "workflow.type":
+			if !workflowTypes[value] {
+				continue
+			}
+		case "activity.type":
+			if !activityTypes[value] {
 				continue
 			}
 		default:
