@@ -159,7 +159,7 @@ func TestHDRRejectsInvalidBitDepthAndDimensionsForAutomaticAndExplicitSelection(
 }
 
 func TestTenBitRequirementsAcceptHigherBitDepth(t *testing.T) {
-	profile := testProfile("av1-12bit", "av1", "libsvtav1", "software", StatusVerified, true, 3840, 2160, 12)
+	profile := testProfile("hevc-12bit", "hevc", "libx265", "software", StatusVerified, true, 3840, 2160, 12)
 	catalog := Catalog{Profiles: []Profile{profile}}
 	for _, request := range []Request{
 		{UseCase: UseCaseHDR4K, ImageIdentity: image},
@@ -169,6 +169,46 @@ func TestTenBitRequirementsAcceptHigherBitDepth(t *testing.T) {
 		if _, err := catalog.Resolve(request); err != nil {
 			t.Fatalf("at-least-10-bit profile rejected for request %#v: %v", request, err)
 		}
+	}
+}
+
+func TestEncoderBitDepthLimits(t *testing.T) {
+	cases := []struct {
+		name      string
+		codec     string
+		encoder   string
+		path      string
+		bitDepth  int
+		wantError bool
+	}{
+		{name: "SVT-AV1 12-bit is unsupported", codec: "av1", encoder: "libsvtav1", path: "software", bitDepth: 12, wantError: true},
+		{name: "NVENC AV1 12-bit is unsupported", codec: "av1", encoder: "av1_nvenc", path: "hardware", bitDepth: 12, wantError: true},
+		{name: "NVENC HEVC 12-bit is not assumed", codec: "hevc", encoder: "hevc_nvenc", path: "hardware", bitDepth: 12, wantError: true},
+		{name: "H.264 10-bit is unsupported", codec: "h264", encoder: "libx264", path: "software", bitDepth: 10, wantError: true},
+		{name: "x265 HEVC 12-bit is supported", codec: "hevc", encoder: "libx265", path: "software", bitDepth: 12},
+		{name: "SVT-AV1 10-bit is supported", codec: "av1", encoder: "libsvtav1", path: "software", bitDepth: 10},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := testProfile(
+				"bit-depth-profile",
+				tc.codec,
+				tc.encoder,
+				tc.path,
+				StatusVerified,
+				true,
+				3840,
+				2160,
+				tc.bitDepth,
+			)
+			err := profile.Validate()
+			if tc.wantError && err == nil {
+				t.Fatal("expected unsupported encoder bit depth to be rejected")
+			}
+			if !tc.wantError && err != nil {
+				t.Fatalf("supported encoder bit depth rejected: %v", err)
+			}
+		})
 	}
 }
 
