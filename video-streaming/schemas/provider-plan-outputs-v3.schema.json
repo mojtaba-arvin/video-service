@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mojtaba-arvin/video-service/blob/main/video-streaming/schemas/provider-plan-outputs-v3.schema.json",
+  "title": "Provider per-shot PlanOutputs v3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "contract", "model_version", "source_duration_ms", "plans", "plan_digest"],
+  "properties": {
+    "schema_version": {"const": 3},
+    "contract": {"const": "provider.plan_outputs.v3"},
+    "model_version": {"type": "string", "minLength": 1, "maxLength": 64},
+    "source_duration_ms": {"type": "integer", "minimum": 1},
+    "plan_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "plans": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {"$ref": "#/$defs/plan"},
+      "allOf": [
+        {"contains": {"properties": {"plan_type": {"const": "speed_optimized"}}, "required": ["plan_type"]}, "minContains": 1, "maxContains": 1},
+        {"contains": {"properties": {"plan_type": {"const": "storage_optimized"}}, "required": ["plan_type"]}, "minContains": 1, "maxContains": 1}
+      ]
+    }
+  },
+  "$defs": {
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["plan_type", "plan_id", "codec_family", "encoder", "profile_id", "profile_evidence_id", "image_identity", "estimated_output_size_bytes", "estimated_encode_cpu_seconds", "shots", "tco"],
+      "properties": {
+        "plan_type": {"enum": ["speed_optimized", "storage_optimized"]},
+        "plan_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "codec_family": {"enum": ["av1", "hevc", "h264"]},
+        "encoder": {"type": "string", "minLength": 1, "maxLength": 64},
+        "profile_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "profile_evidence_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "image_identity": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "estimated_output_size_bytes": {"type": "integer", "minimum": 1},
+        "estimated_encode_cpu_seconds": {"type": "number", "exclusiveMinimum": 0},
+        "shots": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/shot"}},
+        "tco": {"$ref": "#/$defs/tco"}
+      }
+    },
+    "shot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start_ms", "end_ms", "width", "height", "target_kbps", "encoder", "preset"],
+      "properties": {
+        "start_ms": {"type": "integer", "minimum": 0},
+        "end_ms": {"type": "integer", "minimum": 1},
+        "width": {"type": "integer", "minimum": 2},
+        "height": {"type": "integer", "minimum": 2},
+        "target_kbps": {"type": "integer", "minimum": 1},
+        "encoder": {"type": "string", "minLength": 1, "maxLength": 64},
+        "preset": {"type": "string", "minLength": 1, "maxLength": 32}
+      }
+    },
+    "tco": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["encode_compute_cost", "storage_cost_per_month", "cdn_cost_per_1k_views", "total_cost_first_month_per_1k_views", "currency", "model_version", "unknown_components", "assumptions"],
+      "properties": {
+        "encode_compute_cost": {"type": ["number", "null"], "minimum": 0},
+        "storage_cost_per_month": {"type": ["number", "null"], "minimum": 0},
+        "cdn_cost_per_1k_views": {"type": ["number", "null"], "minimum": 0},
+        "total_cost_first_month_per_1k_views": {"type": ["number", "null"], "minimum": 0},
+        "currency": {"type": "string", "pattern": "^[A-Z]{3}$"},
+        "model_version": {"type": "string", "minLength": 1, "maxLength": 64},
+        "unknown_components": {"type": "array", "uniqueItems": true, "items": {"enum": ["cpu_cost_per_second", "storage_cost_per_gb_month", "cdn_egress_cost_per_gb"]}},
+        "assumptions": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "maxLength": 256}}
+      }
+    }
+  }
+}

@@ -90,3 +90,12 @@ The checked-in JSON Schema and fixtures cover HLS playlists, DASH/custom renditi
 - The Go consumer contract, shared-fixture validator, canonical digest parity, upload-node binding, and PostgreSQL immutable-snapshot reader are under review in PR #696.
 - The Go Temporal worker, state-transition activities, and end-to-end recovery acceptance remain tracked by #688. Temporal dispatch stays disabled; no v2 admission or production cutover is authorized by these implementation slices.
 - Legacy jobs/artifacts remain readable without PlanOutputs backfill. The separate T1.7 Analysis Engine smoke gate remains tracked by #635 and does not stop independent provider-side implementation.
+
+
+## Successor planning contract — 2026-12-29
+
+The immutable provider PlanOutputs v2 document remains the execution-output snapshot: it binds planned upload destinations to the accepted ExecutionPlan and produced Artifact records. It is not the NILO-style per-shot planning response.
+
+The per-shot Pareto response is introduced as a separately versioned `provider.plan_outputs.v3` contract under [Issue #699](https://github.com/mojtaba-arvin/video-service/issues/699). It returns the `speed_optimized` and `storage_optimized` alternatives, shot-level profile assignments and a versioned TCO estimate. The v3 plan ID/digest must be persisted and bound to the selected execution plan before Job admission. Existing v2 documents and accepted Jobs are never reinterpreted or rewritten as v3.
+
+The authenticated MCP planning tool is tracked separately in [Issue #704](https://github.com/mojtaba-arvin/video-service/issues/704). It is read-only and does not create a Job or reserve capacity.
