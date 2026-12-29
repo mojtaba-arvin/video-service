@@ -110,6 +110,54 @@ func TestHDRRequiresTenBit4KAndPrefersHEVC(t *testing.T) {
 	}
 }
 
+func TestExplicitCodecPreservesUseCaseEncoderPreference(t *testing.T) {
+	catalog := Catalog{Profiles: []Profile{
+		testProfile("a-soft", "av1", "libsvtav1", "software", StatusVerified, true, 1920, 1080, 8),
+		testProfile("z-hard", "av1", "av1_nvenc", "hardware", StatusVerified, true, 1920, 1080, 8),
+	}}
+	got, err := catalog.Resolve(Request{UseCase: UseCaseLive, ExplicitCodec: "av1", ImageIdentity: image})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Profile.Encoder != "av1_nvenc" {
+		t.Fatalf("explicit live AV1 must preserve NVENC preference, got %s", got.Profile.Encoder)
+	}
+}
+
+func TestHDRRejectsInvalidBitDepthAndDimensionsForAutomaticAndExplicitSelection(t *testing.T) {
+	cases := []struct {
+		name   string
+		width  int
+		height int
+		depth  int
+	}{
+		{name: "8-bit 4K", width: 3840, height: 2160, depth: 8},
+		{name: "below 4K width", width: 1920, height: 2160, depth: 10},
+		{name: "below 4K height", width: 3840, height: 1080, depth: 10},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			catalog := Catalog{Profiles: []Profile{
+				testProfile("hevc", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, tc.width, tc.height, tc.depth),
+			}}
+			for _, explicit := range []string{"", "hevc"} {
+				_, err := catalog.Resolve(Request{UseCase: UseCaseHDR4K, ExplicitCodec: explicit, ImageIdentity: image})
+				if err == nil {
+					t.Fatalf("expected HDR profile %dx%d %d-bit (explicit=%q) to be rejected", tc.width, tc.height, tc.depth, explicit)
+				}
+			}
+		})
+	}
+	valid := Catalog{Profiles: []Profile{
+		testProfile("hevc-4k-10bit", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, 3840, 2160, 10),
+	}}
+	for _, explicit := range []string{"", "hevc"} {
+		if _, err := valid.Resolve(Request{UseCase: UseCaseHDR4K, ExplicitCodec: explicit, ImageIdentity: image}); err != nil {
+			t.Fatalf("valid 10-bit 4K control rejected (explicit=%q): %v", explicit, err)
+		}
+	}
+}
+
 func TestQualifiedProfileRequiresCorpusEvidence(t *testing.T) {
 	profile := testProfile("av1", "av1", "libsvtav1", "software", StatusQualified, true, 1920, 1080, 8)
 	profile.CorpusEvidenceSHA256 = ""
