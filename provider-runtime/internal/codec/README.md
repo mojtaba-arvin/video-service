@@ -16,8 +16,8 @@ catalog tied to an immutable worker image and real smoke/corpus evidence.
 - unsupported: never selectable.
 
 Every verified, qualified, or enabled profile must include an immutable
-image digest and smoke evidence digest. Qualified/enabled profiles also require a corpus evidence
-digest. Hardware profiles must identify their hardware class.
+image digest and smoke evidence digest. Qualified/enabled profiles also require
+a corpus evidence digest. Hardware profiles must identify their hardware class.
 
 ## Selection order
 
@@ -25,7 +25,7 @@ digest. Hardware profiles must identify their hardware class.
 - VOD quality: SVT-AV1, x265, x264;
 - legacy device: HEVC NVENC, x265, H.264 NVENC, x264;
 - maximum compatibility: H.264 NVENC, x264;
-- HDR 4K: 10-bit 4K HEVC first, then eligible AV1 10-bit profiles.
+- HDR 4K: at least 10-bit 4K HEVC first, then eligible AV1 profiles with at least 10-bit precision.
 
 Automatic fallback is deterministic and returned with a visible reason.
 Explicit codec requests never silently downgrade. If an explicit AV1 request
