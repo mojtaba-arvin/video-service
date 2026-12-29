@@ -10,6 +10,9 @@ func TestWorkerIsDisabledByDefault(t *testing.T) {
 	if cfg.Enabled {
 		t.Fatal("Temporal worker must remain disabled by default")
 	}
+	if cfg.ControlWorkflowConcurrency != 50 || cfg.TranscodeActivityConcurrency != 12 {
+		t.Fatalf("unexpected 16-core reference concurrency: %#v", cfg)
+	}
 }
 
 func TestEnabledWorkerRequiresAllConnectionSettings(t *testing.T) {
@@ -61,5 +64,32 @@ func validEnabledConfig() map[string]string {
 		"WORKFLOW_TEMPORAL_CONTROL_TASK_QUEUE":   "video-control-queue",
 		"WORKFLOW_TEMPORAL_TRANSCODE_TASK_QUEUE": "video-transcode-queue",
 		"WORKFLOW_TEMPORAL_WORKER_IDENTITY":      "worker-test",
+	}
+}
+
+func TestEnabledWorkerAcceptsConcurrencyOverrides(t *testing.T) {
+	values := validEnabledConfig()
+	values["WORKFLOW_TEMPORAL_CONTROL_WORKFLOW_CONCURRENCY"] = "40"
+	values["WORKFLOW_TEMPORAL_TRANSCODE_ACTIVITY_CONCURRENCY"] = "8"
+	cfg, err := LoadFrom(func(key string) string { return values[key] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ControlWorkflowConcurrency != 40 || cfg.TranscodeActivityConcurrency != 8 {
+		t.Fatalf("unexpected concurrency overrides: %#v", cfg)
+	}
+}
+
+func TestEnabledWorkerRejectsInvalidConcurrency(t *testing.T) {
+	for key, value := range map[string]string{
+		"WORKFLOW_TEMPORAL_CONTROL_WORKFLOW_CONCURRENCY": "0",
+		"WORKFLOW_TEMPORAL_CONTROL_WORKFLOW_CONCURRENCY": "not-an-int",
+		"WORKFLOW_TEMPORAL_TRANSCODE_ACTIVITY_CONCURRENCY": "129",
+	} {
+		values := validEnabledConfig()
+		values[key] = value
+		if _, err := LoadFrom(func(name string) string { return values[name] }); err == nil {
+			t.Fatalf("expected invalid concurrency %s=%q to fail", key, value)
+		}
 	}
 }
