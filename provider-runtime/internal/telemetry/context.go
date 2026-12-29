@@ -75,6 +75,7 @@ type SpanLink struct {
 
 type ActivityRootSpan struct {
 	Name       string
+	Kind       string
 	IsRoot     bool
 	Links      []SpanLink
 	Attributes map[string]string
@@ -92,7 +93,7 @@ func NewActivityRootSpan(activityType, workflowType string, requestContext SpanC
 	if err := requestContext.Validate(); err != nil {
 		return ActivityRootSpan{}, err
 	}
-	return ActivityRootSpan{Name: "provider.activity." + activityType, IsRoot: true, Links: []SpanLink{{Context: requestContext, Attributes: map[string]string{"link.type": "temporal.request_context"}}}, Attributes: map[string]string{"span.kind": "internal", "activity.type": activityType, "workflow.type": workflowType}}, nil
+	return ActivityRootSpan{Name: "provider.activity." + activityType, Kind: "internal", IsRoot: true, Links: []SpanLink{{Context: requestContext, Attributes: map[string]string{"link.type": "temporal.request_context"}}}, Attributes: map[string]string{"activity.type": activityType, "workflow.type": workflowType}}, nil
 }
 
 type MetricLabels struct {
