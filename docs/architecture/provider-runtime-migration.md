@@ -53,7 +53,7 @@ Temporal is the provider's target durable orchestrator; Go owns provider Workflo
 
 - Workflow and Activity boundaries for VOD/transcode jobs, stages, attempts, retries, cancellation and terminal reconciliation.
 - Cross-language Python gRPC → Temporal Go handoff: pinned Python client and a versioned bounded JSON envelope containing only provider identifiers and immutable plan digests/references; Go loads plans from PostgreSQL.
-- The two-queue topology and Activity fairness classes defined in ADR 0026: `video-control-queue` for Workflow Tasks and `video-transcode-queue` for Activities, with bounded `provider-high` / `provider-standard` fairness classes.
+- The two-queue topology and Activity fairness classes defined in ADR 0026: `video-control-queue` for Workflow Tasks and `video-transcode-queue` for Activities, with bounded `transcode-high` / `transcode-standard` fairness classes.
 - How provider PostgreSQL Job/Workflow/Stage/Attempt/Artifact state relates to Temporal Workflow IDs, Run IDs, histories and visibility.
 - How existing Celery messages, queued work, in-flight tasks, retries and terminal states are drained or mapped.
 - Idempotency keys, activity retry policy, external-side-effect fencing, heartbeat/checkpoint semantics and worker-loss recovery.
