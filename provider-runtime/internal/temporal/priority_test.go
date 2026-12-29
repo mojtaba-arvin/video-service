@@ -2,82 +2,67 @@ package temporal
 
 import "testing"
 
-func TestActivityRoutesUseExactlyTwoProviderQueues(t *testing.T) {
-	if WorkflowTaskQueue() != "video-control-queue" || TranscodeTaskQueue != "video-transcode-queue" {
-		t.Fatalf("unexpected provider queues: control=%q activity=%q", WorkflowTaskQueue(), TranscodeTaskQueue)
+func TestActivityRoutesUseThreeIsolatedProviderQueues(t *testing.T) {
+	if WorkflowTaskQueue() != "video-control-queue" {
+		t.Fatalf("unexpected Workflow queue: %q", WorkflowTaskQueue())
 	}
-	if WorkflowTaskQueue() == TranscodeTaskQueue {
-		t.Fatal("Workflow and Activity capacity must remain isolated")
+	if HighActivityTaskQueue != "video-transcode-high-queue" || StandardActivityTaskQueue != "video-transcode-standard-queue" {
+		t.Fatalf("unexpected Activity queues: high=%q standard=%q", HighActivityTaskQueue, StandardActivityTaskQueue)
+	}
+	if WorkflowTaskQueue() == HighActivityTaskQueue || WorkflowTaskQueue() == StandardActivityTaskQueue || HighActivityTaskQueue == StandardActivityTaskQueue {
+		t.Fatal("Workflow, high Activity and standard Activity capacity must be isolated")
 	}
 }
 
 func TestActivityKindRoutingIsDeterministic(t *testing.T) {
 	cases := []struct {
-		kind   ActivityKind
-		class  ActivityClass
-		key    string
-		weight float32
+		kind  ActivityKind
+		class ActivityClass
+		queue string
 	}{
-		{ActivityProbe, ActivityClassHigh, HighFairnessKey, HighFairnessWeight},
-		{ActivityThumbnail, ActivityClassHigh, HighFairnessKey, HighFairnessWeight},
-		{ActivityCallback, ActivityClassHigh, HighFairnessKey, HighFairnessWeight},
-		{ActivityCleanup, ActivityClassHigh, HighFairnessKey, HighFairnessWeight},
-		{ActivityPlanOutputs, ActivityClassStandard, StandardFairnessKey, StandardFairnessWeight},
-		{ActivityTranscode, ActivityClassStandard, StandardFairnessKey, StandardFairnessWeight},
-		{ActivityPackage, ActivityClassStandard, StandardFairnessKey, StandardFairnessWeight},
-		{ActivityPublish, ActivityClassStandard, StandardFairnessKey, StandardFairnessWeight},
+		{ActivityProbe, ActivityClassHigh, HighActivityTaskQueue},
+		{ActivityThumbnail, ActivityClassHigh, HighActivityTaskQueue},
+		{ActivityCallback, ActivityClassHigh, HighActivityTaskQueue},
+		{ActivityCleanup, ActivityClassHigh, HighActivityTaskQueue},
+		{ActivityPlanOutputs, ActivityClassStandard, StandardActivityTaskQueue},
+		{ActivityTranscode, ActivityClassStandard, StandardActivityTaskQueue},
+		{ActivityPackage, ActivityClassStandard, StandardActivityTaskQueue},
+		{ActivityPublish, ActivityClassStandard, StandardActivityTaskQueue},
 	}
 	for _, tc := range cases {
 		route, err := RouteActivity(tc.kind)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.kind, err)
 		}
-		if route.TaskQueue != TranscodeTaskQueue || route.Class != tc.class {
+		if route.TaskQueue != tc.queue || route.Class != tc.class {
 			t.Fatalf("%s: unexpected route %#v", tc.kind, route)
 		}
-		if route.Priority.PriorityKey != DefaultPriorityKey || route.Priority.FairnessKey != tc.key || route.Priority.FairnessWeight != tc.weight {
-			t.Fatalf("%s: unexpected priority %#v", tc.kind, route.Priority)
-		}
-		if err := route.Priority.Validate(); err != nil {
-			t.Fatalf("%s: invalid priority: %v", tc.kind, err)
-		}
 	}
 }
 
-func TestFairnessClassesSharePriorityAndKeepStandardShare(t *testing.T) {
-	high, err := RouteActivity(ActivityProbe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	standard, err := RouteActivity(ActivityTranscode)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if high.Priority.PriorityKey != standard.Priority.PriorityKey {
-		t.Fatal("class routing must use the same priority key so fairness can share dispatch")
-	}
-	if high.Priority.FairnessKey == standard.Priority.FairnessKey || high.Priority.FairnessWeight <= standard.Priority.FairnessWeight {
-		t.Fatalf("high class must receive a larger weighted share without eliminating standard work: high=%#v standard=%#v", high.Priority, standard.Priority)
-	}
-	if standard.Priority.FairnessWeight <= 0 {
-		t.Fatal("standard class must retain a positive dispatch share")
-	}
-}
-
-func TestUnknownActivityAndInvalidPriorityFailClosed(t *testing.T) {
+func TestUnknownActivityAndClassFailClosed(t *testing.T) {
 	if _, err := RouteActivity("shell"); err == nil {
 		t.Fatal("unknown Activity kind must not be routed")
 	}
-	invalid := []DispatchPriority{
-		{PriorityKey: 0, FairnessKey: HighFairnessKey, FairnessWeight: 1},
-		{PriorityKey: 6, FairnessKey: HighFairnessKey, FairnessWeight: 1},
-		{PriorityKey: 3, FairnessKey: "", FairnessWeight: 1},
-		{PriorityKey: 3, FairnessKey: HighFairnessKey, FairnessWeight: 0},
-		{PriorityKey: 3, FairnessKey: HighFairnessKey, FairnessWeight: 1001},
+	if _, err := ActivityQueueForClass("unknown"); err == nil {
+		t.Fatal("unknown Activity class must not be routed")
 	}
-	for _, priority := range invalid {
-		if err := priority.Validate(); err == nil {
-			t.Fatalf("expected invalid priority to fail: %#v", priority)
+}
+
+func TestActivityConcurrencyBudgetIsBounded(t *testing.T) {
+	if err := ValidateActivityConcurrency(DefaultHighActivityConcurrency, DefaultStandardActivityConcurrency, DefaultProcessActivityConcurrency); err != nil {
+		t.Fatalf("reference capacity is invalid: %v", err)
+	}
+	invalid := [][3]int{
+		{0, 10, 12},
+		{2, 0, 12},
+		{2, 10, 0},
+		{3, 10, 12},
+		{2, 11, 12},
+	}
+	for _, values := range invalid {
+		if err := ValidateActivityConcurrency(values[0], values[1], values[2]); err == nil {
+			t.Fatalf("expected invalid Activity budget to fail: high=%d standard=%d limit=%d", values[0], values[1], values[2])
 		}
 	}
 }
