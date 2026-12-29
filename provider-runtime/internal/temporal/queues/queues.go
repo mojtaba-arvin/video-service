@@ -20,17 +20,17 @@ const (
 	ActivityProbeVideo        ActivityKind = "probe_video"
 	ActivityGenerateThumbnail ActivityKind = "generate_thumbnail"
 	ActivityCallback          ActivityKind = "callback"
-	ActivityCleanup            ActivityKind = "cleanup"
-	ActivityPlanOutputs        ActivityKind = "plan_outputs"
-	ActivityTranscode          ActivityKind = "transcode"
-	ActivityPackage            ActivityKind = "package"
-	ActivityPublish             ActivityKind = "publish"
+	ActivityCleanup           ActivityKind = "cleanup"
+	ActivityPlanOutputs       ActivityKind = "plan_outputs"
+	ActivityTranscode         ActivityKind = "transcode"
+	ActivityPackage           ActivityKind = "package"
+	ActivityPublish           ActivityKind = "publish"
 )
 
 type ConcurrencyProfile struct {
-	WorkflowTasks           int
-	HighPriorityActivities  int
-	StandardActivities     int
+	WorkflowTasks          int
+	HighPriorityActivities int
+	StandardActivities    int
 }
 
 // ReferenceProfile returns the initial 16-core sizing profile. These are
