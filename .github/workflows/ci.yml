@@ -103,6 +103,14 @@ jobs:
                 runtime_changed=true
                 runtime_qualification_changed=true
                 ;;
+              docs/runbooks/temporal-service-operations.md)
+                docs_changed=true
+                go_runtime_changed=true
+                ;;
+              compose.temporal.yaml|scripts/temporal/*)
+                runtime_changed=true
+                go_runtime_changed=true
+                ;;
               provider-runtime/*|go.mod|go.sum)
                 go_runtime_changed=true
                 ;;
@@ -413,7 +421,16 @@ jobs:
     needs: [detect-changes]
     if: needs.detect-changes.outputs.go_runtime == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
+    env:
+      COMPOSE_PROJECT_NAME: video-service-temporal-ci
+      TEMPORAL_DB_PASSWORD: temporal-ci-only
+      TEMPORAL_NUM_HISTORY_SHARDS: "4"
+      TEMPORAL_ENVIRONMENT: ci
+      TEMPORAL_BACKUP_DIR: ${{ runner.temp }}/temporal-backup
+      TEMPORAL_STOP_SERVER_FOR_BACKUP: "1"
+      TEMPORAL_ALLOW_DESTRUCTIVE_RESTORE: "1"
+      TEMPORAL_SCHEMA_UPGRADE_APPROVED: "1"
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -444,6 +461,89 @@ jobs:
       - name: Run Go static analysis
         working-directory: provider-runtime
         run: go vet ./...
+
+      - name: Validate Temporal Compose model
+        run: docker compose --project-name "$COMPOSE_PROJECT_NAME" -f compose.temporal.yaml config --quiet
+
+      - name: Start pinned Temporal and PostgreSQL services
+        run: docker compose --project-name "$COMPOSE_PROJECT_NAME" -f compose.temporal.yaml up -d
+
+      - name: Wait for Temporal gRPC frontend
+        run: |
+          for attempt in $(seq 1 90); do
+            if nc -z 127.0.0.1 7233; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose --project-name "$COMPOSE_PROJECT_NAME" -f compose.temporal.yaml logs --no-color
+          exit 1
+
+      - name: Prove Workflow, Activity and worker restart
+        working-directory: provider-runtime
+        env:
+          TEMPORAL_INTEGRATION_ADDRESS: 127.0.0.1:7233
+          TEMPORAL_NAMESPACE: video-provider-ci
+          TEMPORAL_TEST_WORKFLOW_ID: video-service-temporal-${{ github.run_id }}-${{ github.run_attempt }}
+        run: go test -race ./internal/temporal -run TestTemporalServiceRoundTrip -count=1
+
+      - name: Create consistent offline backup
+        run: sh scripts/temporal/backup.sh
+
+      - name: Rehearse versioned PostgreSQL schema upgrade
+        run: sh scripts/temporal/upgrade-schema.sh
+
+      - name: Restart Temporal after schema upgrade
+        run: docker compose --project-name "$COMPOSE_PROJECT_NAME" -f compose.temporal.yaml start temporal
+
+      - name: Wait for Temporal after schema upgrade
+        run: |
+          for attempt in $(seq 1 90); do
+            if nc -z 127.0.0.1 7233; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose --project-name "$COMPOSE_PROJECT_NAME" -f compose.temporal.yaml logs --no-color
+          exit 1
+
+      - name: Verify Workflow history survived schema upgrade
+        working-directory: provider-runtime
+        env:
+          TEMPORAL_INTEGRATION_ADDRESS: 127.0.0.1:7233
+          TEMPORAL_NAMESPACE: video-provider-ci
+          TEMPORAL_TEST_WORKFLOW_ID: video-service-temporal-${{ github.run_id }}-${{ github.run_attempt }}
+        run: go test -race ./internal/temporal -run TestTemporalServicePersistenceAfterRestartOrRestore -count=1
+
+      - name: Restore both Temporal databases in disposable CI
+        run: sh scripts/temporal/restore.sh
+
+      - name: Wait for restored Temporal gRPC frontend
+        run: |
+          for attempt in $(seq 1 90); do
+            if nc -z 127.0.0.1 7233; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose --project-name "$COMPOSE_PROJECT_NAME" -f compose.temporal.yaml logs --no-color
+          exit 1
+
+      - name: Verify Workflow history survived backup and restore
+        working-directory: provider-runtime
+        env:
+          TEMPORAL_INTEGRATION_ADDRESS: 127.0.0.1:7233
+          TEMPORAL_NAMESPACE: video-provider-ci
+          TEMPORAL_TEST_WORKFLOW_ID: video-service-temporal-${{ github.run_id }}-${{ github.run_attempt }}
+        run: go test -race ./internal/temporal -run '^TestTemporalServicePersistenceAfterRestartOrRestore -count=1
+
+      - name: Show Temporal logs on failure
+        if: failure()
+        run: docker compose --project-name "$COMPOSE_PROJECT_NAME" -f compose.temporal.yaml logs --no-color
+
+      - name: Tear down disposable Temporal services and database volume
+        if: always()
+        run: docker compose --project-name "$COMPOSE_PROJECT_NAME" -f compose.temporal.yaml down --volumes --remove-orphans
 
   compatibility:
     name: Regression suite (Python 3.12)
