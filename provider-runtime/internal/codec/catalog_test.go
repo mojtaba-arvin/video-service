@@ -1,0 +1,205 @@
+package codec
+
+import (
+	"strings"
+	"testing"
+)
+
+const image = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const smoke = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const corpus = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+func testProfile(id, codec, encoder, path string, status Status, enabled bool, width, height, depth int) Profile {
+	p := Profile{
+		ID: id, CodecFamily: codec, Encoder: encoder, Path: path, Preset: "p5",
+		Width: width, Height: height, BitDepth: depth, Chroma: "4:2:0",
+		Status: status, Enabled: enabled, ImageIdentity: image,
+		SmokeEvidenceSHA256: smoke,
+	}
+	if status == StatusQualified || status == StatusEnabled {
+		p.CorpusEvidenceSHA256 = corpus
+	}
+	if path == "hardware" {
+		p.HardwareClass = "nvidia-l4"
+	}
+	return p
+}
+
+func TestVODQualityPrefersSoftwareAV1(t *testing.T) {
+	catalog := Catalog{Profiles: []Profile{
+		testProfile("h265", "hevc", "libx265", "software", StatusVerified, true, 1920, 1080, 8),
+		testProfile("av1", "av1", "libsvtav1", "software", StatusVerified, true, 1920, 1080, 8),
+	}}
+	got, err := catalog.Resolve(Request{UseCase: UseCaseVODQuality, ImageIdentity: image})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Profile.Encoder != "libsvtav1" || got.FallbackReason != "" {
+		t.Fatalf("unexpected: %#v", got)
+	}
+}
+
+func TestLiveFallsBackToHEVCWhenAV1HardwareIsUnavailable(t *testing.T) {
+	catalog := Catalog{Profiles: []Profile{
+		testProfile("av1-candidate", "av1", "av1_nvenc", "hardware", StatusCandidate, false, 1920, 1080, 8),
+		testProfile("hevc-verified", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, 1920, 1080, 8),
+	}}
+	got, err := catalog.Resolve(Request{UseCase: UseCaseLive, ImageIdentity: image})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Profile.Encoder != "hevc_nvenc" || !strings.Contains(got.FallbackReason, "fallback") {
+		t.Fatalf("unexpected: %#v", got)
+	}
+}
+
+func TestExplicitAV1NeverSilentlyDowngrades(t *testing.T) {
+	catalog := Catalog{Profiles: []Profile{
+		testProfile("hevc", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, 1920, 1080, 8),
+		testProfile("av1-candidate", "av1", "av1_nvenc", "hardware", StatusCandidate, false, 1920, 1080, 8),
+	}}
+	_, err := catalog.Resolve(Request{UseCase: UseCaseLive, ExplicitCodec: "av1", ImageIdentity: image})
+	if err == nil || !strings.Contains(err.Error(), "explicit codec") {
+		t.Fatalf("expected explicit AV1 failure, got %v", err)
+	}
+}
+
+func TestProductionRequiresEnabledAndQualifiedProfile(t *testing.T) {
+	verified := testProfile("av1-verified", "av1", "libsvtav1", "software", StatusVerified, true, 1920, 1080, 8)
+	catalog := Catalog{Profiles: []Profile{verified}}
+	if _, err := catalog.Resolve(Request{UseCase: UseCaseVODQuality, Production: true, ImageIdentity: image}); err == nil {
+		t.Fatal("verified-only profile must not be selected in production")
+	}
+	enabled := testProfile("av1-enabled", "av1", "libsvtav1", "software", StatusEnabled, true, 1920, 1080, 8)
+	catalog = Catalog{Profiles: []Profile{enabled}}
+	if _, err := catalog.Resolve(Request{UseCase: UseCaseVODQuality, Production: true, ImageIdentity: image}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacyAndMaximumCompatibilityPolicies(t *testing.T) {
+	catalog := Catalog{Profiles: []Profile{
+		testProfile("av1", "av1", "libsvtav1", "software", StatusVerified, true, 1920, 1080, 8),
+		testProfile("hevc", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, 1920, 1080, 8),
+		testProfile("h264", "h264", "h264_nvenc", "hardware", StatusVerified, true, 1920, 1080, 8),
+	}}
+	legacy, err := catalog.Resolve(Request{UseCase: UseCaseLegacyDevice, ImageIdentity: image})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compat, err := catalog.Resolve(Request{UseCase: UseCaseMaxCompatibility, ImageIdentity: image})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Profile.Encoder != "hevc_nvenc" || compat.Profile.Encoder != "h264_nvenc" {
+		t.Fatalf("unexpected matrix: %s %s", legacy.Profile.Encoder, compat.Profile.Encoder)
+	}
+}
+
+func TestHDRRequiresTenBit4KAndPrefersHEVC(t *testing.T) {
+	catalog := Catalog{Profiles: []Profile{
+		testProfile("av1-1080", "av1", "av1_nvenc", "hardware", StatusVerified, true, 1920, 1080, 10),
+		testProfile("hevc-4k", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, 3840, 2160, 10),
+	}}
+	got, err := catalog.Resolve(Request{UseCase: UseCaseHDR4K, ImageIdentity: image})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Profile.Encoder != "hevc_nvenc" {
+		t.Fatalf("expected HEVC 10-bit 4K, got %#v", got.Profile)
+	}
+}
+
+func TestExplicitCodecPreservesUseCaseEncoderPreference(t *testing.T) {
+	catalog := Catalog{Profiles: []Profile{
+		testProfile("a-soft", "av1", "libsvtav1", "software", StatusVerified, true, 1920, 1080, 8),
+		testProfile("z-hard", "av1", "av1_nvenc", "hardware", StatusVerified, true, 1920, 1080, 8),
+	}}
+	got, err := catalog.Resolve(Request{UseCase: UseCaseLive, ExplicitCodec: "av1", ImageIdentity: image})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Profile.Encoder != "av1_nvenc" {
+		t.Fatalf("explicit live AV1 must preserve NVENC preference, got %s", got.Profile.Encoder)
+	}
+}
+
+func TestHDRRejectsInvalidBitDepthAndDimensionsForAutomaticAndExplicitSelection(t *testing.T) {
+	cases := []struct {
+		name   string
+		width  int
+		height int
+		depth  int
+	}{
+		{name: "8-bit 4K", width: 3840, height: 2160, depth: 8},
+		{name: "below 4K width", width: 1920, height: 2160, depth: 10},
+		{name: "below 4K height", width: 3840, height: 1080, depth: 10},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			catalog := Catalog{Profiles: []Profile{
+				testProfile("hevc", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, tc.width, tc.height, tc.depth),
+			}}
+			for _, explicit := range []string{"", "hevc"} {
+				_, err := catalog.Resolve(Request{UseCase: UseCaseHDR4K, ExplicitCodec: explicit, ImageIdentity: image})
+				if err == nil {
+					t.Fatalf("expected HDR profile %dx%d %d-bit (explicit=%q) to be rejected", tc.width, tc.height, tc.depth, explicit)
+				}
+			}
+		})
+	}
+	valid := Catalog{Profiles: []Profile{
+		testProfile("hevc-4k-10bit", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, 3840, 2160, 10),
+	}}
+	for _, explicit := range []string{"", "hevc"} {
+		if _, err := valid.Resolve(Request{UseCase: UseCaseHDR4K, ExplicitCodec: explicit, ImageIdentity: image}); err != nil {
+			t.Fatalf("valid 10-bit 4K control rejected (explicit=%q): %v", explicit, err)
+		}
+	}
+}
+
+func TestTenBitRequirementsAcceptHigherBitDepth(t *testing.T) {
+	profile := testProfile("hevc-12bit", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, 3840, 2160, 12)
+	catalog := Catalog{Profiles: []Profile{profile}}
+	for _, request := range []Request{
+		{UseCase: UseCaseHDR4K, ImageIdentity: image},
+		{UseCase: UseCaseHDR4K, RequireTenBit: true, ImageIdentity: image},
+		{UseCase: UseCaseVODQuality, RequireTenBit: true, ImageIdentity: image},
+	} {
+		if _, err := catalog.Resolve(request); err != nil {
+			t.Fatalf("at-least-10-bit profile rejected for request %#v: %v", request, err)
+		}
+	}
+}
+
+func TestQualifiedProfileRequiresCorpusEvidence(t *testing.T) {
+	profile := testProfile("av1", "av1", "libsvtav1", "software", StatusQualified, true, 1920, 1080, 8)
+	profile.CorpusEvidenceSHA256 = ""
+	if err := profile.Validate(); err == nil {
+		t.Fatal("qualified profile without corpus evidence must be rejected")
+	}
+}
+
+func TestCatalogRejectsMismatchedEncoderAndEnabledCandidate(t *testing.T) {
+	profile := testProfile("wrong", "hevc", "av1_nvenc", "hardware", StatusVerified, true, 1920, 1080, 8)
+	if err := profile.Validate(); err == nil {
+		t.Fatal("mismatched encoder family must fail")
+	}
+	profile = testProfile("candidate", "av1", "av1_nvenc", "hardware", StatusCandidate, true, 1920, 1080, 8)
+	if err := profile.Validate(); err == nil {
+		t.Fatal("candidate cannot be enabled")
+	}
+}
+
+func TestStaleImageProfilesAreNotSelected(t *testing.T) {
+	catalog := Catalog{Profiles: []Profile{
+		testProfile("av1", "av1", "libsvtav1", "software", StatusVerified, true, 1920, 1080, 8),
+	}}
+	_, err := catalog.Resolve(Request{
+		UseCase:       UseCaseVODQuality,
+		ImageIdentity: "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+	})
+	if err == nil {
+		t.Fatal("profile evidence from another image must not be selected")
+	}
+}
