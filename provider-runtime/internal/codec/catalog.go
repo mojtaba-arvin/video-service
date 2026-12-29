@@ -90,17 +90,24 @@ func (p Profile) Validate() error {
 	if (p.Status == StatusCandidate || p.Status == StatusUnsupported) && p.Enabled {
 		return errors.New("candidate and unsupported profiles cannot be enabled")
 	}
-	expected := map[string]struct{ codec, path string }{
-		"av1_nvenc":  {codec: "av1", path: "hardware"},
-		"libsvtav1":  {codec: "av1", path: "software"},
-		"hevc_nvenc": {codec: "hevc", path: "hardware"},
-		"libx265":    {codec: "hevc", path: "software"},
-		"h264_nvenc": {codec: "h264", path: "hardware"},
-		"libx264":    {codec: "h264", path: "software"},
+	expected := map[string]struct {
+		codec        string
+		path         string
+		maxBitDepth  int
+	}{
+		"av1_nvenc":  {codec: "av1", path: "hardware", maxBitDepth: 10},
+		"libsvtav1":  {codec: "av1", path: "software", maxBitDepth: 10},
+		"hevc_nvenc": {codec: "hevc", path: "hardware", maxBitDepth: 10},
+		"libx265":    {codec: "hevc", path: "software", maxBitDepth: 12},
+		"h264_nvenc": {codec: "h264", path: "hardware", maxBitDepth: 8},
+		"libx264":    {codec: "h264", path: "software", maxBitDepth: 8},
 	}
 	expectedProfile, supportedEncoder := expected[p.Encoder]
 	if !supportedEncoder || p.CodecFamily != expectedProfile.codec || p.Path != expectedProfile.path {
 		return errors.New("encoder, codec family and execution path do not match the supported profile matrix")
+	}
+	if p.BitDepth > expectedProfile.maxBitDepth {
+		return fmt.Errorf("encoder %q does not support a %d-bit profile", p.Encoder, p.BitDepth)
 	}
 	if p.Chroma != "4:2:0" && p.Chroma != "4:2:2" && p.Chroma != "4:4:4" {
 		return errors.New("profile chroma format must be 4:2:0, 4:2:2 or 4:4:4")
