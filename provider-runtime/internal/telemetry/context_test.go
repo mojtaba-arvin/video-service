@@ -34,7 +34,7 @@ func TestActivityCreatesNewRootWithRequestSpanLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !span.IsRoot || len(span.Links) != 1 || span.Links[0].Context != validParent {
+	if !span.IsRoot || span.Kind != "internal" || len(span.Links) != 1 || span.Links[0].Context != validParent {
 		t.Fatalf("Activity must be a new root linked to request context: %#v", span)
 	}
 	if span.Attributes["workflow.id"] != "" || span.Attributes["activity.id"] != "" {
