@@ -1,0 +1,55 @@
+# Provider PlanOutputs v3 — per-shot Pareto planning
+
+Status: implementation contract under Issue #699. This document describes the first deterministic software slice; it is not a hardware benchmark or production qualification record.
+
+## Contract boundary
+
+- `provider.plan_outputs.v2` remains the immutable execution-output snapshot described by ADR 0027.
+- `provider.plan_outputs.v3` is the separately versioned planning response.
+- A v3 response contains exactly two named alternatives: `speed_optimized` and `storage_optimized`.
+- Each plan contains ordered shot intervals, profile/encoder identity, immutable plan ID, exact image identity, profile evidence ID, estimated output size, estimated compute duration and TCO.
+- The selected plan ID and digest must be persisted and bound to the accepted Job and ExecutionPlan before admission. A plan is advisory until this binding is committed.
+
+## Shot invariants
+
+The planner accepts scene-detection output only when intervals:
+1. start at zero;
+2. are strictly increasing and contiguous;
+3. have positive duration;
+4. contain a finite complexity score in [0, 1]; and
+5. end exactly at the source duration.
+
+The first slice validates these invariants and creates deterministic per-shot assignments. The FFmpeg scene detector, its threshold/version, source-media sampling, and scene-score calibration remain explicit implementation work in #699; the planner must not invent shot boundaries or infer a complexity score when analysis is absent.
+
+## Profile selection
+
+Only an exact-image profile marked both verified and enabled can be selected. The speed alternative prefers `av1_nvenc` and may use `hevc_nvenc` as a deterministic compatibility fallback. The storage alternative requires `libsvtav1`. Explicit unsupported AV1 requests must fail closed; an automatic fallback must record the selected profile and evidence identity.
+
+The current profile evidence is synthetic/test-fixture evidence. It does not qualify a GPU, licensed media corpus, player compatibility, production enablement, or a hardware savings claim.
+
+## Deterministic estimate model
+
+For each shot, the first model version uses:
+
+`bitrate_factor = 0.70 + 0.60 × complexity_score`
+
+`target_kbps = round(profile_base_kbps × bitrate_factor)`
+
+`estimated_output_bytes = target_kbps × 1000 × duration_ms ÷ 8000`
+
+`estimated_compute_seconds = profile_compute_seconds_per_minute × duration_ms ÷ 60000 × bitrate_factor`
+
+These are model estimates, not measured output sizes or benchmark results. The model version is recorded in every response and plan digest. Future calibration must increment the model version.
+
+## TCO
+
+Each plan exposes separate:
+- `encode_compute_cost`: estimated compute duration multiplied by the applicable versioned compute price;
+- `storage_cost_per_month`: estimated output GiB/GB multiplied by the monthly storage price;
+- `cdn_cost_per_1k_views`: estimated output size multiplied by 1000 complete views and the egress price.
+
+The first-month/1000-view total is emitted only when every component is priced. Missing price-card rates remain null and are listed in `unknown_components`; zero is a real price and must not be used to mean unknown. Currency, price-card version and assumptions are mandatory. The provider does not query customer invoices or silently substitute public cloud list prices.
+
+## Completion gates
+
+Software completion still requires FFmpeg scene-detection integration, gRPC PlanOutputs, immutable persistence/read-back, Job/ExecutionPlan binding, MCP integration (#704), deterministic fixtures and regression tests. Representative licensed media, qualified hardware, measured cost economics and any production enablement remain separately evidenced gates (#625, #627, #628).
