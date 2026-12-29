@@ -30,7 +30,7 @@ func TestVODQualityPrefersSoftwareAV1(t *testing.T) {
 		testProfile("h265", "hevc", "libx265", "software", StatusVerified, true, 1920, 1080, 8),
 		testProfile("av1", "av1", "libsvtav1", "software", StatusVerified, true, 1920, 1080, 8),
 	}}
-	got, err := catalog.Resolve(Request{UseCase: UseCaseVODQuality})
+	got, err := catalog.Resolve(Request{UseCase: UseCaseVODQuality, ImageIdentity: image})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestLiveFallsBackToHEVCWhenAV1HardwareIsUnavailable(t *testing.T) {
 		testProfile("av1-candidate", "av1", "av1_nvenc", "hardware", StatusCandidate, false, 1920, 1080, 8),
 		testProfile("hevc-verified", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, 1920, 1080, 8),
 	}}
-	got, err := catalog.Resolve(Request{UseCase: UseCaseLive})
+	got, err := catalog.Resolve(Request{UseCase: UseCaseLive, ImageIdentity: image})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestExplicitAV1NeverSilentlyDowngrades(t *testing.T) {
 		testProfile("hevc", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, 1920, 1080, 8),
 		testProfile("av1-candidate", "av1", "av1_nvenc", "hardware", StatusCandidate, false, 1920, 1080, 8),
 	}}
-	_, err := catalog.Resolve(Request{UseCase: UseCaseLive, ExplicitCodec: "av1"})
+	_, err := catalog.Resolve(Request{UseCase: UseCaseLive, ExplicitCodec: "av1", ImageIdentity: image})
 	if err == nil || !strings.Contains(err.Error(), "explicit codec") {
 		t.Fatalf("expected explicit AV1 failure, got %v", err)
 	}
@@ -67,7 +67,7 @@ func TestExplicitAV1NeverSilentlyDowngrades(t *testing.T) {
 func TestProductionRequiresEnabledAndQualifiedProfile(t *testing.T) {
 	verified := testProfile("av1-verified", "av1", "libsvtav1", "software", StatusVerified, true, 1920, 1080, 8)
 	catalog := Catalog{Profiles: []Profile{verified}}
-	if _, err := catalog.Resolve(Request{UseCase: UseCaseVODQuality, Production: true}); err == nil {
+	if _, err := catalog.Resolve(Request{UseCase: UseCaseVODQuality, Production: true, ImageIdentity: image}); err == nil {
 		t.Fatal("verified-only profile must not be selected in production")
 	}
 	enabled := testProfile("av1-enabled", "av1", "libsvtav1", "software", StatusEnabled, true, 1920, 1080, 8)
@@ -83,11 +83,11 @@ func TestLegacyAndMaximumCompatibilityPolicies(t *testing.T) {
 		testProfile("hevc", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, 1920, 1080, 8),
 		testProfile("h264", "h264", "h264_nvenc", "hardware", StatusVerified, true, 1920, 1080, 8),
 	}}
-	legacy, err := catalog.Resolve(Request{UseCase: UseCaseLegacyDevice})
+	legacy, err := catalog.Resolve(Request{UseCase: UseCaseLegacyDevice, ImageIdentity: image})
 	if err != nil {
 		t.Fatal(err)
 	}
-	compat, err := catalog.Resolve(Request{UseCase: UseCaseMaxCompatibility})
+	compat, err := catalog.Resolve(Request{UseCase: UseCaseMaxCompatibility, ImageIdentity: image})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestHDRRequiresTenBit4KAndPrefersHEVC(t *testing.T) {
 		testProfile("av1-1080", "av1", "av1_nvenc", "hardware", StatusVerified, true, 1920, 1080, 10),
 		testProfile("hevc-4k", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, 3840, 2160, 10),
 	}}
-	got, err := catalog.Resolve(Request{UseCase: UseCaseHDR4K})
+	got, err := catalog.Resolve(Request{UseCase: UseCaseHDR4K, ImageIdentity: image})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,5 +126,18 @@ func TestCatalogRejectsMismatchedEncoderAndEnabledCandidate(t *testing.T) {
 	profile = testProfile("candidate", "av1", "av1_nvenc", "hardware", StatusCandidate, true, 1920, 1080, 8)
 	if err := profile.Validate(); err == nil {
 		t.Fatal("candidate cannot be enabled")
+	}
+}
+
+func TestStaleImageProfilesAreNotSelected(t *testing.T) {
+	catalog := Catalog{Profiles: []Profile{
+		testProfile("av1", "av1", "libsvtav1", "software", StatusVerified, true, 1920, 1080, 8),
+	}}
+	_, err := catalog.Resolve(Request{
+		UseCase: UseCaseVODQuality,
+		ImageIdentity: "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+	})
+	if err == nil {
+		t.Fatal("profile evidence from another image must not be selected")
 	}
 }
