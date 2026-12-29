@@ -25,6 +25,52 @@ The migration must not introduce two competing authorities for Job state, retrie
 - Existing Python/Celery execution workers remain available only to drain Jobs accepted before the migration boundary. The Python gRPC adapter is not an execution worker. Do not add a production bridge that dispatches the same mutating operation through both Celery and Temporal.
 - Preserve the existing versioned public gRPC Transcode Provider contract. The Analysis Engine and other supported clients must not depend on Temporal IDs, histories, task queues or provider-internal database tables.
 
+### 1A. Provider Task Queue topology and weighted Activity classes
+
+Issue #723 resolves the conflicting queue descriptions in the 2026-12-29
+engineering source. The provider owns exactly two Temporal Task Queues:
+
+- `video-control-queue` carries Workflow Tasks only. It never runs media
+  Activities, so a saturated Activity backlog cannot consume Workflow Worker
+  capacity.
+- `video-transcode-queue` carries all provider Activity Tasks. It uses
+  Temporal-native Task Queue priority/fairness metadata for two bounded
+  service classes; `transcode-high` and `transcode-standard` are fairness
+  keys, not separate Task Queue names.
+
+Both Activity classes use the same middle priority key (3). The high class
+uses fairness key `provider-high` with weight 2.0; the standard class uses
+`provider-standard` with weight 1.0. This is weighted sharing, not strict
+preemption: while both classes are backlogged, high receives a larger
+best-effort dispatch share and standard retains a positive share. Do not assign
+different priority keys to the two classes, because strict priority could
+starve standard work under a continuously replenished high backlog.
+
+Route probe, thumbnail, callback and cleanup Activities to the high class.
+Route PlanOutputs, transcode, package and publish Activities to the standard
+class. The mapping is a closed enum; unknown Activity kinds fail closed.
+Fairness keys are fixed provider-owned strings, never tenant IDs, Job IDs or
+caller-controlled values. Do not use these values as metric labels.
+
+The 16-core reference profile keeps 50 bounded Workflow Task concurrency on
+the control worker and 12 process-bearing Activity slots on the transcode
+worker (2 high, 10 standard). At the source's 80% CPU quota per process-bearing
+Activity, the aggregate budget is 9.6 cores, leaving at least the documented
+4-core reserve. Host overrides must remain bounded and must not increase the
+combined process-bearing Activity limit beyond the host's configured budget.
+Do not mix `MaxConcurrentXXX` options with Worker tuners.
+
+Temporal priority/fairness is a dispatch policy, not a capacity guarantee.
+The service-level acceptance test must saturate standard work while proving
+Workflow Tasks progress and high-class Activities continue to receive service;
+it must also verify standard work continues to receive a non-zero share. The
+fairness algorithm is best-effort and partition-local, so do not claim a hard
+global dispatch ratio or production SLO from a unit test. The pinned server and
+Go SDK versions must support the selected fields before the worker uses them.
+
+The existing Celery path and production dispatch remain unchanged until #693
+passes its independent migration and rollback gates.
+
 ### 2. PostgreSQL and Temporal have distinct ownership
 
 PostgreSQL remains the provider's business-state system of record:
