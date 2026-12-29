@@ -19,7 +19,7 @@ The explicit statement in v2 that #613 does not migrate Celery is retained: #613
 
 ## 2. Migration outcome
 
-Move the provider's internal execution orchestration from the Celery-era runtime to a Temporal-based Go runtime, carry forward attempt-scoped cgroup v2 isolation, add a verified AV1 execution capability, adopt the provider-owned versioned PlanOutputs v2 output contract, and standardize provider telemetry on OTel v2.
+Move the provider's internal execution orchestration from the Celery-era runtime to a Temporal-based Go runtime, carry forward attempt-scoped cgroup v2 isolation, make AV1 the preferred target for new provider installations with evidence-gated automatic selection, retain the provider-owned immutable PlanOutputs v2 persistence contract, add a separately versioned NILO-style per-shot Pareto planning/TCO contract, and standardize provider telemetry on OTel v2 with replay-safe trace links.
 
 The migration must preserve:
 
@@ -53,9 +53,9 @@ Do not run the same mutating job through Celery and Temporal concurrently. Any s
 
 ### AV1
 
-AV1 is a target capability, not a default-selection claim. [ADR 0028](../decisions/0028-av1-capability-qualification-and-fallback.md) defines the candidate/verified/qualified/enabled/unsupported states, evidence identity, software/hardware separation and fail-closed fallback. The implementation must maintain an explicit capability/profile matrix for runtime/library versions, bit depth/chroma/profile, rate-control behavior, container/packaging compatibility and decoder/player support.
+AV1 is the preferred/default target for new provider installations, but it is not automatically production-enabled. [ADR 0028](../decisions/0028-av1-capability-qualification-and-fallback.md) defines the candidate/verified/qualified/enabled/unsupported states, evidence identity, software/hardware separation and fail-closed fallback. The implementation must maintain an explicit capability/profile matrix for runtime/library versions, bit depth/chroma/profile, rate-control behavior, container/packaging compatibility and decoder/player support. Existing installations retain their explicitly pinned codec until a reviewed configuration migration is applied. Automatic selection may choose only a verified-and-enabled profile; an explicit unsupported AV1 request fails closed. When the implicit AV1 preference is unavailable, the deterministic compatibility matrix may select a verified-and-enabled HEVC/H.264 profile and must record the fallback reason.
 
-Production selection requires repeated, rights-approved representative media, matched quality targets, player/device compatibility, qualified CPU/GPU measurements, and transparent resource/cost accounting. The existing Sintel pilot is single-source CPU/software evidence only; it is not sufficient to select an AV1 production default or claim savings. Keep current defaults until the independent acceptance is complete.
+Production selection requires repeated, rights-approved representative media, matched quality targets, player/device compatibility, qualified CPU/GPU measurements, and transparent resource/cost accounting. The existing Sintel pilot is single-source CPU/software evidence only; it is not sufficient to select an AV1 production default or claim savings. Keep existing deployed configurations and production flags unchanged. New installations express AV1 as the preferred target, but automatic selection may choose only a verified-and-enabled profile; production qualification and enablement remain blocked on #625 and the relevant staging/host acceptance.
 
 ### PlanOutputs v2
 
@@ -70,9 +70,13 @@ The provider-owned `provider.plan_outputs` v2 contract is defined by [ADR 0027](
 
 The v1 adapter maps existing VOD requests to the v2 document without mutating accepted v1 plans. The schema and fixtures are frozen prerequisites for producer/consumer implementation.
 
+### Per-shot Pareto planning v3
+
+The NILO-style `PlanOutputs` response is a distinct planning contract, not a reinterpretation of provider PlanOutputs v2. [Issue #699](https://github.com/mojtaba-arvin/video-service/issues/699) owns the v3 response with exactly two alternatives (`speed_optimized`, `storage_optimized`), contiguous scene-detected shot intervals, exact verified profile evidence, immutable plan IDs/digests and per-plan TCO. Unknown price-card components remain unknown rather than being represented as zero. The selected v3 plan ID/digest must be persisted and bound to Job admission and the ExecutionPlan. The existing v2 output snapshot and accepted Jobs remain unchanged.
+
 ### OTel v2
 
-The provider's OTel v2 semantic contract is defined by [ADR 0029](../decisions/0029-provider-opentelemetry-v2-contract.md). OTel v2 is the provider's telemetry-contract version, not a required SDK major-version upgrade. Implementation must preserve trace/span boundaries, traceparent propagation across gRPC and Temporal, stable resource attributes, bounded-cardinality metrics, structured redacted logs, error/status mapping, sampling and sensitive-data controls. Job IDs, tenant IDs, URLs, filenames and user-controlled values must not become metric labels. Preserve correlation across the old/new runtime boundary during migration.
+The provider's OTel v2 semantic contract is defined by [ADR 0029](../decisions/0029-provider-opentelemetry-v2-contract.md). OTel v2 is the provider's telemetry-contract version, not a required SDK major-version upgrade. Implementation must preserve trace/span boundaries, validated traceparent propagation across gRPC and Temporal, replay-safe Activity roots connected by span links, stable resource attributes, bounded-cardinality metrics, structured redacted logs, error/status mapping, sampling and sensitive-data controls. Job IDs, tenant IDs, URLs, filenames, raw bitrate values and user-controlled values must not become metric labels. Preserve correlation across the old/new runtime boundary during migration.
 
 ## 4. Phased execution and dependencies
 
@@ -82,11 +86,13 @@ The provider's OTel v2 semantic contract is defined by [ADR 0029](../decisions/0
 | P1 — Contracts and ADRs | Provider target architecture; Temporal/Go state mapping; cgroup v2 worker-isolation contract; provider-owned PlanOutputs v2 schema; AV1 capability matrix; OTel v2 contract; compatibility and rollback decisions | [ADRs 0026–0029](../decisions/README.md), [schema](../../schemas/provider-plan-outputs-v2.schema.json), [contract tests](../../video-streaming/tests/test_provider_plan_outputs_v2_schema.py), fixtures and issue decomposition | P0 |
 | P2 — Temporal/Go and cgroup v2 foundation | Go Temporal Workflow/Activity worker and PostgreSQL mapping; thin Python gRPC ingress routed to Temporal; deterministic Activities, retries, cancellation, recovery, and attempt-scoped cgroup v2 CPU/memory/PID isolation | Full CI exercises Temporal + PostgreSQL + worker kill/restart + duplicate/retry/cancel cases, cgroup v2 admission/limit/termination/cleanup, and evidence upload/read-back for host operations; no production cutover | P1; [#688](https://github.com/mojtaba-arvin/video-service/issues/688) and [#689](https://github.com/mojtaba-arvin/video-service/issues/689) |
 | P3 — PlanOutputs v2 | Versioned output model, producer/consumer adapters, immutable artifact metadata and compatibility tests | Schema compatibility suite, artifact digest/read-back tests, partial/retry/cancel tests | P1; can proceed independently of P2 after schema freeze; [#690](https://github.com/mojtaba-arvin/video-service/issues/690) |
-| P4 — AV1 capability | Reproducible AV1 software/hardware paths, capability discovery, quality and compatibility evidence, explicit fallback | Rights-approved representative corpus, repeated matched-quality results, player/device matrix, qualified hardware evidence | P1; [#691](https://github.com/mojtaba-arvin/video-service/issues/691); qualified hardware/corpus gate #625 |
+| P3b — Per-shot Pareto planning | Versioned NILO-style speed/storage alternatives, deterministic shot segmentation and per-plan TCO estimates | Schema/optimizer tests, deterministic shot fixtures, plan digest/read-back and v2 compatibility suite | P1; [#699](https://github.com/mojtaba-arvin/video-service/issues/699); #690 remains the v2 persistence baseline |
+| P4 — AV1 capability | Reproducible AV1 software/hardware paths, AV1-first new-install preference, capability discovery, deterministic compatibility fallback, quality and compatibility evidence | Exact-image software/hardware profile smoke, rights-approved representative corpus, repeated matched-quality results, player/device matrix and qualified hardware evidence | P1; [#691](https://github.com/mojtaba-arvin/video-service/issues/691); qualified hardware/corpus gate #625 |
 | P5 — OTel v2 | Provider-wide trace, metric and log contracts across gRPC, Temporal, workers, FFmpeg and storage | Collector-backed CI assertions, bounded-cardinality checks, context propagation and redaction tests | P1; integrate with P2/P3/P4; [#692](https://github.com/mojtaba-arvin/video-service/issues/692) |
-| P6 — Controlled migration and cutover | Versioned state/message mapping, drain procedure, canary, rollback and release procedure | Exact-source full CI; staging fault/recovery/alert/rollback acceptance; deployed-host acceptance; immutable release evidence | P2/P3/P5; [#693](https://github.com/mojtaba-arvin/video-service/issues/693); staging/host gates #627/#628; AV1 enablement separately depends on P4/#625; Engine interoperability remains separate under #613/#635 |
+| P6 — Controlled migration and cutover | Versioned state/message mapping, drain procedure, canary, rollback and release procedure | Exact-source full CI; staging fault/recovery/alert/rollback acceptance; deployed-host acceptance; immutable release evidence | P2/P3/P3b/P5; [#693](https://github.com/mojtaba-arvin/video-service/issues/693); staging/host gates #627/#628; AV1 enablement separately depends on P4/#625; Engine interoperability remains separate under #613/#635 |
+| P7 — MCP planning adapter | Add the sixth typed `video_plan_outputs` tool over the shared v3 planning service; retain the five existing authenticated tools | MCP client completes probe → plan → create → get; schema, tenant isolation, read-only planning and plan-digest binding tests pass | P2/P3b/P6; [#704](https://github.com/mojtaba-arvin/video-service/issues/704); PlanOutputs v3 contract #699; existing MCP boundary #76 |
 
-P2–P5 may be developed in parallel only after P1 freezes shared interfaces. Schema, protobuf, database migration, and shared runtime configuration each have one writer at a time. Integrate and rerun affected tests in dependency order.
+P2–P5 and P3b may be developed in parallel only after P1 freezes shared interfaces. P6 depends on the runtime, plan and telemetry acceptance slices; P7 depends on the v3 planning contract and controlled runtime integration. Schema, protobuf, database migration, and shared runtime configuration each have one writer at a time. Schema, protobuf, database migration, and shared runtime configuration each have one writer at a time. Integrate and rerun affected tests in dependency order.
 
 ## 5. CI and evidence requirements
 
@@ -101,7 +107,9 @@ At minimum, the migration CI matrix must cover:
 - Up/down migration safety and old/new state mapping, including mixed-version fixtures and rollback.
 - Existing Python 3.9/3.12 provider compatibility until its retirement is explicitly accepted.
 - gRPC contract compatibility, tenant isolation, auth, idempotency and Submit/Status/Cancel behavior.
-- PlanOutputs schema fixtures, version negotiation, artifact digest/read-back and publication fencing.
+- PlanOutputs v2 schema fixtures, version negotiation, artifact digest/read-back and publication fencing.
+- PlanOutputs v3 deterministic scene segmentation, two-plan Pareto validation, TCO unknown-value semantics, plan ID/digest stability, and v2/v3 compatibility.
+- MCP six-tool schema discovery, tenant isolation, read-only planning, and selected-plan digest binding.
 - FFmpeg/AV1 real-media tests with pinned toolchain and reproducible manifests; quality/compatibility results must identify corpus rights and provenance.
 - OTel collector-backed trace propagation, metric cardinality, error mapping and sensitive-data redaction.
 - Container/image provenance, Dependency Review, documentation links and the required Quality gates aggregate.
@@ -121,7 +129,7 @@ The staging and deployed-host gates #627/#628 constrain production worker cutove
 
 ## 7. Rollout and rollback invariants
 
-- Keep all production feature flags and defaults unchanged until their independent acceptance gates pass.
+- Keep existing deployed configurations and production feature flags unchanged until their independent acceptance gates pass. New-install AV1 preference must remain fail-closed and may select only verified-and-enabled profiles.
 - Do not remove Celery workers, queues, schemas or compatibility paths while any accepted, in-flight, retryable or rollback-relevant work can still depend on them.
 - Define a durable drain boundary and prove no accepted Job can be lost or executed twice across the boundary.
 - Keep publication and callback side effects idempotent and fenced across both runtimes.
@@ -140,9 +148,11 @@ P1 contract decisions are frozen in [ADR 0026](../decisions/0026-temporal-go-pro
 4. [#691](https://github.com/mojtaba-arvin/video-service/issues/691) — AV1 capability discovery, reproducible encoder paths and fail-closed fallback.
 5. [#692](https://github.com/mojtaba-arvin/video-service/issues/692) — OTel v2 instrumentation and telemetry contract.
 6. [#693](https://github.com/mojtaba-arvin/video-service/issues/693) — controlled Celery drain, state reconciliation, canary, rollback and retirement.
+7. [#699](https://github.com/mojtaba-arvin/video-service/issues/699) — versioned per-shot Pareto PlanOutputs v3 and TCO.
+8. [#704](https://github.com/mojtaba-arvin/video-service/issues/704) — sixth typed MCP planning tool.
 
 Each Issue must name its owned interfaces/files, dependencies, tests, operational evidence, and rollback. Do not combine unrelated schema, runtime and rollout changes into one unreviewable PR.
 
 ## 9. Current disposition
 
-This document is a planning baseline only. P0 and the P1 contract/ADR baseline are complete; the provider-owned decisions are recorded in ADRs 0026–0029 and the versioned PlanOutputs v2 schema. [Issue #687](https://github.com/mojtaba-arvin/video-service/issues/687) tracks P1 closeout, while implementation is tracked by [#688](https://github.com/mojtaba-arvin/video-service/issues/688), [#689](https://github.com/mojtaba-arvin/video-service/issues/689), [#690](https://github.com/mojtaba-arvin/video-service/issues/690), [#691](https://github.com/mojtaba-arvin/video-service/issues/691), [#692](https://github.com/mojtaba-arvin/video-service/issues/692) and [#693](https://github.com/mojtaba-arvin/video-service/issues/693). P2–P6 are not implemented or production-ready by virtue of this document. The v0.2.1 Celery-era release remains immutable; the gRPC provider contract remains in force; production flags remain unchanged. The external gates in #625, #627, #628 and #635 remain open until their exact acceptance evidence exists.
+This document is a planning baseline only. P0 and the P1 contract/ADR baseline are complete; the provider-owned decisions are recorded in ADRs 0026–0029 and the versioned PlanOutputs v2 schema. [Issue #687](https://github.com/mojtaba-arvin/video-service/issues/687) tracks P1 closeout, while implementation is tracked by [#688](https://github.com/mojtaba-arvin/video-service/issues/688), [#689](https://github.com/mojtaba-arvin/video-service/issues/689), [#690](https://github.com/mojtaba-arvin/video-service/issues/690), [#691](https://github.com/mojtaba-arvin/video-service/issues/691), [#692](https://github.com/mojtaba-arvin/video-service/issues/692) and [#693](https://github.com/mojtaba-arvin/video-service/issues/693), [#699](https://github.com/mojtaba-arvin/video-service/issues/699) and [#704](https://github.com/mojtaba-arvin/video-service/issues/704). P2–P7 are not implemented or production-ready by virtue of this document. The v0.2.1 Celery-era release remains immutable; the gRPC provider contract remains in force; production flags remain unchanged. The external gates in #625, #627, #628 and #635 remain open until their exact acceptance evidence exists.
