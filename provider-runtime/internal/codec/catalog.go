@@ -89,6 +89,27 @@ func (p Profile) Validate() error {
 			return errors.New("qualified profile requires representative corpus evidence")
 		}
 	}
+	if (p.Status == StatusCandidate || p.Status == StatusUnsupported) && p.Enabled {
+		return errors.New("candidate and unsupported profiles cannot be enabled")
+	}
+	expected := map[string]struct {
+		codec string
+		path  string
+	}{
+		"av1_nvenc":  {codec: "av1", path: "hardware"},
+		"libsvtav1":  {codec: "av1", path: "software"},
+		"hevc_nvenc": {codec: "hevc", path: "hardware"},
+		"libx265":    {codec: "hevc", path: "software"},
+		"h264_nvenc": {codec: "h264", path: "hardware"},
+		"libx264":    {codec: "h264", path: "software"},
+	}
+	expectedProfile, supportedEncoder := expected[p.Encoder]
+	if !supportedEncoder || p.CodecFamily != expectedProfile.codec || p.Path != expectedProfile.path {
+		return errors.New("encoder, codec family and execution path do not match the supported profile matrix")
+	}
+	if p.Chroma != "4:2:0" && p.Chroma != "4:2:2" && p.Chroma != "4:4:4" {
+		return errors.New("profile chroma format must be 4:2:0, 4:2:2 or 4:4:4")
+	}
 	if p.Status == StatusEnabled && !p.Enabled {
 		return errors.New("enabled status requires the provider policy enabled flag")
 	}
@@ -126,7 +147,7 @@ func (c Catalog) Validate() error {
 		return errors.New("codec catalog must contain between 1 and 128 profiles")
 	}
 	seen := map[string]bool{}
-	for _, profile := range c.Profiles {
+	for _, profile := range profiles {
 		if err := profile.Validate(); err != nil {
 			return fmt.Errorf("profile %q: %w", profile.ID, err)
 		}
@@ -146,6 +167,7 @@ func (c Catalog) Resolve(request Request) (Resolution, error) {
 	if err != nil {
 		return Resolution{}, err
 	}
+	profiles := SortedProfiles(c.Profiles)
 	if request.MinimumWidth < 0 || request.MinimumHeight < 0 {
 		return Resolution{}, errors.New("minimum dimensions must not be negative")
 	}
