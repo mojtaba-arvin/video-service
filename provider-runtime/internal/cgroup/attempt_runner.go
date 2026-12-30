@@ -214,16 +214,25 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	defer scopeDir.Close()
 
 	capture := &boundedCapture{limit: 64 * 1024}
+	outputRead, outputWrite, err := os.Pipe()
+	if err != nil {
+		return result, fmt.Errorf("create Attempt output pipe: %w", err)
+	}
+	defer outputRead.Close()
+	defer outputWrite.Close()
+
 	commandArgs := []string{"3", "--", request.Command}
 	commandArgs = append(commandArgs, request.Args...)
 	command := exec.Command(r.config.HelperPath, commandArgs...)
 	command.ExtraFiles = []*os.File{scopeDir}
 	command.Env = sanitizedAttemptEnvironment(request.Env)
-	command.Stdout = capture
-	command.Stderr = capture
+	command.Stdout = outputWrite
+	command.Stderr = outputWrite
 	command.Stdin = nil
 
 	if err := command.Start(); err != nil {
+		_ = outputRead.Close()
+		_ = outputWrite.Close()
 		_ = r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity)
 		if emptyErr := r.waitEmpty(scopePath, identity, r.config.KillTimeout); emptyErr == nil {
 			if verifyErr := verifyAttemptScopeIdentityOnHost(scopePath, identity); verifyErr != nil {
@@ -241,6 +250,14 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		}
 		return result, fmt.Errorf("%w: start helper: %v", ErrAtomicAdmissionUnavailable, err)
 	}
+	_ = outputWrite.Close()
+
+	captureDone := make(chan error, 1)
+	go func() {
+		defer outputRead.Close()
+		_, captureErr := io.Copy(capture, outputRead)
+		captureDone <- captureErr
+	}()
 
 	runContext, cancel := context.WithTimeout(ctx, request.Limits.Timeout)
 	defer cancel()
@@ -249,11 +266,17 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 
 	var waitErr error
 	var cancellation error
+	terminationPendingMarked := false
 	select {
 	case waitErr = <-done:
 	case <-runContext.Done():
 		cancellation = runContext.Err()
-		_ = r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity)
+		if err := r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity); err != nil {
+			_ = r.terminateScope(scopePath, identity)
+			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "termination_state_persist_failed")
+			return result, fmt.Errorf("persist Attempt termination transition before kill: %w", err)
+		}
+		terminationPendingMarked = true
 		killErr := r.terminateScope(scopePath, identity)
 		waitErr, err = waitForHelper(done, command, r.config.KillTimeout)
 		if err != nil {
@@ -266,37 +289,12 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		}
 	}
 
-	output := capture.String()
-	result.Output = output
-	exitCode := exitCodeFromWaitError(waitErr)
-	if exitCode != nil {
-		result.ExitCode = exitCode
-	}
-	if exitCode != nil && *exitCode == 125 && strings.Contains(output, "video-cgroup-exec:") {
-		_ = r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity)
-		if err := r.waitEmpty(scopePath, identity, r.config.KillTimeout); err != nil {
-			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "atomic_admission_scope_not_empty")
-			return result, err
+	if !terminationPendingMarked {
+		if err := r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity); err != nil {
+			_ = r.terminateScope(scopePath, identity)
+			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "termination_state_persist_failed")
+			return result, fmt.Errorf("persist Attempt termination transition: %w", err)
 		}
-		if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
-			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
-			return result, err
-		}
-		if err := r.removeScope(scopePath); err != nil {
-			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "atomic_admission_cleanup_failed")
-			return result, fmt.Errorf("remove unused Attempt cgroup after admission failure: %w", err)
-		}
-		removed = true
-		if err := r.config.Store.MarkAttemptScopeMissing(ctx, identity); err != nil {
-			return result, fmt.Errorf("record unused Attempt cgroup removal: %w", err)
-		}
-		return result, fmt.Errorf("%w: %s", ErrAtomicAdmissionUnavailable, strings.TrimSpace(output))
-	}
-
-	if err := r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity); err != nil {
-		_ = r.terminateScope(scopePath, identity)
-		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "termination_state_persist_failed")
-		return result, fmt.Errorf("persist Attempt termination transition: %w", err)
 	}
 
 	if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
@@ -322,10 +320,38 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		return result, err
 	}
 
-	if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
-		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
-		return result, err
+	select {
+	case captureErr := <-captureDone:
+		if captureErr != nil {
+			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "attempt_output_capture_failed")
+			return result, fmt.Errorf("capture Attempt process output: %w", captureErr)
+		}
+	case <-time.After(r.config.KillTimeout):
+		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "attempt_output_capture_timeout")
+		return result, errors.New("Attempt process output pipe did not close after cgroup became empty")
 	}
+	output := capture.String()
+	result.Output = output
+	exitCode := exitCodeFromWaitError(waitErr)
+	if exitCode != nil {
+		result.ExitCode = exitCode
+	}
+	if exitCode != nil && *exitCode == 125 && strings.Contains(output, "video-cgroup-exec:") {
+		if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
+			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
+			return result, err
+		}
+		if err := r.removeScope(scopePath); err != nil {
+			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "atomic_admission_cleanup_failed")
+			return result, fmt.Errorf("remove unused Attempt cgroup after admission failure: %w", err)
+		}
+		removed = true
+		if err := r.config.Store.MarkAttemptScopeMissing(ctx, identity); err != nil {
+			return result, fmt.Errorf("record unused Attempt cgroup removal: %w", err)
+		}
+		return result, fmt.Errorf("%w: %s", ErrAtomicAdmissionUnavailable, strings.TrimSpace(output))
+	}
+
 	metrics, err := readAttemptCgroupMetrics(scopePath)
 	if err != nil {
 		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "resource_metrics_unavailable")
