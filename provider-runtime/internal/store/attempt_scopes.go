@@ -73,16 +73,16 @@ func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim cgroup.S
 	}
 	defer tx.Rollback()
 
-	var stageState string
+	var stageState, stageJobID string
 	if err := tx.QueryRowContext(ctx, `
-		SELECT status FROM workflow_stages WHERE id = $1 AND workflow_id = $2 FOR UPDATE
-	`, claim.StageID, claim.WorkflowID).Scan(&stageState); err != nil {
+		SELECT status, job_id FROM workflow_stages WHERE id = $1 AND workflow_id = $2 FOR UPDATE
+	`, claim.StageID, claim.WorkflowID).Scan(&stageState, &stageJobID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAttemptNotAdmitted
 		}
 		return fmt.Errorf("lock Attempt Stage for scope registration: %w", err)
 	}
-	if stageState != "PROCESSING" {
+	if stageState != "PROCESSING" || stageJobID != identity.JobID {
 		return ErrAttemptNotAdmitted
 	}
 
@@ -102,16 +102,16 @@ func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim cgroup.S
 		return ErrAttemptLeaseLost
 	}
 
-	var jobState string
+	var jobState, jobWorkflowID string
 	if err := tx.QueryRowContext(ctx, `
-		SELECT state FROM workflow_jobs WHERE id = $1 FOR UPDATE
-	`, claim.JobID).Scan(&jobState); err != nil {
+		SELECT state, workflow_id FROM workflow_jobs WHERE id = $1 FOR UPDATE
+	`, claim.JobID).Scan(&jobState, &jobWorkflowID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAttemptNotAdmitted
 		}
 		return fmt.Errorf("lock Job for scope registration: %w", err)
 	}
-	if jobState != "RUNNING" {
+	if jobState != "RUNNING" || jobWorkflowID != identity.WorkflowID {
 		return ErrAttemptNotAdmitted
 	}
 
