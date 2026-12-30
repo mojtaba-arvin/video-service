@@ -264,7 +264,8 @@ func (s *PostgresStore) ClaimControlAttempt(ctx context.Context, request Attempt
 		UPDATE workflow_workflows
 		SET state = 'RUNNING', updated_at = $1
 		WHERE id = $2 AND state IN ('QUEUED', 'RUNNING')
-	`, now, workflowID)
+		  AND dispatch_enabled IS TRUE AND execution_backend = $3
+	`, now, workflowID, temporalcontract.ExecutionBackend)
 	if err != nil {
 		return AttemptClaim{}, fmt.Errorf("transition Workflow to RUNNING: %w", err)
 	}
