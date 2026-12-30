@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -16,6 +17,63 @@ import (
 )
 
 var (
+	scopeLeaseHashPattern = regexp.MustCompile(`^[0-9a-f]{64}package store
+
+import (
+	"context"
+	"crypto/ed25519"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/mojtaba-arvin/video-service/provider-runtime/internal/cgroup"
+)
+
+)
+	scopeWorkerIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}package store
+
+import (
+	"context"
+	"crypto/ed25519"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/mojtaba-arvin/video-service/provider-runtime/internal/cgroup"
+)
+
+)
+	scopeErrorCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,127}package store
+
+import (
+	"context"
+	"crypto/ed25519"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/mojtaba-arvin/video-service/provider-runtime/internal/cgroup"
+)
+
+)
 	ErrScopeOwnershipConflict = errors.New("Attempt cgroup scope ownership conflicts with durable state")
 	ErrTerminationReceiptConflict = errors.New("Attempt termination receipt conflicts with durable state")
 	ErrScopeReceiptRequired = errors.New("a verified termination receipt is required before cgroup cleanup")
@@ -35,6 +93,9 @@ type AttemptScopeIdentity struct {
 }
 
 func AttemptScopeIdentityForClaim(claim AttemptClaim, device, inode int64, bootID string) (AttemptScopeIdentity, error) {
+	if strings.TrimSpace(claim.LeaseToken) == "" {
+		return AttemptScopeIdentity{}, ErrAttemptLeaseLost
+	}
 	identity := AttemptScopeIdentity{
 		AttemptID: claim.AttemptID, StageID: claim.StageID, WorkflowID: claim.WorkflowID,
 		JobID: claim.JobID, WorkerID: claim.WorkerID, LeaseIdentitySHA256: hashLeaseToken(claim.LeaseToken),
@@ -49,9 +110,9 @@ func AttemptScopeIdentityForClaim(claim AttemptClaim, device, inode int64, bootI
 func validateAttemptScopeIdentity(identity AttemptScopeIdentity) error {
 	if strings.TrimSpace(identity.AttemptID) == "" || strings.TrimSpace(identity.StageID) == "" ||
 		strings.TrimSpace(identity.WorkflowID) == "" || strings.TrimSpace(identity.JobID) == "" ||
-		strings.TrimSpace(identity.WorkerID) == "" || strings.TrimSpace(identity.BootID) == "" ||
+		!scopeWorkerIDPattern.MatchString(identity.WorkerID) || strings.TrimSpace(identity.BootID) == "" ||
 		identity.ScopeID != "attempt-"+identity.AttemptID ||
-		len(identity.LeaseIdentitySHA256) != 64 || identity.Device <= 0 || identity.Inode <= 0 {
+		!scopeLeaseHashPattern.MatchString(identity.LeaseIdentitySHA256) || identity.Device <= 0 || identity.Inode <= 0 {
 		return ErrScopeOwnershipConflict
 	}
 	return nil
@@ -229,7 +290,7 @@ func (s *PostgresStore) PersistAttemptTerminationReceipt(ctx context.Context, en
 }
 
 func (s *PostgresStore) MarkAttemptScopeCleanupPending(ctx context.Context, identity AttemptScopeIdentity, errorCode string) error {
-	if strings.TrimSpace(errorCode) == "" || len(errorCode) > 128 {
+	if !scopeErrorCodePattern.MatchString(errorCode) {
 		return errors.New("scope cleanup error code is invalid")
 	}
 	return s.updateAttemptScopeState(ctx, identity, "RECEIPT_PERSISTED", "CLEANUP_PENDING", errorCode)
@@ -254,9 +315,8 @@ func (s *PostgresStore) MarkAttemptScopeCleanupComplete(ctx context.Context, ide
 	affected, err := result.RowsAffected()
 	if err != nil { return fmt.Errorf("read Attempt scope cleanup result: %w", err) }
 	if affected == 0 {
-		var state string
-		err := s.db.QueryRowContext(ctx, `SELECT state FROM workflow_attempt_scope_ownership WHERE attempt_id = $1`, identity.AttemptID).Scan(&state)
-		if err == nil && state == "CLEANED" { return nil }
+		existing, state, readErr := readAttemptScopeIdentityDB(ctx, s.db, identity.AttemptID)
+		if readErr == nil && sameAttemptScopeIdentity(existing, identity) && state == "CLEANED" { return nil }
 		return ErrScopeReceiptRequired
 	}
 	return nil
@@ -278,9 +338,8 @@ func (s *PostgresStore) updateAttemptScopeState(ctx context.Context, identity At
 	affected, err := result.RowsAffected()
 	if err != nil { return fmt.Errorf("read Attempt scope ownership result: %w", err) }
 	if affected == 0 {
-		var state string
-		err := s.db.QueryRowContext(ctx, `SELECT state FROM workflow_attempt_scope_ownership WHERE attempt_id = $1`, identity.AttemptID).Scan(&state)
-		if err == nil && state == toState { return nil }
+		existing, state, readErr := readAttemptScopeIdentityDB(ctx, s.db, identity.AttemptID)
+		if readErr == nil && sameAttemptScopeIdentity(existing, identity) && state == toState { return nil }
 		return ErrScopeOwnershipConflict
 	}
 	return nil
@@ -293,6 +352,23 @@ func readAttemptScopeIdentity(ctx context.Context, tx *sql.Tx, attemptID string)
 		SELECT attempt_id, stage_id, workflow_id, job_id, worker_id,
 		       lease_identity_sha256, scope_id, scope_device, scope_inode, boot_id, state
 		FROM workflow_attempt_scope_ownership WHERE attempt_id = $1 FOR UPDATE
+	`, attemptID).Scan(
+		&identity.AttemptID, &identity.StageID, &identity.WorkflowID, &identity.JobID,
+		&identity.WorkerID, &identity.LeaseIdentitySHA256, &identity.ScopeID,
+		&identity.Device, &identity.Inode, &identity.BootID, &state,
+	)
+	if errors.Is(err, sql.ErrNoRows) { return identity, "", ErrScopeOwnershipConflict }
+	if err != nil { return identity, "", fmt.Errorf("read Attempt scope ownership: %w", err) }
+	return identity, state, nil
+}
+
+func readAttemptScopeIdentityDB(ctx context.Context, db *sql.DB, attemptID string) (AttemptScopeIdentity, string, error) {
+	var identity AttemptScopeIdentity
+	var state string
+	err := db.QueryRowContext(ctx, `
+		SELECT attempt_id, stage_id, workflow_id, job_id, worker_id,
+		       lease_identity_sha256, scope_id, scope_device, scope_inode, boot_id, state
+		FROM workflow_attempt_scope_ownership WHERE attempt_id = $1
 	`, attemptID).Scan(
 		&identity.AttemptID, &identity.StageID, &identity.WorkflowID, &identity.JobID,
 		&identity.WorkerID, &identity.LeaseIdentitySHA256, &identity.ScopeID,
