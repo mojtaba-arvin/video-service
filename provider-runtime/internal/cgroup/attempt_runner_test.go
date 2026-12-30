@@ -269,4 +269,45 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 	if cancelled.Outcome != "CGROUP_KILL" || store.state(cancelled.Identity.AttemptID) != "CLEANED" {
 		t.Fatalf("cancelled cgroup was not killed, receipted and cleaned: %#v state=%s", cancelled, store.state(cancelled.Identity.AttemptID))
 	}
+
+	cleanupFailure := errors.New("injected cgroup removal failure")
+	cleanupRunner, err := NewAttemptRunner(AttemptRunnerConfig{
+		CgroupRoot: root, HelperPath: helper, ReceiptKeyID: "worker-key-integration",
+		ReceiptPrivateKey: privateKey, ReceiptPublicKeys: publicKeys, Store: store,
+		PollInterval: 25 * time.Millisecond, KillTimeout: 5 * time.Second,
+		RemoveCgroup: func(string) error { return cleanupFailure },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanupClaim := ScopeClaim{
+		AttemptID: fmt.Sprintf("ci-cleanup-%d", time.Now().UnixNano()),
+		JobID: "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
+		WorkerID: "worker-ci", ResourceProfile: "standard", LeaseToken: "lease-ci-cleanup",
+	}
+	cleanupLimits := LimitsForAttempt(1)
+	cleanupLimits.Timeout = 10 * time.Second
+	cleanupResult, cleanupErr := cleanupRunner.Run(context.Background(), AttemptRequest{
+		Claim: cleanupClaim, Command: "/usr/bin/true", Limits: cleanupLimits,
+	})
+	if !errors.Is(cleanupErr, cleanupFailure) {
+		t.Fatalf("expected injected cleanup failure, got result=%#v err=%v", cleanupResult, cleanupErr)
+	}
+	if cleanupResult.Receipt.ReceiptSHA256 == "" || store.state(cleanupResult.Identity.AttemptID) != "CLEANUP_PENDING" {
+		t.Fatalf("cleanup failure did not preserve the verified receipt and pending state: %#v state=%s",
+			cleanupResult, store.state(cleanupResult.Identity.AttemptID))
+	}
+	cleanupPath := filepath.Join(root, cleanupResult.Identity.ScopeID)
+	if _, err := os.Stat(cleanupPath); err != nil {
+		t.Fatalf("cleanup failure unexpectedly removed the cgroup: %v", err)
+	}
+	if err := os.Remove(cleanupPath); err != nil {
+		t.Fatalf("simulate successful supervisor cleanup: %v", err)
+	}
+	if err := store.MarkAttemptScopeCleanupComplete(context.Background(), cleanupResult.Identity); err != nil {
+		t.Fatalf("reconcile cleanup after restart: %v", err)
+	}
+	if store.state(cleanupResult.Identity.AttemptID) != "CLEANED" {
+		t.Fatal("cleanup recovery did not reach CLEANED")
+	}
 }
