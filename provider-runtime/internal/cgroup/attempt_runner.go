@@ -319,6 +319,10 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_not_empty")
 		return result, err
 	}
+	if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
+		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
+		return result, err
+	}
 
 	select {
 	case captureErr := <-captureDone:
