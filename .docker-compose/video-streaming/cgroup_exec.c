@@ -16,15 +16,29 @@
  * CLONE_INTO_CGROUP. There is deliberately no fork-then-write-cgroup.procs
  * fallback: if the kernel cannot provide atomic admission, execution fails.
  */
+static void report_admission(int descriptor, const char *status) {
+    (void)write(descriptor, status, strlen(status));
+    (void)close(descriptor);
+}
+
 int main(int argc, char **argv) {
     char *end = NULL;
     long cgroup_fd;
+    long admission_fd;
     struct clone_args args;
     pid_t child;
     int status;
 
-    if (argc < 4 || strcmp(argv[2], "--") != 0) {
+    if (argc < 5 || strcmp(argv[3], "--") != 0) {
         (void)fprintf(stderr, "video-cgroup-exec: invalid arguments\n");
+        return 125;
+    }
+
+    errno = 0;
+    admission_fd = strtol(argv[2], &end, 10);
+    if (errno != 0 || end == argv[2] || *end != '\0' ||
+        admission_fd < 0 || admission_fd > INT32_MAX) {
+        (void)fprintf(stderr, "video-cgroup-exec: invalid admission descriptor\n");
         return 125;
     }
 
@@ -32,6 +46,7 @@ int main(int argc, char **argv) {
     cgroup_fd = strtol(argv[1], &end, 10);
     if (errno != 0 || end == argv[1] || *end != '\0' ||
         cgroup_fd < 0 || cgroup_fd > INT32_MAX) {
+        report_admission((int)admission_fd, "REJECTED\n");
         (void)fprintf(stderr, "video-cgroup-exec: invalid cgroup descriptor\n");
         return 125;
     }
@@ -43,6 +58,7 @@ int main(int argc, char **argv) {
 
     child = (pid_t)syscall(SYS_clone3, &args, sizeof(args));
     if (child < 0) {
+        report_admission((int)admission_fd, "REJECTED\n");
         (void)fprintf(stderr, "video-cgroup-exec: atomic cgroup launch failed: %s\n",
                        strerror(errno));
         return 125;
@@ -50,9 +66,12 @@ int main(int argc, char **argv) {
 
     if (child == 0) {
         (void)close((int)cgroup_fd);
-        execvp(argv[3], &argv[3]);
+        (void)close((int)admission_fd);
+        execvp(argv[4], &argv[4]);
         _exit(errno == ENOENT ? 127 : 126);
     }
+
+    report_admission((int)admission_fd, "ADMITTED\n");
 
     while (waitpid(child, &status, 0) < 0) {
         if (errno == EINTR) {
@@ -62,7 +81,6 @@ int main(int argc, char **argv) {
                        strerror(errno));
         return 125;
     }
-
     if (WIFEXITED(status)) {
         return WEXITSTATUS(status);
     }
