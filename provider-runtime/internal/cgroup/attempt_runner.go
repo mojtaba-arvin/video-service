@@ -208,6 +208,10 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	if err := command.Start(); err != nil {
 		_ = r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity)
 		if emptyErr := r.waitEmpty(scopePath, identity, r.config.KillTimeout); emptyErr == nil {
+			if verifyErr := verifyAttemptScopeIdentityOnHost(scopePath, identity); verifyErr != nil {
+				_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
+				return result, verifyErr
+			}
 			if removeErr := os.Remove(scopePath); removeErr == nil {
 				removed = true
 				_ = r.config.Store.MarkAttemptScopeMissing(ctx, identity)
@@ -252,8 +256,12 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	}
 	if exitCode != nil && *exitCode == 125 && strings.Contains(output, "video-cgroup-exec:") {
 		_ = r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity)
-		if err := r.waitEmpty(scopePath, r.config.KillTimeout); err != nil {
+		if err := r.waitEmpty(scopePath, identity, r.config.KillTimeout); err != nil {
 			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "atomic_admission_scope_not_empty")
+			return result, err
+		}
+		if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
+			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
 			return result, err
 		}
 		if err := os.Remove(scopePath); err != nil {
@@ -268,18 +276,22 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	}
 
 	if err := r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity); err != nil {
-		_ = r.terminateScope(scopePath)
+		_ = r.terminateScope(scopePath, identity)
 		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "termination_state_persist_failed")
 		return result, fmt.Errorf("persist Attempt termination transition: %w", err)
 	}
 
+	if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
+		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
+		return result, err
+	}
 	populated, err := cgroupPopulated(scopePath)
 	if err != nil {
 		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "cgroup_events_unavailable")
 		return result, fmt.Errorf("read Attempt cgroup population: %w", err)
 	}
 	if populated {
-		if err := r.terminateScope(scopePath); err != nil {
+		if err := r.terminateScope(scopePath, identity); err != nil {
 			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "descendant_termination_failed")
 			return result, err
 		}
@@ -287,11 +299,15 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 			cancellation = errors.New("Attempt cgroup retained descendant processes after leader exit")
 		}
 	}
-	if err := r.waitEmpty(scopePath, r.config.KillTimeout); err != nil {
+	if err := r.waitEmpty(scopePath, identity, r.config.KillTimeout); err != nil {
 		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_not_empty")
 		return result, err
 	}
 
+	if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
+		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
+		return result, err
+	}
 	metrics, err := readAttemptCgroupMetrics(scopePath)
 	if err != nil {
 		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "resource_metrics_unavailable")
@@ -334,6 +350,9 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 
 	if err := r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, ""); err != nil {
 		return result, fmt.Errorf("record Attempt cgroup cleanup pending: %w", err)
+	}
+	if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
+		return result, fmt.Errorf("verify Attempt cgroup before removal: %w", err)
 	}
 	if err := os.Remove(scopePath); err != nil {
 		return result, fmt.Errorf("remove empty Attempt cgroup: %w", err)
