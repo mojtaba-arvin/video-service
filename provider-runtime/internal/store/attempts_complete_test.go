@@ -335,7 +335,14 @@ func TestFailControlAttemptDoesNotOverwriteValidatedStage(t *testing.T) {
 	claim := completionClaim()
 	now := time.Now().UTC()
 	mock.ExpectBegin()
-	expectCompletionRows(mock, claim, "VALIDATED", hashLeaseToken(claim.LeaseToken), now.Add(-20*time.Second), now.Add(time.Minute))
+	mock.ExpectQuery("SELECT status, version FROM workflow_stages").WithArgs(claim.StageID, claim.WorkflowID).
+		WillReturnRows(sqlmock.NewRows([]string{"status", "version"}).AddRow("VALIDATED", int64(4)))
+	mock.ExpectQuery("SELECT state, started_at, lease_token_hash, lease_expires_at").WithArgs(claim.AttemptID, claim.StageID).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"state", "started_at", "lease_token_hash", "lease_expires_at", "lease_owner", "execution_ref",
+		}).AddRow("RUNNING", now.Add(-20*time.Second), hashLeaseToken(claim.LeaseToken), now.Add(time.Minute), claim.WorkerID, claim.ExecutionRef))
+	mock.ExpectQuery("SELECT state FROM workflow_jobs").WithArgs(claim.JobID).
+		WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow("RUNNING"))
 	mock.ExpectRollback()
 
 	err = (&PostgresStore{db: db}).FailControlAttempt(context.Background(), ControlAttemptFailure{
