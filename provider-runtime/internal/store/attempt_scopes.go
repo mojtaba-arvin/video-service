@@ -271,9 +271,40 @@ func (s *PostgresStore) MarkAttemptScopeCleanupPending(ctx context.Context, iden
 }
 
 func (s *PostgresStore) MarkAttemptScopeMissing(ctx context.Context, identity AttemptScopeIdentity) error {
-	return s.updateAttemptScopeStateAny(ctx, identity,
-		[]string{"REGISTERED", "TERMINATION_PENDING", "RECEIPT_PERSISTED", "CLEANUP_PENDING"},
-		"MISSING", "scope_missing")
+	if s == nil || s.db == nil {
+		return errors.New("PostgreSQL store is required")
+	}
+	if err := validateAttemptScopeIdentity(identity); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE workflow_attempt_scope_ownership
+		SET state = 'MISSING', updated_at = $1, last_error_code = 'scope_missing'
+		WHERE attempt_id = $2 AND worker_id = $3 AND lease_identity_sha256 = $4
+		  AND scope_id = $5 AND scope_device = $6 AND scope_inode = $7 AND boot_id = $8
+		  AND state IN ('REGISTERED', 'TERMINATION_PENDING', 'CLEANUP_PENDING')
+		  AND NOT EXISTS (
+			SELECT 1 FROM workflow_attempt_termination_receipts AS receipt
+			WHERE receipt.attempt_id = workflow_attempt_scope_ownership.attempt_id
+		  )
+	`, now, identity.AttemptID, identity.WorkerID, identity.LeaseIdentitySHA256,
+		identity.ScopeID, identity.Device, identity.Inode, identity.BootID)
+	if err != nil {
+		return fmt.Errorf("mark absent Attempt scope: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("read absent Attempt scope result: %w", err)
+	}
+	if affected == 0 {
+		existing, state, readErr := readAttemptScopeIdentityDB(ctx, s.db, identity.AttemptID)
+		if readErr == nil && sameAttemptScopeIdentity(existing, identity) && state == "MISSING" {
+			return nil
+		}
+		return ErrScopeOwnershipConflict
+	}
+	return nil
 }
 
 func (s *PostgresStore) MarkAttemptScopeScanFailed(ctx context.Context, identity AttemptScopeIdentity, errorCode string, retryAfter time.Duration) error {
