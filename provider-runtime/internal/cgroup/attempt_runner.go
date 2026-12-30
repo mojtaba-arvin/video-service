@@ -137,6 +137,12 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	if err := validateAttemptRequest(request); err != nil {
 		return result, err
 	}
+	if ctx == nil || ctx.Err() != nil {
+		if ctx == nil {
+			return result, errors.New("Attempt execution context is required")
+		}
+		return result, ctx.Err()
+	}
 	if err := VerifyDelegatedCgroupV2Root(r.config.CgroupRoot); err != nil {
 		return result, err
 	}
@@ -583,7 +589,10 @@ func attemptResultErrorCode(waitErr, cancellation error, metrics map[string]int6
 		if errors.Is(cancellation, context.DeadlineExceeded) {
 			return "execution_timeout"
 		}
-		return "execution_cancelled"
+		if errors.Is(cancellation, context.Canceled) {
+			return "execution_cancelled"
+		}
+		return "orphan_process_killed"
 	}
 	if waitErr != nil {
 		return "process_exit"
