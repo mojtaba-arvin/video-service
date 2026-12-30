@@ -244,4 +244,3 @@ func TestAttemptScopeIdentityRejectsMalformedWorkerAndLeaseHash(t *testing.T) {
 		t.Fatal("expected non-canonical lease hash rejection")
 	}
 }
-
