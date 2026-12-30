@@ -228,15 +228,17 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := func(suffix, command string, args []string, parent context.Context) (AttemptResult, error) {
+	runWithLimits := func(suffix, command string, args []string, parent context.Context, limits Limits) (AttemptResult, error) {
 		claim := ScopeClaim{
 			AttemptID: fmt.Sprintf("ci-%s-%d", suffix, time.Now().UnixNano()),
 			JobID: "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
 			WorkerID: "worker-ci", ResourceProfile: "standard", LeaseToken: "lease-ci-" + suffix,
 		}
-		limits := LimitsForAttempt(1)
 		limits.Timeout = 10 * time.Second
 		return runner.Run(parent, AttemptRequest{Claim: claim, Command: command, Args: args, Limits: limits})
+	}
+	run := func(suffix, command string, args []string, parent context.Context) (AttemptResult, error) {
+		return runWithLimits(suffix, command, args, parent, LimitsForAttempt(1))
 	}
 
 	normal, err := run("normal", "/usr/bin/true", nil, context.Background())
@@ -268,6 +270,39 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 	}
 	if cancelled.Outcome != "CGROUP_KILL" || store.state(cancelled.Identity.AttemptID) != "CLEANED" {
 		t.Fatalf("cancelled cgroup was not killed, receipted and cleaned: %#v state=%s", cancelled, store.state(cancelled.Identity.AttemptID))
+	}
+
+	cpuLimits := LimitsForAttempt(1)
+	cpuLimits.CPUQuotaPercent = 10
+	cpuLimits.MemoryMaxBytes = 512 << 20
+	cpuResult, cpuErr := runWithLimits("cpu-limit", "/usr/bin/python3",
+		[]string{"-c", "import time; end=time.monotonic()+1.0; x=0\nwhile time.monotonic()<end: x+=1"},
+		context.Background(), cpuLimits)
+	if cpuErr != nil {
+		t.Fatalf("CPU-limited Attempt: result=%#v err=%v", cpuResult, cpuErr)
+	}
+	if cpuResult.Metrics["cpu_nr_throttled"] == 0 || cpuResult.Metrics["cpu_throttled_usec"] == 0 {
+		t.Fatalf("CPU quota did not produce observable throttling counters: %#v", cpuResult.Metrics)
+	}
+
+	pidsLimits := LimitsForAttempt(1)
+	pidsLimits.TasksMax = 4
+	pidsResult, pidsErr := runWithLimits("pids-limit", "/usr/bin/python3",
+		[]string{"-c", "import os,time; children=[]\nfor i in range(32):\n try: pid=os.fork()\n except OSError: break\n if pid==0: time.sleep(0.1); os._exit(0)\n children.append(pid)\nfor pid in children: os.waitpid(pid,0)"},
+		context.Background(), pidsLimits)
+	if !errors.As(pidsErr, &executionError) || executionError.Code != "pids_limit_exceeded" ||
+		pidsResult.Metrics["pids_max_events"] == 0 {
+		t.Fatalf("PID limit was not enforced and mapped: result=%#v err=%v", pidsResult, pidsErr)
+	}
+
+	memoryLimits := LimitsForAttempt(1)
+	memoryLimits.MemoryMaxBytes = 128 << 20
+	memoryResult, memoryErr := runWithLimits("memory-limit", "/usr/bin/python3",
+		[]string{"-c", "payload=bytearray(256*1024*1024)\nfor i in range(0,len(payload),4096): payload[i]=1"},
+		context.Background(), memoryLimits)
+	if !errors.As(memoryErr, &executionError) || executionError.Code != "memory_limit_exceeded" ||
+		memoryResult.Metrics["memory_oom_kill_events"] == 0 {
+		t.Fatalf("memory limit was not enforced and mapped: result=%#v err=%v", memoryResult, memoryErr)
 	}
 
 	cleanupFailure := errors.New("injected cgroup removal failure")
