@@ -348,7 +348,7 @@ func TestRunnerUsesSystemdOOMResultWhenCgroupWasRemoved(t *testing.T) {
 	}
 	executor := &fakeExecutor{
 		runErr: signalErr,
-		output: []byte("LoadState=loaded\nActiveState=failed\nControlGroup=/removed.scope\nResult=oom-kill\n"),
+		output: []byte("LoadState=loaded\nActiveState=failed\nControlGroup=\nResult=oom-kill\n"),
 	}
 	req := Request{WorkflowID: "workflow", ActivityID: "encode", Attempt: 1, Command: "/usr/bin/ffmpeg"}
 	limits, _ := LimitsForAttempt(1)
