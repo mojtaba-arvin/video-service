@@ -121,7 +121,7 @@ func TestRegisterAttemptScopeRejectsStaleLeaseAndControlProfile(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"state", "lease_token_hash", "lease_expires_at", "lease_owner"}).
 			AddRow("RUNNING", identity.LeaseIdentitySHA256, time.Now().UTC().Add(-time.Minute), claim.WorkerID))
 	mock.ExpectRollback()
-	if err := (&PostgresStore{db: db}).RegisterAttemptScope(context.Background(), claim, identity); !errors.Is(err, ErrAttemptLeaseLost) {
+	if err := (&PostgresStore{db: db}).RegisterAttemptScope(context.Background(), claim.CgroupScopeClaim(), identity); !errors.Is(err, ErrAttemptLeaseLost) {
 		t.Fatalf("expected stale lease rejection, got %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -129,7 +129,7 @@ func TestRegisterAttemptScopeRejectsStaleLeaseAndControlProfile(t *testing.T) {
 	}
 
 	claim.ResourceProfile = "control"
-	if err := (&PostgresStore{db: db}).RegisterAttemptScope(context.Background(), claim, identity); !errors.Is(err, ErrCgroupAdmissionRequired) {
+	if err := (&PostgresStore{db: db}).RegisterAttemptScope(context.Background(), claim.CgroupScopeClaim(), identity); !errors.Is(err, ErrCgroupAdmissionRequired) {
 		t.Fatalf("expected control-profile rejection, got %v", err)
 	}
 }
