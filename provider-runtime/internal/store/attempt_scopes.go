@@ -267,7 +267,75 @@ func (s *PostgresStore) MarkAttemptScopeCleanupPending(ctx context.Context, iden
 	if !scopeErrorCodePattern.MatchString(errorCode) {
 		return errors.New("scope cleanup error code is invalid")
 	}
-	return s.updateAttemptScopeState(ctx, identity, "RECEIPT_PERSISTED", "CLEANUP_PENDING", errorCode)
+	return s.updateAttemptScopeStateAny(ctx, identity, []string{"TERMINATION_PENDING", "RECEIPT_PERSISTED"}, "CLEANUP_PENDING", errorCode)
+}
+
+func (s *PostgresStore) MarkAttemptScopeMissing(ctx context.Context, identity AttemptScopeIdentity) error {
+	return s.updateAttemptScopeStateAny(ctx, identity,
+		[]string{"REGISTERED", "TERMINATION_PENDING", "RECEIPT_PERSISTED", "CLEANUP_PENDING"},
+		"MISSING", "scope_missing")
+}
+
+func (s *PostgresStore) MarkAttemptScopeScanFailed(ctx context.Context, identity AttemptScopeIdentity, errorCode string, retryAfter time.Duration) error {
+	if !scopeErrorCodePattern.MatchString(errorCode) || retryAfter < time.Second || retryAfter > 24*time.Hour {
+		return errors.New("scope scan retry parameters are invalid")
+	}
+	if err := validateAttemptScopeIdentity(identity); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE workflow_attempt_scope_ownership
+		SET scan_attempted_at = $1, scan_retry_after = $2, last_error_code = $3, updated_at = $1
+		WHERE attempt_id = $4 AND worker_id = $5 AND lease_identity_sha256 = $6
+		  AND scope_id = $7 AND scope_device = $8 AND scope_inode = $9 AND boot_id = $10
+		  AND state NOT IN ('CLEANED', 'MISSING')
+	`, now, now.Add(retryAfter), errorCode, identity.AttemptID, identity.WorkerID,
+		identity.LeaseIdentitySHA256, identity.ScopeID, identity.Device, identity.Inode, identity.BootID)
+	if err != nil {
+		return fmt.Errorf("record Attempt scope scan failure: %w", err)
+	}
+	return nil
+}
+
+func (s *PostgresStore) ListAttemptScopes(ctx context.Context, workerID string, limit int) ([]AttemptScopeRecord, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("PostgreSQL store is required")
+	}
+	if !scopeWorkerIDPattern.MatchString(workerID) || limit < 1 || limit > 1000 {
+		return nil, errors.New("scope scan worker identity and bounded limit are required")
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT attempt_id, stage_id, workflow_id, job_id, worker_id,
+		       lease_identity_sha256, scope_id, scope_device, scope_inode, boot_id,
+		       state, scan_retry_after, last_error_code
+		FROM workflow_attempt_scope_ownership
+		WHERE worker_id = $1 AND state NOT IN ('CLEANED', 'MISSING')
+		  AND (scan_retry_after IS NULL OR scan_retry_after <= $2)
+		ORDER BY registered_at, id
+		LIMIT $3
+	`, workerID, time.Now().UTC(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list Attempt scope ownership: %w", err)
+	}
+	defer rows.Close()
+	var records []AttemptScopeRecord
+	for rows.Next() {
+		var record AttemptScopeRecord
+		if err := rows.Scan(
+			&record.Identity.AttemptID, &record.Identity.StageID, &record.Identity.WorkflowID,
+			&record.Identity.JobID, &record.Identity.WorkerID, &record.Identity.LeaseIdentitySHA256,
+			&record.Identity.ScopeID, &record.Identity.Device, &record.Identity.Inode,
+			&record.Identity.BootID, &record.State, &record.ScanRetryAfter, &record.LastErrorCode,
+		); err != nil {
+			return nil, fmt.Errorf("scan Attempt scope ownership: %w", err)
+		}
+		records = append(records, record)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate Attempt scope ownership: %w", err)
+	}
+	return records, nil
 }
 
 func (s *PostgresStore) MarkAttemptScopeCleanupComplete(ctx context.Context, identity AttemptScopeIdentity) error {
@@ -379,4 +447,53 @@ func readAttemptScopeIdentityDB(ctx context.Context, db *sql.DB, attemptID strin
 		return identity, "", fmt.Errorf("read Attempt scope ownership: %w", err)
 	}
 	return identity, state, nil
+}
+
+func (s *PostgresStore) updateAttemptScopeStateAny(ctx context.Context, identity AttemptScopeIdentity, fromStates []string, toState, errorCode string) error {
+	if s == nil || s.db == nil {
+		return errors.New("PostgreSQL store is required")
+	}
+	if err := validateAttemptScopeIdentity(identity); err != nil {
+		return err
+	}
+	if len(fromStates) == 0 {
+		return ErrScopeOwnershipConflict
+	}
+	placeholders := make([]string, len(fromStates))
+	args := []any{toState, time.Now().UTC(), errorCode, identity.AttemptID, identity.WorkerID,
+		identity.LeaseIdentitySHA256, identity.ScopeID, identity.Device, identity.Inode, identity.BootID}
+	for i, state := range fromStates {
+		placeholders[i] = fmt.Sprintf("$%d", len(args)+1)
+		args = append(args, state)
+	}
+	query := fmt.Sprintf(`
+		UPDATE workflow_attempt_scope_ownership
+		SET state = $1, updated_at = $2, last_error_code = NULLIF($3, '')
+		WHERE attempt_id = $4 AND worker_id = $5 AND lease_identity_sha256 = $6
+		  AND scope_id = $7 AND scope_device = $8 AND scope_inode = $9 AND boot_id = $10
+		  AND state IN (%s)
+	`, strings.Join(placeholders, ", "))
+	result, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("update Attempt scope ownership state: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("read Attempt scope ownership update result: %w", err)
+	}
+	if affected == 0 {
+		existing, state, readErr := readAttemptScopeIdentityDB(ctx, s.db, identity.AttemptID)
+		if readErr == nil && sameAttemptScopeIdentity(existing, identity) && state == toState {
+			return nil
+		}
+		return ErrScopeOwnershipConflict
+	}
+	return nil
+}
+
+type AttemptScopeRecord struct {
+	Identity AttemptScopeIdentity
+	State string
+	ScanRetryAfter sql.NullTime
+	LastErrorCode sql.NullString
 }
