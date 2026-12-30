@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"database/sql"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -118,7 +119,10 @@ func TestRegisterAttemptScopeRejectsStaleLeaseAndControlProfile(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"status", "job_id"}).AddRow("PROCESSING", claim.JobID))
 	mock.ExpectQuery("SELECT state, lease_token_hash, lease_expires_at, lease_owner").WithArgs(claim.AttemptID, claim.StageID).
 		WillReturnRows(sqlmock.NewRows([]string{"state", "lease_token_hash", "lease_expires_at", "lease_owner"}).
-			AddRow("RUNNING", identity.LeaseIdentitySHA256, time.Now().UTC().Add(-time.Minute), claim.WorkerID))
+			AddRow("RUNNING", identity.LeaseIdentitySHA256, time.Now().UTC().Add(75*time.Millisecond), claim.WorkerID))
+	mock.ExpectQuery("SELECT state, workflow_id FROM workflow_jobs").WithArgs(claim.JobID).
+		WillDelayFor(150 * time.Millisecond).
+		WillReturnRows(sqlmock.NewRows([]string{"state", "workflow_id"}).AddRow("RUNNING", claim.WorkflowID))
 	mock.ExpectRollback()
 	if err := (&PostgresStore{db: db}).RegisterAttemptScope(context.Background(), claim.CgroupScopeClaim(), identity); !errors.Is(err, ErrAttemptLeaseLost) {
 		t.Fatalf("expected stale lease rejection, got %v", err)
@@ -180,6 +184,67 @@ func TestPersistAttemptTerminationReceiptVerifiesAndStoresAtomically(t *testing.
 	}
 	if got.ReceiptSHA256 != verified.ReceiptSHA256 || len(got.ReceiptSHA256) != 64 {
 		t.Fatalf("receipt hash mismatch: %#v", got)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPersistAttemptTerminationReceiptRecoversCleanupPendingWithoutReceipt(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	claim := scopeTestClaim()
+	identity := scopeTestIdentity(t, claim)
+	envelope, publicKeys := scopeTestReceipt(t, identity)
+	observedAt, err := time.Parse(time.RFC3339Nano, envelope.Payload.ObservedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payloadJSON, err := json.Marshal(envelope.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exitCodesJSON, err := json.Marshal(envelope.Payload.ProcessExitCodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := cgroup.VerifyTerminationReceipt(envelope, publicKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT attempt_id, stage_id, workflow_id, job_id, worker_id").WithArgs(identity.AttemptID).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"attempt_id", "stage_id", "workflow_id", "job_id", "worker_id",
+			"lease_identity_sha256", "scope_id", "scope_device", "scope_inode", "boot_id", "state",
+		}).AddRow(identity.AttemptID, identity.StageID, identity.WorkflowID, identity.JobID,
+			identity.WorkerID, identity.LeaseIdentitySHA256, identity.ScopeID, identity.Device,
+			identity.Inode, identity.BootID, "CLEANUP_PENDING"))
+	mock.ExpectQuery("SELECT receipt_sha256 FROM workflow_attempt_termination_receipts").WithArgs(identity.AttemptID).
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectExec("INSERT INTO workflow_attempt_termination_receipts").WithArgs(
+		sqlmock.AnyArg(), identity.AttemptID, identity.StageID, identity.WorkflowID, identity.JobID,
+		identity.LeaseIdentitySHA256, identity.WorkerID, identity.ScopeID, identity.Device,
+		identity.Inode, identity.BootID, envelope.Payload.MonotonicNS, observedAt,
+		envelope.Payload.Outcome, exitCodesJSON, verified.KeyID, verified.SignatureSHA256,
+		verified.ReceiptSHA256, payloadJSON, sqlmock.AnyArg(),
+	).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("UPDATE workflow_attempt_scope_ownership").WithArgs(
+		sqlmock.AnyArg(), identity.AttemptID, identity.WorkerID, identity.LeaseIdentitySHA256,
+		identity.ScopeID, identity.Device, identity.Inode, identity.BootID,
+	).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	got, err := (&PostgresStore{db: db}).PersistAttemptTerminationReceipt(context.Background(), envelope, publicKeys)
+	if err != nil {
+		t.Fatalf("persist first receipt from cleanup-pending state: %v", err)
+	}
+	if got.ReceiptSHA256 != verified.ReceiptSHA256 {
+		t.Fatalf("recovered receipt hash mismatch: got=%s want=%s", got.ReceiptSHA256, verified.ReceiptSHA256)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
