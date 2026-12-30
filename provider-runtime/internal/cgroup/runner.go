@@ -300,10 +300,10 @@ func (r Runner) Run(ctx context.Context, request Request, limits Limits) (Result
 		result.CgroupPath = state.ControlGroup
 		result.SystemdResult = state.Result
 	}
-	scopeStarted := stateErr == nil && state.LoadState == "loaded" && state.ControlGroup != ""
-	oomKilled := false
-	if scopeStarted {
-		oomKilled = state.Result == "oom-kill" || r.scopeOOMKilled(state.ControlGroup)
+	scopeStarted := stateErr == nil && state.LoadState == "loaded" && (state.ControlGroup != "" || state.Result == "oom-kill")
+	oomKilled := stateErr == nil && state.Result == "oom-kill"
+	if stateErr == nil && state.ControlGroup != "" {
+		oomKilled = oomKilled || r.scopeOOMKilled(state.ControlGroup)
 	}
 	result.OOMKilled = oomKilled
 
