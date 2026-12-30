@@ -138,8 +138,7 @@ func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim cgroup.S
 			return err
 		}
 		if !sameAttemptScopeIdentity(existing, identity) ||
-			(state != "REGISTERED" && state != "TERMINATION_PENDING" &&
-				state != "RECEIPT_PERSISTED" && state != "CLEANUP_PENDING") {
+			(state != "REGISTERED") {
 			return ErrScopeOwnershipConflict
 		}
 	}
@@ -265,7 +264,7 @@ func (s *PostgresStore) PersistAttemptTerminationReceipt(ctx context.Context, en
 }
 
 func (s *PostgresStore) MarkAttemptScopeCleanupPending(ctx context.Context, identity AttemptScopeIdentity, errorCode string) error {
-	if !scopeErrorCodePattern.MatchString(errorCode) {
+	if errorCode != "" && !scopeErrorCodePattern.MatchString(errorCode) {
 		return errors.New("scope cleanup error code is invalid")
 	}
 	return s.updateAttemptScopeStateAny(ctx, identity, []string{"TERMINATION_PENDING", "RECEIPT_PERSISTED"}, "CLEANUP_PENDING", errorCode)
