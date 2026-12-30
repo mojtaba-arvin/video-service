@@ -141,9 +141,13 @@ func TestRenewControlAttemptLeaseRequiresLiveMatchingToken(t *testing.T) {
 	defer db.Close()
 	store := &PostgresStore{db: db}
 	claim := AttemptClaim{
-		AttemptID: "attempt-1", JobID: "job-1", WorkflowID: "workflow-1",
-		StageID: "stage-1", WorkerID: "worker-1", ResourceProfile: "control",
-		LeaseToken: "opaque-token",
+		AttemptID:       "attempt-1",
+		JobID:           "job-1",
+		WorkflowID:      "workflow-1",
+		StageID:         "stage-1",
+		WorkerID:        "worker-1",
+		ResourceProfile: "control",
+		LeaseToken:      "opaque-token",
 	}
 	now := time.Now().UTC()
 	expiry := now.Add(time.Minute)

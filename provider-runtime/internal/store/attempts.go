@@ -20,7 +20,7 @@ var (
 	ErrCgroupAdmissionRequired   = errors.New("process-bearing Activities require the Attempt-scoped cgroup-v2 adapter")
 	ErrAttemptNotAdmitted        = errors.New("Attempt is not eligible for admission")
 	ErrAttemptAlreadyRunning     = errors.New("Stage already has a running Attempt")
-	ErrAttemptLeaseLost          = errors.New("Attempt lease is expired or no longer owned")
+	ErrAttemptLeaseLost         = errors.New("Attempt lease is expired or no longer owned")
 )
 
 const (
@@ -267,10 +267,10 @@ func (s *PostgresStore) ClaimControlAttempt(ctx context.Context, request Attempt
 	}
 
 	payload, _ := json.Marshal(map[string]any{
-		"attempt_number": attemptNumber,
+		"attempt_number":    attemptNumber,
 		"execution_backend": temporalcontract.ExecutionBackend,
-		"execution_ref": request.ExecutionRef,
-		"resource_profile": request.Node.ResourceProfile,
+		"execution_ref":     request.ExecutionRef,
+		"resource_profile":  request.Node.ResourceProfile,
 	})
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO workflow_events (
@@ -286,11 +286,17 @@ func (s *PostgresStore) ClaimControlAttempt(ctx context.Context, request Attempt
 	}
 
 	return AttemptClaim{
-		AttemptID: attemptID, JobID: request.Envelope.JobID,
-		WorkflowID: workflowID, StageID: stageID, StageKey: request.Node.StageKey,
-		AttemptNumber: attemptNumber, WorkerID: request.WorkerID,
-		ExecutionRef: request.ExecutionRef, ResourceProfile: request.Node.ResourceProfile,
-		LeaseToken: leaseToken, LeaseExpiresAt: expiresAt,
+		AttemptID:       attemptID,
+		JobID:           request.Envelope.JobID,
+		WorkflowID:      workflowID,
+		StageID:         stageID,
+		StageKey:        request.Node.StageKey,
+		AttemptNumber:   attemptNumber,
+		WorkerID:        request.WorkerID,
+		ExecutionRef:    request.ExecutionRef,
+		ResourceProfile: request.Node.ResourceProfile,
+		LeaseToken:      leaseToken,
+		LeaseExpiresAt:  expiresAt,
 	}, nil
 }
 
