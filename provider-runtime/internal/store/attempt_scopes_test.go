@@ -88,13 +88,13 @@ func TestRegisterAttemptScopePersistsBeforeProcessAdmission(t *testing.T) {
 	expires := time.Now().UTC().Add(time.Minute)
 
 	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT status FROM workflow_stages").WithArgs(claim.StageID, claim.WorkflowID).
-		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow("PROCESSING"))
+	mock.ExpectQuery("SELECT status, job_id FROM workflow_stages").WithArgs(claim.StageID, claim.WorkflowID).
+		WillReturnRows(sqlmock.NewRows([]string{"status", "job_id"}).AddRow("PROCESSING", claim.JobID))
 	mock.ExpectQuery("SELECT state, lease_token_hash, lease_expires_at, lease_owner").WithArgs(claim.AttemptID, claim.StageID).
 		WillReturnRows(sqlmock.NewRows([]string{"state", "lease_token_hash", "lease_expires_at", "lease_owner"}).
 			AddRow("RUNNING", identity.LeaseIdentitySHA256, expires, claim.WorkerID))
-	mock.ExpectQuery("SELECT state FROM workflow_jobs").WithArgs(claim.JobID).
-		WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow("RUNNING"))
+	mock.ExpectQuery("SELECT state, workflow_id FROM workflow_jobs").WithArgs(claim.JobID).
+		WillReturnRows(sqlmock.NewRows([]string{"state", "workflow_id"}).AddRow("RUNNING", claim.WorkflowID))
 	mock.ExpectExec("INSERT INTO workflow_attempt_scope_ownership").WithArgs(
 		sqlmock.AnyArg(), identity.AttemptID, identity.StageID, identity.WorkflowID, identity.JobID,
 		identity.WorkerID, identity.LeaseIdentitySHA256, identity.ScopeID, identity.Device,
