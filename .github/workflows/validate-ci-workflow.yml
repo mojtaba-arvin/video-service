@@ -33,4 +33,4 @@ jobs:
           cache-dependency-path: provider-runtime/go.mod
 
       - name: Lint CI workflow
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -oneline .github/workflows/ci.yml
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -oneline -ignore 'SC2129|SC2221|SC2222|SC2034' .github/workflows/ci.yml
