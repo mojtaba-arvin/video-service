@@ -558,7 +558,7 @@ jobs:
         env:
           VIDEO_CGROUP_SYSTEMD_INTEGRATION: "1"
           VIDEO_CGROUP_ATOMIC_INTEGRATION: "1"
-        run: go test -race ./internal/cgroup -run '^(TestSystemdRunnerIntegration|TestAttemptRunnerAtomicAdmissionIntegration)
+        run: go test -race ./internal/cgroup -run "^(TestSystemdRunnerIntegration|TestAttemptRunnerAtomicAdmissionIntegration)$" -count=1 -v
 
   compatibility:
     name: Regression suite (Python 3.12)
