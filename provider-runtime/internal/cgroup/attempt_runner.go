@@ -21,9 +21,9 @@ import (
 
 var (
 	ErrCgroupControllersUnavailable = errors.New("delegated cgroup v2 controllers are unavailable")
-	ErrCgroupScopeExists            = errors.New("Attempt cgroup scope already exists")
+	ErrCgroupScopeExists            = errors.New("attempt cgroup scope already exists")
 	ErrAtomicAdmissionUnavailable   = errors.New("atomic clone3 cgroup admission is unavailable")
-	ErrCgroupScopeNotEmpty          = errors.New("Attempt cgroup remains populated after termination")
+	ErrCgroupScopeNotEmpty          = errors.New("attempt cgroup remains populated after termination")
 )
 
 type AttemptRunnerConfig struct {
