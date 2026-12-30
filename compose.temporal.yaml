@@ -1,0 +1,67 @@
+services:
+  temporal-db:
+    image: postgres:16.16-alpine3.25
+    environment:
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: ${TEMPORAL_DB_PASSWORD:-local-only-change-me}
+      POSTGRES_DB: postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U temporal -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - temporal-postgres-data:/var/lib/postgresql/data
+      - ./scripts/temporal/create-databases.sql:/docker-entrypoint-initdb.d/10-create-temporal-databases.sql:ro
+    networks:
+      - temporal-backplane
+
+  temporal-schema:
+    image: temporalio/admin-tools:1.33.0
+    depends_on:
+      temporal-db:
+        condition: service_healthy
+    environment:
+      POSTGRES_SEEDS: temporal-db
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:-local-only-change-me}
+      DB_PORT: 5432
+    volumes:
+      - ./scripts/temporal/setup-postgres.sh:/scripts/setup-postgres.sh:ro
+    entrypoint: ["/bin/sh", "/scripts/setup-postgres.sh"]
+    restart: "no"
+    networks:
+      - temporal-backplane
+
+  temporal:
+    image: temporalio/server:1.33.0
+    depends_on:
+      temporal-db:
+        condition: service_healthy
+      temporal-schema:
+        condition: service_completed_successfully
+    volumes:
+      - ./config/dynamicconfig/docker.yaml:/etc/temporal/config/dynamicconfig/docker.yaml:ro
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_SEEDS: temporal-db
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:-local-only-change-me}
+      DBNAME: temporal
+      VISIBILITY_DBNAME: temporal_visibility
+      NUM_HISTORY_SHARDS: ${TEMPORAL_NUM_HISTORY_SHARDS:-512}
+      PROMETHEUS_ENDPOINT: 0.0.0.0:8000
+      LOG_LEVEL: info
+    ports:
+      - "127.0.0.1:${TEMPORAL_PORT:-7233}:7233"
+      - "127.0.0.1:${TEMPORAL_METRICS_PORT:-8000}:8000"
+    networks:
+      - temporal-backplane
+
+volumes:
+  temporal-postgres-data:
+
+networks:
+  temporal-backplane:
+    driver: bridge

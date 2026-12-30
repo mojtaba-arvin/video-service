@@ -48,6 +48,8 @@ Each plan exposes separate:
 - `storage_cost_per_month`: estimated output GiB/GB multiplied by the monthly storage price;
 - `cdn_cost_per_1k_views`: estimated output size multiplied by 1000 complete views and the egress price.
 
+Hardware profiles additionally carry an exact hardware class, a measured GPU-seconds-per-minute rate, an immutable accelerator evidence ID, and the price-card version used for that measurement. The provider-owned accelerator price card supplies currency, hardware class, version, and GPU cost per second. Planning rejects hardware-class or price-card-version mismatches. CPU and GPU compute costs are reported separately; hardware encode cost is the sum only when both the CPU rate and the measured accelerator rate/evidence are available. Missing rates or measurements remain null and appear in `unknown_components`. The hardware class, price-card version, and evidence ID are part of the canonical PlanOutputs digest. Synthetic values are contract fixtures only; real measurements remain gated by #625.
+
 The first-month/1000-view total is emitted only when every component is priced. For hardware profiles, accelerator pricing is currently unknown, so the encode cost and total remain null even when CPU, storage and CDN rates are supplied. Missing price-card rates remain null and are listed in `unknown_components`; zero is a real price and must not be used to mean unknown. Currency, price-card version and assumptions are mandatory. The provider does not query customer invoices or silently substitute public cloud list prices.
 
 ## Completion gates
