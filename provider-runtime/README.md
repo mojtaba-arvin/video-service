@@ -31,12 +31,15 @@ capacity. The queue names are explicit deployment configuration, not implicit
 defaults.
 
 The initial 16-core reference profile is 50 concurrent Workflow Tasks on the
-control queue and 12 concurrent transcode Activities on the media queue. The
-transcode profile budgets 0.8 CPU core per Activity and reserves four cores for
-the OS, Temporal and I/O. Both concurrency values are configurable through
-`WORKFLOW_TEMPORAL_CONTROL_WORKFLOW_CONCURRENCY` and
-`WORKFLOW_TEMPORAL_TRANSCODE_ACTIVITY_CONCURRENCY`; these are host-sizing
-starting points, not universal capacity claims.
+control queue, 2 high-priority Activities and 10 standard Activities. The two
+Activity queues have independent worker fleets and reserved capacity. The
+process-bearing Activity budget is 12 slots at 0.8 CPU core per Activity,
+reserving at least four cores for the OS, Temporal and I/O. These values are
+configurable through `WORKFLOW_TEMPORAL_CONTROL_WORKFLOW_CONCURRENCY`,
+`WORKFLOW_TEMPORAL_HIGH_ACTIVITY_CONCURRENCY`,
+`WORKFLOW_TEMPORAL_STANDARD_ACTIVITY_CONCURRENCY` and
+`WORKFLOW_TEMPORAL_PROCESS_ACTIVITY_CONCURRENCY`; they are host-sizing starting
+points, not universal capacity claims.
 
 The dispatch gate remains default-off. The Go worker, state-transition
 activities, and cgroup-v2 process runner are separate implementation steps.
