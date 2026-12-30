@@ -20,7 +20,8 @@ var (
 	ErrCgroupAdmissionRequired   = errors.New("process-bearing Activities require the Attempt-scoped cgroup-v2 adapter")
 	ErrAttemptNotAdmitted        = errors.New("Attempt is not eligible for admission")
 	ErrAttemptAlreadyRunning     = errors.New("Stage already has a running Attempt")
-	ErrAttemptLeaseLost         = errors.New("Attempt lease is expired or no longer owned")
+	ErrAttemptLeaseLost          = errors.New("Attempt lease is expired or no longer owned")
+	ErrDuplicateExecutionRef     = errors.New("Temporal Activity execution reference has already been claimed")
 )
 
 const (
@@ -46,7 +47,7 @@ type AttemptClaim struct {
 	WorkerID        string
 	ExecutionRef    string
 	ResourceProfile string
-	LeaseToken      string
+	LeaseToken      string `json:"-"`
 	LeaseExpiresAt  time.Time
 }
 
@@ -54,6 +55,10 @@ type AttemptClaim struct {
 func (c AttemptClaim) String() string {
 	return fmt.Sprintf("AttemptClaim{attempt_id:%s, stage_id:%s, attempt_number:%d, lease_token:<redacted>}",
 		c.AttemptID, c.StageID, c.AttemptNumber)
+}
+
+func (c AttemptClaim) Format(state fmt.State, verb rune) {
+	fmt.Fprint(state, c.String())
 }
 
 // ClaimControlAttempt is the PostgreSQL-authoritative, lease-fenced admission
@@ -197,6 +202,18 @@ func (s *PostgresStore) ClaimControlAttempt(ctx context.Context, request Attempt
 	}
 	if activeAttempt {
 		return AttemptClaim{}, ErrAttemptAlreadyRunning
+	}
+	var duplicateExecutionRef bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM workflow_attempts
+			WHERE execution_backend = $1 AND execution_ref = $2
+		)
+	`, temporalcontract.ExecutionBackend, request.ExecutionRef).Scan(&duplicateExecutionRef); err != nil {
+		return AttemptClaim{}, fmt.Errorf("check duplicate Temporal Activity execution reference: %w", err)
+	}
+	if duplicateExecutionRef {
+		return AttemptClaim{}, ErrDuplicateExecutionRef
 	}
 
 	// Lock the Job after the Stage, matching the repository's Stage -> Attempt
