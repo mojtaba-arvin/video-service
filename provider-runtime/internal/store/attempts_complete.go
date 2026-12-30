@@ -19,7 +19,7 @@ import (
 var ErrArtifactConflict = errors.New("validation artifact conflicts with the immutable Attempt output")
 
 type ControlAttemptCompletion struct {
-	Claim            AttemptClaim
+	Claim         AttemptClaim
 	ValidationReport json.RawMessage
 	Metrics          json.RawMessage
 }
