@@ -100,7 +100,7 @@ func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim cgroup.S
 		return fmt.Errorf("lock Attempt for scope registration: %w", err)
 	}
 	if attemptState != "RUNNING" || leaseHash != identity.LeaseIdentitySHA256 ||
-		leaseOwner != identity.WorkerID || !leaseExpiresAt.After(now) {
+		leaseOwner != identity.WorkerID {
 		return ErrAttemptLeaseLost
 	}
 
