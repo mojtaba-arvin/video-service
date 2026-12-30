@@ -353,9 +353,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		_ = r.markCleanupPending(ctx, identity, "admission_status_read_failed")
 		return result, fmt.Errorf("read atomic helper admission status: %w", admissionErr)
 	}
-	if string(admissionStatus) != "ADMITTED
-" && string(admissionStatus) != "REJECTED
-" {
+	if string(admissionStatus) != "ADMITTED\n" && string(admissionStatus) != "REJECTED\n" {
 		_ = r.markCleanupPending(ctx, identity, "admission_status_invalid")
 		return result, errors.New("atomic cgroup helper did not provide a valid admission status")
 	}
@@ -366,8 +364,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	if exitCode != nil {
 		result.ExitCode = exitCode
 	}
-	if string(admissionStatus) == "REJECTED
-" {
+	if string(admissionStatus) == "REJECTED\n" {
 		if exitCode == nil || *exitCode != 125 {
 			_ = r.markCleanupPending(ctx, identity, "admission_rejection_status_mismatch")
 			return result, errors.New("atomic helper rejected admission with an unexpected exit status")
