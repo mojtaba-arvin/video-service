@@ -207,7 +207,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 
 	if err := command.Start(); err != nil {
 		_ = r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity)
-		if emptyErr := r.waitEmpty(scopePath, r.config.KillTimeout); emptyErr == nil {
+		if emptyErr := r.waitEmpty(scopePath, identity, r.config.KillTimeout); emptyErr == nil {
 			if removeErr := os.Remove(scopePath); removeErr == nil {
 				removed = true
 				_ = r.config.Store.MarkAttemptScopeMissing(ctx, identity)
@@ -232,7 +232,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	case <-runContext.Done():
 		cancellation = runContext.Err()
 		_ = r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity)
-		killErr := r.terminateScope(scopePath)
+		killErr := r.terminateScope(scopePath, identity)
 		waitErr, err = waitForHelper(done, command, r.config.KillTimeout)
 		if err != nil {
 			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "helper_reap_failed")
@@ -441,8 +441,14 @@ func cgroupPopulated(scopePath string) (bool, error) {
 	return populated != 0, nil
 }
 
-func (r *AttemptRunner) terminateScope(scopePath string) error {
+func (r *AttemptRunner) terminateScope(scopePath string, identity AttemptScopeIdentity) error {
+	if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
+		return err
+	}
 	sealErr := writeAndVerifyCgroupValue(filepath.Join(scopePath, "pids.max"), "0")
+	if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
+		return err
+	}
 	killErr := os.WriteFile(filepath.Join(scopePath, "cgroup.kill"), []byte("1"), 0644)
 	if killErr != nil {
 		return fmt.Errorf("write cgroup.kill: %w", killErr)
@@ -450,7 +456,7 @@ func (r *AttemptRunner) terminateScope(scopePath string) error {
 	if sealErr != nil {
 		return fmt.Errorf("Attempt cgroup kill requested after pids.max seal failed: %w", sealErr)
 	}
-	return r.waitEmpty(scopePath, r.config.KillTimeout)
+	return r.waitEmpty(scopePath, identity, r.config.KillTimeout)
 }
 
 func writeAndVerifyCgroupValue(path, expected string) error {
@@ -467,12 +473,15 @@ func writeAndVerifyCgroupValue(path, expected string) error {
 	return nil
 }
 
-func (r *AttemptRunner) waitEmpty(scopePath string, timeout time.Duration) error {
+func (r *AttemptRunner) waitEmpty(scopePath string, identity AttemptScopeIdentity, timeout time.Duration) error {
 	if timeout <= 0 {
 		return errors.New("cgroup termination timeout must be positive")
 	}
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
+		if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
+			return err
+		}
 		populated, err := cgroupPopulated(scopePath)
 		if err != nil {
 			return fmt.Errorf("read cgroup.events: %w", err)
@@ -660,3 +669,23 @@ func (capture *boundedCapture) String() string {
 }
 
 var _ io.Writer = (*boundedCapture)(nil)
+
+func verifyAttemptScopeIdentityOnHost(scopePath string, identity AttemptScopeIdentity) error {
+	info, err := os.Stat(scopePath)
+	if err != nil {
+		return fmt.Errorf("stat registered Attempt cgroup: %w", err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int64(stat.Dev) != identity.Device || int64(stat.Ino) != identity.Inode {
+		return errors.New("registered Attempt cgroup device/inode identity changed")
+	}
+	bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return fmt.Errorf("read current host boot ID: %w", err)
+	}
+	if strings.TrimSpace(string(bootID)) != identity.BootID {
+		return errors.New("registered Attempt cgroup boot identity changed")
+	}
+	return nil
+}
+
