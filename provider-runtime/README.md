@@ -45,8 +45,10 @@ points, not universal capacity claims.
 
 The dispatch gate remains default-off. The Worker fleet and deterministic dispatcher are implemented, but concrete
 media Activity handlers, PostgreSQL Job/Stage/Attempt transitions, durable
-attempt fencing, the Python Submit/Cancel adapter and outbox integration remain
-incomplete. The cgroup-v2 runner is a separate implementation step. Do not
+attempt completion/failure and artifact transitions, the Python Submit/Cancel
+adapter and outbox integration remain incomplete. The PostgreSQL store now
+claims and renews control-profile Attempts with hashed bearer leases; process
+profiles and enabled CPU capacity pools are rejected until their adapters exist. The cgroup-v2 runner is a separate implementation step. Do not
 enable the Temporal gate until those components, recovery tests and required
 acceptance gates are complete.
 
