@@ -24,7 +24,6 @@ func scopeTestClaim() AttemptClaim {
 	}
 }
 
-
 func scopeTestClaimContract(claim AttemptClaim) cgroup.ScopeClaim {
 	return cgroup.ScopeClaim{
 		AttemptID: claim.AttemptID, JobID: claim.JobID, WorkflowID: claim.WorkflowID,
