@@ -110,6 +110,14 @@ func NewAttemptRunner(config AttemptRunnerConfig) (*AttemptRunner, error) {
 // VerifyDelegatedCgroupV2Root requires both controller availability and
 // delegation. It never enables controllers or changes the host's hierarchy.
 func VerifyDelegatedCgroupV2Root(root string) error {
+	var filesystem unix.Statfs_t
+	if err := unix.Statfs(root, &filesystem); err != nil {
+		return fmt.Errorf("stat delegated cgroup filesystem: %w", err)
+	}
+	const cgroup2SuperMagic = 0x63677270
+	if uint64(filesystem.Type) != cgroup2SuperMagic {
+		return fmt.Errorf("%w: path is not a unified cgroup v2 mount", ErrCgroupControllersUnavailable)
+	}
 	if err := VerifyCgroupV2Root(root); err != nil {
 		return err
 	}
