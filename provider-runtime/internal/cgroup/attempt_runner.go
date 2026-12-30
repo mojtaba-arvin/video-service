@@ -21,54 +21,60 @@ import (
 
 var (
 	ErrCgroupControllersUnavailable = errors.New("delegated cgroup v2 controllers are unavailable")
-	ErrCgroupScopeExists = errors.New("Attempt cgroup scope already exists")
-	ErrAtomicAdmissionUnavailable = errors.New("atomic clone3 cgroup admission is unavailable")
-	ErrCgroupScopeNotEmpty = errors.New("Attempt cgroup remains populated after termination")
+	ErrCgroupScopeExists            = errors.New("Attempt cgroup scope already exists")
+	ErrAtomicAdmissionUnavailable   = errors.New("atomic clone3 cgroup admission is unavailable")
+	ErrCgroupScopeNotEmpty          = errors.New("Attempt cgroup remains populated after termination")
 )
 
 type AttemptRunnerConfig struct {
-	CgroupRoot string
-	HelperPath string
-	ReceiptKeyID string
+	CgroupRoot        string
+	HelperPath        string
+	ReceiptKeyID      string
 	ReceiptPrivateKey ed25519.PrivateKey
 	ReceiptPublicKeys map[string]ed25519.PublicKey
-	Store ScopeLifecycleStore
-	PollInterval time.Duration
-	KillTimeout time.Duration
-	RemoveCgroup func(string) error
+	Store             ScopeLifecycleStore
+	PollInterval      time.Duration
+	KillTimeout       time.Duration
+	RemoveCgroup      func(string) error
 }
 
 type AttemptRequest struct {
-	Claim ScopeClaim
+	Claim   ScopeClaim
 	Command string
-	Args []string
-	Limits Limits
-	Env []string
+	Args    []string
+	Limits  Limits
+	Env     []string
 }
 
 type AttemptResult struct {
-	Identity AttemptScopeIdentity
-	ExitCode *int
-	Outcome string
-	Metrics map[string]int64
-	Receipt VerifiedTerminationReceipt
-	Output string
+	Identity  AttemptScopeIdentity
+	ExitCode  *int
+	Outcome   string
+	Metrics   map[string]int64
+	Receipt   VerifiedTerminationReceipt
+	Output    string
 	ErrorCode string
 }
 
 type AttemptExecutionError struct {
-	Code string
+	Code  string
 	Cause error
 }
 
 func (e *AttemptExecutionError) Error() string {
-	if e == nil { return "Attempt execution failed" }
-	if e.Cause == nil { return e.Code }
+	if e == nil {
+		return "Attempt execution failed"
+	}
+	if e.Cause == nil {
+		return e.Code
+	}
 	return fmt.Sprintf("%s: %v", e.Code, e.Cause)
 }
 
 func (e *AttemptExecutionError) Unwrap() error {
-	if e == nil { return nil }
+	if e == nil {
+		return nil
+	}
 	return e.Cause
 }
 
@@ -224,7 +230,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 				_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
 				return result, verifyErr
 			}
-			if removeErr := os.Remove(scopePath); removeErr == nil {
+			if removeErr := r.removeScope(scopePath); removeErr == nil {
 				removed = true
 				_ = r.config.Store.MarkAttemptScopeMissing(ctx, identity)
 			} else {
@@ -276,7 +282,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
 			return result, err
 		}
-		if err := os.Remove(scopePath); err != nil {
+		if err := r.removeScope(scopePath); err != nil {
 			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "atomic_admission_cleanup_failed")
 			return result, fmt.Errorf("remove unused Attempt cgroup after admission failure: %w", err)
 		}
@@ -297,7 +303,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
 		return result, err
 	}
-	populated, err := cgroupPopulated(scopePath)
+	populated, err = cgroupPopulated(scopePath)
 	if err != nil {
 		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "cgroup_events_unavailable")
 		return result, fmt.Errorf("read Attempt cgroup population: %w", err)
@@ -346,7 +352,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		ScopeID: identity.ScopeID, ScopeDevice: identity.Device, ScopeInode: identity.Inode,
 		BootID: identity.BootID, MonotonicNS: monotonic,
 		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
-		Outcome: outcome, ProcessExitCodes: exitCodes,
+		Outcome:    outcome, ProcessExitCodes: exitCodes,
 	}
 	envelope, err := SignTerminationReceipt(payload, r.config.ReceiptKeyID, r.config.ReceiptPrivateKey)
 	if err != nil {
@@ -366,7 +372,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
 		return result, fmt.Errorf("verify Attempt cgroup before removal: %w", err)
 	}
-	if err := os.Remove(scopePath); err != nil {
+	if err := r.removeScope(scopePath); err != nil {
 		return result, fmt.Errorf("remove empty Attempt cgroup: %w", err)
 	}
 	removed = true
@@ -408,11 +414,11 @@ func applyAttemptLimits(scopePath string, limits Limits) error {
 	period := int64(100000)
 	quota := int64(limits.CPUQuotaPercent) * period / 100
 	values := map[string]string{
-		"cpu.max": fmt.Sprintf("%d %d", quota, period),
-		"memory.max": strconv.FormatInt(limits.MemoryMaxBytes, 10),
-		"memory.swap.max": strconv.FormatInt(limits.MemorySwapMaxBytes, 10),
+		"cpu.max":          fmt.Sprintf("%d %d", quota, period),
+		"memory.max":       strconv.FormatInt(limits.MemoryMaxBytes, 10),
+		"memory.swap.max":  strconv.FormatInt(limits.MemorySwapMaxBytes, 10),
 		"memory.oom.group": "1",
-		"pids.max": strconv.Itoa(limits.TasksMax),
+		"pids.max":         strconv.Itoa(limits.TasksMax),
 	}
 	for name, expected := range values {
 		path := filepath.Join(scopePath, name)
@@ -571,11 +577,11 @@ func readAttemptCgroupMetrics(scopePath string) (map[string]int64, error) {
 		return nil, err
 	}
 	metrics := map[string]int64{
-		"memory_peak_bytes": memoryPeak,
-		"memory_oom_events": memoryEvents["oom"],
+		"memory_peak_bytes":      memoryPeak,
+		"memory_oom_events":      memoryEvents["oom"],
 		"memory_oom_kill_events": memoryEvents["oom_kill"],
-		"pids_current": pidsCurrent,
-		"pids_max_events": pidsEvents["max"],
+		"pids_current":           pidsCurrent,
+		"pids_max_events":        pidsEvents["max"],
 	}
 	if usage, ok := cpu["usage_usec"]; ok {
 		metrics["cpu_usage_usec"] = usage
@@ -684,9 +690,9 @@ func waitForHelper(done <-chan error, command *exec.Cmd, timeout time.Duration) 
 }
 
 type boundedCapture struct {
-	mu sync.Mutex
+	mu     sync.Mutex
 	buffer bytes.Buffer
-	limit int
+	limit  int
 }
 
 func (capture *boundedCapture) Write(data []byte) (int, error) {
@@ -729,4 +735,3 @@ func verifyAttemptScopeIdentityOnHost(scopePath string, identity AttemptScopeIde
 	}
 	return nil
 }
-
