@@ -290,7 +290,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		if err := r.config.Store.MarkAttemptScopeMissing(ctx, identity); err != nil {
 			return result, fmt.Errorf("record unused Attempt cgroup removal: %w", err)
 		}
-		return result, ErrAtomicAdmissionUnavailable
+		return result, fmt.Errorf("%w: %s", ErrAtomicAdmissionUnavailable, strings.TrimSpace(output))
 	}
 
 	if err := r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity); err != nil {
