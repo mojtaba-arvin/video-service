@@ -1,6 +1,6 @@
 # ADR 0026 — Temporal/Go provider runtime and attempt-scoped cgroup v2
 
-- **Status:** Accepted target contract; implementation not started; production activation remains gated
+- **Status:** Accepted target contract; bounded cgroup runner partially implemented; Temporal integration and production activation remain gated
 - **Date:** 2026-12-26
 - **Scope:** This repository's Transcode Provider only
 - **Related:** ADRs [0002](0002-durable-workflow-state-and-typed-operations.md), [0004](0004-transactional-dispatch-outbox-and-idempotent-execution.md), [0005](0005-modular-core-and-replaceable-adapters.md), [0007](0007-immutable-execution-plan-persistence.md), [0011](0011-attempt-scratch-disk-isolation.md), [0017](0017-celery-attempt-lease-worker-integration.md), [0022](0022-legacy-celery-execution-scratch-ownership.md), [0023](0023-greenfield-video-intelligence-analysis-engine.md), Issue [#679](https://github.com/mojtaba-arvin/video-service/issues/679), Issue [#687](https://github.com/mojtaba-arvin/video-service/issues/687)
@@ -109,10 +109,11 @@ Every operation intended for a dedicated host must first be exercised end-to-end
 The provider has one durable orchestration authority per admitted Job, one business-state authority, and explicit adapter identity across the migration. Temporal history can be replayed without becoming a second business ledger. Celery remains available only for legacy drain until a separately evidenced retirement. The target Go runtime must pass the same repository state-machine, process-isolation and artifact-integrity tests before production cutover.
 
 
-## Implementation status — 2026-12-26
+## Implementation status — 2026-12-30
 
 - The Python persistence prerequisite from ADR-0027 is merged in PR #695.
 - A Go module now packages the shared PlanOutputs v2 schema/fixtures, validates Python-compatible canonical hashes, binds output declarations to upload nodes, and verifies immutable PostgreSQL snapshots in PR #696.
-- The Temporal worker, PostgreSQL attempt/lease state transitions, Python Temporal client/outbox routing, cgroup-v2 process runner, typed operation handlers, restart/kill acceptance, and staging gate are not yet complete.
+- PR #727 adds a bounded Go cgroup-v2 runner slice: transient systemd scopes, CPU/memory/swap/PID limits, `OOMPolicy=kill` whole-scope OOM handling, fail-closed termination verification, OOM evidence from `memory.events` and the systemd unit result, and a Linux/systemd CI acceptance test. It is not yet merged or wired into the Temporal Activity lifecycle; durable resource/termination receipts and atomic Attempt admission remain open.
+- The Temporal worker, PostgreSQL attempt/lease state transitions, Python Temporal client/outbox routing, typed operation handlers, production restart/kill acceptance, and staging gate are not yet complete.
 - `WORKFLOW_TEMPORAL_DISPATCH_ENABLED` remains false. Do not enable it until the full #688/#689 acceptance and staging evidence pass.
 - The separate T1.7 interoperability gate remains external in #635; it is recorded separately from provider-side code completion.
