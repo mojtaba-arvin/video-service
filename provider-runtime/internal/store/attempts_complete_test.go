@@ -112,7 +112,7 @@ func TestCompleteControlAttemptRejectsStaleLease(t *testing.T) {
 	mock.ExpectRollback()
 
 	err = (&PostgresStore{db: db}).CompleteControlAttempt(context.Background(), ControlAttemptCompletion{
-		Claim:	claim,
+		Claim:            claim,
 		ValidationReport: json.RawMessage("{\"valid\":true,\"errors\":[]}"),
 	})
 	if !errors.Is(err, ErrAttemptLeaseLost) {
@@ -156,7 +156,7 @@ func TestFailControlAttemptPersistsRetryableTransition(t *testing.T) {
 
 	err = (&PostgresStore{db: db}).FailControlAttempt(context.Background(), ControlAttemptFailure{
 		Claim: claim, Retryable: true, ErrorCode: "ffmpeg transient failure",
-		Metrics:	json.RawMessage("{\"cpu_seconds\":0.5}"),
+		Metrics: json.RawMessage("{\"cpu_seconds\":0.5}"),
 	})
 	if err != nil {
 		t.Fatalf("FailControlAttempt: %v", err)
