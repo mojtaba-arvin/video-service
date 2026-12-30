@@ -30,21 +30,21 @@ var receiptOutcomes = map[string]struct{}{
 }
 
 var receiptPayloadFields = map[string]struct{}{
-	"schema_version":         {},
-	"attempt_id":              {},
-	"job_id":                  {},
-	"workflow_id":             {},
-	"stage_id":                {},
-	"lease_identity_sha256":   {},
-	"worker_id":               {},
-	"scope_id":                {},
-	"scope_device":            {},
-	"scope_inode":             {},
-	"boot_id":                 {},
-	"monotonic_ns":            {},
-	"observed_at":             {},
-	"outcome":                 {},
-	"process_exit_codes":      {},
+	"schema_version":        {},
+	"attempt_id":            {},
+	"job_id":                {},
+	"workflow_id":           {},
+	"stage_id":              {},
+	"lease_identity_sha256": {},
+	"worker_id":             {},
+	"scope_id":              {},
+	"scope_device":          {},
+	"scope_inode":           {},
+	"boot_id":               {},
+	"monotonic_ns":          {},
+	"observed_at":           {},
+	"outcome":               {},
+	"process_exit_codes":    {},
 }
 
 // TerminationReceiptPayload is the cross-language v1 receipt contract. Keep
@@ -78,16 +78,16 @@ type TerminationReceiptEnvelope struct {
 // VerifiedTerminationReceipt contains the verified payload and stable hashes
 // used by the append-only PostgreSQL receipt record.
 type VerifiedTerminationReceipt struct {
-	Payload          TerminationReceiptPayload
-	KeyID            string
-	SignatureSHA256  string
-	ReceiptSHA256    string
+	Payload         TerminationReceiptPayload
+	KeyID           string
+	SignatureSHA256 string
+	ReceiptSHA256   string
 }
 
 var (
 	ErrInvalidTerminationReceipt = errors.New("invalid Attempt termination receipt")
 	ErrUntrustedReceiptKey       = errors.New("Attempt termination receipt key is not trusted")
-	ErrInvalidReceiptSignature  = errors.New("Attempt termination receipt signature is invalid")
+	ErrInvalidReceiptSignature   = errors.New("Attempt termination receipt signature is invalid")
 )
 
 // DecodeTerminationReceiptEnvelope rejects unknown fields and trailing JSON
@@ -188,13 +188,13 @@ func canonicalTerminationReceiptBytes(payload TerminationReceiptPayload) ([]byte
 		return nil, err
 	}
 	values := map[string]any{
-		"schema_version":       payload.SchemaVersion,
-		"attempt_id":           payload.AttemptID,
-		"job_id":               payload.JobID,
-		"workflow_id":          payload.WorkflowID,
-		"stage_id":             payload.StageID,
+		"schema_version":        payload.SchemaVersion,
+		"attempt_id":            payload.AttemptID,
+		"job_id":                payload.JobID,
+		"workflow_id":           payload.WorkflowID,
+		"stage_id":              payload.StageID,
 		"lease_identity_sha256": payload.LeaseIdentitySHA256,
-		"worker_id":            payload.WorkerID,
+		"worker_id":             payload.WorkerID,
 		"scope_id":              payload.ScopeID,
 		"scope_device":          payload.ScopeDevice,
 		"scope_inode":           payload.ScopeInode,
@@ -219,13 +219,13 @@ func validateTerminationReceiptPayload(payload TerminationReceiptPayload) error 
 		return fmt.Errorf("%w: unsupported schema_version", ErrInvalidTerminationReceipt)
 	}
 	for name, value := range map[string]string{
-		"attempt_id": payload.AttemptID,
-		"job_id": payload.JobID,
+		"attempt_id":  payload.AttemptID,
+		"job_id":      payload.JobID,
 		"workflow_id": payload.WorkflowID,
-		"stage_id": payload.StageID,
-		"worker_id": payload.WorkerID,
-		"scope_id": payload.ScopeID,
-		"boot_id": payload.BootID,
+		"stage_id":    payload.StageID,
+		"worker_id":   payload.WorkerID,
+		"scope_id":    payload.ScopeID,
+		"boot_id":     payload.BootID,
 		"observed_at": payload.ObservedAt,
 	} {
 		if strings.TrimSpace(value) == "" {
