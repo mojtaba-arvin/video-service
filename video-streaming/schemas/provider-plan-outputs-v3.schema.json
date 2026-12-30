@@ -59,15 +59,22 @@
     "tco": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["encode_compute_cost", "storage_cost_per_month", "cdn_cost_per_1k_views", "total_cost_first_month_per_1k_views", "currency", "model_version", "unknown_components", "assumptions"],
+      "required": ["cpu_compute_cost", "gpu_compute_cost", "encode_compute_cost", "storage_cost_per_month", "cdn_cost_per_1k_views", "total_cost_first_month_per_1k_views", "currency", "model_version", "hardware_class", "accelerator_price_card_version", "accelerator_evidence_id", "measured_gpu_seconds_per_minute", "estimated_accelerator_seconds", "unknown_components", "assumptions"],
       "properties": {
+        "cpu_compute_cost": {"type": ["number", "null"], "minimum": 0},
+        "gpu_compute_cost": {"type": ["number", "null"], "minimum": 0},
         "encode_compute_cost": {"type": ["number", "null"], "minimum": 0},
         "storage_cost_per_month": {"type": ["number", "null"], "minimum": 0},
         "cdn_cost_per_1k_views": {"type": ["number", "null"], "minimum": 0},
         "total_cost_first_month_per_1k_views": {"type": ["number", "null"], "minimum": 0},
         "currency": {"type": "string", "pattern": "^[A-Z]{3}$"},
         "model_version": {"type": "string", "minLength": 1, "maxLength": 64},
-        "unknown_components": {"type": "array", "uniqueItems": true, "items": {"enum": ["cpu_cost_per_second", "storage_cost_per_gb_month", "cdn_egress_cost_per_gb", "accelerator_cost_not_modeled"]}},
+        "hardware_class": {"type": ["string", "null"], "maxLength": 128},
+        "accelerator_price_card_version": {"type": ["string", "null"], "maxLength": 64},
+        "accelerator_evidence_id": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+        "measured_gpu_seconds_per_minute": {"type": ["number", "null"], "exclusiveMinimum": 0},
+        "estimated_accelerator_seconds": {"type": ["number", "null"], "exclusiveMinimum": 0},
+        "unknown_components": {"type": "array", "uniqueItems": true, "items": {"enum": ["cpu_cost_per_second", "storage_cost_per_gb_month", "cdn_egress_cost_per_gb", "accelerator_price_card", "accelerator_price_card_version", "hardware_class", "gpu_seconds_per_minute", "accelerator_evidence_id"]}},
         "assumptions": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "maxLength": 256}}
       }
     }
