@@ -249,10 +249,9 @@ func (s *PostgresStore) FailControlAttempt(ctx context.Context, failure ControlA
 		return fmt.Errorf("lock provider Attempt: %w", err)
 	}
 	var jobState string
-	var jobVersion int64
 	if err := tx.QueryRowContext(ctx, `
-		SELECT state, version FROM workflow_jobs WHERE id = $1 FOR UPDATE
-	`, failure.Claim.JobID).Scan(&jobState, &jobVersion); err != nil {
+		SELECT state FROM workflow_jobs WHERE id = $1 FOR UPDATE
+	`, failure.Claim.JobID).Scan(&jobState); err != nil {
 		return fmt.Errorf("lock provider Job: %w", err)
 	}
 	switch attemptState {
@@ -333,33 +332,10 @@ func (s *PostgresStore) FailControlAttempt(ctx context.Context, failure ControlA
 	if rows, _ := result.RowsAffected(); rows != 1 {
 		return ErrAttemptNotAdmitted
 	}
-	if !failure.Retryable {
-		result, err = tx.ExecContext(ctx, `
-			UPDATE workflow_workflows SET state = 'FAILED', updated_at = $1
-			WHERE id = $2 AND state = 'RUNNING'
-		`, now, failure.Claim.WorkflowID)
-		if err != nil {
-			return fmt.Errorf("fail provider Workflow: %w", err)
-		}
-		if rows, _ := result.RowsAffected(); rows != 1 {
-			return ErrAttemptNotAdmitted
-		}
-		result, err = tx.ExecContext(ctx, `
-			UPDATE workflow_jobs
-			SET state = 'FAILED', updated_at = $1, version = version + 1
-			WHERE id = $2 AND version = $3 AND state = 'RUNNING'
-		`, now, failure.Claim.JobID, jobVersion)
-		if err != nil {
-			return fmt.Errorf("fail provider Job: %w", err)
-		}
-		if rows, _ := result.RowsAffected(); rows != 1 {
-			return ErrAttemptNotAdmitted
-		}
-		if err := insertWorkflowEvent(ctx, tx, failure.Claim, "JOB_FAILED",
-			"RUNNING", "FAILED", now, map[string]any{"error_code": errorCode}); err != nil {
-			return err
-		}
-	}
+	// Workflow/Job terminalization belongs to the Temporal Workflow reconciler.
+	// A Stage failure must not mark the parent terminal while sibling Activities
+	// may still own live Attempts; cancellation and terminal reconciliation are
+	// handled by the parent runtime integration.
 	if err := insertWorkflowEvent(ctx, tx, failure.Claim, eventType,
 		stageState, stageTarget, now, map[string]any{"error_code": errorCode}); err != nil {
 		return err
