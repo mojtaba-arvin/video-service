@@ -68,7 +68,7 @@ func TestAttemptScopeIdentityForClaimBindsHashedLeaseAndInode(t *testing.T) {
 	if identity.LeaseIdentitySHA256 == claim.LeaseToken || len(identity.LeaseIdentitySHA256) != 64 {
 		t.Fatalf("scope identity must contain only the hashed lease identity: %#v", identity)
 	}
-	if _, err := AttemptScopeIdentityForClaim(AttemptClaim{AttemptID: claim.AttemptID}, 1, 2, "boot"); !errors.Is(err, ErrAttemptLeaseLost) {
+	if _, err := AttemptScopeIdentityForClaim(AttemptClaim{AttemptID: claim.AttemptID}, 1, 2, "boot"); !errors.Is(err, cgroup.ErrInvalidScopeIdentity) {
 		t.Fatalf("expected empty lease rejection, got %v", err)
 	}
 }
@@ -115,8 +115,8 @@ func TestRegisterAttemptScopeRejectsStaleLeaseAndControlProfile(t *testing.T) {
 	}
 	defer db.Close()
 	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT status FROM workflow_stages").WithArgs(claim.StageID, claim.WorkflowID).
-		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow("PROCESSING"))
+	mock.ExpectQuery("SELECT status, job_id FROM workflow_stages").WithArgs(claim.StageID, claim.WorkflowID).
+		WillReturnRows(sqlmock.NewRows([]string{"status", "job_id"}).AddRow("PROCESSING", claim.JobID))
 	mock.ExpectQuery("SELECT state, lease_token_hash, lease_expires_at, lease_owner").WithArgs(claim.AttemptID, claim.StageID).
 		WillReturnRows(sqlmock.NewRows([]string{"state", "lease_token_hash", "lease_expires_at", "lease_owner"}).
 			AddRow("RUNNING", identity.LeaseIdentitySHA256, time.Now().UTC().Add(-time.Minute), claim.WorkerID))
@@ -236,7 +236,7 @@ func TestAttemptScopeIdentityRejectsMalformedWorkerAndLeaseHash(t *testing.T) {
 	claim := scopeTestClaim()
 	identity := scopeTestIdentity(t, claim)
 	identity.WorkerID = "worker\nforged"
-	if !errors.Is(validateAttemptScopeIdentity(identity), ErrScopeOwnershipConflict) {
+	if !errors.Is(validateAttemptScopeIdentity(identity), cgroup.ErrInvalidScopeIdentity) {
 		t.Fatal("expected unsafe worker ID rejection")
 	}
 	identity = scopeTestIdentity(t, claim)
