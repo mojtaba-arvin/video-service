@@ -89,17 +89,91 @@ class ParetoPlannerTests(unittest.TestCase):
         self.assertIsNone(tco["storage_cost_per_month"])
         self.assertIsNone(tco["cdn_cost_per_1k_views"])
         self.assertIsNone(tco["total_cost_first_month_per_1k_views"])
-        self.assertEqual(len(tco["unknown_components"]), 3)
+        self.assertIn("cpu_cost_per_second", tco["unknown_components"])
+        self.assertIn("accelerator_price_card", tco["unknown_components"])
+        self.assertIn("storage_cost_per_gb_month", tco["unknown_components"])
+        self.assertIn("cdn_egress_cost_per_gb", tco["unknown_components"])
 
     def test_hardware_accelerator_cost_is_never_misreported_as_cpu_cost(self):
         result = build_plan_outputs_v3(SHOTS, 30000, PROFILES, IMAGE, COSTS)
         speed, storage = result["plans"]
         self.assertEqual(speed["execution_path"], "hardware")
         self.assertIsNone(speed["tco"]["encode_compute_cost"])
-        self.assertIn("accelerator_cost_not_modeled", speed["tco"]["unknown_components"])
+        self.assertIn("accelerator_price_card", speed["tco"]["unknown_components"])
+        self.assertIsNotNone(speed["tco"]["cpu_compute_cost"])
+        self.assertIsNone(speed["tco"]["gpu_compute_cost"])
+        self.assertIsNone(speed["tco"]["estimated_accelerator_seconds"])
         self.assertEqual(storage["execution_path"], "software")
         self.assertIsNotNone(storage["tco"]["encode_compute_cost"])
+        self.assertEqual(
+            storage["tco"]["encode_compute_cost"],
+            storage["tco"]["cpu_compute_cost"],
+        )
+        self.assertIsNone(storage["tco"]["gpu_compute_cost"])
         self.assertNotIn("accelerator_cost_not_modeled", storage["tco"]["unknown_components"])
+
+    def test_measured_accelerator_pricing_uses_matching_price_card_and_evidence(self):
+        hardware = {
+            **PROFILES[0],
+            "hardware_class": "nvidia-l4",
+            "gpu_seconds_per_minute": 30,
+            "hardware_evidence_id": "d" * 64,
+            "price_card_version": "gpu-card-2026-12",
+        }
+        costs = {
+            **COSTS,
+            "accelerator_price_card": {
+                "version": "gpu-card-2026-12",
+                "currency": "USD",
+                "hardware_class": "nvidia-l4",
+                "gpu_cost_per_second": "0.001",
+            },
+        }
+        result = build_plan_outputs_v3(
+            SHOTS, 30000, [hardware, PROFILES[1]], IMAGE, costs,
+        )
+        tco = result["plans"][0]["tco"]
+        self.assertEqual(tco["hardware_class"], "nvidia-l4")
+        self.assertEqual(tco["accelerator_price_card_version"], "gpu-card-2026-12")
+        self.assertEqual(tco["accelerator_evidence_id"], "d" * 64)
+        self.assertEqual(tco["measured_gpu_seconds_per_minute"], 30.0)
+        self.assertEqual(tco["estimated_accelerator_seconds"], 15.0)
+        self.assertAlmostEqual(tco["gpu_compute_cost"], 0.015)
+        self.assertIsNotNone(tco["cpu_compute_cost"])
+        self.assertAlmostEqual(
+            tco["encode_compute_cost"],
+            tco["cpu_compute_cost"] + tco["gpu_compute_cost"],
+        )
+        self.assertIsNotNone(tco["total_cost_first_month_per_1k_views"])
+
+    def test_accelerator_price_card_rejects_mismatched_hardware_and_stale_version(self):
+        hardware = {
+            **PROFILES[0],
+            "hardware_class": "nvidia-l4",
+            "gpu_seconds_per_minute": 30,
+            "hardware_evidence_id": "d" * 64,
+            "price_card_version": "gpu-card-2026-12",
+        }
+        base_card = {
+            "version": "gpu-card-2026-12",
+            "currency": "USD",
+            "hardware_class": "nvidia-l4",
+            "gpu_cost_per_second": "0.001",
+        }
+        with self.assertRaisesRegex(PlanOutputsError, "hardware class"):
+            build_plan_outputs_v3(
+                SHOTS, 30000, [hardware, PROFILES[1]], IMAGE,
+                {**COSTS, "accelerator_price_card": {
+                    **base_card, "hardware_class": "nvidia-a10",
+                }},
+            )
+        with self.assertRaisesRegex(PlanOutputsError, "stale"):
+            build_plan_outputs_v3(
+                SHOTS, 30000, [
+                    {**hardware, "price_card_version": "gpu-card-2026-11"},
+                    PROFILES[1],
+                ], IMAGE, {**COSTS, "accelerator_price_card": base_card},
+            )
 
     def test_speed_profile_falls_back_to_verified_hevc_only(self):
         profiles = [PROFILES[1], {
