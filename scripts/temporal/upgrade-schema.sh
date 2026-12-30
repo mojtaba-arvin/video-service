@@ -16,6 +16,20 @@ if [ "${TEMPORAL_SCHEMA_UPGRADE_APPROVED:-0}" != "1" ]; then
   echo "Set TEMPORAL_SCHEMA_UPGRADE_APPROVED=1 after reviewing the target version." >&2
   exit 1
 fi
+if [ ! -f "$BACKUP_DIR/SHA256SUMS" ]; then
+  echo "Backup checksum manifest is missing." >&2
+  exit 1
+fi
+for database in temporal temporal_visibility; do
+  if [ ! -s "$BACKUP_DIR/$database.dump" ]; then
+    echo "Backup for $database is missing or empty." >&2
+    exit 1
+  fi
+  if ! grep -Eq "^[0-9a-f]{64}  $database.dump$" "$BACKUP_DIR/SHA256SUMS"; then
+    echo "Backup checksum manifest does not cover $database.dump." >&2
+    exit 1
+  fi
+done
 (
   cd "$BACKUP_DIR"
   sha256sum -c SHA256SUMS
