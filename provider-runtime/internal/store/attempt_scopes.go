@@ -17,63 +17,10 @@ import (
 )
 
 var (
-	scopeLeaseHashPattern = regexp.MustCompile(`^[0-9a-f]{64}package store
+	scopeLeaseHashPattern = regexp.MustCompile("^[0-9a-f]{64}$")
+	scopeWorkerIDPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$")
+	scopeErrorCodePattern = regexp.MustCompile("^[a-z][a-z0-9_]{0,127}$")
 
-import (
-	"context"
-	"crypto/ed25519"
-	"database/sql"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"regexp"
-	"strings"
-	"time"
-
-	"github.com/google/uuid"
-
-	"github.com/mojtaba-arvin/video-service/provider-runtime/internal/cgroup"
-)
-
-)
-	scopeWorkerIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}package store
-
-import (
-	"context"
-	"crypto/ed25519"
-	"database/sql"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"regexp"
-	"strings"
-	"time"
-
-	"github.com/google/uuid"
-
-	"github.com/mojtaba-arvin/video-service/provider-runtime/internal/cgroup"
-)
-
-)
-	scopeErrorCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,127}package store
-
-import (
-	"context"
-	"crypto/ed25519"
-	"database/sql"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"regexp"
-	"strings"
-	"time"
-
-	"github.com/google/uuid"
-
-	"github.com/mojtaba-arvin/video-service/provider-runtime/internal/cgroup"
-)
-
-)
 	ErrScopeOwnershipConflict = errors.New("Attempt cgroup scope ownership conflicts with durable state")
 	ErrTerminationReceiptConflict = errors.New("Attempt termination receipt conflicts with durable state")
 	ErrScopeReceiptRequired = errors.New("a verified termination receipt is required before cgroup cleanup")
@@ -112,7 +59,8 @@ func validateAttemptScopeIdentity(identity AttemptScopeIdentity) error {
 		strings.TrimSpace(identity.WorkflowID) == "" || strings.TrimSpace(identity.JobID) == "" ||
 		!scopeWorkerIDPattern.MatchString(identity.WorkerID) || strings.TrimSpace(identity.BootID) == "" ||
 		identity.ScopeID != "attempt-"+identity.AttemptID ||
-		!scopeLeaseHashPattern.MatchString(identity.LeaseIdentitySHA256) || identity.Device <= 0 || identity.Inode <= 0 {
+		!scopeLeaseHashPattern.MatchString(identity.LeaseIdentitySHA256) ||
+		identity.Device <= 0 || identity.Inode <= 0 {
 		return ErrScopeOwnershipConflict
 	}
 	return nil
@@ -154,10 +102,14 @@ func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim AttemptC
 	if err := tx.QueryRowContext(ctx, `
 		SELECT status FROM workflow_stages WHERE id = $1 AND workflow_id = $2 FOR UPDATE
 	`, claim.StageID, claim.WorkflowID).Scan(&stageState); err != nil {
-		if errors.Is(err, sql.ErrNoRows) { return ErrAttemptNotAdmitted }
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAttemptNotAdmitted
+		}
 		return fmt.Errorf("lock Attempt Stage for scope registration: %w", err)
 	}
-	if stageState != "PROCESSING" { return ErrAttemptNotAdmitted }
+	if stageState != "PROCESSING" {
+		return ErrAttemptNotAdmitted
+	}
 
 	var attemptState, leaseHash, leaseOwner string
 	var leaseExpiresAt time.Time
@@ -165,7 +117,9 @@ func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim AttemptC
 		SELECT state, lease_token_hash, lease_expires_at, lease_owner
 		FROM workflow_attempts WHERE id = $1 AND stage_id = $2 FOR UPDATE
 	`, claim.AttemptID, claim.StageID).Scan(&attemptState, &leaseHash, &leaseExpiresAt, &leaseOwner); err != nil {
-		if errors.Is(err, sql.ErrNoRows) { return ErrAttemptNotAdmitted }
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAttemptNotAdmitted
+		}
 		return fmt.Errorf("lock Attempt for scope registration: %w", err)
 	}
 	if attemptState != "RUNNING" || leaseHash != identity.LeaseIdentitySHA256 ||
@@ -177,10 +131,14 @@ func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim AttemptC
 	if err := tx.QueryRowContext(ctx, `
 		SELECT state FROM workflow_jobs WHERE id = $1 FOR UPDATE
 	`, claim.JobID).Scan(&jobState); err != nil {
-		if errors.Is(err, sql.ErrNoRows) { return ErrAttemptNotAdmitted }
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAttemptNotAdmitted
+		}
 		return fmt.Errorf("lock Job for scope registration: %w", err)
 	}
-	if jobState != "RUNNING" { return ErrAttemptNotAdmitted }
+	if jobState != "RUNNING" {
+		return ErrAttemptNotAdmitted
+	}
 
 	result, err := tx.ExecContext(ctx, `
 		INSERT INTO workflow_attempt_scope_ownership (
@@ -192,19 +150,27 @@ func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim AttemptC
 	`, uuid.NewString(), identity.AttemptID, identity.StageID, identity.WorkflowID,
 		identity.JobID, identity.WorkerID, identity.LeaseIdentitySHA256, identity.ScopeID,
 		identity.Device, identity.Inode, identity.BootID, now)
-	if err != nil { return fmt.Errorf("insert Attempt scope ownership: %w", err) }
+	if err != nil {
+		return fmt.Errorf("insert Attempt scope ownership: %w", err)
+	}
 	inserted, err := result.RowsAffected()
-	if err != nil { return fmt.Errorf("read Attempt scope registration result: %w", err) }
+	if err != nil {
+		return fmt.Errorf("read Attempt scope registration result: %w", err)
+	}
 	if inserted == 0 {
 		existing, state, err := readAttemptScopeIdentity(ctx, tx, identity.AttemptID)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		if !sameAttemptScopeIdentity(existing, identity) ||
 			(state != "REGISTERED" && state != "TERMINATION_PENDING" &&
 				state != "RECEIPT_PERSISTED" && state != "CLEANUP_PENDING") {
 			return ErrScopeOwnershipConflict
 		}
 	}
-	if err := tx.Commit(); err != nil { return fmt.Errorf("commit Attempt scope registration: %w", err) }
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit Attempt scope registration: %w", err)
+	}
 	return nil
 }
 
@@ -214,41 +180,65 @@ func (s *PostgresStore) MarkAttemptScopeTerminationPending(ctx context.Context, 
 
 func (s *PostgresStore) PersistAttemptTerminationReceipt(ctx context.Context, envelope cgroup.TerminationReceiptEnvelope, publicKeys map[string]ed25519.PublicKey) (cgroup.VerifiedTerminationReceipt, error) {
 	var empty cgroup.VerifiedTerminationReceipt
-	if s == nil || s.db == nil { return empty, errors.New("PostgreSQL store is required") }
+	if s == nil || s.db == nil {
+		return empty, errors.New("PostgreSQL store is required")
+	}
 	verified, err := cgroup.VerifyTerminationReceipt(envelope, publicKeys)
-	if err != nil { return empty, fmt.Errorf("verify Attempt termination receipt: %w", err) }
+	if err != nil {
+		return empty, fmt.Errorf("verify Attempt termination receipt: %w", err)
+	}
 	payload := verified.Payload
 	identity := AttemptScopeIdentity{
 		AttemptID: payload.AttemptID, StageID: payload.StageID, WorkflowID: payload.WorkflowID,
 		JobID: payload.JobID, WorkerID: payload.WorkerID, LeaseIdentitySHA256: payload.LeaseIdentitySHA256,
 		ScopeID: payload.ScopeID, Device: payload.ScopeDevice, Inode: payload.ScopeInode, BootID: payload.BootID,
 	}
-	if err := validateAttemptScopeIdentity(identity); err != nil { return empty, err }
+	if err := validateAttemptScopeIdentity(identity); err != nil {
+		return empty, err
+	}
 	observedAt, err := time.Parse(time.RFC3339Nano, payload.ObservedAt)
-	if err != nil { return empty, fmt.Errorf("parse termination receipt timestamp: %w", err) }
+	if err != nil {
+		return empty, fmt.Errorf("parse termination receipt timestamp: %w", err)
+	}
 	payloadJSON, err := json.Marshal(payload)
-	if err != nil { return empty, fmt.Errorf("encode termination receipt payload: %w", err) }
+	if err != nil {
+		return empty, fmt.Errorf("encode termination receipt payload: %w", err)
+	}
 	exitCodesJSON, err := json.Marshal(payload.ProcessExitCodes)
-	if err != nil { return empty, fmt.Errorf("encode termination receipt exit codes: %w", err) }
+	if err != nil {
+		return empty, fmt.Errorf("encode termination receipt exit codes: %w", err)
+	}
 
 	now := time.Now().UTC()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil { return empty, fmt.Errorf("begin termination receipt transaction: %w", err) }
+	if err != nil {
+		return empty, fmt.Errorf("begin termination receipt transaction: %w", err)
+	}
 	defer tx.Rollback()
 
 	existing, state, err := readAttemptScopeIdentity(ctx, tx, identity.AttemptID)
-	if err != nil { return empty, err }
-	if !sameAttemptScopeIdentity(existing, identity) { return empty, ErrScopeOwnershipConflict }
+	if err != nil {
+		return empty, err
+	}
+	if !sameAttemptScopeIdentity(existing, identity) {
+		return empty, ErrScopeOwnershipConflict
+	}
 	if state == "RECEIPT_PERSISTED" || state == "CLEANUP_PENDING" || state == "CLEANED" {
 		var storedHash string
 		err := tx.QueryRowContext(ctx, `
 			SELECT receipt_sha256 FROM workflow_attempt_termination_receipts WHERE attempt_id = $1
 		`, identity.AttemptID).Scan(&storedHash)
-		if err != nil || storedHash != verified.ReceiptSHA256 { return empty, ErrTerminationReceiptConflict }
-		if err := tx.Commit(); err != nil { return empty, fmt.Errorf("commit idempotent receipt read: %w", err) }
+		if err != nil || storedHash != verified.ReceiptSHA256 {
+			return empty, ErrTerminationReceiptConflict
+		}
+		if err := tx.Commit(); err != nil {
+			return empty, fmt.Errorf("commit idempotent receipt read: %w", err)
+		}
 		return verified, nil
 	}
-	if state != "TERMINATION_PENDING" { return empty, ErrScopeReceiptRequired }
+	if state != "TERMINATION_PENDING" {
+		return empty, ErrScopeReceiptRequired
+	}
 
 	result, err := tx.ExecContext(ctx, `
 		INSERT INTO workflow_attempt_termination_receipts (
@@ -263,9 +253,13 @@ func (s *PostgresStore) PersistAttemptTerminationReceipt(ctx context.Context, en
 		identity.Device, identity.Inode, identity.BootID, payload.MonotonicNS, observedAt,
 		payload.Outcome, exitCodesJSON, verified.KeyID, verified.SignatureSHA256,
 		verified.ReceiptSHA256, payloadJSON, now)
-	if err != nil { return empty, fmt.Errorf("insert append-only termination receipt: %w", err) }
+	if err != nil {
+		return empty, fmt.Errorf("insert append-only termination receipt: %w", err)
+	}
 	inserted, err := result.RowsAffected()
-	if err != nil { return empty, fmt.Errorf("read termination receipt insert result: %w", err) }
+	if err != nil {
+		return empty, fmt.Errorf("read termination receipt insert result: %w", err)
+	}
 	if inserted == 0 {
 		var storedHash string
 		if err := tx.QueryRowContext(ctx, `
@@ -282,10 +276,16 @@ func (s *PostgresStore) PersistAttemptTerminationReceipt(ctx context.Context, en
 		  AND scope_id = $5 AND scope_device = $6 AND scope_inode = $7 AND boot_id = $8
 	`, now, identity.AttemptID, identity.WorkerID, identity.LeaseIdentitySHA256,
 		identity.ScopeID, identity.Device, identity.Inode, identity.BootID)
-	if err != nil { return empty, fmt.Errorf("advance scope ownership after receipt persistence: %w", err) }
+	if err != nil {
+		return empty, fmt.Errorf("advance scope ownership after receipt persistence: %w", err)
+	}
 	affected, err := updated.RowsAffected()
-	if err != nil || affected != 1 { return empty, ErrScopeOwnershipConflict }
-	if err := tx.Commit(); err != nil { return empty, fmt.Errorf("commit termination receipt: %w", err) }
+	if err != nil || affected != 1 {
+		return empty, ErrScopeOwnershipConflict
+	}
+	if err := tx.Commit(); err != nil {
+		return empty, fmt.Errorf("commit termination receipt: %w", err)
+	}
 	return verified, nil
 }
 
@@ -297,8 +297,12 @@ func (s *PostgresStore) MarkAttemptScopeCleanupPending(ctx context.Context, iden
 }
 
 func (s *PostgresStore) MarkAttemptScopeCleanupComplete(ctx context.Context, identity AttemptScopeIdentity) error {
-	if s == nil || s.db == nil { return errors.New("PostgreSQL store is required") }
-	if err := validateAttemptScopeIdentity(identity); err != nil { return err }
+	if s == nil || s.db == nil {
+		return errors.New("PostgreSQL store is required")
+	}
+	if err := validateAttemptScopeIdentity(identity); err != nil {
+		return err
+	}
 	result, err := s.db.ExecContext(ctx, `
 		UPDATE workflow_attempt_scope_ownership
 		SET state = 'CLEANED', cleanup_completed_at = $1, updated_at = $1, last_error_code = NULL
@@ -311,20 +315,30 @@ func (s *PostgresStore) MarkAttemptScopeCleanupComplete(ctx context.Context, ide
 		  )
 	`, time.Now().UTC(), identity.AttemptID, identity.WorkerID, identity.LeaseIdentitySHA256,
 		identity.ScopeID, identity.Device, identity.Inode, identity.BootID)
-	if err != nil { return fmt.Errorf("mark Attempt scope cleanup complete: %w", err) }
+	if err != nil {
+		return fmt.Errorf("mark Attempt scope cleanup complete: %w", err)
+	}
 	affected, err := result.RowsAffected()
-	if err != nil { return fmt.Errorf("read Attempt scope cleanup result: %w", err) }
+	if err != nil {
+		return fmt.Errorf("read Attempt scope cleanup result: %w", err)
+	}
 	if affected == 0 {
 		existing, state, readErr := readAttemptScopeIdentityDB(ctx, s.db, identity.AttemptID)
-		if readErr == nil && sameAttemptScopeIdentity(existing, identity) && state == "CLEANED" { return nil }
+		if readErr == nil && sameAttemptScopeIdentity(existing, identity) && state == "CLEANED" {
+			return nil
+		}
 		return ErrScopeReceiptRequired
 	}
 	return nil
 }
 
 func (s *PostgresStore) updateAttemptScopeState(ctx context.Context, identity AttemptScopeIdentity, fromState, toState, errorCode string) error {
-	if s == nil || s.db == nil { return errors.New("PostgreSQL store is required") }
-	if err := validateAttemptScopeIdentity(identity); err != nil { return err }
+	if s == nil || s.db == nil {
+		return errors.New("PostgreSQL store is required")
+	}
+	if err := validateAttemptScopeIdentity(identity); err != nil {
+		return err
+	}
 	result, err := s.db.ExecContext(ctx, `
 		UPDATE workflow_attempt_scope_ownership
 		SET state = $1, updated_at = $2, last_error_code = NULLIF($3, '')
@@ -334,12 +348,18 @@ func (s *PostgresStore) updateAttemptScopeState(ctx context.Context, identity At
 	`, toState, time.Now().UTC(), errorCode, identity.AttemptID, identity.WorkerID,
 		identity.LeaseIdentitySHA256, identity.ScopeID, identity.Device, identity.Inode,
 		identity.BootID, fromState)
-	if err != nil { return fmt.Errorf("update Attempt scope ownership state: %w", err) }
+	if err != nil {
+		return fmt.Errorf("update Attempt scope ownership state: %w", err)
+	}
 	affected, err := result.RowsAffected()
-	if err != nil { return fmt.Errorf("read Attempt scope ownership result: %w", err) }
+	if err != nil {
+		return fmt.Errorf("read Attempt scope ownership result: %w", err)
+	}
 	if affected == 0 {
 		existing, state, readErr := readAttemptScopeIdentityDB(ctx, s.db, identity.AttemptID)
-		if readErr == nil && sameAttemptScopeIdentity(existing, identity) && state == toState { return nil }
+		if readErr == nil && sameAttemptScopeIdentity(existing, identity) && state == toState {
+			return nil
+		}
 		return ErrScopeOwnershipConflict
 	}
 	return nil
@@ -357,8 +377,12 @@ func readAttemptScopeIdentity(ctx context.Context, tx *sql.Tx, attemptID string)
 		&identity.WorkerID, &identity.LeaseIdentitySHA256, &identity.ScopeID,
 		&identity.Device, &identity.Inode, &identity.BootID, &state,
 	)
-	if errors.Is(err, sql.ErrNoRows) { return identity, "", ErrScopeOwnershipConflict }
-	if err != nil { return identity, "", fmt.Errorf("read Attempt scope ownership: %w", err) }
+	if errors.Is(err, sql.ErrNoRows) {
+		return identity, "", ErrScopeOwnershipConflict
+	}
+	if err != nil {
+		return identity, "", fmt.Errorf("read Attempt scope ownership: %w", err)
+	}
 	return identity, state, nil
 }
 
@@ -374,7 +398,11 @@ func readAttemptScopeIdentityDB(ctx context.Context, db *sql.DB, attemptID strin
 		&identity.WorkerID, &identity.LeaseIdentitySHA256, &identity.ScopeID,
 		&identity.Device, &identity.Inode, &identity.BootID, &state,
 	)
-	if errors.Is(err, sql.ErrNoRows) { return identity, "", ErrScopeOwnershipConflict }
-	if err != nil { return identity, "", fmt.Errorf("read Attempt scope ownership: %w", err) }
+	if errors.Is(err, sql.ErrNoRows) {
+		return identity, "", ErrScopeOwnershipConflict
+	}
+	if err != nil {
+		return identity, "", fmt.Errorf("read Attempt scope ownership: %w", err)
+	}
 	return identity, state, nil
 }
