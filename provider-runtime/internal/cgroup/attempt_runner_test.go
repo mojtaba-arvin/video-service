@@ -1,0 +1,272 @@
+package cgroup
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type memoryScopeLifecycleStore struct {
+	mu sync.Mutex
+	states map[string]string
+	identities map[string]AttemptScopeIdentity
+	receipts map[string]VerifiedTerminationReceipt
+}
+
+func newMemoryScopeLifecycleStore() *memoryScopeLifecycleStore {
+	return &memoryScopeLifecycleStore{
+		states: map[string]string{}, identities: map[string]AttemptScopeIdentity{},
+		receipts: map[string]VerifiedTerminationReceipt{},
+	}
+}
+
+func (s *memoryScopeLifecycleStore) RegisterAttemptScope(_ context.Context, claim ScopeClaim, identity AttemptScopeIdentity) error {
+	if err := ValidateAttemptScopeIdentity(identity); err != nil {
+		return err
+	}
+	if claim.ResourceProfile == "control" || claim.AttemptID != identity.AttemptID ||
+		claim.WorkerID != identity.WorkerID || claim.JobID != identity.JobID ||
+		claim.WorkflowID != identity.WorkflowID || claim.StageID != identity.StageID {
+		return ErrInvalidScopeIdentity
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.states[identity.AttemptID]; exists {
+		return ErrCgroupScopeExists
+	}
+	s.states[identity.AttemptID] = "REGISTERED"
+	s.identities[identity.AttemptID] = identity
+	return nil
+}
+
+func (s *memoryScopeLifecycleStore) MarkAttemptScopeTerminationPending(_ context.Context, identity AttemptScopeIdentity) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.matches(identity) {
+		return ErrInvalidScopeIdentity
+	}
+	if s.states[identity.AttemptID] != "REGISTERED" && s.states[identity.AttemptID] != "TERMINATION_PENDING" {
+		return ErrInvalidScopeIdentity
+	}
+	s.states[identity.AttemptID] = "TERMINATION_PENDING"
+	return nil
+}
+
+func (s *memoryScopeLifecycleStore) PersistAttemptTerminationReceipt(_ context.Context, envelope TerminationReceiptEnvelope, publicKeys map[string]ed25519.PublicKey) (VerifiedTerminationReceipt, error) {
+	verified, err := VerifyTerminationReceipt(envelope, publicKeys)
+	if err != nil {
+		return VerifiedTerminationReceipt{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	identity := s.identities[verified.Payload.AttemptID]
+	if s.states[identity.AttemptID] != "TERMINATION_PENDING" {
+		return VerifiedTerminationReceipt{}, ErrScopeReceiptRequired
+	}
+	s.states[identity.AttemptID] = "RECEIPT_PERSISTED"
+	s.receipts[identity.AttemptID] = verified
+	return verified, nil
+}
+
+func (s *memoryScopeLifecycleStore) MarkAttemptScopeCleanupPending(_ context.Context, identity AttemptScopeIdentity, _ string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.matches(identity) {
+		return ErrInvalidScopeIdentity
+	}
+	state := s.states[identity.AttemptID]
+	if state != "TERMINATION_PENDING" && state != "RECEIPT_PERSISTED" && state != "CLEANUP_PENDING" {
+		return ErrScopeReceiptRequired
+	}
+	s.states[identity.AttemptID] = "CLEANUP_PENDING"
+	return nil
+}
+
+func (s *memoryScopeLifecycleStore) MarkAttemptScopeCleanupComplete(_ context.Context, identity AttemptScopeIdentity) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.matches(identity) || s.states[identity.AttemptID] != "CLEANUP_PENDING" {
+		return ErrScopeReceiptRequired
+	}
+	if _, ok := s.receipts[identity.AttemptID]; !ok {
+		return ErrScopeReceiptRequired
+	}
+	s.states[identity.AttemptID] = "CLEANED"
+	return nil
+}
+
+func (s *memoryScopeLifecycleStore) MarkAttemptScopeMissing(_ context.Context, identity AttemptScopeIdentity) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.matches(identity) {
+		return ErrInvalidScopeIdentity
+	}
+	s.states[identity.AttemptID] = "MISSING"
+	return nil
+}
+
+func (s *memoryScopeLifecycleStore) matches(identity AttemptScopeIdentity) bool {
+	existing, ok := s.identities[identity.AttemptID]
+	return ok && sameScopeIdentity(existing, identity)
+}
+
+func sameScopeIdentity(left, right AttemptScopeIdentity) bool {
+	return left.AttemptID == right.AttemptID && left.StageID == right.StageID &&
+		left.WorkflowID == right.WorkflowID && left.JobID == right.JobID &&
+		left.WorkerID == right.WorkerID && left.LeaseIdentitySHA256 == right.LeaseIdentitySHA256 &&
+		left.ScopeID == right.ScopeID && left.Device == right.Device &&
+		left.Inode == right.Inode && left.BootID == right.BootID
+}
+
+func (s *memoryScopeLifecycleStore) state(attemptID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.states[attemptID]
+}
+
+func TestApplyAttemptLimitsWritesAndReadsBackAllRequiredControls(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"cpu.max", "memory.max", "memory.swap.max", "memory.oom.group", "pids.max"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("0"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	limits := Limits{
+		CPUQuotaPercent: 80, MemoryMaxBytes: 1 << 30,
+		MemorySwapMaxBytes: 0, TasksMax: 32, Timeout: 10 * time.Second,
+	}
+	if err := applyAttemptLimits(dir, limits); err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]string{
+		"cpu.max": "80000 100000", "memory.max": "1073741824",
+		"memory.swap.max": "0", "memory.oom.group": "1", "pids.max": "32",
+	}
+	for name, want := range expected {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(string(got)) != want {
+			t.Fatalf("%s read-back = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestSanitizedAttemptEnvironmentRemovesReceiptSigningSecret(t *testing.T) {
+	got := sanitizedAttemptEnvironment([]string{
+		"PATH=/usr/bin", "ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64=secret", "APP_MODE=test",
+	})
+	joined := strings.Join(got, "\n")
+	if strings.Contains(joined, "PRIVATE_KEY") || !strings.Contains(joined, "PATH=/usr/bin") ||
+		!strings.Contains(joined, "APP_MODE=test") {
+		t.Fatalf("unexpected child environment: %q", joined)
+	}
+}
+
+func TestAttemptResultErrorCodeMapsCancellationAndResourceLimits(t *testing.T) {
+	if got := attemptResultErrorCode(nil, context.DeadlineExceeded, nil); got != "execution_timeout" {
+		t.Fatalf("deadline mapping = %q", got)
+	}
+	if got := attemptResultErrorCode(nil, context.Canceled, nil); got != "execution_cancelled" {
+		t.Fatalf("cancel mapping = %q", got)
+	}
+	if got := attemptResultErrorCode(nil, errors.New("orphaned descendants"), nil); got != "orphan_process_killed" {
+		t.Fatalf("orphan mapping = %q", got)
+	}
+	if got := attemptResultErrorCode(nil, nil, map[string]int64{"memory_oom_kill_events": 1}); got != "memory_limit_exceeded" {
+		t.Fatalf("OOM mapping = %q", got)
+	}
+	if got := attemptResultErrorCode(nil, nil, map[string]int64{"pids_max_events": 1}); got != "pids_limit_exceeded" {
+		t.Fatalf("pids mapping = %q", got)
+	}
+}
+
+func TestNewAttemptRunnerRequiresTrustedSigningKey(t *testing.T) {
+	privateKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, ed25519.SeedSize))
+	wrongKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{2}, ed25519.SeedSize))
+	_, err := NewAttemptRunner(AttemptRunnerConfig{
+		CgroupRoot: "/sys/fs/cgroup", HelperPath: "/usr/bin/true",
+		ReceiptKeyID: "worker-key-test", ReceiptPrivateKey: privateKey,
+		ReceiptPublicKeys: map[string]ed25519.PublicKey{
+			"worker-key-test": wrongKey.Public().(ed25519.PublicKey),
+		},
+		Store: newMemoryScopeLifecycleStore(),
+	})
+	if err == nil || !strings.Contains(err.Error(), "trusted key set") {
+		t.Fatalf("expected trusted-key mismatch, got %v", err)
+	}
+}
+
+func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
+	if os.Getenv("VIDEO_CGROUP_ATOMIC_INTEGRATION") != "1" {
+		t.Skip("set VIDEO_CGROUP_ATOMIC_INTEGRATION=1 on a delegated cgroup v2 host")
+	}
+	root := os.Getenv("VIDEO_SERVICE_CGROUP_ROOT")
+	helper := os.Getenv("VIDEO_CGROUP_EXEC_HELPER")
+	if root == "" || helper == "" {
+		t.Fatal("CI must provide VIDEO_SERVICE_CGROUP_ROOT and VIDEO_CGROUP_EXEC_HELPER")
+	}
+	privateKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
+	publicKeys := map[string]ed25519.PublicKey{
+		"worker-key-integration": privateKey.Public().(ed25519.PublicKey),
+	}
+	store := newMemoryScopeLifecycleStore()
+	runner, err := NewAttemptRunner(AttemptRunnerConfig{
+		CgroupRoot: root, HelperPath: helper, ReceiptKeyID: "worker-key-integration",
+		ReceiptPrivateKey: privateKey, ReceiptPublicKeys: publicKeys, Store: store,
+		PollInterval: 25 * time.Millisecond, KillTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(suffix, command string, args []string, parent context.Context) (AttemptResult, error) {
+		claim := ScopeClaim{
+			AttemptID: fmt.Sprintf("ci-%s-%d", suffix, time.Now().UnixNano()),
+			JobID: "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
+			WorkerID: "worker-ci", ResourceProfile: "standard", LeaseToken: "lease-ci-" + suffix,
+		}
+		limits := LimitsForAttempt(1)
+		limits.Timeout = 10 * time.Second
+		return runner.Run(parent, AttemptRequest{Claim: claim, Command: command, Args: args, Limits: limits})
+	}
+
+	normal, err := run("normal", "/usr/bin/true", nil, context.Background())
+	if err != nil {
+		t.Fatalf("normal atomic Attempt: %v", err)
+	}
+	if normal.Outcome != "NATURAL_EXIT" || normal.ExitCode == nil || *normal.ExitCode != 0 ||
+		normal.Receipt.ReceiptSHA256 == "" || store.state(normal.Identity.AttemptID) != "CLEANED" {
+		t.Fatalf("normal Attempt was not receipted and cleaned: %#v state=%s", normal, store.state(normal.Identity.AttemptID))
+	}
+	if _, err := os.Stat(filepath.Join(root, normal.Identity.ScopeID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("normal Attempt cgroup was not removed: %v", err)
+	}
+
+	tree, err := run("tree", "/bin/sh", []string{"-c", "sleep 30 & exit 0"}, context.Background())
+	var executionError *AttemptExecutionError
+	if !errors.As(err, &executionError) || executionError.Code != "orphan_process_killed" {
+		t.Fatalf("expected orphan descendant termination, got result=%#v err=%v", tree, err)
+	}
+	if tree.Outcome != "CGROUP_KILL" || store.state(tree.Identity.AttemptID) != "CLEANED" {
+		t.Fatalf("descendant cgroup was not killed, receipted and cleaned: %#v state=%s", tree, store.state(tree.Identity.AttemptID))
+	}
+
+	cancelContext, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	cancelled, err := run("cancel", "/bin/sleep", []string{"30"}, cancelContext)
+	if !errors.As(err, &executionError) || executionError.Code != "execution_timeout" {
+		t.Fatalf("expected cancellation termination, got result=%#v err=%v", cancelled, err)
+	}
+	if cancelled.Outcome != "CGROUP_KILL" || store.state(cancelled.Identity.AttemptID) != "CLEANED" {
+		t.Fatalf("cancelled cgroup was not killed, receipted and cleaned: %#v state=%s", cancelled, store.state(cancelled.Identity.AttemptID))
+	}
+}
