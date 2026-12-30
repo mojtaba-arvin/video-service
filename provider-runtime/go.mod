@@ -8,8 +8,8 @@ require (
 	github.com/santhosh-tekuri/jsonschema/v5 v5.3.1
 	go.temporal.io/api v1.63.4
 	go.temporal.io/sdk v1.48.0
-	google.golang.org/protobuf v1.36.11
 	golang.org/x/sys v0.47.0
+	google.golang.org/protobuf v1.36.11
 )
 
 require (
