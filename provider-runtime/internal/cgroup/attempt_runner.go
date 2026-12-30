@@ -85,6 +85,9 @@ func NewAttemptRunner(config AttemptRunnerConfig) (*AttemptRunner, error) {
 	if config.Store == nil {
 		return nil, errors.New("Attempt scope lifecycle store is required")
 	}
+	if !receiptKeyPattern.MatchString(config.ReceiptKeyID) {
+		return nil, errors.New("Attempt termination receipt key ID is invalid")
+	}
 	if len(config.ReceiptPrivateKey) != ed25519.PrivateKeySize {
 		return nil, errors.New("Attempt termination receipt signing key is invalid")
 	}
@@ -163,6 +166,13 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	if err := verifyAttemptCgroupFiles(scopePath); err != nil {
 		return result, err
 	}
+	populated, err := cgroupPopulated(scopePath)
+	if err != nil || populated {
+		if err != nil {
+			return result, fmt.Errorf("verify new Attempt cgroup is empty: %w", err)
+		}
+		return result, errors.New("new Attempt cgroup is unexpectedly populated")
+	}
 	identity, err := attemptScopeIdentity(request.Claim, scopePath)
 	if err != nil {
 		return result, err
@@ -216,14 +226,15 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	case <-runContext.Done():
 		cancellation = runContext.Err()
 		_ = r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity)
-		if err := r.terminateScope(scopePath); err != nil {
-			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "cgroup_kill_failed")
-			return result, fmt.Errorf("terminate timed-out Attempt cgroup: %w", err)
-		}
+		killErr := r.terminateScope(scopePath)
 		waitErr, err = waitForHelper(done, command, r.config.KillTimeout)
 		if err != nil {
 			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "helper_reap_failed")
 			return result, err
+		}
+		if killErr != nil {
+			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "cgroup_kill_failed")
+			return result, fmt.Errorf("terminate timed-out Attempt cgroup: %w", killErr)
 		}
 	}
 
