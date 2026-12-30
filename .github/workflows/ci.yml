@@ -599,7 +599,7 @@ jobs:
             -e VIDEO_CGROUP_EXEC_HELPER=/tmp/video-cgroup-exec \
             -e VIDEO_CGROUP_ATOMIC_INTEGRATION=1 \
             -e GOMODCACHE=/go/pkg/mod -e GOCACHE=/root/.cache/go-build -e GOPATH=/go \
-            golang:1.25.4-bookworm bash -lc 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential python3 && rm -rf /var/lib/apt/lists/* && cd /workspace && cc -std=c11 -O2 -Wall -Wextra -Werror .docker-compose/video-streaming/cgroup_exec.c -o /tmp/video-cgroup-exec && cd /workspace/provider-runtime && go test -race ./internal/cgroup -run "^TestAttemptRunnerAtomicAdmissionIntegration$" -count=1 -v' \
+            golang:1.25.4-bookworm bash -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential python3 && rm -rf /var/lib/apt/lists/* && cd /workspace && cc -std=c11 -O2 -Wall -Wextra -Werror .docker-compose/video-streaming/cgroup_exec.c -o /tmp/video-cgroup-exec && cd /workspace/provider-runtime && go test -race ./internal/cgroup -run "^TestAttemptRunnerAtomicAdmissionIntegration$" -count=1 -v' \
             2>&1 | tee -a "$evidence_dir/test.log"
           atomic_status=${PIPESTATUS[0]}
           set -e
@@ -630,6 +630,7 @@ jobs:
         with:
           name: attempt-cgroup-v2-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/attempt-cgroup-v2-readback/
+          github-token: ${{ github.token }}
 
       - name: Verify atomic cgroup evidence digest and read-back
         if: always() && steps.download_cgroup_evidence.outcome == 'success'
