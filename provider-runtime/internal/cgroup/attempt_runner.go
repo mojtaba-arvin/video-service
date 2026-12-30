@@ -373,6 +373,8 @@ func applyAttemptLimits(scopePath string, limits Limits) error {
 	values := map[string]string{
 		"cpu.max": fmt.Sprintf("%d %d", quota, period),
 		"memory.max": strconv.FormatInt(limits.MemoryMaxBytes, 10),
+		"memory.swap.max": strconv.FormatInt(limits.MemorySwapMaxBytes, 10),
+		"memory.oom.group": "1",
 		"pids.max": strconv.Itoa(limits.TasksMax),
 	}
 	for name, expected := range values {
@@ -394,7 +396,7 @@ func applyAttemptLimits(scopePath string, limits Limits) error {
 func verifyAttemptCgroupFiles(scopePath string) error {
 	required := []string{
 		"cgroup.procs", "cgroup.events", "cgroup.kill", "cpu.stat",
-		"memory.peak", "memory.events", "pids.current", "pids.events",
+		"memory.peak", "memory.events", "memory.swap.max", "memory.oom.group", "pids.current", "pids.events",
 	}
 	for _, name := range required {
 		info, err := os.Stat(filepath.Join(scopePath, name))
