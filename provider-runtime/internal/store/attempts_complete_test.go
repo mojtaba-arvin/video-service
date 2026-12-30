@@ -218,3 +218,119 @@ func TestFailControlAttemptPersistsTerminalFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+
+func TestCompleteControlAttemptAcceptsMatchingArtifactReplay(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	claim := completionClaim()
+	now := time.Now().UTC()
+	report := json.RawMessage("{\"valid\":true,\"errors\":[]}")
+	canonical, _, err := canonicalJSONObject(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectBegin()
+	expectCompletionRows(mock, claim, "VALIDATED", hashLeaseToken(claim.LeaseToken), now.Add(-30*time.Second), now.Add(time.Minute))
+	mock.ExpectQuery("SELECT id, checksum_sha256, metadata_json").WithArgs(claim.StageID, claim.AttemptID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "checksum_sha256", "metadata_json"}).
+			AddRow("artifact-1", sha256Hex(canonical), []byte(canonical)))
+	mock.ExpectExec("UPDATE workflow_attempts").WithArgs(
+		sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+		sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), claim.AttemptID,
+		claim.StageID, claim.WorkerID, hashLeaseToken(claim.LeaseToken),
+	).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("INSERT INTO workflow_events").WithArgs(
+		sqlmock.AnyArg(), claim.JobID, claim.WorkflowID, claim.StageID, claim.AttemptID,
+		sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+	).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	err = (&PostgresStore{db: db}).CompleteControlAttempt(context.Background(), ControlAttemptCompletion{
+		Claim: claim, ValidationReport: report,
+	})
+	if err != nil {
+		t.Fatalf("matching validation artifact replay: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompleteControlAttemptRejectsConflictingArtifactReplay(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	claim := completionClaim()
+	now := time.Now().UTC()
+	report := json.RawMessage("{\"valid\":true,\"errors\":[]}")
+	mock.ExpectBegin()
+	expectCompletionRows(mock, claim, "VALIDATED", hashLeaseToken(claim.LeaseToken), now.Add(-30*time.Second), now.Add(time.Minute))
+	mock.ExpectQuery("SELECT id, checksum_sha256, metadata_json").WithArgs(claim.StageID, claim.AttemptID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "checksum_sha256", "metadata_json"}).
+			AddRow("artifact-1", "different-checksum", []byte(`{"valid":true,"errors":[]}`)))
+	mock.ExpectRollback()
+
+	err = (&PostgresStore{db: db}).CompleteControlAttempt(context.Background(), ControlAttemptCompletion{
+		Claim: claim, ValidationReport: report,
+	})
+	if !errors.Is(err, ErrArtifactConflict) {
+		t.Fatalf("expected immutable artifact conflict, got %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompleteControlAttemptRejectsSensitiveReportBeforeDatabaseAccess(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	err = (&PostgresStore{db: db}).CompleteControlAttempt(context.Background(), ControlAttemptCompletion{
+		Claim: completionClaim(),
+		ValidationReport: json.RawMessage(`{"valid":true,"errors":[],"api_token":"secret"}`),
+	})
+	if err == nil {
+		t.Fatal("expected sensitive validation report field to be rejected")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFailControlAttemptDoesNotOverwriteCancellation(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	claim := completionClaim()
+	now := time.Now().UTC()
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT status, version FROM workflow_stages").WithArgs(claim.StageID, claim.WorkflowID).
+		WillReturnRows(sqlmock.NewRows([]string{"status", "version"}).AddRow("PROCESSING", int64(4)))
+	mock.ExpectQuery("SELECT state, started_at, lease_token_hash, lease_expires_at").WithArgs(claim.AttemptID, claim.StageID).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"state", "started_at", "lease_token_hash", "lease_expires_at", "lease_owner", "execution_ref",
+		}).AddRow("RUNNING", now.Add(-20*time.Second), hashLeaseToken(claim.LeaseToken), now.Add(time.Minute), claim.WorkerID, claim.ExecutionRef))
+	mock.ExpectQuery("SELECT state, version FROM workflow_jobs").WithArgs(claim.JobID).
+		WillReturnRows(sqlmock.NewRows([]string{"state", "version"}).AddRow("CANCELLED", int64(8)))
+	mock.ExpectRollback()
+
+	err = (&PostgresStore{db: db}).FailControlAttempt(context.Background(), ControlAttemptFailure{
+		Claim: claim, Retryable: false, ErrorCode: "worker crashed",
+	})
+	if !errors.Is(err, ErrAttemptNotAdmitted) {
+		t.Fatalf("expected cancellation to fence failure transition, got %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
