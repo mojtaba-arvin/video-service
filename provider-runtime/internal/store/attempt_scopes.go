@@ -29,12 +29,16 @@ var (
 
 type AttemptScopeIdentity = cgroup.AttemptScopeIdentity
 
-func AttemptScopeIdentityForClaim(claim AttemptClaim, device, inode int64, bootID string) (AttemptScopeIdentity, error) {
-	return cgroup.AttemptScopeIdentityForClaim(cgroup.ScopeClaim{
+func (claim AttemptClaim) CgroupScopeClaim() cgroup.ScopeClaim {
+	return cgroup.ScopeClaim{
 		AttemptID: claim.AttemptID, JobID: claim.JobID, WorkflowID: claim.WorkflowID,
 		StageID: claim.StageID, WorkerID: claim.WorkerID, ResourceProfile: claim.ResourceProfile,
 		LeaseToken: claim.LeaseToken,
-	}, device, inode, bootID)
+	}
+}
+
+func AttemptScopeIdentityForClaim(claim AttemptClaim, device, inode int64, bootID string) (AttemptScopeIdentity, error) {
+	return cgroup.AttemptScopeIdentityForClaim(claim.CgroupScopeClaim(), device, inode, bootID)
 }
 
 func validateAttemptScopeIdentity(identity AttemptScopeIdentity) error {
