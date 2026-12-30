@@ -79,14 +79,14 @@ func TestEnabledWorkerAcceptsCompleteConfig(t *testing.T) {
 
 func validEnabledConfig() map[string]string {
 	return map[string]string{
-		"WORKFLOW_TEMPORAL_DISPATCH_ENABLED":            "true",
-		"DATABASE_URL":                                  "postgres://db/video",
-		"WORKFLOW_TEMPORAL_ADDRESS":                     "temporal:7233",
-		"WORKFLOW_TEMPORAL_NAMESPACE":                   "video",
-		"WORKFLOW_TEMPORAL_CONTROL_TASK_QUEUE":          "video-control-queue",
-		"WORKFLOW_TEMPORAL_HIGH_ACTIVITY_TASK_QUEUE":    "video-transcode-high-queue",
-		"WORKFLOW_TEMPORAL_STANDARD_ACTIVITY_TASK_QUEUE":"video-transcode-standard-queue",
-		"WORKFLOW_TEMPORAL_WORKER_IDENTITY":             "worker-test",
+		"WORKFLOW_TEMPORAL_DISPATCH_ENABLED":             "true",
+		"DATABASE_URL":                                   "postgres://db/video",
+		"WORKFLOW_TEMPORAL_ADDRESS":                      "temporal:7233",
+		"WORKFLOW_TEMPORAL_NAMESPACE":                    "video",
+		"WORKFLOW_TEMPORAL_CONTROL_TASK_QUEUE":           "video-control-queue",
+		"WORKFLOW_TEMPORAL_HIGH_ACTIVITY_TASK_QUEUE":     "video-transcode-high-queue",
+		"WORKFLOW_TEMPORAL_STANDARD_ACTIVITY_TASK_QUEUE": "video-transcode-standard-queue",
+		"WORKFLOW_TEMPORAL_WORKER_IDENTITY":              "worker-test",
 	}
 }
 
