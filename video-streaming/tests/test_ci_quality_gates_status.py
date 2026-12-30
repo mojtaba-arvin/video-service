@@ -64,6 +64,42 @@ class QualityGatesCommitStatusTests(unittest.TestCase):
             aggregate,
         )
 
+    def test_ffmpeg_worker_image_publish_is_post_merge_and_readback_verified(self):
+        workflow = (
+            REPOSITORY_ROOT / ".github/workflows/ci.yml"
+        ).read_text(encoding="utf-8")
+        reproducibility = workflow.split(
+            "  ffmpeg-runtime-reproducibility:", 1
+        )[1].split("  container-runtime:", 1)[0]
+        self.assertNotIn("--push", reproducibility)
+        self.assertIn("-m unittest discover -s tests -p test_streaming_package_validation.py", reproducibility)
+        self.assertIn("actions/download-artifact@", reproducibility)
+        self.assertIn("Verify downloaded AV1 media artifacts and their hashes", reproducibility)
+        self.assertIn("ffprobe", reproducibility)
+        self.assertIn('chmod 0777 "$output_dir"', reproducibility)
+        self.assertNotIn('--user "$(id -u):$(id -g)"', reproducibility)
+
+        publish = workflow.split(
+            "  ffmpeg-worker-image-publish:", 1
+        )[1].split("  quality-gates:", 1)[0]
+        self.assertIn(
+            "if: github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            publish,
+        )
+        self.assertIn("packages: write", publish)
+        self.assertIn("--push", publish)
+        self.assertIn("docker pull", publish)
+        self.assertIn("containerimage.digest", publish)
+        self.assertIn("readback-qualification.json", publish)
+        self.assertIn('chmod 0777 "$output_dir"', publish)
+
+        aggregate = workflow.split("  quality-gates:", 1)[1]
+        self.assertIn("      - ffmpeg-worker-image-publish", aggregate)
+        self.assertIn(
+            "FFMPEG_PUBLISH_RESULT: ${{ needs.ffmpeg-worker-image-publish.result }}",
+            aggregate,
+        )
+
     def test_durable_dispatch_acceptance_is_required_on_integration_events(self):
         workflow = (
             REPOSITORY_ROOT / ".github/workflows/ci.yml"
