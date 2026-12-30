@@ -211,7 +211,6 @@ func TestFailControlAttemptPersistsTerminalFailure(t *testing.T) {
 	}
 }
 
-
 func TestCompleteControlAttemptAcceptsMatchingArtifactReplay(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
