@@ -18,25 +18,25 @@ import (
 
 var (
 	scopeLeaseHashPattern = regexp.MustCompile("^[0-9a-f]{64}$")
-	scopeWorkerIDPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$")
+	scopeWorkerIDPattern  = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$")
 	scopeErrorCodePattern = regexp.MustCompile("^[a-z][a-z0-9_]{0,127}$")
 
-	ErrScopeOwnershipConflict = errors.New("Attempt cgroup scope ownership conflicts with durable state")
+	ErrScopeOwnershipConflict     = errors.New("Attempt cgroup scope ownership conflicts with durable state")
 	ErrTerminationReceiptConflict = errors.New("Attempt termination receipt conflicts with durable state")
-	ErrScopeReceiptRequired = errors.New("a verified termination receipt is required before cgroup cleanup")
+	ErrScopeReceiptRequired       = errors.New("a verified termination receipt is required before cgroup cleanup")
 )
 
 type AttemptScopeIdentity struct {
-	AttemptID string
-	StageID string
-	WorkflowID string
-	JobID string
-	WorkerID string
+	AttemptID           string
+	StageID             string
+	WorkflowID          string
+	JobID               string
+	WorkerID            string
 	LeaseIdentitySHA256 string
-	ScopeID string
-	Device int64
-	Inode int64
-	BootID string
+	ScopeID             string
+	Device              int64
+	Inode               int64
+	BootID              string
 }
 
 func AttemptScopeIdentityForClaim(claim AttemptClaim, device, inode int64, bootID string) (AttemptScopeIdentity, error) {
