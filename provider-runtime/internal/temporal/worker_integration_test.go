@@ -57,9 +57,9 @@ func TestProviderWorkerRoutesPlanNodesAcrossThreeQueues(t *testing.T) {
 	}
 	ensureTemporalNamespace(t, ctx, stack)
 	temporalClient, err := dialTemporalClient(ctx, client.Options{
-		HostPort: stack.address,
+		HostPort:  stack.address,
 		Namespace: stack.namespace,
-		Identity: "video-service-provider-worker/" + stack.workflowID,
+		Identity:  "video-service-provider-worker/" + stack.workflowID,
 	})
 	if err != nil {
 		t.Fatalf("connect to Temporal service: %v", err)
@@ -67,34 +67,34 @@ func TestProviderWorkerRoutesPlanNodesAcrossThreeQueues(t *testing.T) {
 	defer temporalClient.Close()
 
 	envelope := WorkflowEnvelope{
-		SchemaVersion: EnvelopeSchemaVersion,
-		JobID: "00000000-0000-4000-8000-000000000011",
-		WorkflowID: "00000000-0000-4000-8000-000000000012",
-		WorkflowName: "vod",
-		WorkflowVersion: "1",
+		SchemaVersion:            EnvelopeSchemaVersion,
+		JobID:                    "00000000-0000-4000-8000-000000000011",
+		WorkflowID:               "00000000-0000-4000-8000-000000000012",
+		WorkflowName:             "vod",
+		WorkflowVersion:          "1",
 		ExecutionPlanFingerprint: strings.Repeat("c", 64),
-		PlanOutputsSHA256: strings.Repeat("d", 64),
+		PlanOutputsSHA256:        strings.Repeat("d", 64),
 	}
 	plan := []byte(`{"schema_version":1,"workflow_name":"vod","workflow_version":"1","job_id":"00000000-0000-4000-8000-000000000011","nodes":[
 		{"node_id":"probe","operation":"video.input.check","stage_key":"probe","depends_on":[],"parameters":{},"retry_policy":{"max_attempts":2,"backoff":"exponential","initial_delay_seconds":1,"max_delay_seconds":10},"resource_profile":"control"},
 		{"node_id":"publish","operation":"video.output.upload_file","stage_key":"publish","depends_on":["probe"],"parameters":{},"retry_policy":{"max_attempts":2,"backoff":"fixed","initial_delay_seconds":1,"max_delay_seconds":5},"resource_profile":"upload"}
 	]}`)
 	loader := &integrationWorkflowLoader{snapshot: WorkflowSnapshot{
-		Envelope: envelope,
+		Envelope:      envelope,
 		ExecutionPlan: plan,
 	}}
 	executor := &integrationNodeExecutor{}
 	cfg := config.Config{
-		Enabled: true,
-		TemporalNamespace: stack.namespace,
-		ControlTaskQueue: queues.WorkflowTaskQueue,
-		HighPriorityActivityTaskQueue: queues.HighPriorityActivityTaskQueue,
-		StandardActivityTaskQueue: queues.StandardActivityTaskQueue,
-		WorkerIdentity: "video-service-ci-worker",
-		ControlWorkflowConcurrency: 50,
+		Enabled:                         true,
+		TemporalNamespace:               stack.namespace,
+		ControlTaskQueue:                queues.WorkflowTaskQueue,
+		HighPriorityActivityTaskQueue:   queues.HighPriorityActivityTaskQueue,
+		StandardActivityTaskQueue:       queues.StandardActivityTaskQueue,
+		WorkerIdentity:                  "video-service-ci-worker",
+		ControlWorkflowConcurrency:      50,
 		HighPriorityActivityConcurrency: 2,
-		StandardActivityConcurrency: 10,
-		ProcessActivityConcurrency: 12,
+		StandardActivityConcurrency:     10,
+		ProcessActivityConcurrency:      12,
 	}
 	fleet, err := NewWorkerFleet(temporalClient, cfg, loader, executor)
 	if err != nil {
@@ -106,9 +106,9 @@ func TestProviderWorkerRoutesPlanNodesAcrossThreeQueues(t *testing.T) {
 	defer fleet.Stop()
 
 	execution, err := temporalClient.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
-		ID: stack.workflowID + "-provider-worker",
-		TaskQueue: queues.WorkflowTaskQueue,
-		WorkflowExecutionTimeout: 2*time.Minute,
+		ID:                       stack.workflowID + "-provider-worker",
+		TaskQueue:                queues.WorkflowTaskQueue,
+		WorkflowExecutionTimeout: 2 * time.Minute,
 	}, WorkflowName, envelope)
 	if err != nil {
 		t.Fatalf("start provider Workflow: %v", err)

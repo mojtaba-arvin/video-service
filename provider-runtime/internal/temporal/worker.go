@@ -9,9 +9,9 @@ import (
 
 	"github.com/mojtaba-arvin/video-service/provider-runtime/internal/config"
 	"github.com/mojtaba-arvin/video-service/provider-runtime/internal/temporal/queues"
-	sdktemporal "go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
+	sdktemporal "go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 )
@@ -149,7 +149,7 @@ func NewWorkerFleet(
 	)
 
 	highWorker := worker.New(temporalClient, cfg.HighPriorityActivityTaskQueue, worker.Options{
-		Identity:                          cfg.WorkerIdentity + "/high",
+		Identity:                           cfg.WorkerIdentity + "/high",
 		MaxConcurrentActivityExecutionSize: cfg.HighPriorityActivityConcurrency,
 		WorkerStopTimeout:                  30 * time.Second,
 	})
@@ -163,7 +163,7 @@ func NewWorkerFleet(
 	)
 
 	standardWorker := worker.New(temporalClient, cfg.StandardActivityTaskQueue, worker.Options{
-		Identity:                          cfg.WorkerIdentity + "/standard",
+		Identity:                           cfg.WorkerIdentity + "/standard",
 		MaxConcurrentActivityExecutionSize: cfg.StandardActivityConcurrency,
 		WorkerStopTimeout:                  30 * time.Second,
 	})
@@ -266,7 +266,7 @@ func ProviderWorkflow(ctx workflow.Context, envelope WorkflowEnvelope) error {
 			ActivityID:          ActivityID(node.NodeID),
 			StartToCloseTimeout: DefaultNodeTimeout,
 			WaitForCancellation: true,
-			RetryPolicy:          retryPolicy(node.RetryPolicy),
+			RetryPolicy:         retryPolicy(node.RetryPolicy),
 		})
 		if err := workflow.ExecuteActivity(
 			nodeCtx,

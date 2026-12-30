@@ -9,13 +9,13 @@ import (
 
 func testEnvelope() WorkflowEnvelope {
 	return WorkflowEnvelope{
-		SchemaVersion: EnvelopeSchemaVersion,
-		JobID: "00000000-0000-4000-8000-000000000001",
-		WorkflowID: "00000000-0000-4000-8000-000000000002",
-		WorkflowName: "vod",
-		WorkflowVersion: "1",
+		SchemaVersion:            EnvelopeSchemaVersion,
+		JobID:                    "00000000-0000-4000-8000-000000000001",
+		WorkflowID:               "00000000-0000-4000-8000-000000000002",
+		WorkflowName:             "vod",
+		WorkflowVersion:          "1",
 		ExecutionPlanFingerprint: strings.Repeat("a", 64),
-		PlanOutputsSHA256: strings.Repeat("b", 64),
+		PlanOutputsSHA256:        strings.Repeat("b", 64),
 	}
 }
 
@@ -35,7 +35,9 @@ func TestParseExecutionPlanOrdersDependenciesDeterministically(t *testing.T) {
 	raw := testPlan("[" + validNode("publish", "video.output.upload_file", "upload", "probe") + "," +
 		validNode("probe", "video.input.check", "control") + "]")
 	nodes, err := ParseExecutionPlan(raw, testEnvelope())
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(nodes) != 2 || nodes[0].NodeID != "probe" || nodes[1].NodeID != "publish" {
 		t.Fatalf("unexpected topological order: %#v", nodes)
 	}
@@ -77,18 +79,18 @@ func TestParseExecutionPlanRejectsMissingDependenciesAndInlineSecrets(t *testing
 		t.Fatal("expected a missing depends_on field to fail closed")
 	}
 	inlineSecret := strings.Replace(
-		string(testPlan("["+validNode("probe","video.input.check","control")+"]")),
-		"\"parameters\":{}",
-		"\"parameters\":{\"nested\":{\"access_token\":\"do-not-store\"}}",
+		string(testPlan("["+validNode("probe", "video.input.check", "control")+"]")),
+		`"parameters":{}`,
+		`"parameters":{"nested":{"access_token":"do-not-store"}}`,
 		1,
 	)
 	if _, err := ParseExecutionPlan([]byte(inlineSecret), testEnvelope()); err == nil {
 		t.Fatal("expected inline secret material to be rejected before Temporal history")
 	}
 	secretReference := strings.Replace(
-		string(testPlan("["+validNode("probe","video.input.check","control")+"]")),
-		"\"parameters\":{}",
-		"\"parameters\":{\"callback_secret_ref\":\"vault://provider/callback\"}",
+		string(testPlan("["+validNode("probe", "video.input.check", "control")+"]")),
+		`"parameters":{}`,
+		`"parameters":{"callback_secret_ref":"vault://provider/callback"}`,
 		1,
 	)
 	if _, err := ParseExecutionPlan([]byte(secretReference), testEnvelope()); err != nil {
