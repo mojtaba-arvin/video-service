@@ -19,16 +19,16 @@ import (
 var ErrArtifactConflict = errors.New("validation artifact conflicts with the immutable Attempt output")
 
 type ControlAttemptCompletion struct {
-	Claim	AttemptClaim
-	ValidationReport	json.RawMessage
-	Metrics	json.RawMessage
+	Claim            AttemptClaim
+	ValidationReport json.RawMessage
+	Metrics          json.RawMessage
 }
 
 type ControlAttemptFailure struct {
-	Claim	AttemptClaim
-	Retryable	bool
-	ErrorCode	string
-	Metrics	json.RawMessage
+	Claim     AttemptClaim
+	Retryable bool
+	ErrorCode string
+	Metrics   json.RawMessage
 }
 
 func (s *PostgresStore) CompleteControlAttempt(ctx context.Context, completion ControlAttemptCompletion) error {
@@ -194,8 +194,8 @@ func (s *PostgresStore) CompleteControlAttempt(ctx context.Context, completion C
 	if err := insertWorkflowEvent(ctx, tx, completion.Claim,
 		"STAGE_PROCESSING_ATTEMPT_COMPLETED", "RUNNING", "SUCCEEDED", now,
 		map[string]any{
-			"validation_artifact_id":	artifactID,
-			"idempotent_validation_replay":	idempotent,
+			"validation_artifact_id":       artifactID,
+			"idempotent_validation_replay": idempotent,
 		}); err != nil {
 		return err
 	}
