@@ -62,6 +62,14 @@ func TestEnabledWorkerRequiresThreeDistinctTaskQueues(t *testing.T) {
 	}
 }
 
+func TestEnabledWorkerRejectsQueueNamesOutsideFrozenTopology(t *testing.T) {
+	values := validEnabledConfig()
+	values["WORKFLOW_TEMPORAL_HIGH_ACTIVITY_TASK_QUEUE"] = "custom-high-queue"
+	if _, err := LoadFrom(func(key string) string { return values[key] }); err == nil {
+		t.Fatal("expected queue names outside ADR 0030 to be rejected")
+	}
+}
+
 func TestEnabledWorkerAcceptsCompleteConfig(t *testing.T) {
 	values := validEnabledConfig()
 	cfg, err := LoadFrom(func(key string) string { return values[key] })
