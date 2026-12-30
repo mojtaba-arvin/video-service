@@ -115,12 +115,14 @@ export COMPOSE_PROJECT_NAME=video-service-temporal-local
 export TEMPORAL_STOP_SERVER_FOR_BACKUP=1
 export TEMPORAL_BACKUP_DIR="$PWD/.local/temporal-backup-$(date -u +%Y%m%dT%H%M%SZ)"
 # Set this only when the backup is immediately followed by a schema upgrade.
-export TEMPORAL_BACKUP_LEAVE_STOPPED=1
 sh scripts/temporal/backup.sh
 ```
 
 Verify the generated `SHA256SUMS`, encrypt the dumps with the deployment KMS, and restrict access before storing the backup in the approved off-host location. Keep both database dumps from the same backup
-operation together.
+operation together. By default the script restores the server's prior running
+state. For a backup that will be followed immediately by a schema upgrade, set
+`TEMPORAL_BACKUP_LEAVE_STOPPED=1` before invoking the script so Temporal
+remains stopped for the upgrade handoff.
 
 Restore is destructive and guarded. The repository script permits only the
 named local/CI projects and requires an explicit opt-in:
@@ -141,7 +143,9 @@ database snapshot/PITR procedure; do not point this local script at production.
    Upgrade one supported minor version at a time; do not skip schema
    compatibility windows.
 2. Take and verify an offline backup of both `temporal` and
-   `temporal_visibility`.
+   `temporal_visibility`. Set `TEMPORAL_BACKUP_LEAVE_STOPPED=1` for this
+   pre-upgrade backup so the service remains stopped until the matching schema
+   and server images are ready.
 3. Change only the `temporal-schema` image in `compose.temporal.yaml` to the
    target `temporalio/admin-tools:<version>` tag. Keep the server stopped.
 4. Run the guarded schema migration:
