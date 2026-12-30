@@ -147,6 +147,33 @@ def _verified_profile(profiles, encoder, image_identity):
     profile = matches[0]
     if profile.get("path") not in ("software", "hardware"):
         return None
+    if profile["path"] == "hardware":
+        hardware_class = profile.get("hardware_class")
+        if hardware_class is not None and (
+            not isinstance(hardware_class, str) or not hardware_class.strip()
+            or len(hardware_class) > 128
+        ):
+            return None
+        measured_gpu_rate = profile.get("gpu_seconds_per_minute")
+        if measured_gpu_rate is not None:
+            try:
+                _decimal(
+                    measured_gpu_rate, "gpu_seconds_per_minute",
+                    Decimal("0.000001"),
+                )
+            except PlanOutputsError:
+                return None
+        evidence_id = profile.get("hardware_evidence_id")
+        if evidence_id is not None and (
+            not isinstance(evidence_id, str) or not _SHA256.fullmatch(evidence_id)
+        ):
+            return None
+        price_card_version = profile.get("price_card_version")
+        if price_card_version is not None and (
+            not isinstance(price_card_version, str) or not price_card_version.strip()
+            or len(price_card_version) > 64
+        ):
+            return None
     expected_codec = {
         "av1_nvenc": "av1",
         "libsvtav1": "av1",
@@ -192,7 +219,7 @@ def _choose_profiles(profiles, image_identity):
     return speed, storage
 
 
-def _cost_estimate(output_bytes, cpu_seconds, execution_path, cost_model):
+def _cost_estimate(output_bytes, cpu_seconds, execution_path, cost_model, profile, duration_ms):
     if not isinstance(cost_model, dict):
         cost_model = {}
     currency = cost_model.get("currency", "USD")
@@ -204,18 +231,102 @@ def _cost_estimate(output_bytes, cpu_seconds, execution_path, cost_model):
 
     values = {}
     unknown = []
-    if execution_path == "hardware":
-        values["encode_compute_cost"] = None
-        unknown.append("accelerator_cost_not_modeled")
+    raw_cpu_rate = cost_model.get("cpu_cost_per_second")
+    if raw_cpu_rate is None:
+        cpu_compute_cost = None
+        unknown.append("cpu_cost_per_second")
     else:
-        raw_cpu_rate = cost_model.get("cpu_cost_per_second")
-        if raw_cpu_rate is None:
-            values["encode_compute_cost"] = None
-            unknown.append("cpu_cost_per_second")
-        else:
-            cpu_rate = _decimal(raw_cpu_rate, "cpu_cost_per_second")
-            values["encode_compute_cost"] = float(cpu_rate * cpu_seconds)
+        cpu_rate = _decimal(raw_cpu_rate, "cpu_cost_per_second")
+        cpu_compute_cost = float(cpu_rate * cpu_seconds)
+    values["cpu_compute_cost"] = cpu_compute_cost
+    values["gpu_compute_cost"] = None
 
+    hardware_class = None
+    accelerator_price_card_version = None
+    accelerator_evidence_id = None
+    measured_gpu_seconds_per_minute = None
+    estimated_accelerator_seconds = None
+
+    if execution_path == "hardware":
+        hardware_class = profile.get("hardware_class")
+        accelerator_evidence_id = profile.get("hardware_evidence_id")
+        measured_gpu_seconds_per_minute = profile.get("gpu_seconds_per_minute")
+        profile_price_card_version = profile.get("price_card_version")
+        if not hardware_class:
+            unknown.append("hardware_class")
+        if not accelerator_evidence_id:
+            unknown.append("accelerator_evidence_id")
+        if measured_gpu_seconds_per_minute is None:
+            unknown.append("gpu_seconds_per_minute")
+        else:
+            measured_gpu_seconds_per_minute = _decimal(
+                measured_gpu_seconds_per_minute,
+                "gpu_seconds_per_minute",
+                Decimal("0.000001"),
+            )
+            estimated_accelerator_seconds = (
+                measured_gpu_seconds_per_minute
+                * Decimal(duration_ms) / Decimal(60000)
+            )
+
+        price_card = cost_model.get("accelerator_price_card")
+        gpu_rate = None
+        price_card_valid = False
+        if not isinstance(price_card, dict):
+            unknown.append("accelerator_price_card")
+        else:
+            accelerator_price_card_version = price_card.get("version")
+            card_currency = price_card.get("currency")
+            card_hardware_class = price_card.get("hardware_class")
+            raw_gpu_rate = price_card.get("gpu_cost_per_second")
+            if (
+                not isinstance(accelerator_price_card_version, str)
+                or not accelerator_price_card_version.strip()
+                or len(accelerator_price_card_version) > 64
+            ):
+                raise PlanOutputsError("accelerator price-card version is required")
+            if card_currency != currency:
+                raise PlanOutputsError("accelerator price-card currency must match the TCO currency")
+            if hardware_class and card_hardware_class != hardware_class:
+                raise PlanOutputsError("accelerator price-card hardware class does not match the profile")
+            if profile_price_card_version is None:
+                unknown.append("accelerator_price_card_version")
+            elif profile_price_card_version != accelerator_price_card_version:
+                raise PlanOutputsError("stale accelerator price-card version for hardware profile")
+            if raw_gpu_rate is None:
+                unknown.append("accelerator_price_card")
+            else:
+                gpu_rate = _decimal(raw_gpu_rate, "gpu_cost_per_second")
+            price_card_valid = (
+                bool(hardware_class)
+                and bool(accelerator_evidence_id)
+                and measured_gpu_seconds_per_minute is not None
+                and profile_price_card_version == accelerator_price_card_version
+                and gpu_rate is not None
+            )
+        if price_card_valid:
+            values["gpu_compute_cost"] = float(
+                gpu_rate * estimated_accelerator_seconds
+            )
+        else:
+            if "accelerator_price_card" not in unknown and gpu_rate is None:
+                unknown.append("accelerator_price_card")
+            if "accelerator_evidence_id" not in unknown and not accelerator_evidence_id:
+                unknown.append("accelerator_evidence_id")
+            if (
+                "gpu_seconds_per_minute" not in unknown
+                and measured_gpu_seconds_per_minute is None
+            ):
+                unknown.append("gpu_seconds_per_minute")
+        encode_compute_cost = (
+            None
+            if cpu_compute_cost is None or values["gpu_compute_cost"] is None
+            else cpu_compute_cost + values["gpu_compute_cost"]
+        )
+    else:
+        encode_compute_cost = cpu_compute_cost
+
+    values["encode_compute_cost"] = encode_compute_cost
     storage_rate = cost_model.get("storage_cost_per_gb_month")
     if storage_rate is None:
         values["storage_cost_per_month"] = None
@@ -235,22 +346,38 @@ def _cost_estimate(output_bytes, cpu_seconds, execution_path, cost_model):
             _decimal(cdn_rate, "cdn_egress_cost_per_gb")
             * Decimal(output_bytes) * Decimal(1000) / _GB
         )
-    total = None if unknown else sum(values.values())
+    unknown = list(dict.fromkeys(unknown))
+    total = None if unknown else (
+        encode_compute_cost
+        + values["storage_cost_per_month"]
+        + values["cdn_cost_per_1k_views"]
+    )
     return {
         **values,
         "total_cost_first_month_per_1k_views": total,
         "currency": currency,
         "model_version": version,
+        "hardware_class": hardware_class,
+        "accelerator_price_card_version": accelerator_price_card_version,
+        "accelerator_evidence_id": accelerator_evidence_id,
+        "measured_gpu_seconds_per_minute": (
+            float(measured_gpu_seconds_per_minute)
+            if measured_gpu_seconds_per_minute is not None else None
+        ),
+        "estimated_accelerator_seconds": (
+            float(estimated_accelerator_seconds)
+            if estimated_accelerator_seconds is not None else None
+        ),
         "unknown_components": unknown,
         "assumptions": [
-            "One encode charge per accepted source asset.",
-            "Hardware accelerator pricing is unknown until an explicit GPU price-card rate is supplied.",
+            "Software encode cost uses estimated CPU seconds and the versioned CPU price.",
+            "Hardware encode cost adds CPU overhead and measured-profile accelerator seconds at the matching provider-owned GPU price card.",
+            "Accelerator measurements are valid only for the exact hardware class, image and evidence identity in the immutable profile.",
             "One month of storage at the supplied immutable price-card rate.",
             "CDN egress assumes 1000 complete views of each planned output.",
             "All prices are estimates; provider invoices are not queried.",
         ],
     }
-
 
 def _build_plan(plan_type, profile, shots, cost_model):
     segments = []
@@ -298,7 +425,10 @@ def _build_plan(plan_type, profile, shots, cost_model):
         "estimated_output_size_bytes": output_bytes,
         "estimated_encode_cpu_seconds": float(cpu_seconds),
         "shots": segments,
-        "tco": _cost_estimate(output_bytes, cpu_seconds, profile["path"], cost_model),
+        "tco": _cost_estimate(
+            output_bytes, cpu_seconds, profile["path"], cost_model, profile,
+            sum(shot["end_ms"] - shot["start_ms"] for shot in shots),
+        ),
     }
     plan["plan_id"] = _digest(plan)
     return plan
