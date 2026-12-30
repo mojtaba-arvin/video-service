@@ -86,8 +86,8 @@ type VerifiedTerminationReceipt struct {
 
 var (
 	ErrInvalidTerminationReceipt = errors.New("invalid Attempt termination receipt")
-	ErrUntrustedReceiptKey       = errors.New("Attempt termination receipt key is not trusted")
-	ErrInvalidReceiptSignature   = errors.New("Attempt termination receipt signature is invalid")
+	ErrUntrustedReceiptKey       = errors.New("attempt termination receipt key is not trusted")
+	ErrInvalidReceiptSignature   = errors.New("attempt termination receipt signature is invalid")
 )
 
 // DecodeTerminationReceiptEnvelope rejects unknown fields and trailing JSON
