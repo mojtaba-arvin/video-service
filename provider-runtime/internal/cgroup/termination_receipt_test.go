@@ -87,7 +87,7 @@ func TestTerminationReceiptRejectsUnknownKeyAndTampering(t *testing.T) {
 
 func TestTerminationReceiptRejectsMalformedPayloads(t *testing.T) {
 	tests := []struct {
-		name  string
+		name   string
 		mutate func(*TerminationReceiptPayload)
 	}{
 		{name: "wrong scope", mutate: func(p *TerminationReceiptPayload) { p.ScopeID = "attempt-other" }},
