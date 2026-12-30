@@ -25,10 +25,10 @@ type ControlAttemptCompletion struct {
 }
 
 type ControlAttemptFailure struct {
-	Claim     AttemptClaim
-	Retryable bool
-	ErrorCode string
-	Metrics   json.RawMessage
+	Claim	AttemptClaim
+	Retryable	bool
+	ErrorCode	string
+	Metrics	json.RawMessage
 }
 
 func (s *PostgresStore) CompleteControlAttempt(ctx context.Context, completion ControlAttemptCompletion) error {
