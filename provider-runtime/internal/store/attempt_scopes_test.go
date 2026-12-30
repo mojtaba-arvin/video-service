@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -246,4 +245,3 @@ func TestAttemptScopeIdentityRejectsMalformedWorkerAndLeaseHash(t *testing.T) {
 	}
 }
 
-var _ = sql.ErrNoRows

@@ -212,6 +212,11 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		return result, fmt.Errorf("open Attempt cgroup directory: %w", err)
 	}
 	defer scopeDir.Close()
+	if err := verifyAttemptScopeFileIdentity(scopeDir, identity); err != nil {
+		_ = r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity)
+		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
+		return result, err
+	}
 
 	capture := &boundedCapture{limit: 64 * 1024}
 	outputRead, outputWrite, err := os.Pipe()
@@ -476,6 +481,21 @@ func verifyAttemptCgroupFiles(scopePath string) error {
 		if err != nil || !info.Mode().IsRegular() {
 			return fmt.Errorf("%w: required kernel file %s is unavailable", ErrCgroupControllersUnavailable, name)
 		}
+	}
+	return nil
+}
+
+func verifyAttemptScopeFileIdentity(scopeDir *os.File, identity AttemptScopeIdentity) error {
+	if scopeDir == nil {
+		return errors.New("opened Attempt cgroup directory is required")
+	}
+	info, err := scopeDir.Stat()
+	if err != nil {
+		return fmt.Errorf("stat opened Attempt cgroup directory: %w", err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.IsDir() || int64(stat.Dev) != identity.Device || int64(stat.Ino) != identity.Inode {
+		return errors.New("opened Attempt cgroup device/inode identity changed")
 	}
 	return nil
 }

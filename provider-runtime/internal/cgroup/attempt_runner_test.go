@@ -134,6 +134,32 @@ func (s *memoryScopeLifecycleStore) state(attemptID string) string {
 	return s.states[attemptID]
 }
 
+func TestVerifyAttemptScopeFileIdentityBindsOpenedDirectory(t *testing.T) {
+	dir := t.TempDir()
+	file, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+
+	claim := ScopeClaim{
+		AttemptID: "attempt-identity", JobID: "job-identity",
+		WorkflowID: "workflow-identity", StageID: "stage-identity",
+		WorkerID: "worker-identity", LeaseToken: "lease-identity",
+	}
+	identity, err := attemptScopeIdentity(claim, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyAttemptScopeFileIdentity(file, identity); err != nil {
+		t.Fatalf("matching opened cgroup identity rejected: %v", err)
+	}
+	identity.Inode++
+	if err := verifyAttemptScopeFileIdentity(file, identity); err == nil {
+		t.Fatal("mismatched opened cgroup inode was accepted")
+	}
+}
+
 func TestApplyAttemptLimitsWritesAndReadsBackAllRequiredControls(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"cpu.max", "memory.max", "memory.swap.max", "memory.oom.group", "pids.max"} {

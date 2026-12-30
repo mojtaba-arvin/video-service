@@ -447,14 +447,13 @@ jobs:
           cache: true
           cache-dependency-path: provider-runtime/go.sum
 
-      - name: Format and verify changed Go files
+      - name: Verify Go formatting
         working-directory: provider-runtime
         shell: bash
         run: |
-          gofmt -w internal/cgroup/attempt_runner.go internal/cgroup/attempt_runner_test.go internal/cgroup/scope_types.go internal/store/attempt_scopes.go
           unformatted="$(gofmt -l .)"
           if [[ -n "$unformatted" ]]; then
-            printf 'Go files requiring gofmt:\\n%s\\n' "$unformatted"
+            printf 'Go files requiring gofmt:\n%s\n' "$unformatted"
             exit 1
           fi
 
@@ -471,19 +470,6 @@ jobs:
       - name: Run Go static analysis
         working-directory: provider-runtime
         run: go vet ./...
-
-      - name: Upload gofmt-normalized Go sources for patching
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: gofmt-normalized-sources-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            provider-runtime/internal/cgroup/attempt_runner.go
-            provider-runtime/internal/cgroup/attempt_runner_test.go
-            provider-runtime/internal/cgroup/scope_types.go
-            provider-runtime/internal/store/attempt_scopes.go
-          if-no-files-found: error
-          retention-days: 2
 
   go-cgroup-v2-systemd-acceptance:
     name: Go systemd cgroup v2 acceptance
@@ -1357,6 +1343,9 @@ jobs:
     if: needs.detect-changes.outputs.runtime_qualification == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Check out exact candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1683,6 +1672,7 @@ jobs:
         with:
           name: ffmpeg-runtime-reproducibility-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ffmpeg-runtime-reproducibility-readback
+          github-token: ${{ github.token }}
 
       - name: Verify downloaded AV1 media artifacts and their hashes
         env:
