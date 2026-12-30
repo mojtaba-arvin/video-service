@@ -10,19 +10,20 @@ import (
 )
 
 type Config struct {
-	Enabled	bool
-	DatabaseURL	string
-	TemporalAddress	string
-	TemporalNamespace	string
-	ControlTaskQueue	string
-	HighPriorityActivityTaskQueue	string
-	StandardActivityTaskQueue	string
-	WorkerIdentity	string
-	ControlWorkflowConcurrency	int
-	HighPriorityActivityConcurrency	int
-	StandardActivityConcurrency	int
-	ProcessActivityConcurrency	int
+	Enabled                         bool
+	DatabaseURL                     string
+	TemporalAddress                 string
+	TemporalNamespace               string
+	ControlTaskQueue                string
+	HighPriorityActivityTaskQueue   string
+	StandardActivityTaskQueue       string
+	WorkerIdentity                  string
+	ControlWorkflowConcurrency      int
+	HighPriorityActivityConcurrency int
+	StandardActivityConcurrency     int
+	ProcessActivityConcurrency      int
 }
+
 func Load() (Config, error) {
 	return LoadFrom(func(key string) string { return lookupEnv(key) })
 }
