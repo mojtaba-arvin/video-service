@@ -609,6 +609,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Allow cgroup evidence artifact indexing to settle
+        if: always() && steps.upload_cgroup_evidence.outcome == 'success'
+        run: sleep 5
+
       - name: Download atomic cgroup evidence for read-back
         id: download_cgroup_evidence
         if: always() && steps.upload_cgroup_evidence.outcome == 'success'
@@ -1666,6 +1670,10 @@ jobs:
           name: ffmpeg-runtime-reproducibility-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ffmpeg-runtime-reproducibility/
           if-no-files-found: warn
+
+      - name: Allow FFmpeg evidence artifact indexing to settle
+        if: always()
+        run: sleep 5
 
       - name: Download candidate media evidence for artifact read-back
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
