@@ -71,7 +71,7 @@ func TestClaimControlAttemptCreatesFencedLeaseAndStateEvent(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectQuery("SELECT state, version FROM workflow_jobs").WithArgs(request.Envelope.JobID).
 		WillReturnRows(sqlmock.NewRows([]string{"state", "version"}).AddRow("QUEUED", int64(7)))
-	mock.ExpectQuery("SELECT COALESCE(MAX(attempt_number)").WithArgs("stage-1").
+	mock.ExpectQuery("SELECT COALESCE\\(MAX\\(attempt_number\\)").WithArgs("stage-1").
 		WillReturnRows(sqlmock.NewRows([]string{"attempt_number"}).AddRow(1))
 	mock.ExpectExec("INSERT INTO workflow_attempts").WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec("UPDATE workflow_stages").WillReturnResult(sqlmock.NewResult(0, 1))
