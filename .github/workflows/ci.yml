@@ -429,7 +429,13 @@ jobs:
 
       - name: Verify Go formatting
         working-directory: provider-runtime
-        run: test -z "$(gofmt -l .)"
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [[ -n "$unformatted" ]]; then
+            printf 'Go files requiring gofmt:\n%s\n' "$unformatted"
+            exit 1
+          fi
 
       - name: Verify Go module lockfile
         working-directory: provider-runtime
