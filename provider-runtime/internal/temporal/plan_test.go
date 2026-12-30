@@ -70,3 +70,28 @@ func TestParseExecutionPlanRejectsIdentityAndRetryPolicyDrift(t *testing.T) {
 		t.Fatal("expected invalid retry policy to fail")
 	}
 }
+
+func TestParseExecutionPlanRejectsMissingDependenciesAndInlineSecrets(t *testing.T) {
+	missingDependencies := testPlan(`[{"node_id":"probe","operation":"video.input.check","stage_key":"probe","parameters":{},"retry_policy":{"max_attempts":2,"backoff":"exponential","initial_delay_seconds":1,"max_delay_seconds":10},"resource_profile":"control"}]`)
+	if _, err := ParseExecutionPlan(missingDependencies, testEnvelope()); err == nil {
+		t.Fatal("expected a missing depends_on field to fail closed")
+	}
+	inlineSecret := strings.Replace(
+		string(testPlan("["+validNode("probe","video.input.check","control")+"]")),
+		"\"parameters\":{}",
+		"\"parameters\":{\"nested\":{\"access_token\":\"do-not-store\"}}",
+		1,
+	)
+	if _, err := ParseExecutionPlan([]byte(inlineSecret), testEnvelope()); err == nil {
+		t.Fatal("expected inline secret material to be rejected before Temporal history")
+	}
+	secretReference := strings.Replace(
+		string(testPlan("["+validNode("probe","video.input.check","control")+"]")),
+		"\"parameters\":{}",
+		"\"parameters\":{\"callback_secret_ref\":\"vault://provider/callback\"}",
+		1,
+	)
+	if _, err := ParseExecutionPlan([]byte(secretReference), testEnvelope()); err != nil {
+		t.Fatalf("opaque secret references should be accepted: %v", err)
+	}
+}

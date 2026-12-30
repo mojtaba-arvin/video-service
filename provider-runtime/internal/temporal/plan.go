@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"sort"
+	"strings"
 
 	"github.com/mojtaba-arvin/video-service/provider-runtime/internal/temporal/queues"
 )
@@ -84,6 +85,12 @@ func ParseExecutionPlan(raw []byte, envelope WorkflowEnvelope) ([]ExecutionNode,
 		stageKeys[node.StageKey] = struct{}{}
 		if node.Parameters == nil {
 			return nil, fmt.Errorf("ExecutionPlan node %q parameters must be an object", node.NodeID)
+		}
+		if node.DependsOn == nil {
+			return nil, fmt.Errorf("ExecutionPlan node %q depends_on must be an array", node.NodeID)
+		}
+		if err := validatePlanParameters(node.Parameters); err != nil {
+			return nil, fmt.Errorf("ExecutionPlan node %q parameters: %w", node.NodeID, err)
 		}
 		if _, err := queues.QueueForOperation(node.Operation); err != nil {
 			return nil, fmt.Errorf("ExecutionPlan node %q: %w", node.NodeID, err)
@@ -167,4 +174,64 @@ func validResourceProfile(value string) bool {
 	default:
 		return false
 	}
+}
+
+var sensitiveParameterKeys = map[string]struct{}{
+	"webhook_url": {}, "callback_url": {}, "signed_url": {},
+	"authorization": {}, "bearer_token": {}, "access_key": {},
+	"access_key_id": {}, "secret": {}, "secret_key": {},
+	"secret_access_key": {}, "password": {}, "credential": {},
+	"credentials": {}, "token": {}, "api_key": {}, "private_key": {},
+	"client_secret": {}, "access_token": {}, "refresh_token": {},
+}
+
+func validatePlanParameters(parameters map[string]json.RawMessage) error {
+	for key, raw := range parameters {
+		var value any
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return fmt.Errorf("parameter %q is invalid JSON: %w", key, err)
+		}
+		if err := validateParameterValue(key, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateParameterValue(key string, value any) error {
+	normalized := strings.ToLower(strings.TrimSpace(key))
+	if strings.HasSuffix(normalized, "_secret_ref") {
+		if reference, ok := value.(string); !ok || strings.TrimSpace(reference) == "" {
+			return fmt.Errorf("%s must be a non-empty opaque secret reference", key)
+		}
+		return nil
+	}
+	if _, sensitive := sensitiveParameterKeys[normalized]; sensitive {
+		return fmt.Errorf("%s contains secret material; store only an opaque *_secret_ref", key)
+	}
+	for _, suffix := range []string{
+		"_webhook_url", "_callback_url", "_signed_url", "_authorization",
+		"_bearer_token", "_access_key", "_access_key_id", "_secret",
+		"_secret_key", "_secret_access_key", "_password", "_credential",
+		"_credentials", "_token", "_api_key", "_private_key", "_client_secret",
+	} {
+		if strings.HasSuffix(normalized, suffix) {
+			return fmt.Errorf("%s contains secret material; store only an opaque *_secret_ref", key)
+		}
+	}
+	switch typed := value.(type) {
+	case map[string]any:
+		for childKey, childValue := range typed {
+			if err := validateParameterValue(childKey, childValue); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, childValue := range typed {
+			if err := validateParameterValue(key, childValue); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
