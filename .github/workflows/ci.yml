@@ -920,7 +920,7 @@ jobs:
   jit-cmaf-benchmark:
     name: Synthetic JIT CMAF benchmark
     needs: [detect-changes]
-    if: needs.detect-changes.outputs.jit_cmaf == 'true' || needs.detect-changes.outputs.runtime == 'true'
+    if: needs.detect-changes.outputs.jit_cmaf == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
