@@ -445,7 +445,6 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	return result, nil
 }
 
-
 func (r *AttemptRunner) cleanupStoreContext(parent context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(parent), r.config.KillTimeout)
 }
