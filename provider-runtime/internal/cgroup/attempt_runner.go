@@ -213,8 +213,8 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	}
 	defer scopeDir.Close()
 	if err := verifyAttemptScopeFileIdentity(scopeDir, identity); err != nil {
-		_ = r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity)
-		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
+		_ = r.markTerminationPending(ctx, identity)
+		_ = r.markCleanupPending(ctx, identity, "scope_identity_mismatch")
 		return result, err
 	}
 
@@ -225,11 +225,17 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	}
 	defer outputRead.Close()
 	defer outputWrite.Close()
+	admissionRead, admissionWrite, err := os.Pipe()
+	if err != nil {
+		return result, fmt.Errorf("create Attempt admission-status pipe: %w", err)
+	}
+	defer admissionRead.Close()
+	defer admissionWrite.Close()
 
-	commandArgs := []string{"3", "--", request.Command}
+	commandArgs := []string{"3", "4", "--", request.Command}
 	commandArgs = append(commandArgs, request.Args...)
-	command := exec.Command(r.config.HelperPath, commandArgs...)
-	command.ExtraFiles = []*os.File{scopeDir}
+	command := exec.CommandContext(context.WithoutCancel(ctx), r.config.HelperPath, commandArgs...)
+	command.ExtraFiles = []*os.File{scopeDir, admissionWrite}
 	command.Env = sanitizedAttemptEnvironment(request.Env)
 	command.Stdout = outputWrite
 	command.Stderr = outputWrite
@@ -238,24 +244,27 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	if err := command.Start(); err != nil {
 		_ = outputRead.Close()
 		_ = outputWrite.Close()
-		_ = r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity)
+		_ = admissionRead.Close()
+		_ = admissionWrite.Close()
+		_ = r.markTerminationPending(ctx, identity)
 		if emptyErr := r.waitEmpty(scopePath, identity, r.config.KillTimeout); emptyErr == nil {
 			if verifyErr := verifyAttemptScopeIdentityOnHost(scopePath, identity); verifyErr != nil {
-				_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
+				_ = r.markCleanupPending(ctx, identity, "scope_identity_mismatch")
 				return result, verifyErr
 			}
 			if removeErr := r.removeScope(scopePath); removeErr == nil {
 				removed = true
-				_ = r.config.Store.MarkAttemptScopeMissing(ctx, identity)
+				_ = r.markScopeMissing(ctx, identity)
 			} else {
-				_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "helper_start_cleanup_failed")
+				_ = r.markCleanupPending(ctx, identity, "helper_start_cleanup_failed")
 			}
 		} else {
-			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "helper_start_scope_not_empty")
+			_ = r.markCleanupPending(ctx, identity, "helper_start_scope_not_empty")
 		}
 		return result, fmt.Errorf("%w: start helper: %v", ErrAtomicAdmissionUnavailable, err)
 	}
 	_ = outputWrite.Close()
+	_ = admissionWrite.Close()
 
 	captureDone := make(chan error, 1)
 	go func() {
@@ -276,44 +285,44 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	case waitErr = <-done:
 	case <-runContext.Done():
 		cancellation = runContext.Err()
-		if err := r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity); err != nil {
+		if err := r.markTerminationPending(ctx, identity); err != nil {
 			_ = r.terminateScope(scopePath, identity)
-			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "termination_state_persist_failed")
+			_ = r.markCleanupPending(ctx, identity, "termination_state_persist_failed")
 			return result, fmt.Errorf("persist Attempt termination transition before kill: %w", err)
 		}
 		terminationPendingMarked = true
 		killErr := r.terminateScope(scopePath, identity)
 		waitErr, err = waitForHelper(done, command, r.config.KillTimeout)
 		if err != nil {
-			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "helper_reap_failed")
+			_ = r.markCleanupPending(ctx, identity, "helper_reap_failed")
 			return result, err
 		}
 		if killErr != nil {
-			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "cgroup_kill_failed")
+			_ = r.markCleanupPending(ctx, identity, "cgroup_kill_failed")
 			return result, fmt.Errorf("terminate timed-out Attempt cgroup: %w", killErr)
 		}
 	}
 
 	if !terminationPendingMarked {
-		if err := r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity); err != nil {
+		if err := r.markTerminationPending(ctx, identity); err != nil {
 			_ = r.terminateScope(scopePath, identity)
-			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "termination_state_persist_failed")
+			_ = r.markCleanupPending(ctx, identity, "termination_state_persist_failed")
 			return result, fmt.Errorf("persist Attempt termination transition: %w", err)
 		}
 	}
 
 	if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
-		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
+		_ = r.markCleanupPending(ctx, identity, "scope_identity_mismatch")
 		return result, err
 	}
 	populated, err = cgroupPopulated(scopePath)
 	if err != nil {
-		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "cgroup_events_unavailable")
+		_ = r.markCleanupPending(ctx, identity, "cgroup_events_unavailable")
 		return result, fmt.Errorf("read Attempt cgroup population: %w", err)
 	}
 	if populated {
 		if err := r.terminateScope(scopePath, identity); err != nil {
-			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "descendant_termination_failed")
+			_ = r.markCleanupPending(ctx, identity, "descendant_termination_failed")
 			return result, err
 		}
 		if cancellation == nil {
@@ -321,41 +330,58 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		}
 	}
 	if err := r.waitEmpty(scopePath, identity, r.config.KillTimeout); err != nil {
-		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_not_empty")
+		_ = r.markCleanupPending(ctx, identity, "scope_not_empty")
 		return result, err
 	}
 	if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
-		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
+		_ = r.markCleanupPending(ctx, identity, "scope_identity_mismatch")
 		return result, err
 	}
 
 	select {
 	case captureErr := <-captureDone:
 		if captureErr != nil {
-			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "attempt_output_capture_failed")
+			_ = r.markCleanupPending(ctx, identity, "attempt_output_capture_failed")
 			return result, fmt.Errorf("capture Attempt process output: %w", captureErr)
 		}
 	case <-time.After(r.config.KillTimeout):
-		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "attempt_output_capture_timeout")
+		_ = r.markCleanupPending(ctx, identity, "attempt_output_capture_timeout")
 		return result, errors.New("Attempt process output pipe did not close after cgroup became empty")
 	}
+	admissionStatus, admissionErr := io.ReadAll(admissionRead)
+	if admissionErr != nil {
+		_ = r.markCleanupPending(ctx, identity, "admission_status_read_failed")
+		return result, fmt.Errorf("read atomic helper admission status: %w", admissionErr)
+	}
+	if string(admissionStatus) != "ADMITTED
+" && string(admissionStatus) != "REJECTED
+" {
+		_ = r.markCleanupPending(ctx, identity, "admission_status_invalid")
+		return result, errors.New("atomic cgroup helper did not provide a valid admission status")
+	}
+
 	output := capture.String()
 	result.Output = output
 	exitCode := exitCodeFromWaitError(waitErr)
 	if exitCode != nil {
 		result.ExitCode = exitCode
 	}
-	if exitCode != nil && *exitCode == 125 && strings.Contains(output, "video-cgroup-exec:") {
+	if string(admissionStatus) == "REJECTED
+" {
+		if exitCode == nil || *exitCode != 125 {
+			_ = r.markCleanupPending(ctx, identity, "admission_rejection_status_mismatch")
+			return result, errors.New("atomic helper rejected admission with an unexpected exit status")
+		}
 		if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
-			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "scope_identity_mismatch")
+			_ = r.markCleanupPending(ctx, identity, "scope_identity_mismatch")
 			return result, err
 		}
 		if err := r.removeScope(scopePath); err != nil {
-			_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "atomic_admission_cleanup_failed")
+			_ = r.markCleanupPending(ctx, identity, "atomic_admission_cleanup_failed")
 			return result, fmt.Errorf("remove unused Attempt cgroup after admission failure: %w", err)
 		}
 		removed = true
-		if err := r.config.Store.MarkAttemptScopeMissing(ctx, identity); err != nil {
+		if err := r.markScopeMissing(ctx, identity); err != nil {
 			return result, fmt.Errorf("record unused Attempt cgroup removal: %w", err)
 		}
 		return result, fmt.Errorf("%w: %s", ErrAtomicAdmissionUnavailable, strings.TrimSpace(output))
@@ -363,7 +389,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 
 	metrics, err := readAttemptCgroupMetrics(scopePath)
 	if err != nil {
-		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "resource_metrics_unavailable")
+		_ = r.markCleanupPending(ctx, identity, "resource_metrics_unavailable")
 		return result, fmt.Errorf("read Attempt cgroup resource counters: %w", err)
 	}
 	result.Metrics = metrics
@@ -375,7 +401,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 
 	monotonic, err := monotonicClockNS()
 	if err != nil {
-		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "monotonic_clock_unavailable")
+		_ = r.markCleanupPending(ctx, identity, "monotonic_clock_unavailable")
 		return result, err
 	}
 	var exitCodes []*int
@@ -386,22 +412,22 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		LeaseIdentitySHA256: identity.LeaseIdentitySHA256, WorkerID: identity.WorkerID,
 		ScopeID: identity.ScopeID, ScopeDevice: identity.Device, ScopeInode: identity.Inode,
 		BootID: identity.BootID, MonotonicNS: monotonic,
-		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		ObservedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000000Z07:00"),
 		Outcome:    outcome, ProcessExitCodes: exitCodes,
 	}
 	envelope, err := SignTerminationReceipt(payload, r.config.ReceiptKeyID, r.config.ReceiptPrivateKey)
 	if err != nil {
-		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "receipt_sign_failed")
+		_ = r.markCleanupPending(ctx, identity, "receipt_sign_failed")
 		return result, err
 	}
-	verified, err := r.config.Store.PersistAttemptTerminationReceipt(ctx, envelope, r.config.ReceiptPublicKeys)
+	verified, err := r.persistTerminationReceipt(ctx, envelope)
 	if err != nil {
-		_ = r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, "receipt_persist_failed")
+		_ = r.markCleanupPending(ctx, identity, "receipt_persist_failed")
 		return result, fmt.Errorf("persist verified Attempt termination receipt: %w", err)
 	}
 	result.Receipt = verified
 
-	if err := r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, ""); err != nil {
+	if err := r.markCleanupPending(ctx, identity, ""); err != nil {
 		return result, fmt.Errorf("record Attempt cgroup cleanup pending: %w", err)
 	}
 	if err := verifyAttemptScopeIdentityOnHost(scopePath, identity); err != nil {
@@ -411,7 +437,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		return result, fmt.Errorf("remove empty Attempt cgroup: %w", err)
 	}
 	removed = true
-	if err := r.config.Store.MarkAttemptScopeCleanupComplete(ctx, identity); err != nil {
+	if err := r.markCleanupComplete(ctx, identity); err != nil {
 		return result, fmt.Errorf("record Attempt cgroup cleanup completion: %w", err)
 	}
 
@@ -420,6 +446,41 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		return result, &AttemptExecutionError{Code: result.ErrorCode}
 	}
 	return result, nil
+}
+
+
+func (r *AttemptRunner) cleanupStoreContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(parent), r.config.KillTimeout)
+}
+
+func (r *AttemptRunner) markTerminationPending(parent context.Context, identity AttemptScopeIdentity) error {
+	ctx, cancel := r.cleanupStoreContext(parent)
+	defer cancel()
+	return r.config.Store.MarkAttemptScopeTerminationPending(ctx, identity)
+}
+
+func (r *AttemptRunner) markCleanupPending(parent context.Context, identity AttemptScopeIdentity, reason string) error {
+	ctx, cancel := r.cleanupStoreContext(parent)
+	defer cancel()
+	return r.config.Store.MarkAttemptScopeCleanupPending(ctx, identity, reason)
+}
+
+func (r *AttemptRunner) markScopeMissing(parent context.Context, identity AttemptScopeIdentity) error {
+	ctx, cancel := r.cleanupStoreContext(parent)
+	defer cancel()
+	return r.config.Store.MarkAttemptScopeMissing(ctx, identity)
+}
+
+func (r *AttemptRunner) markCleanupComplete(parent context.Context, identity AttemptScopeIdentity) error {
+	ctx, cancel := r.cleanupStoreContext(parent)
+	defer cancel()
+	return r.config.Store.MarkAttemptScopeCleanupComplete(ctx, identity)
+}
+
+func (r *AttemptRunner) persistTerminationReceipt(parent context.Context, envelope TerminationReceiptEnvelope) (VerifiedTerminationReceipt, error) {
+	ctx, cancel := r.cleanupStoreContext(parent)
+	defer cancel()
+	return r.config.Store.PersistAttemptTerminationReceipt(ctx, envelope, r.config.ReceiptPublicKeys)
 }
 
 func validateAttemptRequest(request AttemptRequest) error {
