@@ -43,7 +43,7 @@ func scopeTestReceipt(t *testing.T, identity AttemptScopeIdentity) (cgroup.Termi
 		ScopeID: identity.ScopeID, ScopeDevice: identity.Device, ScopeInode: identity.Inode,
 		BootID: identity.BootID, MonotonicNS: 123456789,
 		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
-		Outcome: "NATURAL_EXIT", ProcessExitCodes: []*int{&exitCode},
+		Outcome:    "NATURAL_EXIT", ProcessExitCodes: []*int{&exitCode},
 	}
 	privateKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
 	envelope, err := cgroup.SignTerminationReceipt(payload, "worker-key-test", privateKey)
