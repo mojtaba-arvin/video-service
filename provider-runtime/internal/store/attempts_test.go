@@ -61,8 +61,8 @@ func TestClaimControlAttemptCreatesFencedLeaseAndStateEvent(t *testing.T) {
 	))
 	mock.ExpectQuery("SELECT EXISTS").WithArgs("stage-1", request.Envelope.WorkflowID).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-	mock.ExpectQuery("SELECT EXISTS").WithArgs("stage-1").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery("SELECT scope.id, scope.state").WithArgs("stage-1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "state"}))
 	mock.ExpectQuery("SELECT EXISTS").WithArgs("stage-1").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectQuery("SELECT EXISTS").WithArgs("stage-1").

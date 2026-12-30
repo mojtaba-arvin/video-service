@@ -167,24 +167,44 @@ func (s *PostgresStore) ClaimControlAttempt(ctx context.Context, request Attempt
 		return AttemptClaim{}, ErrAttemptNotAdmitted
 	}
 
-	var uncleanedScope, unreconciledReservation, activeAttempt bool
-	if err := tx.QueryRowContext(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM workflow_attempt_scope_ownership AS scope
-			JOIN workflow_attempts AS attempt ON attempt.id = scope.attempt_id
-			WHERE attempt.stage_id = $1 AND scope.state NOT IN ('CLEANED', 'MISSING')
-		)
-	`, stageID).Scan(&uncleanedScope); err != nil {
-		return AttemptClaim{}, fmt.Errorf("verify prior Attempt scope cleanup: %w", err)
+	// Lock every prior scope-ownership row in the same order as the Python
+	// repository. A cleanup supervisor must not change ownership evidence while
+	// a new Attempt is being admitted.
+	scopeRows, err := tx.QueryContext(ctx, `
+		SELECT scope.id, scope.state
+		FROM workflow_attempt_scope_ownership AS scope
+		JOIN workflow_attempts AS attempt ON attempt.id = scope.attempt_id
+		WHERE attempt.stage_id = $1
+		ORDER BY scope.registered_at, scope.id
+		FOR UPDATE OF scope
+	`, stageID)
+	if err != nil {
+		return AttemptClaim{}, fmt.Errorf("lock prior Attempt scope ownership: %w", err)
 	}
-	if uncleanedScope {
-		return AttemptClaim{}, ErrAttemptNotAdmitted
+	for scopeRows.Next() {
+		var scopeID, scopeState string
+		if err := scopeRows.Scan(&scopeID, &scopeState); err != nil {
+			scopeRows.Close()
+			return AttemptClaim{}, fmt.Errorf("read prior Attempt scope ownership: %w", err)
+		}
+		if scopeState != "CLEANED" && scopeState != "MISSING" {
+			scopeRows.Close()
+			return AttemptClaim{}, ErrAttemptNotAdmitted
+		}
 	}
+	if err := scopeRows.Err(); err != nil {
+		scopeRows.Close()
+		return AttemptClaim{}, fmt.Errorf("iterate prior Attempt scope ownership: %w", err)
+	}
+	if err := scopeRows.Close(); err != nil {
+		return AttemptClaim{}, fmt.Errorf("close prior Attempt scope ownership rows: %w", err)
+	}
+
+	var unreconciledReservation, activeAttempt bool
 	if err := tx.QueryRowContext(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM workflow_capacity_reservations
-			WHERE stage_id = $1 AND state IN ('RESERVED', 'RECONCILE_REQUIRED')
+			WHERE stage_id = $1 AND (state IN ('RESERVED', 'RECONCILE_REQUIRED') OR (termination_evidence_required IS TRUE AND state <> 'RELEASED'))
 		)
 	`, stageID).Scan(&unreconciledReservation); err != nil {
 		return AttemptClaim{}, fmt.Errorf("verify prior capacity reservation reconciliation: %w", err)
