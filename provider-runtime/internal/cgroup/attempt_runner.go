@@ -580,6 +580,12 @@ func readAttemptCgroupMetrics(scopePath string) (map[string]int64, error) {
 	if usage, ok := cpu["usage_usec"]; ok {
 		metrics["cpu_usage_usec"] = usage
 	}
+	if throttled, ok := cpu["throttled_usec"]; ok {
+		metrics["cpu_throttled_usec"] = throttled
+	}
+	if count, ok := cpu["nr_throttled"]; ok {
+		metrics["cpu_nr_throttled"] = count
+	}
 	return metrics, nil
 }
 
