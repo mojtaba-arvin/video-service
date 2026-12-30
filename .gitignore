@@ -157,3 +157,6 @@ dmypy.json
 
 # Generated local development identity and TLS material
 /scripts/local-dev/certs/
+
+# Local Temporal database backups (contain Workflow history)
+/.local/temporal-backup/
