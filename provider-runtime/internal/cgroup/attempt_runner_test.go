@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+var errAttemptRunnerTestReceiptRequired = errors.New("Attempt termination receipt is required")
+
 type memoryScopeLifecycleStore struct {
 	mu sync.Mutex
 	states map[string]string
@@ -69,7 +71,7 @@ func (s *memoryScopeLifecycleStore) PersistAttemptTerminationReceipt(_ context.C
 	defer s.mu.Unlock()
 	identity := s.identities[verified.Payload.AttemptID]
 	if s.states[identity.AttemptID] != "TERMINATION_PENDING" {
-		return VerifiedTerminationReceipt{}, ErrScopeReceiptRequired
+		return VerifiedTerminationReceipt{}, errAttemptRunnerTestReceiptRequired
 	}
 	s.states[identity.AttemptID] = "RECEIPT_PERSISTED"
 	s.receipts[identity.AttemptID] = verified
@@ -84,7 +86,7 @@ func (s *memoryScopeLifecycleStore) MarkAttemptScopeCleanupPending(_ context.Con
 	}
 	state := s.states[identity.AttemptID]
 	if state != "TERMINATION_PENDING" && state != "RECEIPT_PERSISTED" && state != "CLEANUP_PENDING" {
-		return ErrScopeReceiptRequired
+		return errAttemptRunnerTestReceiptRequired
 	}
 	s.states[identity.AttemptID] = "CLEANUP_PENDING"
 	return nil
@@ -94,10 +96,10 @@ func (s *memoryScopeLifecycleStore) MarkAttemptScopeCleanupComplete(_ context.Co
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.matches(identity) || s.states[identity.AttemptID] != "CLEANUP_PENDING" {
-		return ErrScopeReceiptRequired
+		return errAttemptRunnerTestReceiptRequired
 	}
 	if _, ok := s.receipts[identity.AttemptID]; !ok {
-		return ErrScopeReceiptRequired
+		return errAttemptRunnerTestReceiptRequired
 	}
 	s.states[identity.AttemptID] = "CLEANED"
 	return nil
@@ -238,7 +240,11 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 		return runner.Run(parent, AttemptRequest{Claim: claim, Command: command, Args: args, Limits: limits})
 	}
 	run := func(suffix, command string, args []string, parent context.Context) (AttemptResult, error) {
-		return runWithLimits(suffix, command, args, parent, LimitsForAttempt(1))
+		limits, err := LimitsForAttempt(1)
+		if err != nil {
+			t.Fatalf("load default Attempt limits: %v", err)
+		}
+		return runWithLimits(suffix, command, args, parent, limits)
 	}
 
 	normal, err := run("normal", "/usr/bin/true", nil, context.Background())
@@ -272,7 +278,8 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 		t.Fatalf("cancelled cgroup was not killed, receipted and cleaned: %#v state=%s", cancelled, store.state(cancelled.Identity.AttemptID))
 	}
 
-	cpuLimits := LimitsForAttempt(1)
+	cpuLimits, err := LimitsForAttempt(1)
+	if err != nil { t.Fatal(err) }
 	cpuLimits.CPUQuotaPercent = 10
 	cpuLimits.MemoryMaxBytes = 512 << 20
 	cpuResult, cpuErr := runWithLimits("cpu-limit", "/usr/bin/python3",
@@ -285,7 +292,8 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 		t.Fatalf("CPU quota did not produce observable throttling counters: %#v", cpuResult.Metrics)
 	}
 
-	pidsLimits := LimitsForAttempt(1)
+	pidsLimits, err := LimitsForAttempt(1)
+	if err != nil { t.Fatal(err) }
 	pidsLimits.TasksMax = 4
 	pidsResult, pidsErr := runWithLimits("pids-limit", "/usr/bin/python3",
 		[]string{"-c", "import os,time; children=[]\nfor i in range(32):\n try: pid=os.fork()\n except OSError: break\n if pid==0: time.sleep(0.1); os._exit(0)\n children.append(pid)\nfor pid in children: os.waitpid(pid,0)"},
@@ -295,7 +303,8 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 		t.Fatalf("PID limit was not enforced and mapped: result=%#v err=%v", pidsResult, pidsErr)
 	}
 
-	memoryLimits := LimitsForAttempt(1)
+	memoryLimits, err := LimitsForAttempt(1)
+	if err != nil { t.Fatal(err) }
 	memoryLimits.MemoryMaxBytes = 128 << 20
 	memoryResult, memoryErr := runWithLimits("memory-limit", "/usr/bin/python3",
 		[]string{"-c", "payload=bytearray(256*1024*1024)\nfor i in range(0,len(payload),4096): payload[i]=1"},
@@ -320,7 +329,8 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 		JobID: "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
 		WorkerID: "worker-ci", ResourceProfile: "standard", LeaseToken: "lease-ci-cleanup",
 	}
-	cleanupLimits := LimitsForAttempt(1)
+	cleanupLimits, err := LimitsForAttempt(1)
+	if err != nil { t.Fatal(err) }
 	cleanupLimits.Timeout = 10 * time.Second
 	cleanupResult, cleanupErr := cleanupRunner.Run(context.Background(), AttemptRequest{
 		Claim: cleanupClaim, Command: "/usr/bin/true", Limits: cleanupLimits,
