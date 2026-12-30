@@ -13,6 +13,7 @@ import (
 var (
 	ErrInvalidScopeIdentity    = errors.New("invalid Attempt cgroup scope identity")
 	scopeIdentityWorkerPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$")
+	scopeIdentityIDPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 	scopeIdentityHashPattern   = regexp.MustCompile("^[0-9a-f]{64}$")
 )
 
@@ -60,8 +61,8 @@ func AttemptScopeIdentityForClaim(claim ScopeClaim, device, inode int64, bootID 
 }
 
 func ValidateAttemptScopeIdentity(identity AttemptScopeIdentity) error {
-	if strings.TrimSpace(identity.AttemptID) == "" || strings.TrimSpace(identity.StageID) == "" ||
-		strings.TrimSpace(identity.WorkflowID) == "" || strings.TrimSpace(identity.JobID) == "" ||
+	if !scopeIdentityIDPattern.MatchString(identity.AttemptID) || !scopeIdentityIDPattern.MatchString(identity.StageID) ||
+		!scopeIdentityIDPattern.MatchString(identity.WorkflowID) || !scopeIdentityIDPattern.MatchString(identity.JobID) ||
 		!scopeIdentityWorkerPattern.MatchString(identity.WorkerID) ||
 		strings.TrimSpace(identity.BootID) == "" ||
 		identity.ScopeID != "attempt-"+identity.AttemptID ||
