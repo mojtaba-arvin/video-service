@@ -2,10 +2,10 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
-	"encoding/json"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
