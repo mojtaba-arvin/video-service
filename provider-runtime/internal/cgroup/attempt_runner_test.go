@@ -30,7 +30,10 @@ func newMemoryScopeLifecycleStore() *memoryScopeLifecycleStore {
 	}
 }
 
-func (s *memoryScopeLifecycleStore) RegisterAttemptScope(_ context.Context, claim ScopeClaim, identity AttemptScopeIdentity) error {
+func (s *memoryScopeLifecycleStore) RegisterAttemptScope(ctx context.Context, claim ScopeClaim, identity AttemptScopeIdentity) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := ValidateAttemptScopeIdentity(identity); err != nil {
 		return err
 	}
@@ -49,7 +52,10 @@ func (s *memoryScopeLifecycleStore) RegisterAttemptScope(_ context.Context, clai
 	return nil
 }
 
-func (s *memoryScopeLifecycleStore) MarkAttemptScopeTerminationPending(_ context.Context, identity AttemptScopeIdentity) error {
+func (s *memoryScopeLifecycleStore) MarkAttemptScopeTerminationPending(ctx context.Context, identity AttemptScopeIdentity) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.matches(identity) {
@@ -62,7 +68,10 @@ func (s *memoryScopeLifecycleStore) MarkAttemptScopeTerminationPending(_ context
 	return nil
 }
 
-func (s *memoryScopeLifecycleStore) PersistAttemptTerminationReceipt(_ context.Context, envelope TerminationReceiptEnvelope, publicKeys map[string]ed25519.PublicKey) (VerifiedTerminationReceipt, error) {
+func (s *memoryScopeLifecycleStore) PersistAttemptTerminationReceipt(ctx context.Context, envelope TerminationReceiptEnvelope, publicKeys map[string]ed25519.PublicKey) (VerifiedTerminationReceipt, error) {
+	if err := ctx.Err(); err != nil {
+		return VerifiedTerminationReceipt{}, err
+	}
 	verified, err := VerifyTerminationReceipt(envelope, publicKeys)
 	if err != nil {
 		return VerifiedTerminationReceipt{}, err
@@ -78,7 +87,10 @@ func (s *memoryScopeLifecycleStore) PersistAttemptTerminationReceipt(_ context.C
 	return verified, nil
 }
 
-func (s *memoryScopeLifecycleStore) MarkAttemptScopeCleanupPending(_ context.Context, identity AttemptScopeIdentity, _ string) error {
+func (s *memoryScopeLifecycleStore) MarkAttemptScopeCleanupPending(ctx context.Context, identity AttemptScopeIdentity, _ string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.matches(identity) {
@@ -92,7 +104,10 @@ func (s *memoryScopeLifecycleStore) MarkAttemptScopeCleanupPending(_ context.Con
 	return nil
 }
 
-func (s *memoryScopeLifecycleStore) MarkAttemptScopeCleanupComplete(_ context.Context, identity AttemptScopeIdentity) error {
+func (s *memoryScopeLifecycleStore) MarkAttemptScopeCleanupComplete(ctx context.Context, identity AttemptScopeIdentity) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.matches(identity) || s.states[identity.AttemptID] != "CLEANUP_PENDING" {
@@ -105,7 +120,10 @@ func (s *memoryScopeLifecycleStore) MarkAttemptScopeCleanupComplete(_ context.Co
 	return nil
 }
 
-func (s *memoryScopeLifecycleStore) MarkAttemptScopeMissing(_ context.Context, identity AttemptScopeIdentity) error {
+func (s *memoryScopeLifecycleStore) MarkAttemptScopeMissing(ctx context.Context, identity AttemptScopeIdentity) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.matches(identity) {
@@ -376,6 +394,19 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 		t.Fatalf("cleanup failure did not preserve the verified receipt and pending state: %#v state=%s",
 			cleanupResult, store.state(cleanupResult.Identity.AttemptID))
 	}
+
+	fakeMarker, fakeMarkerErr := run("fake-helper-output", "/bin/sh",
+		[]string{"-c", "printf 'video-cgroup-exec: fake rejection\\n'; exit 125"},
+		context.Background())
+	if !errors.As(fakeMarkerErr, &executionError) || executionError.Code != "process_exit" {
+		t.Fatalf("workload output must not impersonate helper admission status: result=%#v err=%v",
+			fakeMarker, fakeMarkerErr)
+	}
+	if fakeMarker.Receipt.ReceiptSHA256 == "" || store.state(fakeMarker.Identity.AttemptID) != "CLEANED" {
+		t.Fatalf("workload exit 125 was not receipted and cleaned as an admitted process: %#v state=%s",
+			fakeMarker, store.state(fakeMarker.Identity.AttemptID))
+	}
+
 	cleanupPath := filepath.Join(root, cleanupResult.Identity.ScopeID)
 	if _, err := os.Stat(cleanupPath); err != nil {
 		t.Fatalf("cleanup failure unexpectedly removed the cgroup: %v", err)
