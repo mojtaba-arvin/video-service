@@ -140,6 +140,20 @@ class QualityGatesCommitStatusTests(unittest.TestCase):
         self.assertIn("Acquire::https::Timeout=20", ffmpeg)
         self.assertIn("timeout 1200s sudo env DEBIAN_FRONTEND=noninteractive apt-get install", ffmpeg)
 
+    def test_jit_benchmark_is_required_only_for_jit_changes(self):
+        workflow = (
+            REPOSITORY_ROOT / ".github/workflows/ci.yml"
+        ).read_text(encoding="utf-8")
+        aggregate = workflow.split("  quality-gates:", 1)[1]
+        self.assertIn(
+            'if [[ "$JIT_CMAF_CHANGED" == "true" ]]; then',
+            aggregate,
+        )
+        self.assertNotIn(
+            'if [[ "$JIT_CMAF_CHANGED" == "true" || "$RUNTIME_CHANGED" == "true" ]]; then',
+            aggregate,
+        )
+
     def test_quality_gates_publishes_exact_pr_head_status_after_aggregate(self):
         workflow = (
             REPOSITORY_ROOT / ".github/workflows/ci.yml"

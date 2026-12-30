@@ -8,6 +8,7 @@ BACKUP_DIR="${TEMPORAL_BACKUP_DIR:?TEMPORAL_BACKUP_DIR is required}"
 LEAVE_STOPPED="${TEMPORAL_BACKUP_LEAVE_STOPPED:-0}"
 STAGING_DIR=""
 SERVER_MAY_BE_STOPPED=0
+TEMPORAL_WAS_RUNNING=0
 
 if [ "$COMPOSE_FILE" != "compose.temporal.yaml" ]; then
   echo "Refusing backup with an unapproved Compose file: $COMPOSE_FILE" >&2
@@ -36,7 +37,7 @@ cleanup() {
   if [ -n "$STAGING_DIR" ] && [ -d "$STAGING_DIR" ]; then
     rm -rf "$STAGING_DIR"
   fi
-  if [ "$SERVER_MAY_BE_STOPPED" = "1" ] && [ "$LEAVE_STOPPED" != "1" ]; then
+  if [ "$SERVER_MAY_BE_STOPPED" = "1" ] && [ "$TEMPORAL_WAS_RUNNING" = "1" ] && [ "$LEAVE_STOPPED" != "1" ]; then
     compose start temporal >/dev/null 2>&1 || status=1
   fi
   exit "$status"
@@ -45,6 +46,10 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+if compose ps --status running --services | grep -qx temporal; then
+  TEMPORAL_WAS_RUNNING=1
+fi
 
 BACKUP_PARENT=$(dirname "$BACKUP_DIR")
 mkdir -p "$BACKUP_PARENT"
