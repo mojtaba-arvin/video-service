@@ -293,13 +293,16 @@ func startTemporalTestStack(t *testing.T, ctx context.Context) temporalTestConfi
 
 	project := "video-service-temporal-local-test"
 	environment := "local"
-	password := "local-only-change-me"
+	password := fmt.Sprintf("temporal-test-%d", os.Getpid())
+	if configuredPassword := os.Getenv("TEMPORAL_DB_PASSWORD"); configuredPassword != "" {
+		password = configuredPassword
+	}
 	shards := "512"
 	namespace := "video-provider-local"
 	if os.Getenv("CI") == "true" {
 		project = "video-service-temporal-ci"
 		environment = "ci"
-		password = "temporal-ci-only"
+		// Keep the test database password ephemeral; production credentials are not used here.
 		shards = "4"
 		namespace = "video-provider-ci"
 	}
@@ -638,7 +641,8 @@ func waitForTemporal(t *testing.T, ctx context.Context, address string) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		conn, err := net.DialTimeout("tcp", address, 500*time.Millisecond)
+		dialer := net.Dialer{Timeout: 500 * time.Millisecond}
+		conn, err := dialer.DialContext(ctx, "tcp", address)
 		if err == nil {
 			_ = conn.Close()
 			return
