@@ -98,12 +98,22 @@ jobs:
                 runtime_changed=true
                 durable_dispatch_changed=true
                 ;;
+              .docker-compose/video-streaming/Dockerfile.ffmpeg7)
+                runtime_changed=true
+                local_compose_changed=true
+                runtime_qualification_changed=true
+                ;;
+              .docker-compose/video-streaming/requirements.txt|.docker-compose/video-streaming/cgroup_exec.c|.docker-compose/video-streaming/circus/*|.docker-compose/video-streaming/sh/*)
+                runtime_changed=true
+                local_compose_changed=true
+                runtime_qualification_changed=true
+                ;;
               .docker-compose/video-streaming/Dockerfile)
                 runtime_changed=true
                 local_compose_changed=true
                 runtime_qualification_changed=true
                 ;;
-              scripts/qualify_ffmpeg_runtime.py|scripts/compare_ffmpeg_runtime_qualification.py)
+              scripts/qualify_ffmpeg_runtime.py|scripts/compare_ffmpeg_runtime_qualification.py|scripts/qualify_ffmpeg_worker_image.py)
                 runtime_changed=true
                 runtime_qualification_changed=true
                 ;;
@@ -117,11 +127,10 @@ jobs:
                 ;;
               .github/workflows/ci.yml)
                 go_runtime_changed=true
-                # Workflow routing changes require the fast PR gates, local
-                # Compose smoke, and default-branch durable-dispatch acceptance.
                 runtime_changed=true
                 local_compose_changed=true
                 durable_dispatch_changed=true
+                runtime_qualification_changed=true
                 ;;
               video-streaming/video_streaming/workflows/tasks.py)
                 runtime_changed=true
@@ -1253,7 +1262,7 @@ jobs:
     needs: [detect-changes]
     if: needs.detect-changes.outputs.runtime_qualification == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Check out exact candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1275,6 +1284,15 @@ jobs:
           resolved_digest="$(docker buildx imagetools inspect python:3.12.11-alpine3.22 | awk '/^Digest:/ {print $2; exit}')"
           test "$resolved_digest" = "$expected_digest"
           echo "digest=$expected_digest" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the pinned Alpine 3.25 Python base manifest
+        id: worker-base-image
+        run: |
+          base_ref="python:3.12-alpine3.25@sha256:fbf2c61c22a913e496b04e7cba07834d2b927f92970b5d2b68fdb1f648773474"
+          expected_digest="sha256:fbf2c61c22a913e496b04e7cba07834d2b927f92970b5d2b68fdb1f648773474"
+          resolved_digest="$(docker buildx imagetools inspect "$base_ref" | awk '/^Digest:/ {print $2; exit}')"
+          test "$resolved_digest" = "$expected_digest"
+          echo "ref=$base_ref" >> "$GITHUB_OUTPUT"
 
       - name: Expose GitHub runtime for BuildKit cache
         uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
@@ -1347,6 +1365,84 @@ jobs:
               }, handle, indent=2)
               handle.write("\n")
           PY
+
+      - name: Build the isolated FFmpeg 7.1 worker candidate
+        id: build-worker-image
+        env:
+          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
+          VCS_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+          PYTHON_BASE_IMAGE: ${{ steps.worker-base-image.outputs.ref }}
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/qualify_ffmpeg_worker_image.py
+          started_at=$(date +%s)
+          docker buildx build \
+            --platform linux/amd64 \
+            --pull \
+            --load \
+            --tag video-service-worker-ffmpeg7-qualification \
+            --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
+            --build-arg "VCS_REF=$VCS_REF" \
+            --build-arg "PYTHON_BASE_IMAGE=$PYTHON_BASE_IMAGE" \
+            --build-arg "FFMPEG7_PACKAGE_VERSION=7.1.6-r0" \
+            --build-arg "X264_PACKAGE_VERSION=0.164.3108-r1" \
+            --build-arg "X265_PACKAGE_VERSION=4.2-r0" \
+            --build-arg "SVT_AV1_PACKAGE_VERSION=4.3.1-r0" \
+            --cache-from type=gha,scope=video-service-worker-ffmpeg7 \
+            --cache-to type=gha,scope=video-service-worker-ffmpeg7,mode=max \
+            --file .docker-compose/video-streaming/Dockerfile.ffmpeg7 \
+            .docker-compose/video-streaming
+          echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
+
+      - name: Qualify the FFmpeg 7.1 worker candidate
+        env:
+          WORKER_BASE_IMAGE: ${{ steps.worker-base-image.outputs.ref }}
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          IMAGE_BUILD_DURATION_SECONDS: ${{ steps.build-worker-image.outputs.duration_seconds }}
+        run: |
+          set -euo pipefail
+          output_dir="$RUNNER_TEMP/ffmpeg-runtime-reproducibility/worker"
+          mkdir -p "$output_dir"
+          chmod 0777 "$output_dir"
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_worker_image.py:/tmp/qualify_ffmpeg_worker_image.py:ro" \
+            --volume "$output_dir:/out" \
+            --entrypoint python video-service-worker-ffmpeg7-qualification \
+            /tmp/qualify_ffmpeg_worker_image.py \
+            --expected-ffmpeg-version 7.1.6 \
+            --expected-package-version 7.1.6-r0 \
+            --base-image "$WORKER_BASE_IMAGE" \
+            --source-revision "$SOURCE_REVISION" \
+            --output /out/qualification.json
+          image_id="$(docker image inspect --format '{{.Id}}' video-service-worker-ffmpeg7-qualification)"
+          image_size="$(docker image inspect --format '{{.Size}}' video-service-worker-ffmpeg7-qualification)"
+          export WORKER_IMAGE_ID="$image_id"
+          export WORKER_IMAGE_SIZE="$image_size"
+          python3 - "$output_dir/qualification.json" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          manifest = json.loads(path.read_text(encoding="utf-8"))
+          manifest["image"] = {
+              "local_image_id": os.environ["WORKER_IMAGE_ID"],
+              "size_bytes": int(os.environ["WORKER_IMAGE_SIZE"]),
+              "build_duration_seconds": int(os.environ["IMAGE_BUILD_DURATION_SECONDS"]),
+          }
+          path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          PY
+
+      - name: Run the existing H.264 package compatibility suite in the candidate image
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --env PYTHONDONTWRITEBYTECODE=1 \
+            --volume "$GITHUB_WORKSPACE/video-streaming:/workspace/video-streaming:ro" \
+            --workdir /workspace/video-streaming \
+            --entrypoint python video-service-worker-ffmpeg7-qualification \
+            -m unittest discover -s tests -p test_streaming_package_validation.py
 
       - name: Build the pre-pin FFmpeg baseline image without cache
         id: build-baseline
@@ -1487,6 +1583,65 @@ jobs:
           name: ffmpeg-runtime-reproducibility-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ffmpeg-runtime-reproducibility/
           if-no-files-found: warn
+
+      - name: Download candidate media evidence for artifact read-back
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ffmpeg-runtime-reproducibility-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ffmpeg-runtime-reproducibility-readback
+
+      - name: Verify downloaded AV1 media artifacts and their hashes
+        env:
+          READBACK_DIR: ${{ runner.temp }}/ffmpeg-runtime-reproducibility-readback/worker
+        run: |
+          set -euo pipefail
+          docker run --rm -i \
+            --volume "$READBACK_DIR:/evidence:ro" \
+            --entrypoint python video-service-worker-ffmpeg7-qualification - <<'PY'
+          import hashlib
+          import json
+          import subprocess
+          from pathlib import Path
+
+          root = Path("/evidence")
+          manifest = json.loads((root / "qualification.json").read_text(encoding="utf-8"))
+          for item in manifest["media_artifacts"]:
+              path = root / item["path"]
+              if not path.is_file():
+                  raise SystemExit("artifact is missing: " + item["path"])
+              digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+              if digest != item["sha256"]:
+                  raise SystemExit("artifact hash mismatch: " + item["path"])
+
+          for relative_path, expected_codec in (
+              ("media/av1-8bit.mp4", "av1"),
+              ("media/av1-hls/index.m3u8", "av1"),
+              ("media/av1-dash/manifest.mpd", "av1"),
+          ):
+              output = subprocess.run(
+                  [
+                      "ffprobe",
+                      "-v",
+                      "error",
+                      "-select_streams",
+                      "v:0",
+                      "-show_entries",
+                      "stream=codec_name,pix_fmt",
+                      "-of",
+                      "json",
+                      str(root / relative_path),
+                  ],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+              ).stdout
+              stream = json.loads(output)["streams"][0]
+              if stream.get("codec_name") != expected_codec:
+                  raise SystemExit("codec read-back mismatch: " + relative_path)
+              if stream.get("pix_fmt") != "yuv420p":
+                  raise SystemExit("pixel-format read-back mismatch: " + relative_path)
+          print("AV1 MP4, HLS, and DASH artifacts passed hash and ffprobe read-back.")
+          PY
 
 
   container-runtime:
@@ -1855,6 +2010,174 @@ jobs:
           retention-days: 14
 
 
+
+  ffmpeg-worker-image-publish:
+    name: Publish FFmpeg 7.1 worker image (main only)
+    needs: [detect-changes, ffmpeg-runtime-reproducibility]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect-changes.outputs.runtime_qualification == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE_REPOSITORY: ghcr.io/mojtaba-arvin/video-service-worker-ffmpeg7
+      PYTHON_BASE_IMAGE: python:3.12-alpine3.25@sha256:fbf2c61c22a913e496b04e7cba07834d2b927f92970b5d2b68fdb1f648773474
+    steps:
+      - name: Check out the merged main commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Read canonical product version
+        id: release-identity
+        run: python3 scripts/check_product_version.py --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Expose GitHub runtime for BuildKit cache
+        uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+
+      - name: Login to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
+
+      - name: Build and push an unpromoted candidate image
+        id: publish
+        env:
+          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
+        run: |
+          set -euo pipefail
+          candidate_tag="$IMAGE_REPOSITORY:candidate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          final_tag="$IMAGE_REPOSITORY:ffmpeg-7.1.6-$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/ffmpeg-worker-image"
+          docker buildx build \
+            --platform linux/amd64 \
+            --pull \
+            --push \
+            --provenance=mode=max \
+            --sbom=true \
+            --metadata-file "$RUNNER_TEMP/ffmpeg-worker-image/build-metadata.json" \
+            --tag "$candidate_tag" \
+            --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
+            --build-arg "VCS_REF=$GITHUB_SHA" \
+            --build-arg "PYTHON_BASE_IMAGE=$PYTHON_BASE_IMAGE" \
+            --build-arg "FFMPEG7_PACKAGE_VERSION=7.1.6-r0" \
+            --build-arg "X264_PACKAGE_VERSION=0.164.3108-r1" \
+            --build-arg "X265_PACKAGE_VERSION=4.2-r0" \
+            --build-arg "SVT_AV1_PACKAGE_VERSION=4.3.1-r0" \
+            --cache-from type=gha,scope=video-service-worker-ffmpeg7 \
+            --cache-to type=gha,scope=video-service-worker-ffmpeg7,mode=max \
+            --file .docker-compose/video-streaming/Dockerfile.ffmpeg7 \
+            .docker-compose/video-streaming
+          digest="$(python3 - "$RUNNER_TEMP/ffmpeg-worker-image/build-metadata.json" <<'PY'
+          import json
+          import sys
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              print(json.load(handle)["containerimage.digest"])
+          PY
+          )"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "candidate_tag=$candidate_tag" >> "$GITHUB_OUTPUT"
+          echo "final_tag=$final_tag" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Read back and qualify the exact candidate before promotion
+        id: readback
+        env:
+          CANDIDATE_TAG: ${{ steps.publish.outputs.candidate_tag }}
+          FINAL_TAG: ${{ steps.publish.outputs.final_tag }}
+          IMAGE_DIGEST: ${{ steps.publish.outputs.digest }}
+          SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          candidate_digest="$(docker buildx imagetools inspect "$CANDIDATE_TAG" | awk '/^Digest:/ {print $2; exit}')"
+          test "$candidate_digest" = "$IMAGE_DIGEST"
+          docker pull "$CANDIDATE_TAG"
+          output_dir="$RUNNER_TEMP/ffmpeg-worker-image"
+          mkdir -p "$output_dir"
+          chmod 0777 "$output_dir"
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_worker_image.py:/tmp/qualify_ffmpeg_worker_image.py:ro" \
+            --volume "$output_dir:/out" \
+            --entrypoint python "$CANDIDATE_TAG" \
+            /tmp/qualify_ffmpeg_worker_image.py \
+            --expected-ffmpeg-version 7.1.6 \
+            --expected-package-version 7.1.6-r0 \
+            --base-image "$PYTHON_BASE_IMAGE" \
+            --source-revision "$SOURCE_REVISION" \
+            --output /out/readback-qualification.json
+
+          # Promote the exact digest that passed qualification. Do not rebuild.
+          docker buildx imagetools create --tag "$FINAL_TAG" "$IMAGE_REPOSITORY@$IMAGE_DIGEST"
+          final_digest="$(docker buildx imagetools inspect "$FINAL_TAG" | awk '/^Digest:/ {print $2; exit}')"
+          test "$final_digest" = "$IMAGE_DIGEST"
+
+          image_id="$(docker image inspect --format '{{.Id}}' "$CANDIDATE_TAG")"
+          image_size="$(docker image inspect --format '{{.Size}}' "$CANDIDATE_TAG")"
+          export IMAGE_TAG="$FINAL_TAG" IMAGE_DIGEST IMAGE_ID="$image_id" IMAGE_SIZE="$image_size"
+          python3 - "$output_dir/readback-qualification.json" "$output_dir/image-manifest.json" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          qualification_path = Path(sys.argv[1])
+          manifest_path = Path(sys.argv[2])
+          qualification = json.loads(qualification_path.read_text(encoding="utf-8"))
+          repository = os.environ["IMAGE_TAG"].split(":", 1)[0]
+          manifest = {
+              "schema_version": 1,
+              "image": {
+                  "repository": repository,
+                  "tag": os.environ["IMAGE_TAG"],
+                  "digest": os.environ["IMAGE_DIGEST"],
+                  "immutable_reference": repository + "@" + os.environ["IMAGE_DIGEST"],
+                  "image_id": os.environ["IMAGE_ID"],
+                  "size_bytes": int(os.environ["IMAGE_SIZE"]),
+              },
+              "source_revision": os.environ["SOURCE_REVISION"],
+              "base_image": os.environ["PYTHON_BASE_IMAGE"],
+              "ffmpeg_package_version": "7.1.6-r0",
+              "codec_package_versions": {
+                  "x264": "0.164.3108-r1",
+                  "x265": "4.2-r0",
+                  "svt_av1": "4.3.1-r0",
+              },
+              "production_deployed": False,
+              "readback_qualification": qualification,
+          }
+          manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          print(manifest["image"]["immutable_reference"])
+          PY
+          immutable_reference="$(python3 - "$output_dir/image-manifest.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          print(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["image"]["immutable_reference"])
+          PY
+          )"
+          {
+            echo "## FFmpeg 7.1 worker image published"
+            echo
+            echo "- Immutable reference: $immutable_reference"
+            echo "- Source revision: $SOURCE_REVISION"
+            echo "- Production deployment: no"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload immutable worker image manifest and read-back evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ffmpeg-worker-image-${{ github.sha }}
+          path: ${{ runner.temp }}/ffmpeg-worker-image/
+          if-no-files-found: warn
+          retention-days: 90
+
   quality-gates:
     name: Quality gates
     if: always()
@@ -1869,6 +2192,7 @@ jobs:
       - go-runtime
       - jit-cmaf-benchmark
       - ffmpeg-runtime-reproducibility
+      - ffmpeg-worker-image-publish
       - container-runtime
       - local-compose
       - cgroup-v2-linux-acceptance
@@ -1899,6 +2223,8 @@ jobs:
       JIT_CMAF_CHANGED: ${{ needs.detect-changes.outputs.jit_cmaf }}
       JIT_CMAF_RESULT: ${{ needs.jit-cmaf-benchmark.result }}
       REPRODUCIBILITY_RESULT: ${{ needs.ffmpeg-runtime-reproducibility.result }}
+      FFMPEG_PUBLISH_RESULT: ${{ needs.ffmpeg-worker-image-publish.result }}
+      IS_PUSH: ${{ github.event_name == 'push' }}
       CONTAINER_RESULT: ${{ needs.container-runtime.result }}
       LOCAL_COMPOSE_RESULT: ${{ needs.local-compose.result }}
       CGROUP_RESULT: ${{ needs.cgroup-v2-linux-acceptance.result }}
@@ -1947,6 +2273,9 @@ jobs:
           if [[ "$RUNTIME_CHANGED" == "true" ]]; then
             if [[ "$RUNTIME_QUALIFICATION_CHANGED" == "true" ]]; then
               [[ "$REPRODUCIBILITY_RESULT" == "success" ]] || fail "FFmpeg runtime reproducibility comparison did not pass."
+              if [[ "$IS_PUSH" == "true" ]]; then
+                [[ "$FFMPEG_PUBLISH_RESULT" == "success" ]] || fail "FFmpeg 7.1 worker image publish and read-back verification did not pass."
+              fi
             fi
             [[ "$PY39_RESULT" == "success" ]] || fail "Python 3.9 regression suite did not pass."
             [[ "$PY312_RESULT" == "success" ]] || fail "Python 3.12 regression suite did not pass."
