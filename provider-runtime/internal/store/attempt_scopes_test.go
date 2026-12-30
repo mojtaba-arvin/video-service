@@ -24,6 +24,15 @@ func scopeTestClaim() AttemptClaim {
 	}
 }
 
+
+func scopeTestClaimContract(claim AttemptClaim) cgroup.ScopeClaim {
+	return cgroup.ScopeClaim{
+		AttemptID: claim.AttemptID, JobID: claim.JobID, WorkflowID: claim.WorkflowID,
+		StageID: claim.StageID, WorkerID: claim.WorkerID, ResourceProfile: claim.ResourceProfile,
+		LeaseToken: claim.LeaseToken,
+	}
+}
+
 func scopeTestIdentity(t *testing.T, claim AttemptClaim) AttemptScopeIdentity {
 	t.Helper()
 	identity, err := AttemptScopeIdentityForClaim(claim, 11, 22, "boot-test-1")
@@ -94,7 +103,7 @@ func TestRegisterAttemptScopePersistsBeforeProcessAdmission(t *testing.T) {
 	).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 
-	if err := (&PostgresStore{db: db}).RegisterAttemptScope(context.Background(), claim, identity); err != nil {
+	if err := (&PostgresStore{db: db}).RegisterAttemptScope(context.Background(), scopeTestClaimContract(claim), identity); err != nil {
 		t.Fatalf("register Attempt scope: %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
