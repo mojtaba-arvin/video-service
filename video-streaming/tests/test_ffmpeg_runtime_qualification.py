@@ -75,10 +75,25 @@ class TestFfmpegRuntimeQualification(unittest.TestCase):
         self.assertEqual(workflow.count(expected_digest), 2)
         self.assertEqual(
             workflow.count('test "$resolved_digest" = "$expected_digest"'),
-            2,
+            3,
         )
         self.assertIn(f"`{base_ref}`", runtime_doc)
 
+        worker_base_ref = (
+            "python:3.12-alpine3.25@sha256:"
+            "fbf2c61c22a913e496b04e7cba07834d2b927f92970b5d2b68fdb1f648773474"
+        )
+        worker_expected_digest = (
+            'expected_digest="sha256:'
+            'fbf2c61c22a913e496b04e7cba07834d2b927f92970b5d2b68fdb1f648773474"'
+        )
+        worker_dockerfile = (
+            REPOSITORY_ROOT
+            / ".docker-compose/video-streaming/Dockerfile.ffmpeg7"
+        ).read_text(encoding="utf-8")
+        self.assertIn(f"ARG PYTHON_BASE_IMAGE={worker_base_ref}", worker_dockerfile)
+        self.assertIn(f'base_ref="{worker_base_ref}"', workflow)
+        self.assertIn(worker_expected_digest, workflow)
     def test_comparator_rejects_missing_current_source_revision(self):
         from compare_ffmpeg_runtime_qualification import compare
 
