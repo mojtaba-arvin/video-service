@@ -25,11 +25,7 @@ func scopeTestClaim() AttemptClaim {
 }
 
 func scopeTestClaimContract(claim AttemptClaim) cgroup.ScopeClaim {
-	return cgroup.ScopeClaim{
-		AttemptID: claim.AttemptID, JobID: claim.JobID, WorkflowID: claim.WorkflowID,
-		StageID: claim.StageID, WorkerID: claim.WorkerID, ResourceProfile: claim.ResourceProfile,
-		LeaseToken: claim.LeaseToken,
-	}
+	return claim.CgroupScopeClaim()
 }
 
 func scopeTestIdentity(t *testing.T, claim AttemptClaim) AttemptScopeIdentity {
