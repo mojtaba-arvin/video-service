@@ -241,7 +241,7 @@ func TestAttemptScopeIdentityRejectsMalformedWorkerAndLeaseHash(t *testing.T) {
 	}
 	identity = scopeTestIdentity(t, claim)
 	identity.LeaseIdentitySHA256 = strings.Repeat("A", 64)
-	if !errors.Is(validateAttemptScopeIdentity(identity), ErrScopeOwnershipConflict) {
+	if !errors.Is(validateAttemptScopeIdentity(identity), cgroup.ErrInvalidScopeIdentity) {
 		t.Fatal("expected non-canonical lease hash rejection")
 	}
 }
