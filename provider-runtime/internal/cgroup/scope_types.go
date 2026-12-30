@@ -81,4 +81,5 @@ type ScopeLifecycleStore interface {
 	PersistAttemptTerminationReceipt(context.Context, TerminationReceiptEnvelope, map[string]ed25519.PublicKey) (VerifiedTerminationReceipt, error)
 	MarkAttemptScopeCleanupPending(context.Context, AttemptScopeIdentity, string) error
 	MarkAttemptScopeCleanupComplete(context.Context, AttemptScopeIdentity) error
+	MarkAttemptScopeMissing(context.Context, AttemptScopeIdentity) error
 }
