@@ -69,9 +69,9 @@ func TestCompleteControlAttemptPersistsValidationArtifactAndFencesLease(t *testi
 	mock.ExpectCommit()
 
 	err = (&PostgresStore{db: db}).CompleteControlAttempt(context.Background(), ControlAttemptCompletion{
-		Claim:	claim,
-		ValidationReport:	json.RawMessage("{\"valid\":true,\"errors\":[]}"),
-		Metrics:	json.RawMessage("{\"cpu_seconds\":1.5,\"peak_memory_bytes\":1024,\"input_bytes\":100,\"output_bytes\":50}"),
+		Claim:            claim,
+		ValidationReport: json.RawMessage("{\"valid\":true,\"errors\":[]}"),
+		Metrics: json.RawMessage("{\"cpu_seconds\":1.5,\"peak_memory_bytes\":1024,\"input_bytes\":100,\"output_bytes\":50}"),
 	})
 	if err != nil {
 		t.Fatalf("CompleteControlAttempt: %v", err)
@@ -88,8 +88,8 @@ func TestCompleteControlAttemptRejectsInvalidReportBeforeDatabaseAccess(t *testi
 	}
 	defer db.Close()
 	err = (&PostgresStore{db: db}).CompleteControlAttempt(context.Background(), ControlAttemptCompletion{
-		Claim:	completionClaim(),
-		ValidationReport:	json.RawMessage("{\"valid\":false,\"errors\":[\"bad input\"]}"),
+		Claim:            completionClaim(),
+		ValidationReport: json.RawMessage("{\"valid\":false,\"errors\":[\"bad input\"]}"),
 	})
 	if err == nil {
 		t.Fatal("expected invalid validation report to be rejected")
