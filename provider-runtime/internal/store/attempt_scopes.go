@@ -20,6 +20,7 @@ var (
 	scopeLeaseHashPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 	scopeWorkerIDPattern  = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$")
 	scopeErrorCodePattern = regexp.MustCompile("^[a-z][a-z0-9_]{0,127}$")
+	scopeWorkerIDPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$")
 
 	ErrScopeOwnershipConflict     = errors.New("Attempt cgroup scope ownership conflicts with durable state")
 	ErrTerminationReceiptConflict = errors.New("Attempt termination receipt conflicts with durable state")
@@ -277,6 +278,9 @@ func (s *PostgresStore) MarkAttemptScopeMissing(ctx context.Context, identity At
 }
 
 func (s *PostgresStore) MarkAttemptScopeScanFailed(ctx context.Context, identity AttemptScopeIdentity, errorCode string, retryAfter time.Duration) error {
+	if s == nil || s.db == nil {
+		return errors.New("PostgreSQL store is required")
+	}
 	if !scopeErrorCodePattern.MatchString(errorCode) || retryAfter < time.Second || retryAfter > 24*time.Hour {
 		return errors.New("scope scan retry parameters are invalid")
 	}
