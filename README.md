@@ -71,3 +71,12 @@ Do not infer production readiness from a green unit test, a container build, or 
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+
+## Temporal service operations
+
+The self-hosted Temporal/PostgreSQL stack, worker restart checks, schema-upgrade
+rehearsal, and guarded backup/restore procedure are documented in
+[Temporal Service Operations](docs/runbooks/temporal-service-operations.md).
+The local stack is defined in `compose.temporal.yaml`; it does not enable
+production dispatch.
