@@ -2,6 +2,7 @@ package temporal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	workflowservice "go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
@@ -76,13 +78,6 @@ func TestTemporalActivityQueuesRemainIndependentUnderSaturation(t *testing.T) {
 		MaxConcurrentActivityExecutionSize: 1,
 	})
 	controlWorker.RegisterWorkflow(queueSaturationWorkflow)
-	controlWorker.RegisterActivityWithOptions(func(context.Context) error {
-		select {
-		case highCompleted <- struct{}{}:
-		default:
-		}
-		return nil
-	}, activity.RegisterOptions{Name: "high-completed"})
 	standardWorker.RegisterActivityWithOptions(func(activityCtx context.Context) error {
 		select {
 		case standardStarted <- struct{}{}:
@@ -98,6 +93,13 @@ func TestTemporalActivityQueuesRemainIndependentUnderSaturation(t *testing.T) {
 	highWorker.RegisterActivityWithOptions(func(context.Context) error {
 		return nil
 	}, activity.RegisterOptions{Name: "high-probe"})
+	highWorker.RegisterActivityWithOptions(func(context.Context) error {
+		select {
+		case highCompleted <- struct{}{}:
+		default:
+		}
+		return nil
+	}, activity.RegisterOptions{Name: "high-completed"})
 
 	workers := []worker.Worker{controlWorker, highWorker, standardWorker}
 	startedWorkers := make([]worker.Worker, 0, len(workers))
@@ -166,7 +168,7 @@ func queueSaturationWorkflow(ctx workflow.Context) error {
 		return err
 	}
 	markerCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		TaskQueue:           queues.WorkflowTaskQueue,
+		TaskQueue:           queues.HighPriorityActivityTaskQueue,
 		StartToCloseTimeout: 30 * time.Second,
 	})
 	if err := workflow.ExecuteActivity(markerCtx, "high-completed").Get(ctx, nil); err != nil {
@@ -225,11 +227,17 @@ func TestTemporalServiceRoundTrip(t *testing.T) {
 	waitForTemporal(t, ctx, cfg.address)
 	verifyTemporalHistory(t, ctx, cfg, []string{cfg.workflowID, cfg.workflowID + "-worker-restart"})
 
+	sentinelWorkflowID := cfg.workflowID + "-restore-sentinel"
+	if err := runTemporalRoundTrip(ctx, temporalClient, sentinelWorkflowID); err != nil {
+		t.Fatalf("create post-backup restore sentinel Workflow: %v", err)
+	}
+
 	if err := runTemporalScript(ctx, cfg, "restore.sh"); err != nil {
 		t.Fatalf("restore both Temporal databases: %v", err)
 	}
 	waitForTemporal(t, ctx, cfg.address)
 	verifyTemporalHistory(t, ctx, cfg, []string{cfg.workflowID, cfg.workflowID + "-worker-restart"})
+	verifyTemporalWorkflowAbsent(t, ctx, cfg, sentinelWorkflowID)
 }
 
 type temporalTestConfig struct {
@@ -578,6 +586,23 @@ func TestTemporalTestAddressUsesConfiguredPort(t *testing.T) {
 	t.Setenv("TEMPORAL_PORT", "")
 	if got := temporalTestAddress(); got != "127.0.0.1:7233" {
 		t.Fatalf("default Temporal address = %q, want 127.0.0.1:7233", got)
+	}
+}
+
+func verifyTemporalWorkflowAbsent(t *testing.T, ctx context.Context, cfg temporalTestConfig, workflowID string) {
+	t.Helper()
+	temporalClient, err := dialTemporalClient(ctx, client.Options{HostPort: cfg.address, Namespace: cfg.namespace})
+	if err != nil {
+		t.Fatalf("connect to Temporal service for restore sentinel verification: %v", err)
+	}
+	defer temporalClient.Close()
+	_, err = temporalClient.DescribeWorkflowExecution(ctx, workflowID, "")
+	if err == nil {
+		t.Fatalf("post-backup sentinel Workflow %q still exists after restore", workflowID)
+	}
+	var notFound *serviceerror.NotFound
+	if !errors.As(err, &notFound) {
+		t.Fatalf("checking restored-away sentinel Workflow %q returned unexpected error: %v", workflowID, err)
 	}
 }
 
