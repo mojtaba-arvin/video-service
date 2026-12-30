@@ -261,7 +261,7 @@ func (s *PostgresStore) FailControlAttempt(ctx context.Context, failure ControlA
 	default:
 		return ErrAttemptNotAdmitted
 	}
-	if jobState != "RUNNING" || (stageState != "PROCESSING" && stageState != "VALIDATED") {
+	if jobState != "RUNNING" || stageState != "PROCESSING" {
 		return ErrAttemptNotAdmitted
 	}
 	if err := assertLiveAttemptLease(failure.Claim, storedHash, leaseOwner, executionRef, leaseExpiresAt, now); err != nil {
