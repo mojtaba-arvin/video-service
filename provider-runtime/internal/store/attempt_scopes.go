@@ -26,44 +26,18 @@ var (
 	ErrScopeReceiptRequired       = errors.New("a verified termination receipt is required before cgroup cleanup")
 )
 
-type AttemptScopeIdentity struct {
-	AttemptID           string
-	StageID             string
-	WorkflowID          string
-	JobID               string
-	WorkerID            string
-	LeaseIdentitySHA256 string
-	ScopeID             string
-	Device              int64
-	Inode               int64
-	BootID              string
-}
+type AttemptScopeIdentity = cgroup.AttemptScopeIdentity
 
 func AttemptScopeIdentityForClaim(claim AttemptClaim, device, inode int64, bootID string) (AttemptScopeIdentity, error) {
-	if strings.TrimSpace(claim.LeaseToken) == "" {
-		return AttemptScopeIdentity{}, ErrAttemptLeaseLost
-	}
-	identity := AttemptScopeIdentity{
-		AttemptID: claim.AttemptID, StageID: claim.StageID, WorkflowID: claim.WorkflowID,
-		JobID: claim.JobID, WorkerID: claim.WorkerID, LeaseIdentitySHA256: hashLeaseToken(claim.LeaseToken),
-		ScopeID: "attempt-" + claim.AttemptID, Device: device, Inode: inode, BootID: bootID,
-	}
-	if err := validateAttemptScopeIdentity(identity); err != nil {
-		return AttemptScopeIdentity{}, err
-	}
-	return identity, nil
+	return cgroup.AttemptScopeIdentityForClaim(cgroup.ScopeClaim{
+		AttemptID: claim.AttemptID, JobID: claim.JobID, WorkflowID: claim.WorkflowID,
+		StageID: claim.StageID, WorkerID: claim.WorkerID, ResourceProfile: claim.ResourceProfile,
+		LeaseToken: claim.LeaseToken,
+	}, device, inode, bootID)
 }
 
 func validateAttemptScopeIdentity(identity AttemptScopeIdentity) error {
-	if strings.TrimSpace(identity.AttemptID) == "" || strings.TrimSpace(identity.StageID) == "" ||
-		strings.TrimSpace(identity.WorkflowID) == "" || strings.TrimSpace(identity.JobID) == "" ||
-		!scopeWorkerIDPattern.MatchString(identity.WorkerID) || strings.TrimSpace(identity.BootID) == "" ||
-		identity.ScopeID != "attempt-"+identity.AttemptID ||
-		!scopeLeaseHashPattern.MatchString(identity.LeaseIdentitySHA256) ||
-		identity.Device <= 0 || identity.Inode <= 0 {
-		return ErrScopeOwnershipConflict
-	}
-	return nil
+	return cgroup.ValidateAttemptScopeIdentity(identity)
 }
 
 func sameAttemptScopeIdentity(left, right AttemptScopeIdentity) bool {
@@ -76,7 +50,7 @@ func sameAttemptScopeIdentity(left, right AttemptScopeIdentity) bool {
 
 // RegisterAttemptScope persists ownership before the child process is admitted.
 // It uses the same Stage -> Attempt -> Job lock order as the Attempt state adapter.
-func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim AttemptClaim, identity AttemptScopeIdentity) error {
+func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim cgroup.ScopeClaim, identity AttemptScopeIdentity) error {
 	if s == nil || s.db == nil {
 		return errors.New("PostgreSQL store is required")
 	}
