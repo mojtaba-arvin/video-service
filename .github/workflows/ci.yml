@@ -568,10 +568,6 @@ jobs:
 
       - name: Run Go systemd and atomic cgroup acceptance
         id: cgroup_acceptance
-        working-directory: provider-runtime
-        env:
-          VIDEO_CGROUP_SYSTEMD_INTEGRATION: "1"
-          VIDEO_CGROUP_ATOMIC_INTEGRATION: "1"
         shell: bash
         run: |
           set -uo pipefail
@@ -584,11 +580,34 @@ jobs:
             echo "cgroup_root=$VIDEO_SERVICE_CGROUP_ROOT"
             echo "controllers=$(cat "$VIDEO_SERVICE_CGROUP_ROOT/cgroup.controllers")"
             echo "subtree_control=$(cat "$VIDEO_SERVICE_CGROUP_ROOT/cgroup.subtree_control")"
+            echo "atomic_admission_container=golang:1.25.4-bookworm --privileged --cgroupns=host --seccomp=unconfined"
           } > "$evidence_dir/metadata.txt"
           set +e
-          go test -race ./internal/cgroup -run "^(TestSystemdRunnerIntegration|TestAttemptRunnerAtomicAdmissionIntegration)$" -count=1 -v 2>&1 | tee "$evidence_dir/test.log"
-          test_status=${PIPESTATUS[0]}
+          (
+            cd provider-runtime
+            VIDEO_CGROUP_SYSTEMD_INTEGRATION=1 go test -race ./internal/cgroup -run "^TestSystemdRunnerIntegration$" -count=1 -v
+          ) 2>&1 | tee "$evidence_dir/test.log"
+          systemd_status=${PIPESTATUS[0]}
+          docker run --rm --privileged --cgroupns=host --pid=host --security-opt seccomp=unconfined \
+            --mount "type=bind,src=/sys/fs/cgroup,dst=/sys/fs/cgroup,rw" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/workspace,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/video-cgroup-exec,dst=/tmp/video-cgroup-exec,readonly" \
+            --mount "type=bind,src=$HOME/go/pkg/mod,dst=/go/pkg/mod" \
+            --mount "type=bind,src=$HOME/.cache/go-build,dst=/root/.cache/go-build" \
+            -e VIDEO_SERVICE_CGROUP_ROOT="$VIDEO_SERVICE_CGROUP_ROOT" \
+            -e VIDEO_CGROUP_EXEC_HELPER=/tmp/video-cgroup-exec \
+            -e VIDEO_CGROUP_ATOMIC_INTEGRATION=1 \
+            -e GOMODCACHE=/go/pkg/mod -e GOCACHE=/root/.cache/go-build -e GOPATH=/go \
+            golang:1.25.4-bookworm bash -lc 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/* && cd /workspace/provider-runtime && go test -race ./internal/cgroup -run "^TestAttemptRunnerAtomicAdmissionIntegration$" -count=1 -v' \
+            2>&1 | tee -a "$evidence_dir/test.log"
+          atomic_status=${PIPESTATUS[0]}
           set -e
+          test_status=0
+          if [[ "$systemd_status" -ne 0 || "$atomic_status" -ne 0 ]]; then
+            test_status=1
+          fi
+          echo "systemd_test_exit_code=$systemd_status" >> "$evidence_dir/metadata.txt"
+          echo "atomic_test_exit_code=$atomic_status" >> "$evidence_dir/metadata.txt"
           echo "go_test_exit_code=$test_status" >> "$evidence_dir/metadata.txt"
           (cd "$evidence_dir" && sha256sum metadata.txt test.log > SHA256SUMS)
           exit "$test_status"
