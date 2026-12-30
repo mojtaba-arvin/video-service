@@ -13,7 +13,7 @@ import (
 var (
 	ErrInvalidScopeIdentity    = errors.New("invalid Attempt cgroup scope identity")
 	scopeIdentityWorkerPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$")
-	scopeIdentityIDPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+	scopeIdentityIDPattern     = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 	scopeIdentityHashPattern   = regexp.MustCompile("^[0-9a-f]{64}$")
 )
 
