@@ -84,24 +84,24 @@ type AttemptRunner struct {
 
 func NewAttemptRunner(config AttemptRunnerConfig) (*AttemptRunner, error) {
 	if !filepath.IsAbs(config.CgroupRoot) {
-		return nil, errors.New("Attempt cgroup root must be an absolute delegated path")
+		return nil, errors.New("attempt cgroup root must be an absolute delegated path")
 	}
 	if !filepath.IsAbs(config.HelperPath) {
 		return nil, errors.New("atomic cgroup helper path must be absolute")
 	}
 	if config.Store == nil {
-		return nil, errors.New("Attempt scope lifecycle store is required")
+		return nil, errors.New("attempt scope lifecycle store is required")
 	}
 	if !receiptKeyPattern.MatchString(config.ReceiptKeyID) {
-		return nil, errors.New("Attempt termination receipt key ID is invalid")
+		return nil, errors.New("attempt termination receipt key ID is invalid")
 	}
 	if len(config.ReceiptPrivateKey) != ed25519.PrivateKeySize {
-		return nil, errors.New("Attempt termination receipt signing key is invalid")
+		return nil, errors.New("attempt termination receipt signing key is invalid")
 	}
 	publicKey, ok := config.ReceiptPublicKeys[config.ReceiptKeyID]
 	if !ok || len(publicKey) != ed25519.PublicKeySize ||
 		!bytes.Equal(publicKey, config.ReceiptPrivateKey.Public().(ed25519.PublicKey)) {
-		return nil, errors.New("Attempt termination receipt signing key is not present in the trusted key set")
+		return nil, errors.New("attempt termination receipt signing key is not present in the trusted key set")
 	}
 	if config.PollInterval <= 0 {
 		config.PollInterval = 50 * time.Millisecond
@@ -150,14 +150,14 @@ func VerifyDelegatedCgroupV2Root(root string) error {
 func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (AttemptResult, error) {
 	var result AttemptResult
 	if r == nil {
-		return result, errors.New("Attempt cgroup runner is required")
+		return result, errors.New("attempt cgroup runner is required")
 	}
 	if err := validateAttemptRequest(request); err != nil {
 		return result, err
 	}
 	if ctx == nil || ctx.Err() != nil {
 		if ctx == nil {
-			return result, errors.New("Attempt execution context is required")
+			return result, errors.New("attempt execution context is required")
 		}
 		return result, ctx.Err()
 	}
@@ -326,7 +326,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 			return result, err
 		}
 		if cancellation == nil {
-			cancellation = errors.New("Attempt cgroup retained descendant processes after leader exit")
+			cancellation = errors.New("attempt cgroup retained descendant processes after leader exit")
 		}
 	}
 	if err := r.waitEmpty(scopePath, identity, r.config.KillTimeout); err != nil {
@@ -346,7 +346,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		}
 	case <-time.After(r.config.KillTimeout):
 		_ = r.markCleanupPending(ctx, identity, "attempt_output_capture_timeout")
-		return result, errors.New("Attempt process output pipe did not close after cgroup became empty")
+		return result, errors.New("attempt process output pipe did not close after cgroup became empty")
 	}
 	admissionStatus, admissionErr := io.ReadAll(admissionRead)
 	if admissionErr != nil {
@@ -493,7 +493,7 @@ func validateAttemptRequest(request AttemptRequest) error {
 	if len(request.Claim.AttemptID) > 128 ||
 		strings.ContainsAny(request.Claim.AttemptID, "/\\\x00") ||
 		!safeCommand.MatchString(request.Command) || filepath.Clean(request.Command) != request.Command {
-		return errors.New("Attempt ID or process command is not a safe path component")
+		return errors.New("attempt ID or process command is not a safe path component")
 	}
 	for _, arg := range request.Args {
 		if strings.ContainsRune(arg, '\x00') {
@@ -565,7 +565,7 @@ func attemptScopeIdentity(claim ScopeClaim, scopePath string) (AttemptScopeIdent
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return AttemptScopeIdentity{}, errors.New("Attempt cgroup filesystem identity is unavailable")
+		return AttemptScopeIdentity{}, errors.New("attempt cgroup filesystem identity is unavailable")
 	}
 	bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
