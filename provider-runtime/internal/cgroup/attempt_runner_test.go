@@ -17,10 +17,10 @@ import (
 var errAttemptRunnerTestReceiptRequired = errors.New("Attempt termination receipt is required")
 
 type memoryScopeLifecycleStore struct {
-	mu sync.Mutex
-	states map[string]string
+	mu         sync.Mutex
+	states     map[string]string
 	identities map[string]AttemptScopeIdentity
-	receipts map[string]VerifiedTerminationReceipt
+	receipts   map[string]VerifiedTerminationReceipt
 }
 
 func newMemoryScopeLifecycleStore() *memoryScopeLifecycleStore {
@@ -233,7 +233,7 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 	runWithLimits := func(suffix, command string, args []string, parent context.Context, limits Limits) (AttemptResult, error) {
 		claim := ScopeClaim{
 			AttemptID: fmt.Sprintf("ci-%s-%d", suffix, time.Now().UnixNano()),
-			JobID: "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
+			JobID:     "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
 			WorkerID: "worker-ci", ResourceProfile: "standard", LeaseToken: "lease-ci-" + suffix,
 		}
 		limits.Timeout = 10 * time.Second
@@ -279,7 +279,9 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 	}
 
 	cpuLimits, err := LimitsForAttempt(1)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	cpuLimits.CPUQuotaPercent = 10
 	cpuLimits.MemoryMaxBytes = 512 << 20
 	cpuResult, cpuErr := runWithLimits("cpu-limit", "/usr/bin/python3",
@@ -293,7 +295,9 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 	}
 
 	pidsLimits, err := LimitsForAttempt(1)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	pidsLimits.TasksMax = 4
 	pidsResult, pidsErr := runWithLimits("pids-limit", "/usr/bin/python3",
 		[]string{"-c", "import os,time; children=[]\nfor i in range(32):\n try: pid=os.fork()\n except OSError: break\n if pid==0: time.sleep(0.1); os._exit(0)\n children.append(pid)\nfor pid in children: os.waitpid(pid,0)"},
@@ -304,7 +308,9 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 	}
 
 	memoryLimits, err := LimitsForAttempt(1)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	memoryLimits.MemoryMaxBytes = 128 << 20
 	memoryResult, memoryErr := runWithLimits("memory-limit", "/usr/bin/python3",
 		[]string{"-c", "payload=bytearray(256*1024*1024)\nfor i in range(0,len(payload),4096): payload[i]=1"},
@@ -326,11 +332,13 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 	}
 	cleanupClaim := ScopeClaim{
 		AttemptID: fmt.Sprintf("ci-cleanup-%d", time.Now().UnixNano()),
-		JobID: "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
+		JobID:     "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
 		WorkerID: "worker-ci", ResourceProfile: "standard", LeaseToken: "lease-ci-cleanup",
 	}
 	cleanupLimits, err := LimitsForAttempt(1)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	cleanupLimits.Timeout = 10 * time.Second
 	cleanupResult, cleanupErr := cleanupRunner.Run(context.Background(), AttemptRequest{
 		Claim: cleanupClaim, Command: "/usr/bin/true", Limits: cleanupLimits,
