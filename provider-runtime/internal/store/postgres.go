@@ -17,12 +17,7 @@ type PostgresStore struct {
 	db *sql.DB
 }
 
-type LoadedWorkflow struct {
-	Envelope          temporalcontract.WorkflowEnvelope
-	ExecutionPlan     json.RawMessage
-	PlanOutputs       contract.PlanOutputs
-	PlanOutputsSHA256 string
-}
+type LoadedWorkflow = temporalcontract.WorkflowSnapshot
 
 func NewPostgresStore(db *sql.DB) (*PostgresStore, error) {
 	if db == nil {

@@ -13,7 +13,9 @@ destinations from request metadata.
   PostgreSQL and rejects non-Temporal backends, disabled dispatch, identity
   drift, and either plan digest mismatch.
 - `internal/temporal` defines the versioned, identifier-only workflow
-  envelope and deterministic Temporal Workflow/Activity IDs.
+  envelope, deterministic Temporal Workflow/Activity IDs, strict ExecutionPlan
+  DAG validation, and a three-queue Worker fleet that dispatches immutable
+  plan nodes through an injected executor.
 - `internal/config` keeps the Temporal dispatch gate disabled unless
   `WORKFLOW_TEMPORAL_DISPATCH_ENABLED=true` and every connection setting is
   present. It requires separate
@@ -41,10 +43,12 @@ configurable through `WORKFLOW_TEMPORAL_CONTROL_WORKFLOW_CONCURRENCY`,
 `WORKFLOW_TEMPORAL_PROCESS_ACTIVITY_CONCURRENCY`; they are host-sizing starting
 points, not universal capacity claims.
 
-The dispatch gate remains default-off. The Go worker, state-transition
-activities, and cgroup-v2 process runner are separate implementation steps.
-Do not enable the Temporal gate until the worker, attempt fencing, cgroup-v2
-runner, recovery tests, and required acceptance gates are complete.
+The dispatch gate remains default-off. The Worker fleet and deterministic dispatcher are implemented, but concrete
+media Activity handlers, PostgreSQL Job/Stage/Attempt transitions, durable
+attempt fencing, the Python Submit/Cancel adapter and outbox integration remain
+incomplete. The cgroup-v2 runner is a separate implementation step. Do not
+enable the Temporal gate until those components, recovery tests and required
+acceptance gates are complete.
 
 ## Verification
 

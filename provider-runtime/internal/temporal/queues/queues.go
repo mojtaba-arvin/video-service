@@ -28,6 +28,7 @@ const (
 	ActivityGenerateThumbnail ActivityKind = "generate_thumbnail"
 	ActivityCallback          ActivityKind = "callback"
 	ActivityCleanup           ActivityKind = "cleanup"
+	ActivityLoadWorkflow      ActivityKind = "load_workflow"
 	ActivityPlanOutputs       ActivityKind = "plan_outputs"
 	ActivityTranscode         ActivityKind = "transcode"
 	ActivityPackage           ActivityKind = "package"
@@ -57,7 +58,7 @@ func QueueForWorkflow() string { return WorkflowTaskQueue }
 // bounded lane before it can be scheduled.
 func QueueForActivity(kind ActivityKind) (string, error) {
 	switch kind {
-	case ActivityProbeVideo, ActivityGenerateThumbnail, ActivityCallback, ActivityCleanup:
+	case ActivityProbeVideo, ActivityGenerateThumbnail, ActivityCallback, ActivityCleanup, ActivityLoadWorkflow:
 		return HighPriorityActivityTaskQueue, nil
 	case ActivityPlanOutputs, ActivityTranscode, ActivityPackage, ActivityPublish:
 		return StandardActivityTaskQueue, nil
@@ -67,6 +68,22 @@ func QueueForActivity(kind ActivityKind) (string, error) {
 }
 
 // ValidateActivityConcurrency keeps the two Activity lanes within the process budget.
+// QueueForOperation maps the immutable ExecutionPlan operation vocabulary to
+// the ADR 0030 physical Activity queues. Unknown operations fail closed.
+func QueueForOperation(operation string) (string, error) {
+	switch operation {
+	case "video.input.check", "video.input.download", "video.input.analyze",
+		"video.inputs.funnel", "video.output.bucket.check", "video.output.key.check",
+		"video.thumbnail.generate", "video.webhook.deliver":
+		return HighPriorityActivityTaskQueue, nil
+	case "video.hls.package", "video.dash.package", "video.watermark.apply",
+		"video.output.upload_file", "video.output.upload_directory":
+		return StandardActivityTaskQueue, nil
+	default:
+		return "", fmt.Errorf("unknown provider ExecutionPlan operation %q", operation)
+	}
+}
+
 func ValidateActivityConcurrency(high, standard, processLimit int) error {
 	if high < 1 || standard < 1 || processLimit < 1 {
 		return errors.New("Activity concurrency values must be positive")

@@ -107,6 +107,11 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		cfg.HighPriorityActivityTaskQueue == cfg.StandardActivityTaskQueue {
 		return Config{}, errors.New("Temporal control, high-priority Activity, and standard Activity queues must be distinct")
 	}
+	if cfg.ControlTaskQueue != queues.WorkflowTaskQueue ||
+		cfg.HighPriorityActivityTaskQueue != queues.HighPriorityActivityTaskQueue ||
+		cfg.StandardActivityTaskQueue != queues.StandardActivityTaskQueue {
+		return Config{}, errors.New("Temporal queue names must match the frozen ADR 0030 topology")
+	}
 	if err := queues.ValidateActivityConcurrency(
 		cfg.HighPriorityActivityConcurrency,
 		cfg.StandardActivityConcurrency,
