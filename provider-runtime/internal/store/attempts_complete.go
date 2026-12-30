@@ -38,7 +38,7 @@ func (s *PostgresStore) CompleteControlAttempt(ctx context.Context, completion C
 	if err := validateControlClaim(completion.Claim); err != nil {
 		return err
 	}
-	reportJSON, report, err := canonicalJSONObject(completion.ValidationReport)
+	reportJSON, _, err := canonicalJSONObject(completion.ValidationReport)
 	if err != nil {
 		return fmt.Errorf("validation report: %w", err)
 	}
