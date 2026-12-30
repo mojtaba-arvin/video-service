@@ -554,11 +554,60 @@ jobs:
           echo "VIDEO_CGROUP_EXEC_HELPER=$RUNNER_TEMP/video-cgroup-exec" >> "$GITHUB_ENV"
 
       - name: Run Go systemd and atomic cgroup acceptance
+        id: cgroup_acceptance
         working-directory: provider-runtime
         env:
           VIDEO_CGROUP_SYSTEMD_INTEGRATION: "1"
           VIDEO_CGROUP_ATOMIC_INTEGRATION: "1"
-        run: go test -race ./internal/cgroup -run "^(TestSystemdRunnerIntegration|TestAttemptRunnerAtomicAdmissionIntegration)$" -count=1 -v
+        shell: bash
+        run: |
+          set -uo pipefail
+          evidence_dir="$RUNNER_TEMP/attempt-cgroup-v2"
+          mkdir -p "$evidence_dir"
+          {
+            echo "commit_sha=$GITHUB_SHA"
+            echo "workflow_run_id=$GITHUB_RUN_ID"
+            echo "kernel=$(uname -r)"
+            echo "cgroup_root=$VIDEO_SERVICE_CGROUP_ROOT"
+            echo "controllers=$(cat "$VIDEO_SERVICE_CGROUP_ROOT/cgroup.controllers")"
+            echo "subtree_control=$(cat "$VIDEO_SERVICE_CGROUP_ROOT/cgroup.subtree_control")"
+          } > "$evidence_dir/metadata.txt"
+          set +e
+          go test -race ./internal/cgroup -run "^(TestSystemdRunnerIntegration|TestAttemptRunnerAtomicAdmissionIntegration)$" -count=1 -v 2>&1 | tee "$evidence_dir/test.log"
+          test_status=${PIPESTATUS[0]}
+          set -e
+          echo "go_test_exit_code=$test_status" >> "$evidence_dir/metadata.txt"
+          (cd "$evidence_dir" && sha256sum metadata.txt test.log > SHA256SUMS)
+          exit "$test_status"
+
+      - name: Upload atomic cgroup acceptance evidence
+        id: upload_cgroup_evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: attempt-cgroup-v2-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/attempt-cgroup-v2/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Download atomic cgroup evidence for read-back
+        id: download_cgroup_evidence
+        if: always() && steps.upload_cgroup_evidence.outcome == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: attempt-cgroup-v2-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/attempt-cgroup-v2-readback/
+
+      - name: Verify atomic cgroup evidence digest and read-back
+        if: always() && steps.download_cgroup_evidence.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          readback="$RUNNER_TEMP/attempt-cgroup-v2-readback"
+          (cd "$readback" && sha256sum -c SHA256SUMS)
+          grep -q "TestAttemptRunnerAtomicAdmissionIntegration" "$readback/test.log"
+          grep -q "go_test_exit_code=0" "$readback/metadata.txt"
+          echo "Atomic cgroup acceptance evidence uploaded, digest-verified, and read back." >> "$GITHUB_STEP_SUMMARY"
 
   compatibility:
     name: Regression suite (Python 3.12)
