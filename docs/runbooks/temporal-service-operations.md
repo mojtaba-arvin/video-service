@@ -101,14 +101,21 @@ budget.
 
 The scripts operate only on the explicit local/CI Compose project names. They
 stop the Temporal server before dumping/restoring both databases, avoiding a
-cross-database logical-backup race.
+cross-database logical-backup race. Backups are built in a fresh staging
+directory and published only after both dumps and the checksum manifest verify.
+A non-empty destination is never overwritten; choose a new timestamped path.
+The backup records the effective server, schema-tool and PostgreSQL images
+from the resolved Compose configuration. By default the server is restarted;
+set `TEMPORAL_BACKUP_LEAVE_STOPPED=1` when handing directly to a schema upgrade.
 
 Create a consistent offline backup:
 
 ```sh
 export COMPOSE_PROJECT_NAME=video-service-temporal-local
 export TEMPORAL_STOP_SERVER_FOR_BACKUP=1
-export TEMPORAL_BACKUP_DIR="$PWD/.local/temporal-backup"
+export TEMPORAL_BACKUP_DIR="$PWD/.local/temporal-backup-$(date -u +%Y%m%dT%H%M%SZ)"
+# Set this only when the backup is immediately followed by a schema upgrade.
+export TEMPORAL_BACKUP_LEAVE_STOPPED=1
 sh scripts/temporal/backup.sh
 ```
 
@@ -124,7 +131,47 @@ export TEMPORAL_ALLOW_DESTRUCTIVE_RESTORE=1
 sh scripts/temporal/restore.sh
 ```
 
-The existing Go runtime CI test starts an isolated Compose project and exercises Workflow/Activity execution, worker restart, schema upgrade, backup, destructive restore and post-restore Workflow history verification. From the `provider-runtime` directory, run `TEMPORAL_TEST_LOCAL_STACK=1 go test -race ./internal/temporal -run TestTemporalServiceLifecycle -count=1`. It uses a separate `video-service-temporal-local-test` project and removes its volume afterward. Production restore must target
+The Go runtime integration test starts an isolated Compose project and exercises Workflow/Activity execution, worker restart, schema upgrade, backup, destructive restore and post-restore Workflow-result read-back. From the `provider-runtime` directory, first unset `TEMPORAL_USE_EXTERNAL_STACK` and `TEMPORAL_INTEGRATION_ADDRESS`, then stop any existing local Temporal stack so its loopback ports are free. Run `TEMPORAL_TEST_LOCAL_STACK=1 go test -race ./internal/temporal -run '^TestTemporalServiceRoundTrip Production restore must target
+an isolated recovery environment first and follow the deployment's approved
+database snapshot/PITR procedure; do not point this local script at production.
+
+## Schema upgrades
+
+1. Review the Temporal Server release notes and PostgreSQL compatibility.
+   Upgrade one supported minor version at a time; do not skip schema
+   compatibility windows.
+2. Take and verify an offline backup of both `temporal` and
+   `temporal_visibility`.
+3. Change only the `temporal-schema` image in `compose.temporal.yaml` to the
+   target `temporalio/admin-tools:<version>` tag. Keep the server stopped.
+4. Run the guarded schema migration:
+
+   ```sh
+   export COMPOSE_PROJECT_NAME=video-service-temporal-local
+   export TEMPORAL_BACKUP_DIR="$PWD/.local/temporal-backup"
+   export TEMPORAL_SCHEMA_UPGRADE_APPROVED=1
+   sh scripts/temporal/upgrade-schema.sh
+   ```
+
+5. Change the Temporal Server image to the exact same target version, then
+   start the service and run the SDK health/round-trip checks.
+6. Retain the pre-upgrade backup until post-upgrade history, visibility,
+   persistence and worker compatibility checks pass.
+
+Never use schema overwrite/reset flags against a database containing
+Workflow history. If an upgrade fails, keep the service stopped and restore
+both databases together from the verified pre-upgrade backup.
+
+## Retention and recovery
+
+The CI namespace uses seven-day Workflow retention so the integration test can
+verify history after a server restart and database restore. Local development
+also defaults to seven days. Production retention is an explicit operational
+policy and must be configured per environment; it is not inferred from the
+local/CI value. RPO/RTO targets must come from the deployment owner and be
+validated by recurring off-host backup/restore rehearsals before production
+admission.
+ -count=1`. The test uses a separate `video-service-temporal-local-test` project and removes its disposable volume afterward. It reads the completed Workflow results after both restart and restore, rather than relying only on execution metadata. Production restore must target
 an isolated recovery environment first and follow the deployment's approved
 database snapshot/PITR procedure; do not point this local script at production.
 
