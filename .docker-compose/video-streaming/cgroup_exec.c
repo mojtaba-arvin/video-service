@@ -17,7 +17,20 @@
  * fallback: if the kernel cannot provide atomic admission, execution fails.
  */
 static void report_admission(int descriptor, const char *status) {
-    (void)write(descriptor, status, strlen(status));
+    const char *cursor = status;
+    size_t remaining = strlen(status);
+
+    while (remaining > 0) {
+        ssize_t written = write(descriptor, cursor, remaining);
+        if (written < 0 && errno == EINTR) {
+            continue;
+        }
+        if (written <= 0) {
+            break;
+        }
+        cursor += (size_t)written;
+        remaining -= (size_t)written;
+    }
     (void)close(descriptor);
 }
 
