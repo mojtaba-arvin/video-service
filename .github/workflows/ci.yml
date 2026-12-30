@@ -453,10 +453,12 @@ jobs:
         run: |
           unformatted="$(gofmt -l .)"
           if [[ -n "$unformatted" ]]; then
-            printf 'Go files requiring gofmt:\n%s\n' "$unformatted"
+            printf 'Go files requiring gofmt:\\n%s\\n' "$unformatted"
+            while IFS= read -r file; do
+              [[ -n "$file" ]] && gofmt -d "$file"
+            done <<< "$unformatted"
             exit 1
           fi
-
       - name: Verify Go module lockfile
         working-directory: provider-runtime
         run: |
