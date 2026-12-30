@@ -301,7 +301,7 @@ func startTemporalTestStack(t *testing.T, ctx context.Context) temporalTestConfi
 	}
 	cfg := temporalTestConfig{
 		root:       root,
-		address:    "127.0.0.1:7233",
+		address:    temporalTestAddress(),
 		namespace:  envOrDefault("TEMPORAL_NAMESPACE", namespace),
 		workflowID: temporalWorkflowID(),
 		project:    project,
@@ -314,6 +314,7 @@ func startTemporalTestStack(t *testing.T, ctx context.Context) temporalTestConfi
 			"TEMPORAL_ENVIRONMENT=" + environment,
 			"TEMPORAL_BACKUP_DIR=" + backupDir,
 			"TEMPORAL_STOP_SERVER_FOR_BACKUP=1",
+			"TEMPORAL_BACKUP_LEAVE_STOPPED=1",
 			"TEMPORAL_ALLOW_DESTRUCTIVE_RESTORE=1",
 			"TEMPORAL_SCHEMA_UPGRADE_APPROVED=1",
 		},
@@ -550,6 +551,33 @@ func verifyTemporalHistory(t *testing.T, ctx context.Context, cfg temporalTestCo
 		if info == nil || info.GetStatus() != enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED {
 			t.Fatalf("Workflow %q is not completed after restart/restore: %#v", id, info)
 		}
+
+		expectedResult := "completed:roundtrip"
+		if strings.HasSuffix(id, "-worker-restart") {
+			expectedResult = "completed:restarted"
+		}
+		var actualResult string
+		if err := temporalClient.GetWorkflow(ctx, id, "").Get(ctx, &actualResult); err != nil {
+			t.Fatalf("read persisted Workflow result %q after restart/restore: %v", id, err)
+		}
+		if actualResult != expectedResult {
+			t.Fatalf("Workflow %q result after restart/restore = %q, want %q", id, actualResult, expectedResult)
+		}
+	}
+}
+
+func temporalTestAddress() string {
+	return net.JoinHostPort("127.0.0.1", envOrDefault("TEMPORAL_PORT", "7233"))
+}
+
+func TestTemporalTestAddressUsesConfiguredPort(t *testing.T) {
+	t.Setenv("TEMPORAL_PORT", "17233")
+	if got := temporalTestAddress(); got != "127.0.0.1:17233" {
+		t.Fatalf("configured Temporal address = %q, want 127.0.0.1:17233", got)
+	}
+	t.Setenv("TEMPORAL_PORT", "")
+	if got := temporalTestAddress(); got != "127.0.0.1:7233" {
+		t.Fatalf("default Temporal address = %q, want 127.0.0.1:7233", got)
 	}
 }
 
