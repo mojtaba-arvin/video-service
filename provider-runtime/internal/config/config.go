@@ -10,20 +10,19 @@ import (
 )
 
 type Config struct {
-	Enabled                         bool
-	DatabaseURL                     string
-	TemporalAddress                 string
-	TemporalNamespace               string
-	ControlTaskQueue                string
-	HighPriorityActivityTaskQueue   string
-	StandardActivityTaskQueue       string
-	WorkerIdentity                  string
-	ControlWorkflowConcurrency      int
-	HighPriorityActivityConcurrency int
-	StandardActivityConcurrency     int
-	ProcessActivityConcurrency      int
+	Enabled	bool
+	DatabaseURL	string
+	TemporalAddress	string
+	TemporalNamespace	string
+	ControlTaskQueue	string
+	HighPriorityActivityTaskQueue	string
+	StandardActivityTaskQueue	string
+	WorkerIdentity	string
+	ControlWorkflowConcurrency	int
+	HighPriorityActivityConcurrency	int
+	StandardActivityConcurrency	int
+	ProcessActivityConcurrency	int
 }
-
 func Load() (Config, error) {
 	return LoadFrom(func(key string) string { return lookupEnv(key) })
 }
@@ -86,13 +85,13 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	}
 
 	required := map[string]string{
-		"DATABASE_URL":                                     cfg.DatabaseURL,
-		"WORKFLOW_TEMPORAL_ADDRESS":                        cfg.TemporalAddress,
-		"WORKFLOW_TEMPORAL_NAMESPACE":                      cfg.TemporalNamespace,
-		"WORKFLOW_TEMPORAL_CONTROL_TASK_QUEUE":             cfg.ControlTaskQueue,
-		"WORKFLOW_TEMPORAL_HIGH_ACTIVITY_TASK_QUEUE":       cfg.HighPriorityActivityTaskQueue,
-		"WORKFLOW_TEMPORAL_STANDARD_ACTIVITY_TASK_QUEUE":   cfg.StandardActivityTaskQueue,
-		"WORKFLOW_TEMPORAL_WORKER_IDENTITY":                cfg.WorkerIdentity,
+		"DATABASE_URL":                                   cfg.DatabaseURL,
+		"WORKFLOW_TEMPORAL_ADDRESS":                      cfg.TemporalAddress,
+		"WORKFLOW_TEMPORAL_NAMESPACE":                    cfg.TemporalNamespace,
+		"WORKFLOW_TEMPORAL_CONTROL_TASK_QUEUE":           cfg.ControlTaskQueue,
+		"WORKFLOW_TEMPORAL_HIGH_ACTIVITY_TASK_QUEUE":     cfg.HighPriorityActivityTaskQueue,
+		"WORKFLOW_TEMPORAL_STANDARD_ACTIVITY_TASK_QUEUE": cfg.StandardActivityTaskQueue,
+		"WORKFLOW_TEMPORAL_WORKER_IDENTITY":              cfg.WorkerIdentity,
 	}
 	for name, value := range required {
 		if value == "" {
