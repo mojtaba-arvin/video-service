@@ -69,7 +69,6 @@ func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim cgroup.S
 		identity.WorkerID != claim.WorkerID || identity.LeaseIdentitySHA256 != hashLeaseToken(claim.LeaseToken) {
 		return ErrScopeOwnershipConflict
 	}
-	now := time.Now().UTC()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin Attempt scope registration: %w", err)
@@ -116,6 +115,13 @@ func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim cgroup.S
 	}
 	if jobState != "RUNNING" || jobWorkflowID != identity.WorkflowID {
 		return ErrAttemptNotAdmitted
+	}
+
+	// Evaluate lease expiry only after all ownership rows are locked. A lease
+	// that expires while this transaction waits for the Job lock must be rejected.
+	now := time.Now().UTC()
+	if !leaseExpiresAt.After(now) {
+		return ErrAttemptLeaseLost
 	}
 
 	result, err := tx.ExecContext(ctx, `
@@ -199,7 +205,7 @@ func (s *PostgresStore) PersistAttemptTerminationReceipt(ctx context.Context, en
 	if !sameAttemptScopeIdentity(existing, identity) {
 		return empty, ErrScopeOwnershipConflict
 	}
-	if state == "RECEIPT_PERSISTED" || state == "CLEANUP_PENDING" || state == "CLEANED" {
+	if state == "RECEIPT_PERSISTED" || state == "CLEANED" {
 		var storedHash string
 		err := tx.QueryRowContext(ctx, `
 			SELECT receipt_sha256 FROM workflow_attempt_termination_receipts WHERE attempt_id = $1
@@ -212,7 +218,25 @@ func (s *PostgresStore) PersistAttemptTerminationReceipt(ctx context.Context, en
 		}
 		return verified, nil
 	}
-	if state != "TERMINATION_PENDING" {
+	if state == "CLEANUP_PENDING" {
+		var storedHash string
+		err := tx.QueryRowContext(ctx, `
+			SELECT receipt_sha256 FROM workflow_attempt_termination_receipts WHERE attempt_id = $1
+		`, identity.AttemptID).Scan(&storedHash)
+		if err == nil {
+			if storedHash != verified.ReceiptSHA256 {
+				return empty, ErrTerminationReceiptConflict
+			}
+			if err := tx.Commit(); err != nil {
+				return empty, fmt.Errorf("commit idempotent cleanup receipt read: %w", err)
+			}
+			return verified, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return empty, fmt.Errorf("read existing cleanup receipt: %w", err)
+		}
+	}
+	if state != "TERMINATION_PENDING" && state != "CLEANUP_PENDING" {
 		return empty, ErrScopeReceiptRequired
 	}
 
@@ -247,7 +271,7 @@ func (s *PostgresStore) PersistAttemptTerminationReceipt(ctx context.Context, en
 	updated, err := tx.ExecContext(ctx, `
 		UPDATE workflow_attempt_scope_ownership
 		SET state = 'RECEIPT_PERSISTED', updated_at = $1
-		WHERE attempt_id = $2 AND state = 'TERMINATION_PENDING'
+		WHERE attempt_id = $2 AND state IN ('TERMINATION_PENDING', 'CLEANUP_PENDING')
 		  AND worker_id = $3 AND lease_identity_sha256 = $4
 		  AND scope_id = $5 AND scope_device = $6 AND scope_inode = $7 AND boot_id = $8
 	`, now, identity.AttemptID, identity.WorkerID, identity.LeaseIdentitySHA256,
