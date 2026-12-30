@@ -73,11 +73,11 @@ func TestClaimControlAttemptCreatesFencedLeaseAndStateEvent(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"state", "version"}).AddRow("QUEUED", int64(7)))
 	mock.ExpectQuery("SELECT COALESCE\\(MAX\\(attempt_number\\)").WithArgs("stage-1").
 		WillReturnRows(sqlmock.NewRows([]string{"attempt_number"}).AddRow(1))
-	mock.ExpectExec("INSERT INTO workflow_attempts").WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectExec("UPDATE workflow_stages").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec("UPDATE workflow_workflows").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec("UPDATE workflow_jobs").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec("INSERT INTO workflow_events").WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("INSERT INTO workflow_attempts").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("UPDATE workflow_stages").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE workflow_workflows").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE workflow_jobs").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("INSERT INTO workflow_events").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 
 	claim, err := store.ClaimControlAttempt(context.Background(), request)
