@@ -326,3 +326,26 @@ func TestFailControlAttemptDoesNotOverwriteCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFailControlAttemptDoesNotOverwriteValidatedStage(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	claim := completionClaim()
+	now := time.Now().UTC()
+	mock.ExpectBegin()
+	expectCompletionRows(mock, claim, "VALIDATED", hashLeaseToken(claim.LeaseToken), now.Add(-20*time.Second), now.Add(time.Minute))
+	mock.ExpectRollback()
+
+	err = (&PostgresStore{db: db}).FailControlAttempt(context.Background(), ControlAttemptFailure{
+		Claim: claim, Retryable: false, ErrorCode: "late activity failure",
+	})
+	if !errors.Is(err, ErrAttemptNotAdmitted) {
+		t.Fatalf("expected validated Stage to reject a late failure, got %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
