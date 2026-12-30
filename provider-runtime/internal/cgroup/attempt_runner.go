@@ -35,6 +35,7 @@ type AttemptRunnerConfig struct {
 	Store ScopeLifecycleStore
 	PollInterval time.Duration
 	KillTimeout time.Duration
+	RemoveCgroup func(string) error
 }
 
 type AttemptRequest struct {
@@ -101,6 +102,9 @@ func NewAttemptRunner(config AttemptRunnerConfig) (*AttemptRunner, error) {
 	}
 	if config.KillTimeout <= 0 {
 		config.KillTimeout = DefaultKillTimeout
+	}
+	if config.RemoveCgroup == nil {
+		config.RemoveCgroup = os.Remove
 	}
 	config.CgroupRoot = filepath.Clean(config.CgroupRoot)
 	config.HelperPath = filepath.Clean(config.HelperPath)
@@ -170,7 +174,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	removed := false
 	defer func() {
 		if !registered && !removed {
-			_ = os.Remove(scopePath)
+			_ = r.removeScope(scopePath)
 		}
 	}()
 
@@ -466,6 +470,10 @@ func cgroupPopulated(scopePath string) (bool, error) {
 		return false, errors.New("cgroup.events does not contain populated")
 	}
 	return populated != 0, nil
+}
+
+func (r *AttemptRunner) removeScope(scopePath string) error {
+	return r.config.RemoveCgroup(scopePath)
 }
 
 func (r *AttemptRunner) terminateScope(scopePath string, identity AttemptScopeIdentity) error {
