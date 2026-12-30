@@ -249,7 +249,7 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 
 	normal, err := run("normal", "/usr/bin/true", nil, context.Background())
 	if err != nil {
-		t.Fatalf("normal atomic Attempt: %v", err)
+		t.Fatalf("normal atomic Attempt: result=%#v err=%v", normal, err)
 	}
 	if normal.Outcome != "NATURAL_EXIT" || normal.ExitCode == nil || *normal.ExitCode != 0 ||
 		normal.Receipt.ReceiptSHA256 == "" || store.state(normal.Identity.AttemptID) != "CLEANED" {
