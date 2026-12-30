@@ -542,13 +542,1805 @@ jobs:
           cat "$subtree_control_file"
           for controller in cpu memory pids; do
             grep -qw "$controller" "$controllers_file"
+            grep -qw "$controller" "$subtree_control_file"
           done
+          echo "VIDEO_SERVICE_CGROUP_ROOT=/sys/fs/cgroup${user_manager_cgroup}" >> "$GITHUB_ENV"
 
-      - name: Run real Go systemd scope acceptance
+      - name: Build atomic cgroup admission helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror .docker-compose/video-streaming/cgroup_exec.c -o "$RUNNER_TEMP/video-cgroup-exec"
+          echo "VIDEO_CGROUP_EXEC_HELPER=$RUNNER_TEMP/video-cgroup-exec" >> "$GITHUB_ENV"
+
+      - name: Run Go systemd and atomic cgroup acceptance
         working-directory: provider-runtime
         env:
           VIDEO_CGROUP_SYSTEMD_INTEGRATION: "1"
-        run: go test -race ./internal/cgroup -run '^TestSystemdRunnerIntegration$' -count=1 -v
+          VIDEO_CGROUP_ATOMIC_INTEGRATION: "1"
+        run: go test -race ./internal/cgroup -run '^(TestSystemdRunnerIntegration|TestAttemptRunnerAtomicAdmissionIntegration)
+
+  compatibility:
+    name: Regression suite (Python 3.12)
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.runtime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test-py312.txt
+
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check --requirement requirements-test-py312.txt
+
+      - name: Prepare safe environment for settings imports
+        run: cp video-streaming/video_streaming/.env.example video-streaming/video_streaming/.env
+
+      - name: Generate gRPC Python modules
+        run: |
+          cd video-streaming/scripts
+          sh generate_grpc_codes.sh
+
+      - name: Run regression suite
+        env:
+          PYTHONPATH: video-streaming
+          VIDEO_STREAMING_REQUIRE_GRPC_TESTS: "1"
+        run: python -m unittest discover -s video-streaming/tests -v
+
+  vod-e2e:
+    name: gRPC → Celery → FFmpeg → storage (Python ${{ matrix.python-version }})
+    needs: [detect-changes]
+    # Full media/broker/process acceptance runs after merge on the protected default branch and on explicit integration dispatch.
+    if: needs.detect-changes.outputs.runtime == 'true' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.9"
+            requirements: requirements-integration-py39.txt
+          - python-version: "3.12"
+            requirements: requirements-test-py312.txt
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: workflows
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d workflows"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: ${{ matrix.requirements }}
+
+      - name: Restore FFmpeg apt package cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: /var/cache/apt/archives
+          key: ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-py${{ matrix.python-version }}-v1
+      - name: Ensure FFmpeg is available
+        run: |
+          if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+            ffmpeg -version | head -n 1
+            ffprobe -version | head -n 1
+          else
+            timeout 180s sudo apt-get update \
+              -o Acquire::Retries=2 \
+              -o Acquire::http::Timeout=20 \
+              -o Acquire::https::Timeout=20
+            timeout 1200s sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y ffmpeg
+          fi
+
+      - name: Install isolated integration dependencies
+        run: python -m pip install --disable-pip-version-check --requirement ${{ matrix.requirements }}
+
+      - name: Run real FFmpeg thumbnail regression tests
+        if: matrix.python-version == '3.12'
+        env:
+          PYTHONPATH: video-streaming
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_thumbnail_rendering.py' \
+            -v
+
+      - name: Run synthetic HLS/DASH package harness
+        if: matrix.python-version == '3.12'
+        env:
+          PYTHONPATH: video-streaming
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_synthetic_vod_package_harness.py' \
+            -v
+
+      - name: Run supervised FFmpeg watermark integration test
+        if: matrix.python-version == '3.12'
+        env:
+          PYTHONPATH: video-streaming
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_watermark_supervised_rendering.py' \
+            -v
+
+      - name: Generate gRPC Python modules
+        run: |
+          cd video-streaming/scripts
+          sh generate_grpc_codes.sh
+
+      - name: Prepare safe environment for runtime logging tests
+        run: cp video-streaming/video_streaming/.env.example video-streaming/video_streaming/.env
+
+      - name: Run required durable VOD request adapter tests
+        env:
+          PYTHONPATH: video-streaming
+          VIDEO_STREAMING_REQUIRE_GRPC_TESTS: "1"
+        run: |
+          python - <<'PY'
+          import sys
+          import unittest
+
+          loader = unittest.TestLoader()
+          suite = loader.discover(
+              "video-streaming/tests",
+              pattern="test_durable_vod_request_adapter.py",
+          )
+          if loader.errors:
+              raise SystemExit(
+                  "Required gRPC adapter test discovery failed:\\n"
+                  + "\\n".join(loader.errors)
+              )
+          discovered = suite.countTestCases()
+          if discovered < 1:
+              raise SystemExit("Required gRPC adapter lane discovered zero tests")
+
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          skipped = len(result.skipped)
+          print(
+              "adapter tests: discovered={}, executed={}, skipped={}, "
+              "failures={}, errors={}".format(
+                  discovered, result.testsRun, skipped,
+                  len(result.failures), len(result.errors)
+              )
+          )
+          if (
+              result.testsRun != discovered
+              or skipped != 0
+              or result.failures
+              or result.errors
+          ):
+              raise SystemExit("Required gRPC adapter acceptance failed")
+          PY
+
+      - name: Run required Transcode Provider gRPC contract tests
+        env:
+          PYTHONPATH: video-streaming
+          VIDEO_STREAMING_REQUIRE_GRPC_TESTS: "1"
+        run: |
+          python - <<'PY'
+          import sys
+          import unittest
+
+          loader = unittest.TestLoader()
+          suite = loader.discover(
+              "video-streaming/tests",
+              pattern="test_transcode_provider_grpc.py",
+          )
+          if loader.errors:
+              raise SystemExit(
+                  "Required Transcode Provider test discovery failed:\\n"
+                  + "\\n".join(loader.errors)
+              )
+          discovered = suite.countTestCases()
+          if discovered < 1:
+              raise SystemExit("Required Transcode Provider lane discovered zero tests")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          skipped = len(result.skipped)
+          print(
+              "provider tests: discovered={}, executed={}, skipped={}, "
+              "failures={}, errors={}".format(
+                  discovered, result.testsRun, skipped,
+                  len(result.failures), len(result.errors)
+              )
+          )
+          if (
+              result.testsRun != discovered
+              or skipped != 0
+              or result.failures
+              or result.errors
+          ):
+              raise SystemExit("Required Transcode Provider acceptance failed")
+          PY
+
+      - name: Run sensitive logging regression tests
+        env:
+          PYTHONPATH: video-streaming
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_sensitive_logging.py' \
+            -v
+
+      - name: Apply workflow database migrations
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+        run: alembic -c video-streaming/alembic.ini upgrade head
+
+      - name: Run durable workflow repository tests (Python 3.9)
+        if: matrix.python-version == '3.9'
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_workflow_repository.py' \
+            -v
+
+      - name: Run transactional outbox tests (Python 3.9)
+        if: matrix.python-version == '3.9'
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_workflow_outbox.py' \
+            -v
+
+      - name: Run full VOD integration test
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+          AWS_EC2_METADATA_DISABLED: "true"
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_vod_pipeline_e2e.py' \
+            -v
+
+      - name: Run durable workflow Celery consumer tests
+        env:
+          PYTHONPATH: video-streaming
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_workflow_tasks.py' \
+            -v
+
+      - name: Run required real Redis/Celery durable recovery acceptance tests
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+          WORKFLOW_TEST_BROKER_URL: redis://127.0.0.1:6379/5
+          WORKFLOW_TEST_RESULT_BACKEND: redis://127.0.0.1:6379/6
+          CELERY_BROKER_URL: redis://127.0.0.1:6379/5
+          CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/6
+        run: |
+          python - <<'PY'
+          import unittest
+
+          loader = unittest.TestLoader()
+          suite = loader.discover(
+              "video-streaming/tests",
+              pattern="test_workflow_redis_celery.py",
+          )
+          if loader.errors:
+              raise SystemExit(
+                  "Redis/Celery acceptance discovery failed:\\n"
+                  + "\\n".join(loader.errors)
+              )
+          discovered = suite.countTestCases()
+          if discovered < 5:
+              raise SystemExit(
+                  "Expected at least five broker-backed recovery tests; got {}".format(
+                      discovered
+                  )
+              )
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          skipped = len(result.skipped)
+          print(
+              "Redis/Celery tests: discovered={}, executed={}, skipped={}, "
+              "failures={}, errors={}".format(
+                  discovered, result.testsRun, skipped,
+                  len(result.failures), len(result.errors)
+              )
+          )
+          if (
+              result.testsRun != discovered
+              or skipped
+              or result.failures
+              or result.errors
+          ):
+              raise SystemExit("Required Redis/Celery recovery acceptance failed")
+          PY
+
+      - name: Run real OS-process worker kill/restart recovery test
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+          WORKFLOW_TEST_BROKER_URL: redis://127.0.0.1:6379/5
+          WORKFLOW_TEST_RESULT_BACKEND: redis://127.0.0.1:6379/6
+          CELERY_BROKER_URL: redis://127.0.0.1:6379/5
+          CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/6
+        run: |
+          # Keep this as a real, guarded Python file: multiprocessing spawn
+          # cannot re-import a stdin/heredoc __main__ module.
+          python video-streaming/scripts/run_required_unittest.py \
+            video-streaming/tests \
+            test_workflow_worker_process_recovery.py \
+            3
+
+      - name: Run durable S3 publication and webhook retry contract tests
+        env:
+          PYTHONPATH: video-streaming
+          AWS_EC2_METADATA_DISABLED: "true"
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_workflow_publication_handlers.py' \
+            -v
+
+      - name: Run S3 artifact store and KMS envelope contract tests
+        env:
+          PYTHONPATH: video-streaming
+          AWS_EC2_METADATA_DISABLED: "true"
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_workflow_artifact_store.py' \
+            -v
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_secret_store.py' \
+            -v
+
+
+  jit-cmaf-benchmark:
+    name: Synthetic JIT CMAF benchmark
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.jit_cmaf == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test-py312.txt
+
+      - name: Ensure FFmpeg and FFprobe are available
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+
+      - name: Install isolated benchmark dependencies
+        run: python -m pip install --disable-pip-version-check --requirement requirements-test-py312.txt
+
+      - name: Run JIT CMAF packaging regression tests
+        env:
+          PYTHONPATH: video-streaming
+        run: |
+          cp video-streaming/video_streaming/.env.example video-streaming/video_streaming/.env
+          trap "rm -f video-streaming/video_streaming/.env" EXIT
+          python -m unittest discover -s video-streaming/tests -p 'test_jit_cmaf_packaging.py' -v
+
+      - name: Generate synthetic VOD fixture for JIT packaging integration
+        run: |
+          python video-streaming/tests/fixtures/synthetic-vod-v1/generate.py --output-dir /tmp/synthetic-vod-v1
+
+      - name: Run copy-only JIT CMAF cache regression tests
+        env:
+          PYTHONPATH: video-streaming
+        run: |
+          cp video-streaming/video_streaming/.env.example video-streaming/video_streaming/.env
+          trap "rm -f video-streaming/video_streaming/.env" EXIT
+          python -m unittest discover -s video-streaming/tests -p 'test_jit_packaging.py' -v
+
+      - name: Generate reproducible synthetic CMAF benchmark
+        env:
+          PYTHONPATH: video-streaming
+        run: |
+          output_dir="$RUNNER_TEMP/issue-81-packaging"
+          python video-streaming/tests/fixtures/synthetic-vod-v1/generate_cmaf_sources.py --output-dir "$output_dir/sources"
+          python video-streaming/tests/fixtures/synthetic-vod-v1/jit_packaging_benchmark.py \
+            --input-dir "$output_dir/sources" --output-dir "$output_dir/results" \
+            --repetitions 3 --workload-hours 24 --cache-ttl-hours 1 \
+            --hls-requests 100 --dash-requests 20
+          {
+            echo "## Synthetic JIT CMAF benchmark"
+            echo
+            echo "Generated media is synthetic; FFmpeg packaging uses stream copy. Byte-hours are modeled, not billing telemetry."
+            echo
+            cat "$output_dir/results/jit-packaging-benchmark.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain redacted synthetic benchmark report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: issue-81-jit-cmaf-benchmark
+          path: ${{ runner.temp }}/issue-81-packaging/results/jit-packaging-benchmark.json
+          if-no-files-found: error
+          retention-days: 14
+
+  durable-workflow-state:
+    name: Durable workflow repository (PostgreSQL, Python 3.12)
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.runtime == 'true'
+    runs-on: ubuntu-24.04
+    # The complete migration, repository, executor, artifact and worker-identity
+    # PostgreSQL suite exceeds 15 minutes on current hosted runners. Keep every
+    # test enabled and bound the job with a 30-minute ceiling.
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: workflows
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d workflows"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-workflow.txt
+
+      - name: Install workflow repository dependencies
+        run: python -m pip install --disable-pip-version-check --requirement requirements-workflow.txt
+
+      - name: Prepare safe environment for settings imports
+        run: cp video-streaming/video_streaming/.env.example video-streaming/video_streaming/.env
+
+      - name: Apply database migrations
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+        run: alembic -c video-streaming/alembic.ini upgrade head
+
+      - name: Rehearse destructive migration guards on PostgreSQL
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_migration_downgrade_postgres.py' \
+            -v
+
+      - name: Rehearse the full PostgreSQL migration chain on an isolated database
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+        run: |
+          python - <<'PY'
+          import psycopg2
+          from psycopg2 import sql
+
+          database_name = "workflow_migration_rehearsal"
+          connection = psycopg2.connect(
+              host="localhost",
+              port=5432,
+              dbname="postgres",
+              user="postgres",
+              password="postgres",
+          )
+          connection.autocommit = True
+          try:
+              with connection.cursor() as cursor:
+                  cursor.execute(
+                      "SELECT 1 FROM pg_database WHERE datname = %s",
+                      (database_name,),
+                  )
+                  if cursor.fetchone():
+                      raise SystemExit(
+                          "Migration rehearsal database unexpectedly already exists"
+                      )
+                  cursor.execute(
+                      sql.SQL("CREATE DATABASE {}").format(
+                          sql.Identifier(database_name)
+                      )
+                  )
+          finally:
+              connection.close()
+          PY
+          export WORKFLOW_DATABASE_URL=postgresql+psycopg2://postgres:postgres@localhost:5432/workflow_migration_rehearsal
+          alembic -c video-streaming/alembic.ini upgrade head
+          alembic -c video-streaming/alembic.ini downgrade base
+          python - <<'PY'
+          import os
+          import psycopg2
+          from sqlalchemy.engine import make_url
+
+          url = make_url(os.environ["WORKFLOW_DATABASE_URL"])
+          connection = psycopg2.connect(
+              host=url.host,
+              port=url.port,
+              dbname=url.database,
+              user=url.username,
+              password=url.password,
+          )
+          try:
+              with connection.cursor() as cursor:
+                  cursor.execute(
+                      "SELECT to_regclass('public.workflow_jobs'), "
+                      "to_regclass('public.workflow_outbox'), "
+                      "to_regclass('public.playback_sessions'), "
+                      "to_regclass('public.cdn_delivery_events')"
+                  )
+                  remaining = cursor.fetchone()
+                  if any(remaining):
+                      raise SystemExit(
+                          "Downgrade to base left workflow tables behind: {!r}".format(
+                              remaining
+                          )
+                      )
+          finally:
+              connection.close()
+          PY
+          alembic -c video-streaming/alembic.ini upgrade head
+          python - <<'PY'
+          import os
+          import psycopg2
+          from sqlalchemy.engine import make_url
+
+          url = make_url(os.environ["WORKFLOW_DATABASE_URL"])
+          connection = psycopg2.connect(
+              host=url.host,
+              port=url.port,
+              dbname=url.database,
+              user=url.username,
+              password=url.password,
+          )
+          try:
+              with connection.cursor() as cursor:
+                  cursor.execute("SELECT version_num FROM alembic_version")
+                  revisions = [row[0] for row in cursor.fetchall()]
+                  from alembic.config import Config
+                  from alembic.script import ScriptDirectory
+
+                  expected_heads = set(
+                      ScriptDirectory.from_config(
+                          Config("video-streaming/alembic.ini")
+                      ).get_heads()
+                  )
+                  if set(revisions) != expected_heads:
+                      raise SystemExit(
+                          "Re-upgrade did not reach current migration heads: "
+                          "actual={!r}, expected={!r}".format(
+                              revisions, sorted(expected_heads)
+                          )
+                      )
+          finally:
+              connection.close()
+          PY
+
+      - name: Start and wait for S3-compatible Silo
+        env:
+          WORKFLOW_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+        run: |
+          docker run --detach --rm --name incremental-ingestion-silo \
+            --publish 9000:9000 \
+            --env MINIO_ROOT_USER=minioadmin \
+            --env MINIO_ROOT_PASSWORD=minioadmin \
+            pgsty/silo@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329 \
+            server /data --console-address ":9001"
+          for attempt in {1..30}; do
+            if curl --fail --silent "$WORKFLOW_TEST_S3_ENDPOINT/minio/health/ready" >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs incremental-ingestion-silo
+          echo "MinIO did not become ready" >&2
+          exit 1
+
+      - name: Run incremental ingestion PostgreSQL and S3-compatible acceptance
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+          WORKFLOW_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          AWS_ACCESS_KEY_ID: minioadmin
+          AWS_SECRET_ACCESS_KEY: minioadmin
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_incremental_ingestion_integration.py' \
+            -v
+
+      - name: Run durable workflow repository tests
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_workflow_repository.py' \
+            -v
+
+      - name: Run transactional outbox tests
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_workflow_outbox.py' \
+            -v
+
+      - name: Run atomic secret-envelope repository tests (PostgreSQL)
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_job_secret_repository.py' \
+            -v
+
+      - name: Run durable executor and artifact handoff tests (PostgreSQL)
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_workflow_executor.py' \
+            -v
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_workflow_artifact_store.py' \
+            -v
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_workflow_worker_identity.py' \
+            -v
+
+      - name: Run capacity reservation schema metadata tests (PostgreSQL)
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_capacity_reservations_schema.py' \
+            -v
+
+  ffmpeg-runtime-reproducibility:
+    name: FFmpeg runtime reproducibility (Python 3.12)
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.runtime_qualification == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Read canonical product version
+        id: release-identity
+        run: python3 scripts/check_product_version.py --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Capture the Python Alpine base manifest digest
+        id: base-image
+        run: |
+          expected_digest="sha256:efcdfa6a6b2fd2afb9c7dfa9a5b288a6f68338b5cfdebe6b637d986067d85757"
+          resolved_digest="$(docker buildx imagetools inspect python:3.12.11-alpine3.22 | awk '/^Digest:/ {print $2; exit}')"
+          test "$resolved_digest" = "$expected_digest"
+          echo "digest=$expected_digest" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the pinned Alpine 3.25 Python base manifest
+        id: worker-base-image
+        run: |
+          base_ref="python:3.12-alpine3.25@sha256:fbf2c61c22a913e496b04e7cba07834d2b927f92970b5d2b68fdb1f648773474"
+          expected_digest="sha256:fbf2c61c22a913e496b04e7cba07834d2b927f92970b5d2b68fdb1f648773474"
+          resolved_digest="$(docker buildx imagetools inspect "$base_ref" | awk '/^Digest:/ {print $2; exit}')"
+          test "$resolved_digest" = "$expected_digest"
+          echo "ref=$base_ref" >> "$GITHUB_OUTPUT"
+
+      - name: Expose GitHub runtime for BuildKit cache
+        uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+
+      - name: Build the current candidate runtime with a persistent layer cache
+        id: build-runtime
+        run: |
+          started_at=$(date +%s)
+          docker buildx build \
+            --pull \
+            --load \
+            --tag video-service-runtime-current-qualification \
+            --build-arg "PRODUCT_VERSION=${{ steps.release-identity.outputs.product_version }}" \
+            --build-arg "VCS_REF=${{ github.event.pull_request.head.sha || github.sha }}" \
+            --build-arg "FFMPEG_PACKAGE_VERSION=6.1.2-r2" \
+            --build-arg "PYTHON_BASE_IMAGE=python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}" \
+            --cache-from type=gha,scope=video-service-runtime-rebuild-qualificationducibility \
+            --cache-to type=gha,scope=video-service-runtime-rebuild-qualificationducibility,mode=max \
+            --file .docker-compose/video-streaming/Dockerfile \
+            .docker-compose/video-streaming
+          echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
+
+      - name: Verify OCI source identity labels
+        env:
+          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
+          VCS_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' video-service-runtime-current-qualification)" = "$PRODUCT_VERSION"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' video-service-runtime-current-qualification)" = "$VCS_REF"
+
+      - name: Smoke-test current runtime and media tools
+        run: |
+          docker run --rm --entrypoint /bin/sh video-service-runtime-current-qualification -ec '
+            python --version
+            python -c "import asgiref, boto3, celery, circus, cryptography, gevent, grpc, psutil, psycopg2, sqlalchemy, zmq"
+            ffmpeg -version
+            ffprobe -version
+            circusd --version
+          '
+
+      - name: Qualify FFmpeg runtime and capture encoder inventory
+        env:
+          FFMPEG_PACKAGE_VERSION: 6.1.2-r2
+          IMAGE_BUILD_DURATION_SECONDS: ${{ steps.build-runtime.outputs.duration_seconds }}
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_IMAGE_DIGEST: ${{ steps.base-image.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ffmpeg-runtime-reproducibility"
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_runtime.py:/tmp/qualify_ffmpeg_runtime.py:ro" \
+            --volume "$RUNNER_TEMP/ffmpeg-runtime-reproducibility:/out" \
+            --entrypoint python video-service-runtime-current-qualification \
+            /tmp/qualify_ffmpeg_runtime.py \
+            --expected-package-version "$FFMPEG_PACKAGE_VERSION" \
+            --output /out/ffmpeg-runtime-reproducibility.json
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          image = subprocess.check_output(
+              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-current-qualification"],
+              text=True,
+          ).strip()
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "ffmpeg-runtime-reproducibility", "image-metrics.json"), "w", encoding="utf-8") as handle:
+              json.dump({
+                  "image_size_bytes": int(image),
+                  "build_duration_seconds": int(os.environ["IMAGE_BUILD_DURATION_SECONDS"]),
+                  "base_image_digest": os.environ["BASE_IMAGE_DIGEST"],
+                  "source_revision": os.environ["SOURCE_REVISION"],
+              }, handle, indent=2)
+              handle.write("\n")
+          PY
+
+      - name: Build the isolated FFmpeg 7.1 worker candidate
+        id: build-worker-image
+        env:
+          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
+          VCS_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+          PYTHON_BASE_IMAGE: ${{ steps.worker-base-image.outputs.ref }}
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/qualify_ffmpeg_worker_image.py
+          started_at=$(date +%s)
+          docker buildx build \
+            --platform linux/amd64 \
+            --pull \
+            --load \
+            --tag video-service-worker-ffmpeg7-qualification \
+            --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
+            --build-arg "VCS_REF=$VCS_REF" \
+            --build-arg "PYTHON_BASE_IMAGE=$PYTHON_BASE_IMAGE" \
+            --build-arg "FFMPEG7_PACKAGE_VERSION=7.1.6-r0" \
+            --build-arg "X264_PACKAGE_VERSION=0.164.3108-r1" \
+            --build-arg "X265_PACKAGE_VERSION=4.2-r0" \
+            --build-arg "SVT_AV1_PACKAGE_VERSION=4.3.1-r0" \
+            --cache-from type=gha,scope=video-service-worker-ffmpeg7 \
+            --cache-to type=gha,scope=video-service-worker-ffmpeg7,mode=max \
+            --file .docker-compose/video-streaming/Dockerfile.ffmpeg7 \
+            .docker-compose/video-streaming
+          echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
+
+      - name: Qualify the FFmpeg 7.1 worker candidate
+        env:
+          WORKER_BASE_IMAGE: ${{ steps.worker-base-image.outputs.ref }}
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          IMAGE_BUILD_DURATION_SECONDS: ${{ steps.build-worker-image.outputs.duration_seconds }}
+        run: |
+          set -euo pipefail
+          output_dir="$RUNNER_TEMP/ffmpeg-runtime-reproducibility/worker"
+          mkdir -p "$output_dir"
+          chmod 0777 "$output_dir"
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_worker_image.py:/tmp/qualify_ffmpeg_worker_image.py:ro" \
+            --volume "$output_dir:/out" \
+            --entrypoint python video-service-worker-ffmpeg7-qualification \
+            /tmp/qualify_ffmpeg_worker_image.py \
+            --expected-ffmpeg-version 7.1.6 \
+            --expected-package-version 7.1.6-r0 \
+            --base-image "$WORKER_BASE_IMAGE" \
+            --source-revision "$SOURCE_REVISION" \
+            --output /out/qualification.json
+          image_id="$(docker image inspect --format '{{.Id}}' video-service-worker-ffmpeg7-qualification)"
+          image_size="$(docker image inspect --format '{{.Size}}' video-service-worker-ffmpeg7-qualification)"
+          export WORKER_IMAGE_ID="$image_id"
+          export WORKER_IMAGE_SIZE="$image_size"
+          python3 - "$output_dir/qualification.json" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          manifest = json.loads(path.read_text(encoding="utf-8"))
+          manifest["image"] = {
+              "local_image_id": os.environ["WORKER_IMAGE_ID"],
+              "size_bytes": int(os.environ["WORKER_IMAGE_SIZE"]),
+              "build_duration_seconds": int(os.environ["IMAGE_BUILD_DURATION_SECONDS"]),
+          }
+          path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          PY
+
+      - name: Run the existing H.264 package compatibility suite in the candidate image
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --env PYTHONDONTWRITEBYTECODE=1 \
+            --volume "$GITHUB_WORKSPACE/video-streaming:/workspace/video-streaming:ro" \
+            --workdir /workspace/video-streaming \
+            --entrypoint python video-service-worker-ffmpeg7-qualification \
+            -m unittest discover -s tests -p test_streaming_package_validation.py
+
+      - name: Build the pre-pin FFmpeg baseline image without cache
+        id: build-baseline
+        env:
+          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
+          BASELINE_SHA: 1d1c5c44aca41eda8e97451bf6d6c02bed2b1a81
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASELINE_SHA"
+          baseline_root="$RUNNER_TEMP/ffmpeg-baseline-context"
+          mkdir -p "$baseline_root"
+          git archive "$BASELINE_SHA" .docker-compose/video-streaming | tar -x -C "$baseline_root"
+          baseline_context="$baseline_root/.docker-compose/video-streaming"
+          base_image_ref="python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}"
+          python3 - "$baseline_context/Dockerfile" "$base_image_ref" <<'PY'
+          import sys
+          from pathlib import Path
+          dockerfile = Path(sys.argv[1])
+          source = dockerfile.read_text(encoding="utf-8")
+          original = "FROM python:3.12.11-alpine3.22"
+          if source.count(original) != 1:
+              raise SystemExit("baseline Dockerfile base image declaration is ambiguous")
+          dockerfile.write_text(
+              source.replace(
+                  original,
+                  "FROM {}".format(sys.argv[2]),
+                  1,
+              ),
+              encoding="utf-8",
+          )
+          PY
+          started_at=$(date +%s)
+          docker buildx build \
+            --no-cache \
+            --load \
+            --tag video-service-runtime-baseline-qualification \
+            --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
+            --build-arg "VCS_REF=$BASELINE_SHA" \
+            --file "$baseline_context/Dockerfile" \
+            "$baseline_context"
+          echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
+          echo "context=$baseline_context" >> "$GITHUB_OUTPUT"
+
+      - name: Qualify pre-pin baseline image and capture before metrics
+        env:
+          BASELINE_SHA: 1d1c5c44aca41eda8e97451bf6d6c02bed2b1a81
+          IMAGE_BUILD_DURATION_SECONDS: ${{ steps.build-baseline.outputs.duration_seconds }}
+          BASE_IMAGE_DIGEST: ${{ steps.base-image.outputs.digest }}
+        run: |
+          output_dir="$RUNNER_TEMP/ffmpeg-runtime-reproducibility/baseline"
+          mkdir -p "$output_dir"
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_runtime.py:/tmp/qualify_ffmpeg_runtime.py:ro" \
+            --volume "$output_dir:/out" \
+            --entrypoint python video-service-runtime-baseline-qualification \
+            /tmp/qualify_ffmpeg_runtime.py --output /out/ffmpeg-runtime-reproducibility.json
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          image = subprocess.check_output(
+              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-baseline-qualification"],
+              text=True,
+          ).strip()
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "ffmpeg-runtime-reproducibility", "baseline", "image-metrics.json"), "w", encoding="utf-8") as handle:
+              json.dump({
+                  "image_size_bytes": int(image),
+                  "build_duration_seconds": int(os.environ["IMAGE_BUILD_DURATION_SECONDS"]),
+                  "base_image_digest": os.environ["BASE_IMAGE_DIGEST"],
+                  "source_revision": os.environ["BASELINE_SHA"],
+              }, handle, indent=2)
+              handle.write("\n")
+          PY
+
+      - name: Rebuild the pinned runtime without cache for reproducibility
+        id: build-runtime-repro
+        env:
+          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
+          VCS_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          started_at=$(date +%s)
+          docker buildx build \
+            --no-cache \
+            --load \
+            --tag video-service-runtime-rebuild-qualification \
+            --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
+            --build-arg "VCS_REF=$VCS_REF" \
+            --build-arg "FFMPEG_PACKAGE_VERSION=6.1.2-r2" \
+            --build-arg "PYTHON_BASE_IMAGE=python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}" \
+            --file .docker-compose/video-streaming/Dockerfile \
+            .docker-compose/video-streaming
+          echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
+
+      - name: Qualify no-cache rebuild and compare runtime evidence
+        env:
+          IMAGE_BUILD_DURATION_SECONDS: ${{ steps.build-runtime-repro.outputs.duration_seconds }}
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_IMAGE_DIGEST: ${{ steps.base-image.outputs.digest }}
+        run: |
+          output_dir="$RUNNER_TEMP/ffmpeg-runtime-reproducibility/rebuild"
+          mkdir -p "$output_dir"
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_runtime.py:/tmp/qualify_ffmpeg_runtime.py:ro" \
+            --volume "$output_dir:/out" \
+            --entrypoint python video-service-runtime-rebuild-qualification \
+            /tmp/qualify_ffmpeg_runtime.py \
+            --expected-package-version 6.1.2-r2 \
+            --output /out/ffmpeg-runtime-reproducibility.json
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          image = subprocess.check_output(
+              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-rebuild-qualification"],
+              text=True,
+          ).strip()
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "ffmpeg-runtime-reproducibility", "rebuild", "image-metrics.json"), "w", encoding="utf-8") as handle:
+              json.dump({
+                  "image_size_bytes": int(image),
+                  "build_duration_seconds": int(os.environ["IMAGE_BUILD_DURATION_SECONDS"]),
+                  "base_image_digest": os.environ["BASE_IMAGE_DIGEST"],
+                  "source_revision": os.environ["SOURCE_REVISION"],
+              }, handle, indent=2)
+              handle.write("\n")
+          PY
+          python3 scripts/compare_ffmpeg_runtime_qualification.py \
+            --baseline-runtime "$RUNNER_TEMP/ffmpeg-runtime-reproducibility/baseline/ffmpeg-runtime-reproducibility.json" \
+            --baseline-metrics "$RUNNER_TEMP/ffmpeg-runtime-reproducibility/baseline/image-metrics.json" \
+            --current-runtime "$RUNNER_TEMP/ffmpeg-runtime-reproducibility/ffmpeg-runtime-reproducibility.json" \
+            --current-metrics "$RUNNER_TEMP/ffmpeg-runtime-reproducibility/image-metrics.json" \
+            --rebuild-runtime "$output_dir/ffmpeg-runtime-reproducibility.json" \
+            --rebuild-metrics "$output_dir/image-metrics.json" \
+            --output "$RUNNER_TEMP/ffmpeg-runtime-reproducibility/reproducibility-comparison.json"
+
+      - name: Upload FFmpeg runtime qualification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ffmpeg-runtime-reproducibility-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ffmpeg-runtime-reproducibility/
+          if-no-files-found: warn
+
+      - name: Download candidate media evidence for artifact read-back
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ffmpeg-runtime-reproducibility-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ffmpeg-runtime-reproducibility-readback
+
+      - name: Verify downloaded AV1 media artifacts and their hashes
+        env:
+          READBACK_DIR: ${{ runner.temp }}/ffmpeg-runtime-reproducibility-readback/worker
+        run: |
+          set -euo pipefail
+          docker run --rm -i \
+            --volume "$READBACK_DIR:/evidence:ro" \
+            --entrypoint python video-service-worker-ffmpeg7-qualification - <<'PY'
+          import hashlib
+          import json
+          import subprocess
+          from pathlib import Path
+
+          root = Path("/evidence")
+          manifest = json.loads((root / "qualification.json").read_text(encoding="utf-8"))
+          for item in manifest["media_artifacts"]:
+              path = root / item["path"]
+              if not path.is_file():
+                  raise SystemExit("artifact is missing: " + item["path"])
+              digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+              if digest != item["sha256"]:
+                  raise SystemExit("artifact hash mismatch: " + item["path"])
+
+          for relative_path, expected_codec in (
+              ("media/av1-8bit.mp4", "av1"),
+              ("media/av1-hls/index.m3u8", "av1"),
+              ("media/av1-dash/manifest.mpd", "av1"),
+          ):
+              output = subprocess.run(
+                  [
+                      "ffprobe",
+                      "-v",
+                      "error",
+                      "-select_streams",
+                      "v:0",
+                      "-show_entries",
+                      "stream=codec_name,pix_fmt",
+                      "-of",
+                      "json",
+                      str(root / relative_path),
+                  ],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+              ).stdout
+              stream = json.loads(output)["streams"][0]
+              if stream.get("codec_name") != expected_codec:
+                  raise SystemExit("codec read-back mismatch: " + relative_path)
+              if stream.get("pix_fmt") != "yuv420p":
+                  raise SystemExit("pixel-format read-back mismatch: " + relative_path)
+          print("AV1 MP4, HLS, and DASH artifacts passed hash and ffprobe read-back.")
+          PY
+
+
+  container-runtime:
+    name: Container runtime build (Python 3.12)
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.runtime == 'true' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Read canonical product version
+        id: release-identity
+        run: python3 scripts/check_product_version.py --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Capture the Python Alpine base manifest digest
+        id: base-image
+        run: |
+          expected_digest="sha256:efcdfa6a6b2fd2afb9c7dfa9a5b288a6f68338b5cfdebe6b637d986067d85757"
+          resolved_digest="$(docker buildx imagetools inspect python:3.12.11-alpine3.22 | awk '/^Digest:/ {print $2; exit}')"
+          test "$resolved_digest" = "$expected_digest"
+          echo "digest=$expected_digest" >> "$GITHUB_OUTPUT"
+
+      - name: Expose GitHub runtime for BuildKit cache
+        uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+
+      - name: Build the production runtime image with a persistent layer cache
+        id: build-runtime
+        run: |
+          started_at=$(date +%s)
+          docker buildx build \
+            --pull \
+            --load \
+            --tag video-service-runtime-ci \
+            --build-arg "PRODUCT_VERSION=${{ steps.release-identity.outputs.product_version }}" \
+            --build-arg "VCS_REF=${{ github.event.pull_request.head.sha || github.sha }}" \
+            --build-arg "FFMPEG_PACKAGE_VERSION=6.1.2-r2" \
+            --build-arg "PYTHON_BASE_IMAGE=python:3.12.11-alpine3.22@${{ steps.base-image.outputs.digest }}" \
+            --cache-from type=gha,scope=video-service-runtime \
+            --cache-to type=gha,scope=video-service-runtime,mode=max \
+            --file .docker-compose/video-streaming/Dockerfile \
+            .docker-compose/video-streaming
+          echo "duration_seconds=$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"
+
+      - name: Verify OCI source identity labels
+        env:
+          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
+          VCS_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' video-service-runtime-ci)" = "$PRODUCT_VERSION"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' video-service-runtime-ci)" = "$VCS_REF"
+
+      - name: Smoke-test runtime, native extensions and media tools
+        run: |
+          docker run --rm --entrypoint /bin/sh video-service-runtime-ci -ec '
+            python --version
+            python -c "import asgiref, boto3, celery, circus, cryptography, gevent, grpc, psutil, psycopg2, sqlalchemy, zmq"
+            ffmpeg -version
+            ffprobe -version
+            circusd --version
+          '
+
+      - name: Qualify FFmpeg runtime and capture encoder inventory
+        env:
+          FFMPEG_PACKAGE_VERSION: 6.1.2-r2
+          IMAGE_BUILD_DURATION_SECONDS: ${{ steps.build-runtime.outputs.duration_seconds }}
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_IMAGE_DIGEST: ${{ steps.base-image.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ffmpeg-runtime-qualification"
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_runtime.py:/tmp/qualify_ffmpeg_runtime.py:ro" \
+            --volume "$RUNNER_TEMP/ffmpeg-runtime-qualification:/out" \
+            --entrypoint python video-service-runtime-ci \
+            /tmp/qualify_ffmpeg_runtime.py \
+            --expected-package-version "$FFMPEG_PACKAGE_VERSION" \
+            --output /out/ffmpeg-runtime-qualification.json
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          image = subprocess.check_output(
+              ["docker", "image", "inspect", "--format", "{{.Size}}", "video-service-runtime-ci"],
+              text=True,
+          ).strip()
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "ffmpeg-runtime-qualification", "image-metrics.json"), "w", encoding="utf-8") as handle:
+              json.dump({
+                  "image_size_bytes": int(image),
+                  "build_duration_seconds": int(os.environ["IMAGE_BUILD_DURATION_SECONDS"]),
+                  "base_image_digest": os.environ["BASE_IMAGE_DIGEST"],
+                  "source_revision": os.environ["SOURCE_REVISION"],
+              }, handle, indent=2)
+              handle.write("\n")
+          PY
+
+      - name: Upload production runtime qualification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ffmpeg-runtime-production-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ffmpeg-runtime-qualification/
+          if-no-files-found: warn
+
+
+      - name: Import the mounted application under the production runtime
+        run: |
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/video-streaming:/opt/workdir/video-streaming" \
+            --workdir /opt/workdir/video-streaming \
+            --entrypoint /bin/sh video-service-runtime-ci -ec '
+              cp video_streaming/.env.example video_streaming/.env
+              trap "rm -f video_streaming/.env" EXIT
+              cd scripts && sh generate_grpc_codes.sh
+              cd ..
+              PYTHONPATH=/opt/workdir/video-streaming python -c "from video_streaming.grpc.server import GrpcServer; from video_streaming.celery import celery_app; from video_streaming.workflows.repository import WorkflowRepository"
+            '
+
+  cgroup-v2-linux-acceptance:
+    name: Linux cgroup v2 kernel acceptance (Python 3.12)
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.runtime == 'true' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test-py312.txt
+
+      - name: Install process-control test dependencies
+        run: python -m pip install --disable-pip-version-check --requirement requirements-test-py312.txt
+
+      - name: Build atomic cgroup process launcher
+        run: cc -O2 -Wall -Wextra -Werror .docker-compose/video-streaming/cgroup_exec.c -o /tmp/video-cgroup-exec
+
+      - name: Exercise real CPU, memory, PID and descendant controls on cgroup v2
+        env:
+          ATTEMPT_CGROUP_V2_EXECUTABLE: /tmp/video-cgroup-exec
+        run: |
+          sudo --preserve-env=PATH,ATTEMPT_CGROUP_V2_EXECUTABLE env PYTHONPATH=video-streaming python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_cgroup_v2_linux_acceptance.py' \
+            -v
+
+  commit-message:
+    name: Commit message
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 10
+    steps:
+      - name: Check out pull request history (read-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select trusted policy and complete-history validator
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          trusted_validator="$RUNNER_TEMP/check_commit_message.py"
+          history_validator="$RUNNER_TEMP/check_commit_message_history.py"
+          if git cat-file -e "$BASE_SHA:scripts/check_commit_message.py" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/check_commit_message.py" > "$trusted_validator"
+          else
+            cp scripts/check_commit_message.py "$trusted_validator"
+            echo "::warning::Bootstrapping commit-message policy from this introduction PR."
+          fi
+          if git cat-file -e "$BASE_SHA:scripts/check_commit_message_history.py" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/check_commit_message_history.py" > "$history_validator"
+            echo "Using complete-history validator from trusted PR base $BASE_SHA."
+          else
+            echo "::error::Trusted PR base is missing the complete-history validator; refusing to fall back to untrusted PR code."
+            exit 1
+          fi
+          echo "MESSAGE_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
+          echo "MESSAGE_HISTORY_VALIDATOR=$history_validator" >> "$GITHUB_ENV"
+
+      - name: Validate policy fixtures
+        run: |
+          python3 "$MESSAGE_VALIDATOR" --self-test
+          python3 "$MESSAGE_HISTORY_VALIDATOR" --self-test
+
+      - name: Validate squash title and every pull request commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 "$MESSAGE_HISTORY_VALIDATOR"
+
+  commit-identity:
+    name: Commit identity
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 5
+    steps:
+      - name: Check out pull request history (read-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select trusted policy and complete-history validator
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          trusted_validator="$RUNNER_TEMP/check_commit_identity.py"
+          history_validator="$RUNNER_TEMP/check_commit_identity_history.py"
+          if git cat-file -e "$BASE_SHA:scripts/check_commit_identity.py" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/check_commit_identity.py" > "$trusted_validator"
+          else
+            cp scripts/check_commit_identity.py "$trusted_validator"
+            echo "::warning::Bootstrapping the identity policy from its introduction PR."
+          fi
+          if git cat-file -e "$BASE_SHA:scripts/check_commit_identity_history.py" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/check_commit_identity_history.py" > "$history_validator"
+            echo "Using complete-history validator from trusted PR base $BASE_SHA."
+          else
+            echo "::error::Trusted PR base is missing the complete-history identity validator; refusing to fall back to untrusted PR code."
+            exit 1
+          fi
+          echo "IDENTITY_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
+          echo "IDENTITY_HISTORY_VALIDATOR=$history_validator" >> "$GITHUB_ENV"
+
+      - name: Validate policy fixtures
+        run: |
+          python3 "$IDENTITY_VALIDATOR" --self-test
+          python3 "$IDENTITY_HISTORY_VALIDATOR" --self-test
+
+      - name: Validate every pull request commit author
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 "$IDENTITY_HISTORY_VALIDATOR"
+
+  commit-identity-policy-self-test:
+    name: Commit identity policy self-test
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Check out pull request policy code (read-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Run pull-request validator self-tests without credentials
+        run: python3 scripts/check_commit_identity.py --self-test
+
+  branch-name:
+    name: Branch name policy
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Check out pull request history (read-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select trusted branch-name validator
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          trusted_validator="$RUNNER_TEMP/validate_branch_name.py"
+          if git cat-file -e "$BASE_SHA:scripts/validate_branch_name.py" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/validate_branch_name.py" > "$trusted_validator"
+            echo "Using validator from trusted PR base $BASE_SHA."
+          else
+            cp scripts/validate_branch_name.py "$trusted_validator"
+            echo "::warning::Bootstrapping branch-name validation from this introduction PR."
+          fi
+          echo "BRANCH_NAME_VALIDATOR=$trusted_validator" >> "$GITHUB_ENV"
+
+      - name: Validate trusted policy fixtures
+        run: python3 "$BRANCH_NAME_VALIDATOR" --self-test
+
+      - name: Validate actual pull request head
+        env:
+          BRANCH_NAME: ${{ github.head_ref }}
+          PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
+          POLICY_CUTOFF: "2026-11-30T00:00:00Z"
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$PR_CREATED_AT" < "$POLICY_CUTOFF" ]]; then
+            echo "Pre-policy PR head is grandfathered; do not rename or rewrite the existing ref."
+            exit 0
+          fi
+          python3 "$BRANCH_NAME_VALIDATOR" "$BRANCH_NAME"
+
+      - name: Run branch-name unit tests
+        run: python3 -m unittest discover -s scripts -p 'test_validate_branch_name.py' -v
+
+  durable-dispatch-integration:
+    name: AWS-free durable dispatch acceptance (Docker Compose)
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' && needs.detect-changes.outputs.durable_dispatch == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - name: Check out integration candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run isolated Python 3.9 and 3.12 Docker acceptance lanes concurrently
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          DURABLE_SOURCE_SHA: ${{ github.sha }}
+          DURABLE_ACCEPTANCE_SCOPE: compose-smoke
+          DURABLE_CHECKOUT_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: bash scripts/run_durable_dispatch_acceptance.sh
+
+      - name: Upload redacted acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: durable-dispatch-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/durable-dispatch/
+          if-no-files-found: warn
+          retention-days: 14
+
+
+
+  ffmpeg-worker-image-publish:
+    name: Publish FFmpeg 7.1 worker image (main only)
+    needs: [detect-changes, ffmpeg-runtime-reproducibility]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect-changes.outputs.runtime_qualification == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE_REPOSITORY: ghcr.io/mojtaba-arvin/video-service-worker-ffmpeg7
+      PYTHON_BASE_IMAGE: python:3.12-alpine3.25@sha256:fbf2c61c22a913e496b04e7cba07834d2b927f92970b5d2b68fdb1f648773474
+    steps:
+      - name: Check out the merged main commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Read canonical product version
+        id: release-identity
+        run: python3 scripts/check_product_version.py --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Expose GitHub runtime for BuildKit cache
+        uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+
+      - name: Login to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
+
+      - name: Build and push an unpromoted candidate image
+        id: publish
+        env:
+          PRODUCT_VERSION: ${{ steps.release-identity.outputs.product_version }}
+        run: |
+          set -euo pipefail
+          candidate_tag="$IMAGE_REPOSITORY:candidate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          final_tag="$IMAGE_REPOSITORY:ffmpeg-7.1.6-$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/ffmpeg-worker-image"
+          docker buildx build \
+            --platform linux/amd64 \
+            --pull \
+            --push \
+            --provenance=mode=max \
+            --sbom=true \
+            --metadata-file "$RUNNER_TEMP/ffmpeg-worker-image/build-metadata.json" \
+            --tag "$candidate_tag" \
+            --build-arg "PRODUCT_VERSION=$PRODUCT_VERSION" \
+            --build-arg "VCS_REF=$GITHUB_SHA" \
+            --build-arg "PYTHON_BASE_IMAGE=$PYTHON_BASE_IMAGE" \
+            --build-arg "FFMPEG7_PACKAGE_VERSION=7.1.6-r0" \
+            --build-arg "X264_PACKAGE_VERSION=0.164.3108-r1" \
+            --build-arg "X265_PACKAGE_VERSION=4.2-r0" \
+            --build-arg "SVT_AV1_PACKAGE_VERSION=4.3.1-r0" \
+            --cache-from type=gha,scope=video-service-worker-ffmpeg7 \
+            --cache-to type=gha,scope=video-service-worker-ffmpeg7,mode=max \
+            --file .docker-compose/video-streaming/Dockerfile.ffmpeg7 \
+            .docker-compose/video-streaming
+          digest="$(python3 - "$RUNNER_TEMP/ffmpeg-worker-image/build-metadata.json" <<'PY'
+          import json
+          import sys
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              print(json.load(handle)["containerimage.digest"])
+          PY
+          )"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "candidate_tag=$candidate_tag" >> "$GITHUB_OUTPUT"
+          echo "final_tag=$final_tag" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Read back and qualify the exact candidate before promotion
+        id: readback
+        env:
+          CANDIDATE_TAG: ${{ steps.publish.outputs.candidate_tag }}
+          FINAL_TAG: ${{ steps.publish.outputs.final_tag }}
+          IMAGE_DIGEST: ${{ steps.publish.outputs.digest }}
+          SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          candidate_digest="$(docker buildx imagetools inspect "$CANDIDATE_TAG" | awk '/^Digest:/ {print $2; exit}')"
+          test "$candidate_digest" = "$IMAGE_DIGEST"
+          docker pull "$CANDIDATE_TAG"
+          output_dir="$RUNNER_TEMP/ffmpeg-worker-image"
+          mkdir -p "$output_dir"
+          chmod 0777 "$output_dir"
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/scripts/qualify_ffmpeg_worker_image.py:/tmp/qualify_ffmpeg_worker_image.py:ro" \
+            --volume "$output_dir:/out" \
+            --entrypoint python "$CANDIDATE_TAG" \
+            /tmp/qualify_ffmpeg_worker_image.py \
+            --expected-ffmpeg-version 7.1.6 \
+            --expected-package-version 7.1.6-r0 \
+            --base-image "$PYTHON_BASE_IMAGE" \
+            --source-revision "$SOURCE_REVISION" \
+            --output /out/readback-qualification.json
+
+          # Promote the exact digest that passed qualification. Do not rebuild.
+          docker buildx imagetools create --tag "$FINAL_TAG" "$IMAGE_REPOSITORY@$IMAGE_DIGEST"
+          final_digest="$(docker buildx imagetools inspect "$FINAL_TAG" | awk '/^Digest:/ {print $2; exit}')"
+          test "$final_digest" = "$IMAGE_DIGEST"
+
+          image_id="$(docker image inspect --format '{{.Id}}' "$CANDIDATE_TAG")"
+          image_size="$(docker image inspect --format '{{.Size}}' "$CANDIDATE_TAG")"
+          export IMAGE_TAG="$FINAL_TAG" IMAGE_DIGEST IMAGE_ID="$image_id" IMAGE_SIZE="$image_size"
+          python3 - "$output_dir/readback-qualification.json" "$output_dir/image-manifest.json" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          qualification_path = Path(sys.argv[1])
+          manifest_path = Path(sys.argv[2])
+          qualification = json.loads(qualification_path.read_text(encoding="utf-8"))
+          repository = os.environ["IMAGE_TAG"].split(":", 1)[0]
+          manifest = {
+              "schema_version": 1,
+              "image": {
+                  "repository": repository,
+                  "tag": os.environ["IMAGE_TAG"],
+                  "digest": os.environ["IMAGE_DIGEST"],
+                  "immutable_reference": repository + "@" + os.environ["IMAGE_DIGEST"],
+                  "image_id": os.environ["IMAGE_ID"],
+                  "size_bytes": int(os.environ["IMAGE_SIZE"]),
+              },
+              "source_revision": os.environ["SOURCE_REVISION"],
+              "base_image": os.environ["PYTHON_BASE_IMAGE"],
+              "ffmpeg_package_version": "7.1.6-r0",
+              "codec_package_versions": {
+                  "x264": "0.164.3108-r1",
+                  "x265": "4.2-r0",
+                  "svt_av1": "4.3.1-r0",
+              },
+              "production_deployed": False,
+              "readback_qualification": qualification,
+          }
+          manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          print(manifest["image"]["immutable_reference"])
+          PY
+          immutable_reference="$(python3 - "$output_dir/image-manifest.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          print(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["image"]["immutable_reference"])
+          PY
+          )"
+          {
+            echo "## FFmpeg 7.1 worker image published"
+            echo
+            echo "- Immutable reference: $immutable_reference"
+            echo "- Source revision: $SOURCE_REVISION"
+            echo "- Production deployment: no"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload immutable worker image manifest and read-back evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ffmpeg-worker-image-${{ github.sha }}
+          path: ${{ runner.temp }}/ffmpeg-worker-image/
+          if-no-files-found: warn
+          retention-days: 90
+
+  quality-gates:
+    name: Quality gates
+    if: always()
+    needs:
+      - detect-changes
+      - documentation
+      - unit-tests
+      - compatibility
+      - vod-e2e
+      - durable-workflow-state
+      - durable-dispatch-integration
+      - go-runtime
+      - jit-cmaf-benchmark
+      - ffmpeg-runtime-reproducibility
+      - ffmpeg-worker-image-publish
+      - container-runtime
+      - local-compose
+      - cgroup-v2-linux-acceptance
+      - commit-identity
+      - commit-identity-policy-self-test
+      - commit-message
+      - branch-name
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    env:
+      CHANGES_RESULT: ${{ needs.detect-changes.result }}
+      RUNTIME_CHANGED: ${{ needs.detect-changes.outputs.runtime }}
+      GO_RUNTIME_CHANGED: ${{ needs.detect-changes.outputs.go_runtime }}
+      GO_RUNTIME_RESULT: ${{ needs.go-runtime.result }}
+      RUNTIME_QUALIFICATION_CHANGED: ${{ needs.detect-changes.outputs.runtime_qualification }}
+      DOCS_CHANGED: ${{ needs.detect-changes.outputs.docs }}
+      LOCAL_COMPOSE_CHANGED: ${{ needs.detect-changes.outputs.local_compose }}
+      DOCS_RESULT: ${{ needs.documentation.result }}
+      IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+      PY39_RESULT: ${{ needs.unit-tests.result }}
+      PY312_RESULT: ${{ needs.compatibility.result }}
+      VOD_E2E_RESULT: ${{ needs.vod-e2e.result }}
+      PG312_RESULT: ${{ needs.durable-workflow-state.result }}
+      DURABLE_DISPATCH_CHANGED: ${{ needs.detect-changes.outputs.durable_dispatch }}
+      DURABLE_DISPATCH_RESULT: ${{ needs.durable-dispatch-integration.result }}
+      JIT_CMAF_CHANGED: ${{ needs.detect-changes.outputs.jit_cmaf }}
+      JIT_CMAF_RESULT: ${{ needs.jit-cmaf-benchmark.result }}
+      REPRODUCIBILITY_RESULT: ${{ needs.ffmpeg-runtime-reproducibility.result }}
+      FFMPEG_PUBLISH_RESULT: ${{ needs.ffmpeg-worker-image-publish.result }}
+      IS_PUSH: ${{ github.event_name == 'push' }}
+      CONTAINER_RESULT: ${{ needs.container-runtime.result }}
+      LOCAL_COMPOSE_RESULT: ${{ needs.local-compose.result }}
+      CGROUP_RESULT: ${{ needs.cgroup-v2-linux-acceptance.result }}
+      IDENTITY_RESULT: ${{ needs.commit-identity.result }}
+      IDENTITY_POLICY_RESULT: ${{ needs.commit-identity-policy-self-test.result }}
+      MESSAGE_RESULT: ${{ needs.commit-message.result }}
+      BRANCH_NAME_RESULT: ${{ needs.branch-name.result }}
+    steps:
+      - name: Enforce the required check policy
+        id: enforce
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          [[ "$CHANGES_RESULT" == "success" ]] || fail "Change detection did not complete successfully."
+
+          # Commit identity is part of this already-required aggregate check.
+          # On push/dispatch events the PR-only identity job is intentionally skipped.
+          if [[ "$IS_PULL_REQUEST" == "true" ]]; then
+            [[ "$IDENTITY_RESULT" == "success" ]] || fail "Commit identity validation did not pass."
+            [[ "$IDENTITY_POLICY_RESULT" == "success" ]] || fail "PR branch commit-identity policy self-tests did not pass."
+            [[ "$MESSAGE_RESULT" == "success" ]] || fail "Commit message validation did not pass."
+            [[ "$BRANCH_NAME_RESULT" == "success" ]] || fail "Branch-name policy validation did not pass."
+          fi
+
+          if [[ "$DOCS_CHANGED" == "true" ]]; then
+            [[ "$DOCS_RESULT" == "success" ]] || fail "Documentation link validation did not pass."
+          fi
+
+          if [[ "$GO_RUNTIME_CHANGED" == "true" ]]; then
+            [[ "$GO_RUNTIME_RESULT" == "success" ]] || fail "Go provider runtime contract tests did not pass."
+          fi
+
+          if [[ "$IS_PULL_REQUEST" != "true" && "$DURABLE_DISPATCH_CHANGED" == "true" ]]; then
+            [[ "$DURABLE_DISPATCH_RESULT" == "success" ]] || fail "AWS-free durable dispatch acceptance did not pass."
+          fi
+
+          if [[ "$LOCAL_COMPOSE_CHANGED" == "true" ]]; then
+            [[ "$LOCAL_COMPOSE_RESULT" == "success" ]] || fail "The self-contained local Docker Compose smoke test did not pass."
+          fi
+
+          if [[ "$RUNTIME_CHANGED" == "true" ]]; then
+            if [[ "$RUNTIME_QUALIFICATION_CHANGED" == "true" ]]; then
+              [[ "$REPRODUCIBILITY_RESULT" == "success" ]] || fail "FFmpeg runtime reproducibility comparison did not pass."
+              if [[ "$IS_PUSH" == "true" ]]; then
+                [[ "$FFMPEG_PUBLISH_RESULT" == "success" ]] || fail "FFmpeg 7.1 worker image publish and read-back verification did not pass."
+              fi
+            fi
+            [[ "$PY39_RESULT" == "success" ]] || fail "Python 3.9 regression suite did not pass."
+            [[ "$PY312_RESULT" == "success" ]] || fail "Python 3.12 regression suite did not pass."
+            [[ "$PG312_RESULT" == "success" ]] || fail "PostgreSQL compatibility tests on Python 3.12 did not pass."
+            if [[ "$JIT_CMAF_CHANGED" == "true" ]]; then
+              [[ "$JIT_CMAF_RESULT" == "success" ]] || fail "Synthetic JIT CMAF benchmark did not pass."
+            fi
+
+            # Full production-container, media/broker and privileged-kernel
+            # acceptance runs on main/manual integration, not the PR fast path.
+            if [[ "$IS_PULL_REQUEST" != "true" ]]; then
+              [[ "$CONTAINER_RESULT" == "success" ]] || fail "Python 3.12 production container build and smoke test did not pass."
+              [[ "$VOD_E2E_RESULT" == "success" ]] || fail "VOD end-to-end integration did not pass."
+              [[ "$CGROUP_RESULT" == "success" ]] || fail "Real Linux cgroup v2 kernel acceptance did not pass."
+            fi
+          fi
+
+          echo "All required checks passed for the detected change set." >> "$GITHUB_STEP_SUMMARY"
+
+      # The active branch ruleset requires a commit status named exactly
+      # "Quality gates". A successful Actions job check-run alone does not
+      # populate the legacy commit-status context consumed by this ruleset.
+      # Publish only after the aggregate has evaluated every dependency.
+      - name: Publish required Quality gates commit status
+        if: always() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ENFORCEMENT_OUTCOME: ${{ steps.enforce.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          state=failure
+          description="One or more required gates failed"
+          if [[ "$ENFORCEMENT_OUTCOME" == "success" ]]; then
+            state=success
+            description="All required CI gates passed"
+          fi
+          payload="$(jq -n \
+            --arg state "$state" \
+            --arg context "Quality gates" \
+            --arg description "$description" \
+            --arg target_url "$RUN_URL" \
+            '{state: $state, context: $context, description: $description, target_url: $target_url}')"
+          curl --fail-with-body --silent --show-error \
+            --request POST \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "Accept: application/vnd.github+json" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${REPOSITORY}/statuses/${HEAD_SHA}" \
+            --data "$payload"
+ -count=1 -v
 
   compatibility:
     name: Regression suite (Python 3.12)
