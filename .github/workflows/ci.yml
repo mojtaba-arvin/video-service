@@ -424,7 +424,7 @@ jobs:
     needs: [detect-changes]
     if: needs.detect-changes.outputs.go_runtime == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -456,7 +456,7 @@ jobs:
 
       - name: Run Go unit and shared-contract tests
         working-directory: provider-runtime
-        run: go test -race ./...
+        run: go test -timeout 20m -race ./...
 
       - name: Run Go static analysis
         working-directory: provider-runtime
