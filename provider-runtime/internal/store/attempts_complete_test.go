@@ -71,7 +71,7 @@ func TestCompleteControlAttemptPersistsValidationArtifactAndFencesLease(t *testi
 	err = (&PostgresStore{db: db}).CompleteControlAttempt(context.Background(), ControlAttemptCompletion{
 		Claim:            claim,
 		ValidationReport: json.RawMessage("{\"valid\":true,\"errors\":[]}"),
-		Metrics: json.RawMessage("{\"cpu_seconds\":1.5,\"peak_memory_bytes\":1024,\"input_bytes\":100,\"output_bytes\":50}"),
+		Metrics:          json.RawMessage("{\"cpu_seconds\":1.5,\"peak_memory_bytes\":1024,\"input_bytes\":100,\"output_bytes\":50}"),
 	})
 	if err != nil {
 		t.Fatalf("CompleteControlAttempt: %v", err)
@@ -286,7 +286,7 @@ func TestCompleteControlAttemptRejectsSensitiveReportBeforeDatabaseAccess(t *tes
 	}
 	defer db.Close()
 	err = (&PostgresStore{db: db}).CompleteControlAttempt(context.Background(), ControlAttemptCompletion{
-		Claim: completionClaim(),
+		Claim:            completionClaim(),
 		ValidationReport: json.RawMessage(`{"valid":true,"errors":[],"api_token":"secret"}`),
 	})
 	if err == nil {
