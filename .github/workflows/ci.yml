@@ -588,17 +588,17 @@ jobs:
             VIDEO_CGROUP_SYSTEMD_INTEGRATION=1 go test -race ./internal/cgroup -run "^TestSystemdRunnerIntegration$" -count=1 -v
           ) 2>&1 | tee "$evidence_dir/test.log"
           systemd_status=${PIPESTATUS[0]}
+          mkdir -p "$HOME/go/pkg/mod" "$HOME/.cache/go-build"
           docker run --rm --privileged --cgroupns=host --pid=host --security-opt seccomp=unconfined \
             --mount "type=bind,src=/sys/fs/cgroup,dst=/sys/fs/cgroup,rw" \
             --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/workspace,readonly" \
-            --mount "type=bind,src=$RUNNER_TEMP/video-cgroup-exec,dst=/tmp/video-cgroup-exec,readonly" \
             --mount "type=bind,src=$HOME/go/pkg/mod,dst=/go/pkg/mod" \
             --mount "type=bind,src=$HOME/.cache/go-build,dst=/root/.cache/go-build" \
             -e VIDEO_SERVICE_CGROUP_ROOT="$VIDEO_SERVICE_CGROUP_ROOT" \
             -e VIDEO_CGROUP_EXEC_HELPER=/tmp/video-cgroup-exec \
             -e VIDEO_CGROUP_ATOMIC_INTEGRATION=1 \
             -e GOMODCACHE=/go/pkg/mod -e GOCACHE=/root/.cache/go-build -e GOPATH=/go \
-            golang:1.25.4-bookworm bash -lc 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/* && cd /workspace/provider-runtime && go test -race ./internal/cgroup -run "^TestAttemptRunnerAtomicAdmissionIntegration$" -count=1 -v' \
+            golang:1.25.4-bookworm bash -lc 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential python3 && rm -rf /var/lib/apt/lists/* && cd /workspace && cc -std=c11 -O2 -Wall -Wextra -Werror .docker-compose/video-streaming/cgroup_exec.c -o /tmp/video-cgroup-exec && cd /workspace/provider-runtime && go test -race ./internal/cgroup -run "^TestAttemptRunnerAtomicAdmissionIntegration$" -count=1 -v' \
             2>&1 | tee -a "$evidence_dir/test.log"
           atomic_status=${PIPESTATUS[0]}
           set -e
