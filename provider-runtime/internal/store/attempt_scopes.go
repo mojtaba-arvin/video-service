@@ -20,7 +20,6 @@ var (
 	scopeLeaseHashPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 	scopeWorkerIDPattern  = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$")
 	scopeErrorCodePattern = regexp.MustCompile("^[a-z][a-z0-9_]{0,127}$")
-	scopeWorkerIDPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$")
 
 	ErrScopeOwnershipConflict     = errors.New("Attempt cgroup scope ownership conflicts with durable state")
 	ErrTerminationReceiptConflict = errors.New("Attempt termination receipt conflicts with durable state")
@@ -141,8 +140,7 @@ func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim cgroup.S
 		if err != nil {
 			return err
 		}
-		if !sameAttemptScopeIdentity(existing, identity) ||
-			(state != "REGISTERED") {
+		if !sameAttemptScopeIdentity(existing, identity) || state != "REGISTERED" {
 			return ErrScopeOwnershipConflict
 		}
 	}
@@ -530,8 +528,8 @@ func (s *PostgresStore) updateAttemptScopeStateAny(ctx context.Context, identity
 }
 
 type AttemptScopeRecord struct {
-	Identity AttemptScopeIdentity
-	State string
+	Identity       AttemptScopeIdentity
+	State          string
 	ScanRetryAfter sql.NullTime
-	LastErrorCode sql.NullString
+	LastErrorCode  sql.NullString
 }
