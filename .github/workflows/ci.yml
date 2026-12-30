@@ -2282,6 +2282,7 @@ jobs:
       - durable-workflow-state
       - durable-dispatch-integration
       - go-runtime
+      - go-cgroup-v2-systemd-acceptance
       - jit-cmaf-benchmark
       - ffmpeg-runtime-reproducibility
       - ffmpeg-worker-image-publish
@@ -2301,6 +2302,8 @@ jobs:
       RUNTIME_CHANGED: ${{ needs.detect-changes.outputs.runtime }}
       GO_RUNTIME_CHANGED: ${{ needs.detect-changes.outputs.go_runtime }}
       GO_RUNTIME_RESULT: ${{ needs.go-runtime.result }}
+      CGROUP_CHANGED: ${{ needs.detect-changes.outputs.cgroup }}
+      GO_CGROUP_RESULT: ${{ needs.go-cgroup-v2-systemd-acceptance.result }}
       RUNTIME_QUALIFICATION_CHANGED: ${{ needs.detect-changes.outputs.runtime_qualification }}
       DOCS_CHANGED: ${{ needs.detect-changes.outputs.docs }}
       LOCAL_COMPOSE_CHANGED: ${{ needs.detect-changes.outputs.local_compose }}
@@ -2352,6 +2355,10 @@ jobs:
 
           if [[ "$GO_RUNTIME_CHANGED" == "true" ]]; then
             [[ "$GO_RUNTIME_RESULT" == "success" ]] || fail "Go provider runtime contract tests did not pass."
+          fi
+
+          if [[ "$CGROUP_CHANGED" == "true" ]]; then
+            [[ "$GO_CGROUP_RESULT" == "success" ]] || fail "Go atomic cgroup v2 acceptance did not pass."
           fi
 
           if [[ "$IS_PULL_REQUEST" != "true" && "$DURABLE_DISPATCH_CHANGED" == "true" ]]; then
