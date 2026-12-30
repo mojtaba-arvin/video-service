@@ -493,6 +493,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -590,7 +591,7 @@ jobs:
           systemd_status=${PIPESTATUS[0]}
           mkdir -p "$HOME/go/pkg/mod" "$HOME/.cache/go-build"
           docker run --rm --privileged --cgroupns=host --pid=host --security-opt seccomp=unconfined \
-            --mount "type=bind,src=/sys/fs/cgroup,dst=/sys/fs/cgroup,rw" \
+            --mount "type=bind,src=/sys/fs/cgroup,dst=/sys/fs/cgroup" \
             --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/workspace,readonly" \
             --mount "type=bind,src=$HOME/go/pkg/mod,dst=/go/pkg/mod" \
             --mount "type=bind,src=$HOME/.cache/go-build,dst=/root/.cache/go-build" \
