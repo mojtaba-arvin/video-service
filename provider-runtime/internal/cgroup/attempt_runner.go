@@ -79,7 +79,8 @@ func (e *AttemptExecutionError) Unwrap() error {
 }
 
 type AttemptRunner struct {
-	config AttemptRunnerConfig
+	config                AttemptRunnerConfig
+	readPidsMaxEventsFn   func(string) (int64, error)
 }
 
 func NewAttemptRunner(config AttemptRunnerConfig) (*AttemptRunner, error) {
@@ -114,7 +115,7 @@ func NewAttemptRunner(config AttemptRunnerConfig) (*AttemptRunner, error) {
 	}
 	config.CgroupRoot = filepath.Clean(config.CgroupRoot)
 	config.HelperPath = filepath.Clean(config.HelperPath)
-	return &AttemptRunner{config: config}, nil
+	return &AttemptRunner{config: config, readPidsMaxEventsFn: readPidsMaxEvents}, nil
 }
 
 // VerifyDelegatedCgroupV2Root requires both controller availability and
@@ -287,7 +288,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	case waitErr = <-done:
 	case <-runContext.Done():
 		cancellation = runContext.Err()
-		pidsMaxEvents, counterErr := readPidsMaxEvents(scopePath)
+		pidsMaxEvents, counterErr := r.readPidsMaxEventsFn(scopePath)
 		if counterErr != nil {
 			pidsCounterErr = counterErr
 		} else {
@@ -337,7 +338,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	}
 	if populated {
 		if pidsMaxEventsBeforeTermination == nil {
-			pidsMaxEvents, counterErr := readPidsMaxEvents(scopePath)
+			pidsMaxEvents, counterErr := r.readPidsMaxEventsFn(scopePath)
 			if counterErr != nil {
 				pidsCounterErr = counterErr
 			} else {
