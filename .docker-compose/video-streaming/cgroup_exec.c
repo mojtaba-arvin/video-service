@@ -60,6 +60,14 @@ int main(int argc, char **argv) {
         return 125;
     }
 
+    if (argv[command_index][0] != '/') {
+        if (admission_fd >= 0) {
+            report_admission((int)admission_fd, "REJECTED\n");
+        }
+        (void)fprintf(stderr, "video-cgroup-exec: command path must be absolute\n");
+        return 125;
+    }
+
     errno = 0;
     cgroup_fd = strtol(argv[1], &end, 10);
     if (errno != 0 || end == argv[1] || *end != '\0' ||
@@ -91,7 +99,7 @@ int main(int argc, char **argv) {
         if (admission_fd >= 0) {
             (void)close((int)admission_fd);
         }
-        execvp(argv[command_index], &argv[command_index]);
+        execv(argv[command_index], &argv[command_index]);
         _exit(errno == ENOENT ? 127 : 126);
     }
 
