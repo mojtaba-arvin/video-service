@@ -362,6 +362,41 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 		t.Fatalf("cancelled cgroup was not killed, receipted and cleaned: %#v state=%s", cancelled, store.state(cancelled.Identity.AttemptID))
 	}
 
+	counterFailureRunner, err := NewAttemptRunner(AttemptRunnerConfig{
+		CgroupRoot: root, HelperPath: helper, ReceiptKeyID: "worker-key-integration",
+		ReceiptPrivateKey: privateKey, ReceiptPublicKeys: publicKeys, Store: store,
+		PollInterval: 25 * time.Millisecond, KillTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counterReadErr := errors.New("simulated pids.events read failure")
+	counterFailureRunner.readPidsMaxEventsFn = func(string) (int64, error) {
+		return 0, counterReadErr
+	}
+	counterFailureLimits, err := LimitsForAttempt(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counterFailureLimits.Timeout = 250 * time.Millisecond
+	counterFailure, counterFailureErr := counterFailureRunner.Run(context.Background(), AttemptRequest{
+		Claim: ScopeClaim{
+			AttemptID: fmt.Sprintf("ci-pids-read-failure-%d", time.Now().UnixNano()),
+			JobID: "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
+			WorkerID: "worker-ci", ResourceProfile: "standard", LeaseToken: "lease-ci-pids-read-failure",
+		},
+		Command: "/bin/sleep", Args: []string{"30"}, Limits: counterFailureLimits,
+	})
+	if !errors.Is(counterFailureErr, counterReadErr) ||
+		store.state(counterFailure.Identity.AttemptID) != "CLEANUP_PENDING" {
+		t.Fatalf("PID-counter read failure was not preserved after cleanup: result=%#v state=%s err=%v",
+			counterFailure, store.state(counterFailure.Identity.AttemptID), counterFailureErr)
+	}
+	counterFailureEvents, err := readCgroupKeyValues(filepath.Join(root, counterFailure.Identity.ScopeID, "cgroup.events"))
+	if err != nil || counterFailureEvents["populated"] != 0 {
+		t.Fatalf("PID-counter read failure bypassed bounded termination: events=%v err=%v", counterFailureEvents, err)
+	}
+
 	// Force cancellation before the native helper reaches clone3. The sealed
 	// cgroup must be reported as a timeout, not as missing host capability.
 	delayedHelper := filepath.Join(t.TempDir(), "delayed-cgroup-helper")
