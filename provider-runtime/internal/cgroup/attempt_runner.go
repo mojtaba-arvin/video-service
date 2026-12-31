@@ -281,6 +281,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	var waitErr error
 	var cancellation error
 	var pidsMaxEventsBeforeTermination *int64
+	var pidsCounterErr error
 	terminationPendingMarked := false
 	select {
 	case waitErr = <-done:
@@ -288,10 +289,10 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		cancellation = runContext.Err()
 		pidsMaxEvents, counterErr := readPidsMaxEvents(scopePath)
 		if counterErr != nil {
-			_ = r.markCleanupPending(ctx, identity, "pids_events_unavailable")
-			return result, fmt.Errorf("read Attempt PID-limit counter before termination seal: %w", counterErr)
+			pidsCounterErr = counterErr
+		} else {
+			pidsMaxEventsBeforeTermination = &pidsMaxEvents
 		}
-		pidsMaxEventsBeforeTermination = &pidsMaxEvents
 		if err := r.markTerminationPending(ctx, identity); err != nil {
 			_ = r.terminateScope(scopePath, identity)
 			_ = r.markCleanupPending(ctx, identity, "termination_state_persist_failed")
@@ -302,11 +303,18 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		waitErr, err = waitForHelper(done, command, r.config.KillTimeout)
 		if err != nil {
 			_ = r.markCleanupPending(ctx, identity, "helper_reap_failed")
+			if pidsCounterErr != nil {
+				return result, errors.Join(err, fmt.Errorf("read Attempt PID-limit counter before termination seal: %w", pidsCounterErr))
+			}
 			return result, err
 		}
 		if killErr != nil {
 			_ = r.markCleanupPending(ctx, identity, "cgroup_kill_failed")
-			return result, fmt.Errorf("terminate timed-out Attempt cgroup: %w", killErr)
+			terminationErr := fmt.Errorf("terminate timed-out Attempt cgroup: %w", killErr)
+			if pidsCounterErr != nil {
+				return result, errors.Join(terminationErr, fmt.Errorf("read Attempt PID-limit counter before termination seal: %w", pidsCounterErr))
+			}
+			return result, terminationErr
 		}
 	}
 
@@ -331,13 +339,16 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		if pidsMaxEventsBeforeTermination == nil {
 			pidsMaxEvents, counterErr := readPidsMaxEvents(scopePath)
 			if counterErr != nil {
-				_ = r.markCleanupPending(ctx, identity, "pids_events_unavailable")
-				return result, fmt.Errorf("read Attempt PID-limit counter before descendant termination: %w", counterErr)
+				pidsCounterErr = counterErr
+			} else {
+				pidsMaxEventsBeforeTermination = &pidsMaxEvents
 			}
-			pidsMaxEventsBeforeTermination = &pidsMaxEvents
 		}
 		if err := r.terminateScope(scopePath, identity); err != nil {
 			_ = r.markCleanupPending(ctx, identity, "descendant_termination_failed")
+			if pidsCounterErr != nil {
+				return result, errors.Join(err, fmt.Errorf("read Attempt PID-limit counter before descendant termination: %w", pidsCounterErr))
+			}
 			return result, err
 		}
 		if cancellation == nil {
@@ -398,9 +409,18 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		}
 		if cancellation != nil {
 			result.ErrorCode = attemptResultErrorCode(nil, cancellation, nil)
-			return result, &AttemptExecutionError{Code: result.ErrorCode}
+			executionErr := &AttemptExecutionError{Code: result.ErrorCode}
+			if pidsCounterErr != nil {
+				return result, errors.Join(executionErr, fmt.Errorf("read Attempt PID-limit counter before termination: %w", pidsCounterErr))
+			}
+			return result, executionErr
 		}
 		return result, fmt.Errorf("%w: %s", ErrAtomicAdmissionUnavailable, strings.TrimSpace(output))
+	}
+
+	if pidsCounterErr != nil {
+		_ = r.markCleanupPending(ctx, identity, "pids_events_unavailable")
+		return result, fmt.Errorf("read Attempt PID-limit counter before termination: %w", pidsCounterErr)
 	}
 
 	metrics, err := readAttemptCgroupMetrics(scopePath)
