@@ -132,7 +132,7 @@ class AttemptCgroupV2:
             resolved_executable = os.path.abspath(executable)
         else:
             resolved_executable = shutil.which(
-                executable, path=child_env.get("PATH")
+                executable, path=child_env.get("PATH", os.defpath)
             )
         if not resolved_executable or not os.path.isabs(resolved_executable):
             raise FileNotFoundError(
