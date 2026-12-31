@@ -63,7 +63,7 @@ func (c AttemptClaim) Format(state fmt.State, verb rune) {
 
 // ClaimControlAttempt admits only non-process control Activities.
 func (s *PostgresStore) ClaimControlAttempt(ctx context.Context, request AttemptClaimRequest) (AttemptClaim, error) {
-	if request.Node.ResourceProfile == "" {
+	if request.Node.ResourceProfile != "control" {
 		return AttemptClaim{}, ErrCgroupAdmissionRequired
 	}
 	return s.claimAttempt(ctx, request)
@@ -89,7 +89,7 @@ func (s *PostgresStore) claimAttempt(ctx context.Context, request AttemptClaimRe
 	if request.Node.NodeID == "" || request.Node.StageKey == "" || request.Node.Operation == "" {
 		return AttemptClaim{}, errors.New("ExecutionPlan node identity, stage key and operation are required")
 	}
-	if request.Node.ResourceProfile != "control" {
+	if request.Node.ResourceProfile == "" {
 		return AttemptClaim{}, ErrCgroupAdmissionRequired
 	}
 	if strings.TrimSpace(request.WorkerID) == "" || len(request.WorkerID) > 255 ||
