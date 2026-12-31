@@ -65,7 +65,8 @@ class AttemptCgroupScopeTests(unittest.TestCase):
 
         command = popen.call_args.args[0]
         self.assertTrue(os.path.isabs(command[0]))
-        self.assertEqual(command[1:], ["-c", "pass"])
+        self.assertTrue(os.path.isabs(command[3]))
+        self.assertEqual(command[4:], ["-c", "pass"])
         self.assertEqual(popen.call_args.kwargs["pass_fds"], (10,))
 
     def test_disabled_scope_does_not_create_a_cgroup(self):
