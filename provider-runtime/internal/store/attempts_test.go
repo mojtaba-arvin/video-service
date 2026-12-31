@@ -210,7 +210,9 @@ func TestRenewControlAttemptLeaseRequiresLiveMatchingToken(t *testing.T) {
 		JobID:           "job-1",
 		WorkflowID:      "workflow-1",
 		StageID:         "stage-1",
+		StageKey:        "input-check",
 		WorkerID:        "worker-1",
+		ExecutionRef:    "workflow/run/activity/1",
 		ResourceProfile: "control",
 		LeaseToken:      "opaque-token",
 	}
@@ -341,7 +343,9 @@ func TestRenewControlAttemptLeaseRejectsStaleToken(t *testing.T) {
 		JobID:           "job-2",
 		WorkflowID:      "workflow-2",
 		StageID:         "stage-2",
+		StageKey:        "input-check",
 		WorkerID:        "worker-2",
+		ExecutionRef:    "workflow/run/activity/2",
 		ResourceProfile: "control",
 		LeaseToken:      "current-token",
 	}
