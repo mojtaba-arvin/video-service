@@ -73,7 +73,7 @@ func TestClaimControlAttemptCreatesFencedLeaseAndStateEvent(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"state", "version"}).AddRow("QUEUED", int64(7)))
 	mock.ExpectQuery("SELECT COALESCE\\(MAX\\(attempt_number\\)").WithArgs("stage-1").
 		WillReturnRows(sqlmock.NewRows([]string{"attempt_number"}).AddRow(1))
-	mock.ExpectExec("INSERT INTO workflow_attempts").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("INSERT INTO workflow_attempts").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), temporal.ExecutionBackend, request.ExecutionRef, request.Node.ResourceProfile, sqlmock.AnyArg(), request.WorkerID, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec("UPDATE workflow_stages").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE workflow_workflows").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE workflow_jobs").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -90,6 +90,69 @@ func TestClaimControlAttemptCreatesFencedLeaseAndStateEvent(t *testing.T) {
 	}
 	if strings.Contains(claim.String(), claim.LeaseToken) {
 		t.Fatal("AttemptClaim.String exposed the bearer lease token")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaimProcessAttemptCreatesFencedLeaseAndPersistsProfile(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := &PostgresStore{db: db}
+	request := controlClaimRequest()
+	request.Node.NodeID = "hls-package"
+	request.Node.StageKey = "hls-package"
+	request.Node.Operation = "video.hls.package"
+	request.Node.ResourceProfile = "package"
+
+	mock.ExpectBegin()
+	mock.ExpectExec("LOCK TABLE workflow_capacity_pools IN SHARE MODE").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("LOCK TABLE workflow_tenant_capacity_policies IN SHARE MODE").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("SELECT EXISTS").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery("SELECT s.id, s.workflow_id").WithArgs(
+		request.Envelope.JobID, request.Envelope.WorkflowID, request.Node.StageKey,
+	).WillReturnRows(sqlmock.NewRows([]string{
+		"id", "workflow_id", "status", "version", "operation",
+		"execution_backend", "dispatch_enabled", "workflow_state", "job_state",
+	}).AddRow(
+		"stage-1", request.Envelope.WorkflowID, "PENDING", int64(4),
+		request.Node.Operation, temporal.ExecutionBackend, true, "QUEUED", "QUEUED",
+	))
+	mock.ExpectQuery("SELECT EXISTS").WithArgs("stage-1", request.Envelope.WorkflowID).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery("SELECT scope.id, scope.state").WithArgs("stage-1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "state"}))
+	mock.ExpectQuery("SELECT EXISTS").WithArgs("stage-1").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery("SELECT EXISTS").WithArgs("stage-1").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery("SELECT EXISTS").WithArgs(temporal.ExecutionBackend, request.ExecutionRef).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery("SELECT state, version FROM workflow_jobs").WithArgs(request.Envelope.JobID).
+		WillReturnRows(sqlmock.NewRows([]string{"state", "version"}).AddRow("QUEUED", int64(7)))
+	mock.ExpectQuery("SELECT COALESCE\\(MAX\\(attempt_number\\)").WithArgs("stage-1").
+		WillReturnRows(sqlmock.NewRows([]string{"attempt_number"}).AddRow(1))
+	mock.ExpectExec("INSERT INTO workflow_attempts").WithArgs(
+		sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), temporal.ExecutionBackend,
+		request.ExecutionRef, "package", sqlmock.AnyArg(), request.WorkerID,
+		sqlmock.AnyArg(), sqlmock.AnyArg(),
+	).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("UPDATE workflow_stages").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE workflow_workflows").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE workflow_jobs").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("INSERT INTO workflow_events").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	claim, err := store.ClaimProcessAttempt(context.Background(), request)
+	if err != nil {
+		t.Fatalf("ClaimProcessAttempt: %v", err)
+	}
+	if claim.ResourceProfile != "package" || claim.AttemptID == "" || claim.LeaseToken == "" {
+		t.Fatalf("incomplete process Attempt claim: %#v", claim)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
@@ -159,7 +222,7 @@ func TestRenewControlAttemptLeaseRequiresLiveMatchingToken(t *testing.T) {
 	mock.ExpectQuery("SELECT s.status, w.state, j.state").WithArgs(claim.StageID, claim.WorkflowID, claim.JobID).
 		WillReturnRows(sqlmock.NewRows([]string{"stage_state", "workflow_state", "job_state"}).
 			AddRow("PROCESSING", "RUNNING", "RUNNING"))
-	mock.ExpectQuery("SELECT state, lease_token_hash, lease_expires_at").WithArgs(claim.AttemptID, claim.StageID).
+	mock.ExpectQuery("SELECT state, lease_token_hash, lease_expires_at, resource_profile").WithArgs(claim.AttemptID, claim.StageID).
 		WillReturnRows(sqlmock.NewRows([]string{"state", "lease_token_hash", "lease_expires_at"}).
 			AddRow("RUNNING", hashLeaseToken(claim.LeaseToken), expiry))
 	mock.ExpectQuery("SELECT state FROM workflow_jobs").WithArgs(claim.JobID).
@@ -203,9 +266,9 @@ func TestRenewControlAttemptLeaseRejectsStaleToken(t *testing.T) {
 	mock.ExpectQuery("SELECT s.status, w.state, j.state").WithArgs(claim.StageID, claim.WorkflowID, claim.JobID).
 		WillReturnRows(sqlmock.NewRows([]string{"stage_state", "workflow_state", "job_state"}).
 			AddRow("PROCESSING", "RUNNING", "RUNNING"))
-	mock.ExpectQuery("SELECT state, lease_token_hash, lease_expires_at").WithArgs(claim.AttemptID, claim.StageID).
-		WillReturnRows(sqlmock.NewRows([]string{"state", "lease_token_hash", "lease_expires_at"}).
-			AddRow("RUNNING", hashLeaseToken("stale-token"), time.Now().Add(time.Minute)))
+	mock.ExpectQuery("SELECT state, lease_token_hash, lease_expires_at, resource_profile").WithArgs(claim.AttemptID, claim.StageID).
+		WillReturnRows(sqlmock.NewRows([]string{"state", "lease_token_hash", "lease_expires_at", "resource_profile"}).
+			AddRow("RUNNING", hashLeaseToken("stale-token"), time.Now().Add(time.Minute), "control"))
 	mock.ExpectQuery("SELECT state FROM workflow_jobs").WithArgs(claim.JobID).
 		WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow("RUNNING"))
 	mock.ExpectRollback()
