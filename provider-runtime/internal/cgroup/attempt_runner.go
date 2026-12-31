@@ -280,11 +280,18 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 
 	var waitErr error
 	var cancellation error
+	var pidsMaxEventsBeforeTermination *int64
 	terminationPendingMarked := false
 	select {
 	case waitErr = <-done:
 	case <-runContext.Done():
 		cancellation = runContext.Err()
+		pidsMaxEvents, counterErr := readPidsMaxEvents(scopePath)
+		if counterErr != nil {
+			_ = r.markCleanupPending(ctx, identity, "pids_events_unavailable")
+			return result, fmt.Errorf("read Attempt PID-limit counter before termination seal: %w", counterErr)
+		}
+		pidsMaxEventsBeforeTermination = &pidsMaxEvents
 		if err := r.markTerminationPending(ctx, identity); err != nil {
 			_ = r.terminateScope(scopePath, identity)
 			_ = r.markCleanupPending(ctx, identity, "termination_state_persist_failed")
@@ -321,6 +328,14 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		return result, fmt.Errorf("read Attempt cgroup population: %w", err)
 	}
 	if populated {
+		if pidsMaxEventsBeforeTermination == nil {
+			pidsMaxEvents, counterErr := readPidsMaxEvents(scopePath)
+			if counterErr != nil {
+				_ = r.markCleanupPending(ctx, identity, "pids_events_unavailable")
+				return result, fmt.Errorf("read Attempt PID-limit counter before descendant termination: %w", counterErr)
+			}
+			pidsMaxEventsBeforeTermination = &pidsMaxEvents
+		}
 		if err := r.terminateScope(scopePath, identity); err != nil {
 			_ = r.markCleanupPending(ctx, identity, "descendant_termination_failed")
 			return result, err
@@ -381,6 +396,10 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		if err := r.markScopeMissing(ctx, identity); err != nil {
 			return result, fmt.Errorf("record unused Attempt cgroup removal: %w", err)
 		}
+		if cancellation != nil {
+			result.ErrorCode = attemptResultErrorCode(nil, cancellation, nil)
+			return result, &AttemptExecutionError{Code: result.ErrorCode}
+		}
 		return result, fmt.Errorf("%w: %s", ErrAtomicAdmissionUnavailable, strings.TrimSpace(output))
 	}
 
@@ -388,6 +407,9 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 	if err != nil {
 		_ = r.markCleanupPending(ctx, identity, "resource_metrics_unavailable")
 		return result, fmt.Errorf("read Attempt cgroup resource counters: %w", err)
+	}
+	if pidsMaxEventsBeforeTermination != nil {
+		metrics["pids_max_events"] = *pidsMaxEventsBeforeTermination
 	}
 	result.Metrics = metrics
 	outcome := "NATURAL_EXIT"
@@ -409,7 +431,7 @@ func (r *AttemptRunner) Run(ctx context.Context, request AttemptRequest) (Attemp
 		LeaseIdentitySHA256: identity.LeaseIdentitySHA256, WorkerID: identity.WorkerID,
 		ScopeID: identity.ScopeID, ScopeDevice: identity.Device, ScopeInode: identity.Inode,
 		BootID: identity.BootID, MonotonicNS: monotonic,
-		ObservedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000000Z07:00"),
+		ObservedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000000-07:00"),
 		Outcome:    outcome, ProcessExitCodes: exitCodes,
 	}
 	envelope, err := SignTerminationReceipt(payload, r.config.ReceiptKeyID, r.config.ReceiptPrivateKey)
@@ -660,6 +682,18 @@ func readCgroupKeyValues(path string) (map[string]int64, error) {
 		values[fields[0]] = value
 	}
 	return values, nil
+}
+
+func readPidsMaxEvents(scopePath string) (int64, error) {
+	values, err := readCgroupKeyValues(filepath.Join(scopePath, "pids.events"))
+	if err != nil {
+		return 0, err
+	}
+	value, ok := values["max"]
+	if !ok {
+		return 0, errors.New("pids.events does not contain max")
+	}
+	return value, nil
 }
 
 func readAttemptCgroupMetrics(scopePath string) (map[string]int64, error) {
