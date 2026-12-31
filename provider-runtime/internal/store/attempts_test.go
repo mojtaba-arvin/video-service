@@ -257,7 +257,7 @@ func TestRenewProcessAttemptLeaseRequiresRegisteredScope(t *testing.T) {
 		AttemptID: "attempt-process-1", JobID: "job-process-1",
 		WorkflowID: "workflow-process-1", StageID: "stage-process-1",
 		StageKey: "hls-package", WorkerID: "worker-process-1",
-		ExecutionRef: "workflow/run/activity/process-1",
+		ExecutionRef:    "workflow/run/activity/process-1",
 		ResourceProfile: "package", LeaseToken: "opaque-process-token",
 	}
 	now := time.Now().UTC()
@@ -304,7 +304,7 @@ func TestRenewProcessAttemptLeaseStopsAfterTerminationBegins(t *testing.T) {
 		AttemptID: "attempt-process-2", JobID: "job-process-2",
 		WorkflowID: "workflow-process-2", StageID: "stage-process-2",
 		StageKey: "hls-package", WorkerID: "worker-process-2",
-		ExecutionRef: "workflow/run/activity/process-2",
+		ExecutionRef:    "workflow/run/activity/process-2",
 		ResourceProfile: "package", LeaseToken: "opaque-process-token-2",
 	}
 	mock.ExpectBegin()
