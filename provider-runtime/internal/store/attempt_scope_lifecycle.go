@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/ed25519"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -107,8 +108,7 @@ func (s *PostgresStore) MarkAttemptScopeTerminationPending(
 	ctx context.Context,
 	identity cgroup.AttemptScopeIdentity,
 ) error {
-	return s.transitionAttemptScope(ctx, identity, "TERMINATION_PENDING",
-		[]string{"REGISTERED", "TERMINATION_PENDING"}, "")
+	return s.transitionAttemptScope(ctx, identity, "TERMINATION_PENDING", "")
 }
 
 // PersistAttemptTerminationReceipt verifies the Ed25519 receipt and appends it
@@ -119,6 +119,9 @@ func (s *PostgresStore) PersistAttemptTerminationReceipt(
 	publicKeys map[string]ed25519.PublicKey,
 ) (cgroup.VerifiedTerminationReceipt, error) {
 	var zero cgroup.VerifiedTerminationReceipt
+	if s == nil || s.db == nil {
+		return zero, errors.New("PostgreSQL store is required")
+	}
 	verified, err := cgroup.VerifyTerminationReceipt(envelope, publicKeys)
 	if err != nil {
 		return zero, err
@@ -173,6 +176,9 @@ func (s *PostgresStore) PersistAttemptTerminationReceipt(
 		WHERE attempt_id = $1 FOR UPDATE
 	`, identity.AttemptID).Scan(&existingHash)
 	if err == nil {
+		if state == "MISSING" {
+			return zero, errors.New("a missing unadmitted scope cannot own a termination receipt")
+		}
 		if existingHash != verified.ReceiptSHA256 {
 			return zero, errors.New("Attempt termination receipt is immutable and conflicts with the persisted receipt")
 		}
@@ -233,9 +239,7 @@ func (s *PostgresStore) MarkAttemptScopeCleanupPending(
 	identity cgroup.AttemptScopeIdentity,
 	reason string,
 ) error {
-	return s.transitionAttemptScope(ctx, identity, "CLEANUP_PENDING",
-		[]string{"REGISTERED", "TERMINATION_PENDING", "RECEIPT_PERSISTED", "CLEANUP_PENDING"},
-		safeErrorCode(reason))
+	return s.transitionAttemptScope(ctx, identity, "CLEANUP_PENDING", safeErrorCode(reason))
 }
 
 func (s *PostgresStore) MarkAttemptScopeCleanupComplete(
@@ -315,7 +319,6 @@ func (s *PostgresStore) transitionAttemptScope(
 	ctx context.Context,
 	identity cgroup.AttemptScopeIdentity,
 	target string,
-	allowed []string,
 	reason string,
 ) error {
 	if s == nil || s.db == nil {
@@ -324,17 +327,28 @@ func (s *PostgresStore) transitionAttemptScope(
 	if err := cgroup.ValidateAttemptScopeIdentity(identity); err != nil {
 		return err
 	}
+	var allowedClause string
+	switch target {
+	case "TERMINATION_PENDING":
+		allowedClause = "state IN ('REGISTERED', 'TERMINATION_PENDING')"
+	case "CLEANUP_PENDING":
+		allowedClause = "state IN ('REGISTERED', 'TERMINATION_PENDING', 'RECEIPT_PERSISTED', 'CLEANUP_PENDING')"
+	default:
+		return fmt.Errorf("unsupported Attempt scope transition target %q", target)
+	}
 	now := time.Now().UTC()
-	result, err := s.db.ExecContext(ctx, `
+	query := fmt.Sprintf(`
 		UPDATE workflow_attempt_scope_ownership
 		SET state = $1, updated_at = $2, last_error_code = NULLIF($3, '')
 		WHERE attempt_id = $4 AND stage_id = $5 AND workflow_id = $6
 		  AND job_id = $7 AND worker_id = $8 AND lease_identity_sha256 = $9
 		  AND scope_id = $10 AND scope_device = $11 AND scope_inode = $12
-		  AND boot_id = $13 AND state = ANY($14)
-	`, target, now, reason, identity.AttemptID, identity.StageID, identity.WorkflowID,
-		identity.JobID, identity.WorkerID, identity.LeaseIdentitySHA256,
-		identity.ScopeID, identity.Device, identity.Inode, identity.BootID, pq.Array(allowed))
+		  AND boot_id = $13 AND %s
+	`, allowedClause)
+	result, err := s.db.ExecContext(ctx, query, target, now, reason,
+		identity.AttemptID, identity.StageID, identity.WorkflowID, identity.JobID,
+		identity.WorkerID, identity.LeaseIdentitySHA256, identity.ScopeID,
+		identity.Device, identity.Inode, identity.BootID)
 	if err != nil {
 		return fmt.Errorf("transition Attempt scope to %s: %w", target, err)
 	}
