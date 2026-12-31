@@ -453,10 +453,12 @@ jobs:
         run: |
           unformatted="$(gofmt -l .)"
           if [[ -n "$unformatted" ]]; then
-            printf 'Go files requiring gofmt:\n%s\n' "$unformatted"
+            printf 'Go files requiring gofmt:\\n%s\\n' "$unformatted"
+            while IFS= read -r file; do
+              [[ -n "$file" ]] && gofmt -d "$file"
+            done <<< "$unformatted"
             exit 1
           fi
-
       - name: Verify Go module lockfile
         working-directory: provider-runtime
         run: |
@@ -479,6 +481,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -541,13 +544,96 @@ jobs:
           cat "$subtree_control_file"
           for controller in cpu memory pids; do
             grep -qw "$controller" "$controllers_file"
+            grep -qw "$controller" "$subtree_control_file"
           done
+          echo "VIDEO_SERVICE_CGROUP_ROOT=/sys/fs/cgroup${user_manager_cgroup}" >> "$GITHUB_ENV"
 
-      - name: Run real Go systemd scope acceptance
-        working-directory: provider-runtime
-        env:
-          VIDEO_CGROUP_SYSTEMD_INTEGRATION: "1"
-        run: go test -race ./internal/cgroup -run '^TestSystemdRunnerIntegration$' -count=1 -v
+      - name: Build atomic cgroup admission helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror .docker-compose/video-streaming/cgroup_exec.c -o "$RUNNER_TEMP/video-cgroup-exec"
+          echo "VIDEO_CGROUP_EXEC_HELPER=$RUNNER_TEMP/video-cgroup-exec" >> "$GITHUB_ENV"
+
+      - name: Run Go systemd and atomic cgroup acceptance
+        id: cgroup_acceptance
+        shell: bash
+        run: |
+          set -uo pipefail
+          evidence_dir="$RUNNER_TEMP/attempt-cgroup-v2"
+          mkdir -p "$evidence_dir"
+          {
+            echo "commit_sha=$GITHUB_SHA"
+            echo "workflow_run_id=$GITHUB_RUN_ID"
+            echo "kernel=$(uname -r)"
+            echo "cgroup_root=$VIDEO_SERVICE_CGROUP_ROOT"
+            echo "controllers=$(cat "$VIDEO_SERVICE_CGROUP_ROOT/cgroup.controllers")"
+            echo "subtree_control=$(cat "$VIDEO_SERVICE_CGROUP_ROOT/cgroup.subtree_control")"
+            echo "atomic_admission_container=golang:1.25.4-bookworm --privileged --cgroupns=host --seccomp=unconfined"
+          } > "$evidence_dir/metadata.txt"
+          set +e
+          (
+            cd provider-runtime
+            VIDEO_CGROUP_SYSTEMD_INTEGRATION=1 go test -race ./internal/cgroup -run "^TestSystemdRunnerIntegration$" -count=1 -v
+          ) 2>&1 | tee "$evidence_dir/test.log"
+          systemd_status=${PIPESTATUS[0]}
+          mkdir -p "$HOME/go/pkg/mod" "$HOME/.cache/go-build"
+          docker run --rm --privileged --cgroupns=host --pid=host --security-opt seccomp=unconfined \
+            --mount "type=bind,src=/sys/fs/cgroup,dst=/sys/fs/cgroup" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/workspace,readonly" \
+            --mount "type=bind,src=$HOME/go/pkg/mod,dst=/go/pkg/mod" \
+            --mount "type=bind,src=$HOME/.cache/go-build,dst=/root/.cache/go-build" \
+            -e VIDEO_SERVICE_CGROUP_ROOT="$VIDEO_SERVICE_CGROUP_ROOT" \
+            -e VIDEO_CGROUP_EXEC_HELPER=/tmp/video-cgroup-exec \
+            -e VIDEO_CGROUP_ATOMIC_INTEGRATION=1 \
+            -e GOMODCACHE=/go/pkg/mod -e GOCACHE=/root/.cache/go-build -e GOPATH=/go \
+            golang:1.25.4-bookworm bash -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential python3 && rm -rf /var/lib/apt/lists/* && cd /workspace && cc -std=c11 -O2 -Wall -Wextra -Werror .docker-compose/video-streaming/cgroup_exec.c -o /tmp/video-cgroup-exec && cd /workspace/provider-runtime && go test -race ./internal/cgroup -run "^TestAttemptRunnerAtomicAdmissionIntegration$" -count=1 -v' \
+            2>&1 | tee -a "$evidence_dir/test.log"
+          atomic_status=${PIPESTATUS[0]}
+          set -e
+          test_status=0
+          if [[ "$systemd_status" -ne 0 || "$atomic_status" -ne 0 ]]; then
+            test_status=1
+          fi
+          echo "systemd_test_exit_code=$systemd_status" >> "$evidence_dir/metadata.txt"
+          echo "atomic_test_exit_code=$atomic_status" >> "$evidence_dir/metadata.txt"
+          echo "go_test_exit_code=$test_status" >> "$evidence_dir/metadata.txt"
+          (cd "$evidence_dir" && sha256sum metadata.txt test.log > SHA256SUMS)
+          exit "$test_status"
+
+      - name: Upload atomic cgroup acceptance evidence
+        id: upload_cgroup_evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: attempt-cgroup-v2-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/attempt-cgroup-v2/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Allow cgroup evidence artifact indexing to settle
+        if: always() && steps.upload_cgroup_evidence.outcome == 'success'
+        run: sleep 5
+
+      - name: Download atomic cgroup evidence for read-back
+        id: download_cgroup_evidence
+        if: always() && steps.upload_cgroup_evidence.outcome == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: attempt-cgroup-v2-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/attempt-cgroup-v2-readback/
+          github-token: ${{ github.token }}
+
+      - name: Verify atomic cgroup evidence digest and read-back
+        if: always() && steps.download_cgroup_evidence.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          readback="$RUNNER_TEMP/attempt-cgroup-v2-readback"
+          (cd "$readback" && sha256sum -c SHA256SUMS)
+          grep -q "TestAttemptRunnerAtomicAdmissionIntegration" "$readback/test.log"
+          grep -q "go_test_exit_code=0" "$readback/metadata.txt"
+          echo "Atomic cgroup acceptance evidence uploaded, digest-verified, and read back." >> "$GITHUB_STEP_SUMMARY"
 
   compatibility:
     name: Regression suite (Python 3.12)
@@ -1263,6 +1349,9 @@ jobs:
     if: needs.detect-changes.outputs.runtime_qualification == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Check out exact candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1584,11 +1673,16 @@ jobs:
           path: ${{ runner.temp }}/ffmpeg-runtime-reproducibility/
           if-no-files-found: warn
 
+      - name: Allow FFmpeg evidence artifact indexing to settle
+        if: always()
+        run: sleep 5
+
       - name: Download candidate media evidence for artifact read-back
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ffmpeg-runtime-reproducibility-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ffmpeg-runtime-reproducibility-readback
+          github-token: ${{ github.token }}
 
       - name: Verify downloaded AV1 media artifacts and their hashes
         env:
@@ -2190,6 +2284,7 @@ jobs:
       - durable-workflow-state
       - durable-dispatch-integration
       - go-runtime
+      - go-cgroup-v2-systemd-acceptance
       - jit-cmaf-benchmark
       - ffmpeg-runtime-reproducibility
       - ffmpeg-worker-image-publish
@@ -2209,6 +2304,8 @@ jobs:
       RUNTIME_CHANGED: ${{ needs.detect-changes.outputs.runtime }}
       GO_RUNTIME_CHANGED: ${{ needs.detect-changes.outputs.go_runtime }}
       GO_RUNTIME_RESULT: ${{ needs.go-runtime.result }}
+      CGROUP_CHANGED: ${{ needs.detect-changes.outputs.cgroup }}
+      GO_CGROUP_RESULT: ${{ needs.go-cgroup-v2-systemd-acceptance.result }}
       RUNTIME_QUALIFICATION_CHANGED: ${{ needs.detect-changes.outputs.runtime_qualification }}
       DOCS_CHANGED: ${{ needs.detect-changes.outputs.docs }}
       LOCAL_COMPOSE_CHANGED: ${{ needs.detect-changes.outputs.local_compose }}
@@ -2260,6 +2357,10 @@ jobs:
 
           if [[ "$GO_RUNTIME_CHANGED" == "true" ]]; then
             [[ "$GO_RUNTIME_RESULT" == "success" ]] || fail "Go provider runtime contract tests did not pass."
+          fi
+
+          if [[ "$CGROUP_CHANGED" == "true" ]]; then
+            [[ "$GO_CGROUP_RESULT" == "success" ]] || fail "Go atomic cgroup v2 acceptance did not pass."
           fi
 
           if [[ "$IS_PULL_REQUEST" != "true" && "$DURABLE_DISPATCH_CHANGED" == "true" ]]; then

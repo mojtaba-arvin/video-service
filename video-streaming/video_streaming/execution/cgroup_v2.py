@@ -5,6 +5,7 @@ pids controllers are already enabled. Every workload process is created with
 clone3(CLONE_INTO_CGROUP); there is deliberately no post-fork migration fallback.
 """
 import os
+import shutil
 import subprocess
 import time
 import uuid
@@ -123,8 +124,25 @@ class AttemptCgroupV2:
                 "atomic cgroup launcher is missing or not executable"
             )
 
-        cgroup_fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
         child_env = dict(os.environ if env is None else env)
+        executable = command[0]
+        if not isinstance(executable, str) or not executable:
+            raise ValueError("command executable must be a non-empty string")
+        if os.path.dirname(executable):
+            resolved_executable = os.path.abspath(executable)
+        else:
+            resolved_executable = shutil.which(
+                executable, path=child_env.get("PATH", os.defpath)
+            )
+            if resolved_executable:
+                resolved_executable = os.path.abspath(resolved_executable)
+        if not resolved_executable or not os.path.isabs(resolved_executable):
+            raise FileNotFoundError(
+                "Attempt command executable could not be resolved to an absolute path"
+            )
+        command = [resolved_executable] + list(command[1:])
+
+        cgroup_fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
         # The worker signs termination receipts; media binaries process
         # untrusted inputs and must never inherit the receipt-signing seed.
         child_env.pop("ATTEMPT_TERMINATION_RECEIPT_PRIVATE_KEY_B64", None)

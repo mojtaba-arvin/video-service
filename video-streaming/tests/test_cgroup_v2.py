@@ -134,6 +134,8 @@ class AttemptCgroupV2Tests(unittest.TestCase):
                         "video_streaming.execution.cgroup_v2.os.open",
                         return_value=91), mock.patch(
                         "video_streaming.execution.cgroup_v2.os.close"), mock.patch(
+                        "video_streaming.execution.cgroup_v2.shutil.which",
+                        return_value="/usr/bin/ffmpeg"), mock.patch(
                         "video_streaming.execution.cgroup_v2.subprocess.Popen",
                         return_value=process) as popen:
                     attempt.spawn(["ffmpeg", "-version"])
