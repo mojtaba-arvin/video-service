@@ -408,3 +408,5 @@ func validateScopeClaim(claim cgroup.ScopeClaim, identity cgroup.AttemptScopeIde
 		return fmt.Errorf("unsupported process resource profile %q", claim.ResourceProfile)
 	}
 }
+
+var _ cgroup.ScopeLifecycleStore = (*PostgresStore)(nil)
