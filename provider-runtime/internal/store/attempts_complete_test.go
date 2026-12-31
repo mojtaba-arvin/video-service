@@ -30,8 +30,8 @@ func expectCompletionRows(mock sqlmock.Sqlmock, claim AttemptClaim, stageState, 
 	mock.ExpectQuery("SELECT state, started_at, lease_token_hash, lease_expires_at").WithArgs(claim.AttemptID, claim.StageID).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"state", "started_at", "lease_token_hash", "lease_expires_at",
-			"lease_owner", "execution_ref", "artifact_count",
-		}).AddRow("RUNNING", startedAt, storedHash, expiresAt, claim.WorkerID, claim.ExecutionRef, 0))
+			"lease_owner", "execution_ref", "artifact_count", "resource_profile",
+		}).AddRow("RUNNING", startedAt, storedHash, expiresAt, claim.WorkerID, claim.ExecutionRef, 0, claim.ResourceProfile))
 	mock.ExpectQuery("SELECT state FROM workflow_jobs").WithArgs(claim.JobID).
 		WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow("RUNNING"))
 }
@@ -136,8 +136,8 @@ func TestFailControlAttemptPersistsRetryableTransition(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"status", "version"}).AddRow("PROCESSING", int64(4)))
 	mock.ExpectQuery("SELECT state, started_at, lease_token_hash, lease_expires_at").WithArgs(claim.AttemptID, claim.StageID).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"state", "started_at", "lease_token_hash", "lease_expires_at", "lease_owner", "execution_ref",
-		}).AddRow("RUNNING", now.Add(-20*time.Second), hashLeaseToken(claim.LeaseToken), now.Add(time.Minute), claim.WorkerID, claim.ExecutionRef))
+			"state", "started_at", "lease_token_hash", "lease_expires_at", "lease_owner", "execution_ref", "resource_profile",
+		}).AddRow("RUNNING", now.Add(-20*time.Second), hashLeaseToken(claim.LeaseToken), now.Add(time.Minute), claim.WorkerID, claim.ExecutionRef, claim.ResourceProfile))
 	mock.ExpectQuery("SELECT state FROM workflow_jobs").WithArgs(claim.JobID).
 		WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow("RUNNING"))
 	mock.ExpectExec("UPDATE workflow_attempts").WithArgs(
@@ -182,8 +182,8 @@ func TestFailControlAttemptPersistsTerminalFailure(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"status", "version"}).AddRow("PROCESSING", int64(4)))
 	mock.ExpectQuery("SELECT state, started_at, lease_token_hash, lease_expires_at").WithArgs(claim.AttemptID, claim.StageID).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"state", "started_at", "lease_token_hash", "lease_expires_at", "lease_owner", "execution_ref",
-		}).AddRow("RUNNING", now.Add(-20*time.Second), hashLeaseToken(claim.LeaseToken), now.Add(time.Minute), claim.WorkerID, claim.ExecutionRef))
+			"state", "started_at", "lease_token_hash", "lease_expires_at", "lease_owner", "execution_ref", "resource_profile",
+		}).AddRow("RUNNING", now.Add(-20*time.Second), hashLeaseToken(claim.LeaseToken), now.Add(time.Minute), claim.WorkerID, claim.ExecutionRef, claim.ResourceProfile))
 	mock.ExpectQuery("SELECT state FROM workflow_jobs").WithArgs(claim.JobID).
 		WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow("RUNNING"))
 	mock.ExpectExec("UPDATE workflow_attempts").WithArgs(
@@ -309,8 +309,8 @@ func TestFailControlAttemptDoesNotOverwriteCancellation(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"status", "version"}).AddRow("PROCESSING", int64(4)))
 	mock.ExpectQuery("SELECT state, started_at, lease_token_hash, lease_expires_at").WithArgs(claim.AttemptID, claim.StageID).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"state", "started_at", "lease_token_hash", "lease_expires_at", "lease_owner", "execution_ref",
-		}).AddRow("RUNNING", now.Add(-20*time.Second), hashLeaseToken(claim.LeaseToken), now.Add(time.Minute), claim.WorkerID, claim.ExecutionRef))
+			"state", "started_at", "lease_token_hash", "lease_expires_at", "lease_owner", "execution_ref", "resource_profile",
+		}).AddRow("RUNNING", now.Add(-20*time.Second), hashLeaseToken(claim.LeaseToken), now.Add(time.Minute), claim.WorkerID, claim.ExecutionRef, claim.ResourceProfile))
 	mock.ExpectQuery("SELECT state FROM workflow_jobs").WithArgs(claim.JobID).
 		WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow("CANCELLED"))
 	mock.ExpectRollback()
@@ -339,8 +339,8 @@ func TestFailControlAttemptDoesNotOverwriteValidatedStage(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"status", "version"}).AddRow("VALIDATED", int64(4)))
 	mock.ExpectQuery("SELECT state, started_at, lease_token_hash, lease_expires_at").WithArgs(claim.AttemptID, claim.StageID).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"state", "started_at", "lease_token_hash", "lease_expires_at", "lease_owner", "execution_ref",
-		}).AddRow("RUNNING", now.Add(-20*time.Second), hashLeaseToken(claim.LeaseToken), now.Add(time.Minute), claim.WorkerID, claim.ExecutionRef))
+			"state", "started_at", "lease_token_hash", "lease_expires_at", "lease_owner", "execution_ref", "resource_profile",
+		}).AddRow("RUNNING", now.Add(-20*time.Second), hashLeaseToken(claim.LeaseToken), now.Add(time.Minute), claim.WorkerID, claim.ExecutionRef, claim.ResourceProfile))
 	mock.ExpectQuery("SELECT state FROM workflow_jobs").WithArgs(claim.JobID).
 		WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow("RUNNING"))
 	mock.ExpectRollback()
