@@ -168,3 +168,66 @@ func TestPersistAttemptTerminationReceiptRejectsUntrustedKeyBeforeDatabaseAccess
 		t.Fatal(err)
 	}
 }
+
+func TestAttemptScopeLifecycleTransitionsAreIdentityBound(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := &PostgresStore{db: db}
+	_, identity := processScopeClaim()
+
+	mock.ExpectExec("UPDATE workflow_attempt_scope_ownership").WithArgs(
+		"TERMINATION_PENDING", sqlmock.AnyArg(), "", identity.AttemptID, identity.StageID,
+		identity.WorkflowID, identity.JobID, identity.WorkerID, identity.LeaseIdentitySHA256,
+		identity.ScopeID, identity.Device, identity.Inode, identity.BootID,
+	).WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := store.MarkAttemptScopeTerminationPending(context.Background(), identity); err != nil {
+		t.Fatalf("MarkAttemptScopeTerminationPending: %v", err)
+	}
+
+	mock.ExpectExec("UPDATE workflow_attempt_scope_ownership").WithArgs(
+		"CLEANUP_PENDING", sqlmock.AnyArg(), "receipt_write_failed", identity.AttemptID,
+		identity.StageID, identity.WorkflowID, identity.JobID, identity.WorkerID,
+		identity.LeaseIdentitySHA256, identity.ScopeID, identity.Device, identity.Inode, identity.BootID,
+	).WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := store.MarkAttemptScopeCleanupPending(context.Background(), identity, "receipt_write_failed"); err != nil {
+		t.Fatalf("MarkAttemptScopeCleanupPending: %v", err)
+	}
+
+	mock.ExpectExec("UPDATE workflow_attempt_scope_ownership AS scope").WithArgs(
+		sqlmock.AnyArg(), identity.AttemptID, identity.StageID, identity.WorkflowID,
+		identity.JobID, identity.WorkerID, identity.LeaseIdentitySHA256, identity.ScopeID,
+		identity.Device, identity.Inode, identity.BootID,
+	).WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := store.MarkAttemptScopeCleanupComplete(context.Background(), identity); err != nil {
+		t.Fatalf("MarkAttemptScopeCleanupComplete: %v", err)
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMarkAttemptScopeMissingDoesNotRequireTerminationReceipt(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := &PostgresStore{db: db}
+	_, identity := processScopeClaim()
+
+	mock.ExpectExec("UPDATE workflow_attempt_scope_ownership AS scope").WithArgs(
+		sqlmock.AnyArg(), identity.AttemptID, identity.StageID, identity.WorkflowID,
+		identity.JobID, identity.WorkerID, identity.LeaseIdentitySHA256, identity.ScopeID,
+		identity.Device, identity.Inode, identity.BootID,
+	).WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := store.MarkAttemptScopeMissing(context.Background(), identity); err != nil {
+		t.Fatalf("MarkAttemptScopeMissing: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
