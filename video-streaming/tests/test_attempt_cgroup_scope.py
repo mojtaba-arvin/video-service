@@ -56,16 +56,20 @@ class AttemptCgroupScopeTests(unittest.TestCase):
                 "video_streaming.execution.cgroup_v2.os.open", return_value=10):
             with mock.patch("video_streaming.execution.cgroup_v2.os.close"):
                 with mock.patch(
-                        "video_streaming.execution.cgroup_v2.subprocess.Popen",
-                        return_value=process) as popen:
-                    scope.spawn(
-                        ["python3", "-c", "pass"],
-                        env={"PATH": "/usr/bin:/bin"},
-                    )
+                        "video_streaming.execution.cgroup_v2.shutil.which",
+                        return_value="bin/python3") as which:
+                    with mock.patch(
+                            "video_streaming.execution.cgroup_v2.subprocess.Popen",
+                            return_value=process) as popen:
+                        scope.spawn(
+                            ["python3", "-c", "pass"],
+                            env={"PATH": "bin"},
+                        )
 
+        which.assert_called_once_with("python3", path="bin")
         command = popen.call_args.args[0]
         self.assertTrue(os.path.isabs(command[0]))
-        self.assertTrue(os.path.isabs(command[3]))
+        self.assertEqual(command[3], os.path.abspath("bin/python3"))
         self.assertEqual(command[4:], ["-c", "pass"])
         self.assertEqual(popen.call_args.kwargs["pass_fds"], (10,))
 
