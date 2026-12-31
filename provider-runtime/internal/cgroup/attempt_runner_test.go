@@ -382,7 +382,7 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 	counterFailure, counterFailureErr := counterFailureRunner.Run(context.Background(), AttemptRequest{
 		Claim: ScopeClaim{
 			AttemptID: fmt.Sprintf("ci-pids-read-failure-%d", time.Now().UnixNano()),
-			JobID: "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
+			JobID:     "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
 			WorkerID: "worker-ci", ResourceProfile: "standard", LeaseToken: "lease-ci-pids-read-failure",
 		},
 		Command: "/bin/sleep", Args: []string{"30"}, Limits: counterFailureLimits,
@@ -395,6 +395,38 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 	counterFailureEvents, err := readCgroupKeyValues(filepath.Join(root, counterFailure.Identity.ScopeID, "cgroup.events"))
 	if err != nil || counterFailureEvents["populated"] != 0 {
 		t.Fatalf("PID-counter read failure bypassed bounded termination: events=%v err=%v", counterFailureEvents, err)
+	}
+	if err := os.Remove(filepath.Join(root, counterFailure.Identity.ScopeID)); err != nil {
+		t.Fatalf("remove empty PID-counter failure cgroup: %v", err)
+	}
+
+	// Exercise the descendant branch too: the leader exits while a child
+	// remains, and a failed PID-counter read must not bypass cgroup.kill.
+	counterDescendantLimits, err := LimitsForAttempt(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counterDescendantLimits.Timeout = 10 * time.Second
+	counterDescendant, counterDescendantErr := counterFailureRunner.Run(context.Background(), AttemptRequest{
+		Claim: ScopeClaim{
+			AttemptID: fmt.Sprintf("ci-pids-descendant-read-failure-%d", time.Now().UnixNano()),
+			JobID:     "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
+			WorkerID: "worker-ci", ResourceProfile: "standard", LeaseToken: "lease-ci-pids-descendant-read-failure",
+		},
+		Command: "/bin/sh", Args: []string{"-c", "sleep 30 & exit 0"}, Limits: counterDescendantLimits,
+	})
+	if !errors.Is(counterDescendantErr, counterReadErr) ||
+		store.state(counterDescendant.Identity.AttemptID) != "CLEANUP_PENDING" {
+		t.Fatalf("descendant PID-counter failure was not preserved after cleanup: result=%#v state=%s err=%v",
+			counterDescendant, store.state(counterDescendant.Identity.AttemptID), counterDescendantErr)
+	}
+	counterDescendantEvents, err := readCgroupKeyValues(filepath.Join(root, counterDescendant.Identity.ScopeID, "cgroup.events"))
+	if err != nil || counterDescendantEvents["populated"] != 0 {
+		t.Fatalf("descendant PID-counter failure bypassed bounded termination: events=%v err=%v",
+			counterDescendantEvents, err)
+	}
+	if err := os.Remove(filepath.Join(root, counterDescendant.Identity.ScopeID)); err != nil {
+		t.Fatalf("remove empty descendant PID-counter failure cgroup: %v", err)
 	}
 
 	// Force cancellation before the native helper reaches clone3. The sealed
