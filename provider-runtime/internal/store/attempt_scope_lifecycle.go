@@ -43,15 +43,15 @@ func (s *PostgresStore) RegisterAttemptScope(
 	`, identity.StageID, identity.WorkflowID).Scan(&stageState); err != nil {
 		return fmt.Errorf("lock Attempt scope Stage: %w", err)
 	}
-	var attemptState, backend, leaseOwner, leaseHash string
+	var attemptState, backend, resourceProfile, leaseOwner, leaseHash string
 	var leaseExpiry time.Time
 	if err := tx.QueryRowContext(ctx, `
-		SELECT state, execution_backend, lease_owner, lease_token_hash, lease_expires_at
+		SELECT state, execution_backend, resource_profile, lease_owner, lease_token_hash, lease_expires_at
 		FROM workflow_attempts
 		WHERE id = $1 AND stage_id = $2
 		FOR UPDATE
 	`, identity.AttemptID, identity.StageID).Scan(
-		&attemptState, &backend, &leaseOwner, &leaseHash, &leaseExpiry,
+		&attemptState, &backend, &resourceProfile, &leaseOwner, &leaseHash, &leaseExpiry,
 	); err != nil {
 		return fmt.Errorf("lock Attempt scope lease: %w", err)
 	}
@@ -74,7 +74,7 @@ func (s *PostgresStore) RegisterAttemptScope(
 		return fmt.Errorf("lock Attempt scope Job: %w", err)
 	}
 	if stageState != "PROCESSING" || attemptState != "RUNNING" ||
-		backend != temporalcontract.ExecutionBackend ||
+		backend != temporalcontract.ExecutionBackend || resourceProfile != claim.ResourceProfile ||
 		workflowBackend != temporalcontract.ExecutionBackend || !dispatchEnabled ||
 		workflowState != "RUNNING" || jobState != "RUNNING" ||
 		leaseOwner != claim.WorkerID || leaseHash != identity.LeaseIdentitySHA256 ||
