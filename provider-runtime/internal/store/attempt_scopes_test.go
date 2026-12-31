@@ -3,8 +3,8 @@ package store
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"crypto/ed25519"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
