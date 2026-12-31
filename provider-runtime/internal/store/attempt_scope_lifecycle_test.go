@@ -98,7 +98,7 @@ func TestPersistAttemptTerminationReceiptVerifiesAndAppendsOnce(t *testing.T) {
 		ScopeID: identity.ScopeID, ScopeDevice: identity.Device, ScopeInode: identity.Inode,
 		BootID: identity.BootID, MonotonicNS: 100,
 		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
-		Outcome: "CGROUP_KILL", ProcessExitCodes: []*int{&exitCode},
+		Outcome:    "CGROUP_KILL", ProcessExitCodes: []*int{&exitCode},
 	}
 	envelope, err := cgroup.SignTerminationReceipt(payload, "worker-key", privateKey)
 	if err != nil {
@@ -154,7 +154,7 @@ func TestPersistAttemptTerminationReceiptRejectsUntrustedKeyBeforeDatabaseAccess
 		ScopeID: identity.ScopeID, ScopeDevice: identity.Device, ScopeInode: identity.Inode,
 		BootID: identity.BootID, MonotonicNS: 100,
 		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
-		Outcome: "CGROUP_KILL", ProcessExitCodes: []*int{},
+		Outcome:    "CGROUP_KILL", ProcessExitCodes: []*int{},
 	}
 	envelope, err := cgroup.SignTerminationReceipt(payload, "worker-key", privateKey)
 	if err != nil {
