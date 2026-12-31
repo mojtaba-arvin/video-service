@@ -385,7 +385,7 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 	delayed, delayedErr := delayedRunner.Run(context.Background(), AttemptRequest{
 		Claim: ScopeClaim{
 			AttemptID: fmt.Sprintf("ci-pre-admission-cancel-%d", time.Now().UnixNano()),
-			JobID: "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
+			JobID:     "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
 			WorkerID: "worker-ci", ResourceProfile: "standard", LeaseToken: "lease-ci-pre-admission",
 		},
 		Command: "/usr/bin/true", Limits: delayedLimits,
