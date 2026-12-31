@@ -27,15 +27,30 @@ type ControlAttemptCompletion struct {
 type ControlAttemptFailure struct {
 	Claim     AttemptClaim
 	Retryable bool
+	Cancelled bool
 	ErrorCode string
 	Metrics   json.RawMessage
 }
 
 func (s *PostgresStore) CompleteControlAttempt(ctx context.Context, completion ControlAttemptCompletion) error {
+	return s.completeAttempt(ctx, completion, false)
+}
+
+// CompleteProcessAttempt only succeeds after the Attempt's cgroup scope has
+// reached CLEANED with a verified immutable termination receipt.
+func (s *PostgresStore) CompleteProcessAttempt(ctx context.Context, completion ControlAttemptCompletion) error {
+	return s.completeAttempt(ctx, completion, true)
+}
+
+func (s *PostgresStore) completeAttempt(ctx context.Context, completion ControlAttemptCompletion, process bool) error {
 	if s == nil || s.db == nil {
 		return errors.New("PostgreSQL store is required")
 	}
-	if err := validateControlClaim(completion.Claim); err != nil {
+	if process {
+		if err := validateProcessClaim(completion.Claim); err != nil {
+			return err
+		}
+	} else if err := validateControlClaim(completion.Claim); err != nil {
 		return err
 	}
 	reportJSON, _, err := canonicalJSONObject(completion.ValidationReport)
@@ -74,18 +89,18 @@ func (s *PostgresStore) CompleteControlAttempt(ctx context.Context, completion C
 	`, completion.Claim.StageID, completion.Claim.WorkflowID).Scan(&stageState, &stageVersion); err != nil {
 		return fmt.Errorf("lock provider Stage: %w", err)
 	}
-	var attemptState, storedHash, leaseOwner, executionRef string
+	var attemptState, storedHash, leaseOwner, executionRef, storedProfile string
 	var startedAt, leaseExpiresAt time.Time
 	var artifactCount int
 	if err := tx.QueryRowContext(ctx, `
 		SELECT state, started_at, lease_token_hash, lease_expires_at,
-		       lease_owner, execution_ref, artifact_count
+		       lease_owner, execution_ref, artifact_count, resource_profile
 		FROM workflow_attempts
 		WHERE id = $1 AND stage_id = $2
 		FOR UPDATE
 	`, completion.Claim.AttemptID, completion.Claim.StageID).Scan(
 		&attemptState, &startedAt, &storedHash, &leaseExpiresAt,
-		&leaseOwner, &executionRef, &artifactCount,
+		&leaseOwner, &executionRef, &artifactCount, &storedProfile,
 	); err != nil {
 		return fmt.Errorf("lock provider Attempt: %w", err)
 	}
@@ -103,6 +118,14 @@ func (s *PostgresStore) CompleteControlAttempt(ctx context.Context, completion C
 	}
 	if err := assertLiveAttemptLease(completion.Claim, storedHash, leaseOwner, executionRef, leaseExpiresAt, now); err != nil {
 		return err
+	}
+	if storedProfile != completion.Claim.ResourceProfile {
+		return ErrAttemptLeaseLost
+	}
+	if process {
+		if err := requireProcessScopeCleaned(ctx, tx, completion.Claim); err != nil {
+			return err
+		}
 	}
 	if stageState != "PROCESSING" && stageState != "VALIDATED" {
 		return ErrAttemptNotAdmitted
@@ -206,11 +229,29 @@ func (s *PostgresStore) CompleteControlAttempt(ctx context.Context, completion C
 }
 
 func (s *PostgresStore) FailControlAttempt(ctx context.Context, failure ControlAttemptFailure) error {
+	return s.failAttempt(ctx, failure, false)
+}
+
+// FailProcessAttempt persists a process failure only after termination has
+// been receipted and the cgroup removed, or after an unadmitted scope is
+// durably marked MISSING.
+func (s *PostgresStore) FailProcessAttempt(ctx context.Context, failure ControlAttemptFailure) error {
+	return s.failAttempt(ctx, failure, true)
+}
+
+func (s *PostgresStore) failAttempt(ctx context.Context, failure ControlAttemptFailure, process bool) error {
 	if s == nil || s.db == nil {
 		return errors.New("PostgreSQL store is required")
 	}
-	if err := validateControlClaim(failure.Claim); err != nil {
+	if process {
+		if err := validateProcessClaim(failure.Claim); err != nil {
+			return err
+		}
+	} else if err := validateControlClaim(failure.Claim); err != nil {
 		return err
+	}
+	if failure.Retryable && failure.Cancelled {
+		return errors.New("an Attempt failure cannot be both retryable and cancelled")
 	}
 	metrics, err := canonicalMetrics(failure.Metrics)
 	if err != nil {
@@ -234,17 +275,17 @@ func (s *PostgresStore) FailControlAttempt(ctx context.Context, failure ControlA
 	`, failure.Claim.StageID, failure.Claim.WorkflowID).Scan(&stageState, &stageVersion); err != nil {
 		return fmt.Errorf("lock provider Stage: %w", err)
 	}
-	var attemptState, storedHash, leaseOwner, executionRef string
+	var attemptState, storedHash, leaseOwner, executionRef, storedProfile string
 	var startedAt, leaseExpiresAt time.Time
 	if err := tx.QueryRowContext(ctx, `
 		SELECT state, started_at, lease_token_hash, lease_expires_at,
-		       lease_owner, execution_ref
+		       lease_owner, execution_ref, resource_profile
 		FROM workflow_attempts
 		WHERE id = $1 AND stage_id = $2
 		FOR UPDATE
 	`, failure.Claim.AttemptID, failure.Claim.StageID).Scan(
 		&attemptState, &startedAt, &storedHash, &leaseExpiresAt,
-		&leaseOwner, &executionRef,
+		&leaseOwner, &executionRef, &storedProfile,
 	); err != nil {
 		return fmt.Errorf("lock provider Attempt: %w", err)
 	}
@@ -261,11 +302,24 @@ func (s *PostgresStore) FailControlAttempt(ctx context.Context, failure ControlA
 	default:
 		return ErrAttemptNotAdmitted
 	}
-	if jobState != "RUNNING" || stageState != "PROCESSING" {
+	if storedProfile != failure.Claim.ResourceProfile {
+		return ErrAttemptLeaseLost
+	}
+	if failure.Cancelled {
+		if (jobState != "CANCEL_REQUESTED" && jobState != "CANCELLED") ||
+			(stageState != "PROCESSING" && stageState != "CANCEL_REQUESTED") {
+			return ErrAttemptNotAdmitted
+		}
+	} else if jobState != "RUNNING" || stageState != "PROCESSING" {
 		return ErrAttemptNotAdmitted
 	}
 	if err := assertLiveAttemptLease(failure.Claim, storedHash, leaseOwner, executionRef, leaseExpiresAt, now); err != nil {
 		return err
+	}
+	if process {
+		if err := requireProcessScopeTerminal(ctx, tx, failure.Claim); err != nil {
+			return err
+		}
 	}
 
 	durationMS := now.Sub(startedAt).Milliseconds()
@@ -295,7 +349,10 @@ func (s *PostgresStore) FailControlAttempt(ctx context.Context, failure ControlA
 	}
 	attemptTarget, stageTarget := "FAILED", "FAILED"
 	eventType := "STAGE_FAILED"
-	if failure.Retryable {
+	if failure.Cancelled {
+		attemptTarget, stageTarget = "CANCELLED", "CANCELLED"
+		eventType = "STAGE_CANCELLED"
+	} else if failure.Retryable {
 		attemptTarget, stageTarget = "RETRYABLE", "RETRY_WAIT"
 		eventType = "ATTEMPT_RETRYABLE"
 	}
@@ -342,6 +399,58 @@ func (s *PostgresStore) FailControlAttempt(ctx context.Context, failure ControlA
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit Attempt failure transition: %w", err)
+	}
+	return nil
+}
+
+func validateProcessClaim(claim AttemptClaim) error {
+	if !isProcessResourceProfile(claim.ResourceProfile) || claim.AttemptID == "" ||
+		claim.JobID == "" || claim.WorkflowID == "" || claim.StageID == "" ||
+		claim.StageKey == "" || claim.WorkerID == "" || claim.ExecutionRef == "" ||
+		claim.LeaseToken == "" {
+		return ErrAttemptLeaseLost
+	}
+	return nil
+}
+
+func requireProcessScopeCleaned(ctx context.Context, tx *sql.Tx, claim AttemptClaim) error {
+	var state string
+	var receiptExists bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT scope.state, EXISTS (
+			SELECT 1 FROM workflow_attempt_termination_receipts AS receipt
+			WHERE receipt.attempt_id = scope.attempt_id
+		)
+		FROM workflow_attempt_scope_ownership AS scope
+		WHERE scope.attempt_id = $1 AND scope.worker_id = $2
+		  AND scope.lease_identity_sha256 = $3
+		FOR UPDATE OF scope
+	`, claim.AttemptID, claim.WorkerID, hashLeaseToken(claim.LeaseToken)).Scan(&state, &receiptExists); err != nil {
+		return ErrScopeReceiptRequired
+	}
+	if state != "CLEANED" || !receiptExists {
+		return ErrScopeReceiptRequired
+	}
+	return nil
+}
+
+func requireProcessScopeTerminal(ctx context.Context, tx *sql.Tx, claim AttemptClaim) error {
+	var state string
+	var receiptExists bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT scope.state, EXISTS (
+			SELECT 1 FROM workflow_attempt_termination_receipts AS receipt
+			WHERE receipt.attempt_id = scope.attempt_id
+		)
+		FROM workflow_attempt_scope_ownership AS scope
+		WHERE scope.attempt_id = $1 AND scope.worker_id = $2
+		  AND scope.lease_identity_sha256 = $3
+		FOR UPDATE OF scope
+	`, claim.AttemptID, claim.WorkerID, hashLeaseToken(claim.LeaseToken)).Scan(&state, &receiptExists); err != nil {
+		return ErrScopeReceiptRequired
+	}
+	if !((state == "CLEANED" && receiptExists) || (state == "MISSING" && !receiptExists)) {
+		return ErrScopeReceiptRequired
 	}
 	return nil
 }
