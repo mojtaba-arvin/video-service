@@ -225,8 +225,8 @@ func TestRenewControlAttemptLeaseRequiresLiveMatchingToken(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"stage_state", "workflow_state", "job_state"}).
 			AddRow("PROCESSING", "RUNNING", "RUNNING"))
 	mock.ExpectQuery("SELECT state, lease_token_hash, lease_expires_at, resource_profile").WithArgs(claim.AttemptID, claim.StageID).
-		WillReturnRows(sqlmock.NewRows([]string{"state", "lease_token_hash", "lease_expires_at"}).
-			AddRow("RUNNING", hashLeaseToken(claim.LeaseToken), expiry))
+		WillReturnRows(sqlmock.NewRows([]string{"state", "lease_token_hash", "lease_expires_at", "resource_profile"}).
+			AddRow("RUNNING", hashLeaseToken(claim.LeaseToken), expiry, "control"))
 	mock.ExpectQuery("SELECT state FROM workflow_jobs").WithArgs(claim.JobID).
 		WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow("RUNNING"))
 	mock.ExpectExec("UPDATE workflow_attempts").WithArgs(
