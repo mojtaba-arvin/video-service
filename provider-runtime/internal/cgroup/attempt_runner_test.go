@@ -234,6 +234,12 @@ func TestAttemptResultErrorCodeMapsCancellationAndResourceLimits(t *testing.T) {
 	if got := attemptResultErrorCode(nil, nil, map[string]int64{"pids_max_events": 1}); got != "pids_limit_exceeded" {
 		t.Fatalf("pids mapping = %q", got)
 	}
+	if got := attemptResultErrorCode(nil, context.Canceled, map[string]int64{"pids_max_events": 0}); got != "execution_cancelled" {
+		t.Fatalf("PID seal must not override cancellation mapping = %q", got)
+	}
+	if got := attemptResultErrorCode(nil, context.DeadlineExceeded, map[string]int64{"pids_max_events": 1}); got != "pids_limit_exceeded" {
+		t.Fatalf("workload PID-limit mapping must remain higher priority = %q", got)
+	}
 }
 
 func TestNewAttemptRunnerRequiresTrustedSigningKey(t *testing.T) {
