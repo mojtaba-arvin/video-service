@@ -79,8 +79,8 @@ func (e *AttemptExecutionError) Unwrap() error {
 }
 
 type AttemptRunner struct {
-	config                AttemptRunnerConfig
-	readPidsMaxEventsFn   func(string) (int64, error)
+	config              AttemptRunnerConfig
+	readPidsMaxEventsFn func(string) (int64, error)
 }
 
 func NewAttemptRunner(config AttemptRunnerConfig) (*AttemptRunner, error) {
