@@ -37,21 +37,26 @@ static void report_admission(int descriptor, const char *status) {
 int main(int argc, char **argv) {
     char *end = NULL;
     long cgroup_fd;
-    long admission_fd;
+    long admission_fd = -1;
+    int command_index;
     struct clone_args args;
     pid_t child;
     int status;
 
-    if (argc < 5 || strcmp(argv[3], "--") != 0) {
+    if (argc >= 5 && strcmp(argv[3], "--") == 0) {
+        errno = 0;
+        admission_fd = strtol(argv[2], &end, 10);
+        if (errno != 0 || end == argv[2] || *end != '\0' ||
+            admission_fd < 0 || admission_fd > INT32_MAX) {
+            (void)fprintf(stderr, "video-cgroup-exec: invalid admission descriptor\n");
+            return 125;
+        }
+        command_index = 4;
+    } else if (argc >= 4 && strcmp(argv[2], "--") == 0) {
+        /* Backward-compatible mode for the existing Python worker caller. */
+        command_index = 3;
+    } else {
         (void)fprintf(stderr, "video-cgroup-exec: invalid arguments\n");
-        return 125;
-    }
-
-    errno = 0;
-    admission_fd = strtol(argv[2], &end, 10);
-    if (errno != 0 || end == argv[2] || *end != '\0' ||
-        admission_fd < 0 || admission_fd > INT32_MAX) {
-        (void)fprintf(stderr, "video-cgroup-exec: invalid admission descriptor\n");
         return 125;
     }
 
@@ -59,7 +64,9 @@ int main(int argc, char **argv) {
     cgroup_fd = strtol(argv[1], &end, 10);
     if (errno != 0 || end == argv[1] || *end != '\0' ||
         cgroup_fd < 0 || cgroup_fd > INT32_MAX) {
-        report_admission((int)admission_fd, "REJECTED\n");
+        if (admission_fd >= 0) {
+            report_admission((int)admission_fd, "REJECTED\n");
+        }
         (void)fprintf(stderr, "video-cgroup-exec: invalid cgroup descriptor\n");
         return 125;
     }
@@ -79,12 +86,16 @@ int main(int argc, char **argv) {
 
     if (child == 0) {
         (void)close((int)cgroup_fd);
-        (void)close((int)admission_fd);
-        execvp(argv[4], &argv[4]);
+        if (admission_fd >= 0) {
+            (void)close((int)admission_fd);
+        }
+        execvp(argv[command_index], &argv[command_index]);
         _exit(errno == ENOENT ? 127 : 126);
     }
 
-    report_admission((int)admission_fd, "ADMITTED\n");
+    if (admission_fd >= 0) {
+        report_admission((int)admission_fd, "ADMITTED\n");
+    }
 
     while (waitpid(child, &status, 0) < 0) {
         if (errno == EINTR) {
