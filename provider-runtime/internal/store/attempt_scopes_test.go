@@ -13,13 +13,14 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/mojtaba-arvin/video-service/provider-runtime/internal/cgroup"
+	temporalcontract "github.com/mojtaba-arvin/video-service/provider-runtime/internal/temporal"
 )
 
 func scopeTestClaim() AttemptClaim {
 	return AttemptClaim{
 		AttemptID: "attempt-1", JobID: "job-1", WorkflowID: "workflow-1",
 		StageID: "stage-1", StageKey: "encode", WorkerID: "worker-test-1",
-		ExecutionRef: "workflow/run/activity/1", ResourceProfile: "standard",
+		ExecutionRef: "workflow/run/activity/1", ResourceProfile: "transcode",
 		LeaseToken: "opaque-lease-token",
 	}
 }
@@ -86,9 +87,12 @@ func TestRegisterAttemptScopePersistsBeforeProcessAdmission(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT status, job_id FROM workflow_stages").WithArgs(claim.StageID, claim.WorkflowID).
 		WillReturnRows(sqlmock.NewRows([]string{"status", "job_id"}).AddRow("PROCESSING", claim.JobID))
-	mock.ExpectQuery("SELECT state, lease_token_hash, lease_expires_at, lease_owner").WithArgs(claim.AttemptID, claim.StageID).
-		WillReturnRows(sqlmock.NewRows([]string{"state", "lease_token_hash", "lease_expires_at", "lease_owner"}).
-			AddRow("RUNNING", identity.LeaseIdentitySHA256, expires, claim.WorkerID))
+	mock.ExpectQuery("SELECT state, resource_profile, execution_backend, lease_token_hash, lease_expires_at, lease_owner").WithArgs(claim.AttemptID, claim.StageID).
+		WillReturnRows(sqlmock.NewRows([]string{"state", "resource_profile", "execution_backend", "lease_token_hash", "lease_expires_at", "lease_owner"}).
+			AddRow("RUNNING", claim.ResourceProfile, temporalcontract.ExecutionBackend, identity.LeaseIdentitySHA256, expires, claim.WorkerID))
+	mock.ExpectQuery("SELECT state, execution_backend, dispatch_enabled FROM workflow_workflows").WithArgs(claim.WorkflowID, claim.JobID).
+		WillReturnRows(sqlmock.NewRows([]string{"state", "execution_backend", "dispatch_enabled"}).
+			AddRow("RUNNING", temporalcontract.ExecutionBackend, true))
 	mock.ExpectQuery("SELECT state, workflow_id FROM workflow_jobs").WithArgs(claim.JobID).
 		WillReturnRows(sqlmock.NewRows([]string{"state", "workflow_id"}).AddRow("RUNNING", claim.WorkflowID))
 	mock.ExpectExec("INSERT INTO workflow_attempt_scope_ownership").WithArgs(
@@ -117,9 +121,12 @@ func TestRegisterAttemptScopeRejectsStaleLeaseAndControlProfile(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT status, job_id FROM workflow_stages").WithArgs(claim.StageID, claim.WorkflowID).
 		WillReturnRows(sqlmock.NewRows([]string{"status", "job_id"}).AddRow("PROCESSING", claim.JobID))
-	mock.ExpectQuery("SELECT state, lease_token_hash, lease_expires_at, lease_owner").WithArgs(claim.AttemptID, claim.StageID).
-		WillReturnRows(sqlmock.NewRows([]string{"state", "lease_token_hash", "lease_expires_at", "lease_owner"}).
-			AddRow("RUNNING", identity.LeaseIdentitySHA256, time.Now().UTC().Add(75*time.Millisecond), claim.WorkerID))
+	mock.ExpectQuery("SELECT state, resource_profile, execution_backend, lease_token_hash, lease_expires_at, lease_owner").WithArgs(claim.AttemptID, claim.StageID).
+		WillReturnRows(sqlmock.NewRows([]string{"state", "resource_profile", "execution_backend", "lease_token_hash", "lease_expires_at", "lease_owner"}).
+			AddRow("RUNNING", claim.ResourceProfile, temporalcontract.ExecutionBackend, identity.LeaseIdentitySHA256, time.Now().UTC().Add(75*time.Millisecond), claim.WorkerID))
+	mock.ExpectQuery("SELECT state, execution_backend, dispatch_enabled FROM workflow_workflows").WithArgs(claim.WorkflowID, claim.JobID).
+		WillReturnRows(sqlmock.NewRows([]string{"state", "execution_backend", "dispatch_enabled"}).
+			AddRow("RUNNING", temporalcontract.ExecutionBackend, true))
 	mock.ExpectQuery("SELECT state, workflow_id FROM workflow_jobs").WithArgs(claim.JobID).
 		WillDelayFor(150 * time.Millisecond).
 		WillReturnRows(sqlmock.NewRows([]string{"state", "workflow_id"}).AddRow("RUNNING", claim.WorkflowID))
