@@ -134,6 +134,8 @@ class AttemptCgroupV2:
             resolved_executable = shutil.which(
                 executable, path=child_env.get("PATH", os.defpath)
             )
+            if resolved_executable:
+                resolved_executable = os.path.abspath(resolved_executable)
         if not resolved_executable or not os.path.isabs(resolved_executable):
             raise FileNotFoundError(
                 "Attempt command executable could not be resolved to an absolute path"
