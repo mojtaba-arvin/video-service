@@ -362,6 +362,40 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 		t.Fatalf("cancelled cgroup was not killed, receipted and cleaned: %#v state=%s", cancelled, store.state(cancelled.Identity.AttemptID))
 	}
 
+	// Force cancellation before the native helper reaches clone3. The sealed
+	// cgroup must be reported as a timeout, not as missing host capability.
+	delayedHelper := filepath.Join(t.TempDir(), "delayed-cgroup-helper")
+	delayedScript := fmt.Sprintf("#!/bin/sh\nsleep 0.2\nexec %q \"$@\"\n", helper)
+	if err := os.WriteFile(delayedHelper, []byte(delayedScript), 0700); err != nil {
+		t.Fatalf("write delayed helper: %v", err)
+	}
+	delayedRunner, err := NewAttemptRunner(AttemptRunnerConfig{
+		CgroupRoot: root, HelperPath: delayedHelper, ReceiptKeyID: "worker-key-integration",
+		ReceiptPrivateKey: privateKey, ReceiptPublicKeys: publicKeys, Store: store,
+		PollInterval: 25 * time.Millisecond, KillTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delayedLimits, err := LimitsForAttempt(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delayedLimits.Timeout = 50 * time.Millisecond
+	delayed, delayedErr := delayedRunner.Run(context.Background(), AttemptRequest{
+		Claim: ScopeClaim{
+			AttemptID: fmt.Sprintf("ci-pre-admission-cancel-%d", time.Now().UnixNano()),
+			JobID: "job-ci", WorkflowID: "workflow-ci", StageID: "stage-ci",
+			WorkerID: "worker-ci", ResourceProfile: "standard", LeaseToken: "lease-ci-pre-admission",
+		},
+		Command: "/usr/bin/true", Limits: delayedLimits,
+	})
+	if !errors.As(delayedErr, &executionError) || executionError.Code != "execution_timeout" ||
+		delayed.ErrorCode != "execution_timeout" || store.state(delayed.Identity.AttemptID) != "MISSING" {
+		t.Fatalf("pre-admission timeout was misclassified: result=%#v state=%s err=%v",
+			delayed, store.state(delayed.Identity.AttemptID), delayedErr)
+	}
+
 	cpuLimits, err := LimitsForAttempt(1)
 	if err != nil {
 		t.Fatal(err)
