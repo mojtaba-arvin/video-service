@@ -392,11 +392,13 @@ func validateScopeClaim(claim cgroup.ScopeClaim, identity cgroup.AttemptScopeIde
 	if err := cgroup.ValidateAttemptScopeIdentity(identity); err != nil {
 		return err
 	}
-	if claim.ResourceProfile == "control" || claim.ResourceProfile == "" ||
-		claim.AttemptID != identity.AttemptID || claim.StageID != identity.StageID ||
-		claim.WorkflowID != identity.WorkflowID || claim.JobID != identity.JobID ||
-		claim.WorkerID != identity.WorkerID || claim.LeaseToken == "" ||
-		hashLeaseToken(claim.LeaseToken) != identity.LeaseIdentitySHA256 {
+	if claim.ResourceProfile == "control" {
+		return ErrCgroupAdmissionRequired
+	}
+	if claim.ResourceProfile == "" || claim.AttemptID != identity.AttemptID ||
+		claim.StageID != identity.StageID || claim.WorkflowID != identity.WorkflowID ||
+		claim.JobID != identity.JobID || claim.WorkerID != identity.WorkerID ||
+		claim.LeaseToken == "" || hashLeaseToken(claim.LeaseToken) != identity.LeaseIdentitySHA256 {
 		return ErrAttemptLeaseLost
 	}
 	switch claim.ResourceProfile {
