@@ -1,87 +1,87 @@
 package store
 
 import (
-"context"
-"crypto/sha256"
-"database/sql"
-"encoding/hex"
-"encoding/json"
-"errors"
-"fmt"
-"strings"
-"time"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
 
-"github.com/google/uuid"
-temporalcontract "github.com/mojtaba-arvin/video-service/provider-runtime/internal/temporal"
+	"github.com/google/uuid"
+	temporalcontract "github.com/mojtaba-arvin/video-service/provider-runtime/internal/temporal"
 )
 
 var (
-ErrCapacityPolicyUnsupported = errors.New("Go Attempt admission is disabled while a CPU capacity pool is enabled")
-ErrCgroupAdmissionRequired   = errors.New("process-bearing Activities require the Attempt-scoped cgroup-v2 adapter")
-ErrAttemptNotAdmitted        = errors.New("Attempt is not eligible for admission")
-ErrAttemptAlreadyRunning     = errors.New("Stage already has a running Attempt")
-ErrAttemptLeaseLost          = errors.New("Attempt lease is expired or no longer owned")
-ErrDuplicateExecutionRef     = errors.New("Temporal Activity execution reference has already been claimed")
+	ErrCapacityPolicyUnsupported = errors.New("Go Attempt admission is disabled while a CPU capacity pool is enabled")
+	ErrCgroupAdmissionRequired   = errors.New("process-bearing Activities require the Attempt-scoped cgroup-v2 adapter")
+	ErrAttemptNotAdmitted        = errors.New("Attempt is not eligible for admission")
+	ErrAttemptAlreadyRunning     = errors.New("Stage already has a running Attempt")
+	ErrAttemptLeaseLost          = errors.New("Attempt lease is expired or no longer owned")
+	ErrDuplicateExecutionRef     = errors.New("Temporal Activity execution reference has already been claimed")
 )
 
 const (
-minAttemptLeaseTTL = 10 * time.Second
-maxAttemptLeaseTTL = 5 * time.Minute
+	minAttemptLeaseTTL = 10 * time.Second
+	maxAttemptLeaseTTL = 5 * time.Minute
 )
 
 type AttemptClaimRequest struct {
-Envelope     temporalcontract.WorkflowEnvelope
-Node         temporalcontract.ExecutionNode
-WorkerID     string
-ExecutionRef string
-LeaseTTL     time.Duration
+	Envelope     temporalcontract.WorkflowEnvelope
+	Node         temporalcontract.ExecutionNode
+	WorkerID     string
+	ExecutionRef string
+	LeaseTTL     time.Duration
 }
 
 type AttemptClaim struct {
-AttemptID       string
-JobID           string
-WorkflowID      string
-StageID         string
-StageKey        string
-AttemptNumber   int
-WorkerID        string
-ExecutionRef    string
-ResourceProfile string
-LeaseToken      string `json:"-"`
-LeaseExpiresAt  time.Time
+	AttemptID       string
+	JobID           string
+	WorkflowID      string
+	StageID         string
+	StageKey        string
+	AttemptNumber   int
+	WorkerID        string
+	ExecutionRef    string
+	ResourceProfile string
+	LeaseToken      string `json:"-"`
+	LeaseExpiresAt  time.Time
 }
 
 // String deliberately redacts the bearer lease capability.
 func (c AttemptClaim) String() string {
-return fmt.Sprintf("AttemptClaim{attempt_id:%s, stage_id:%s, attempt_number:%d, lease_token:<redacted>}",
-c.AttemptID, c.StageID, c.AttemptNumber)
+	return fmt.Sprintf("AttemptClaim{attempt_id:%s, stage_id:%s, attempt_number:%d, lease_token:<redacted>}",
+		c.AttemptID, c.StageID, c.AttemptNumber)
 }
 
 func (c AttemptClaim) Format(state fmt.State, verb rune) {
-fmt.Fprint(state, c.String())
+	fmt.Fprint(state, c.String())
 }
 
 // ClaimControlAttempt admits only non-process control Activities.
 func (s *PostgresStore) ClaimControlAttempt(ctx context.Context, request AttemptClaimRequest) (AttemptClaim, error) {
-if request.Node.ResourceProfile != "control" {
-return AttemptClaim{}, ErrCgroupAdmissionRequired
-}
-return s.claimAttempt(ctx, request)
+	if request.Node.ResourceProfile == "" {
+		return AttemptClaim{}, ErrCgroupAdmissionRequired
+	}
+	return s.claimAttempt(ctx, request)
 }
 
 // ClaimProcessAttempt admits only process profiles. The caller must pass the
 // returned lease to AttemptRunner; completion is fenced on its signed cgroup
 // termination receipt and CLEANED scope state.
 func (s *PostgresStore) ClaimProcessAttempt(ctx context.Context, request AttemptClaimRequest) (AttemptClaim, error) {
-if !isProcessResourceProfile(request.Node.ResourceProfile) {
-	return AttemptClaim{}, ErrCgroupAdmissionRequired
+	if !isProcessResourceProfile(request.Node.ResourceProfile) {
+		return AttemptClaim{}, ErrCgroupAdmissionRequired
 	}
 	return s.claimAttempt(ctx, request)
 }
 
 func (s *PostgresStore) claimAttempt(ctx context.Context, request AttemptClaimRequest) (AttemptClaim, error) {
 	if s == nil || s.db == nil {
-return AttemptClaim{}, errors.New("PostgreSQL store is required")
+		return AttemptClaim{}, errors.New("PostgreSQL store is required")
 	}
 	if err := request.Envelope.Validate(); err != nil {
 		return AttemptClaim{}, fmt.Errorf("validate Workflow envelope: %w", err)
@@ -89,7 +89,7 @@ return AttemptClaim{}, errors.New("PostgreSQL store is required")
 	if request.Node.NodeID == "" || request.Node.StageKey == "" || request.Node.Operation == "" {
 		return AttemptClaim{}, errors.New("ExecutionPlan node identity, stage key and operation are required")
 	}
-	if request.Node.ResourceProfile == "" {
+	if request.Node.ResourceProfile != "control" {
 		return AttemptClaim{}, ErrCgroupAdmissionRequired
 	}
 	if strings.TrimSpace(request.WorkerID) == "" || len(request.WorkerID) > 255 ||
@@ -352,7 +352,8 @@ return AttemptClaim{}, errors.New("PostgreSQL store is required")
 	}, nil
 }
 
-// RenewControlAttemptLease extends a live control-Activity lease.
+// RenewControlAttemptLease extends only a live, matching lease. It refuses to
+// renew if a CPU pool becomes enabled or the Job/Stage is no longer runnable.
 func (s *PostgresStore) RenewControlAttemptLease(ctx context.Context, claim AttemptClaim, ttl time.Duration) (time.Time, error) {
 	if err := validateControlClaim(claim); err != nil {
 		return time.Time{}, err
