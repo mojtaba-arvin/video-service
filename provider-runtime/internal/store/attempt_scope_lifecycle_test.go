@@ -71,8 +71,8 @@ func TestRegisterAttemptScopeRejectsControlProfileBeforeDatabaseAccess(t *testin
 	claim.ResourceProfile = "control"
 
 	err = (&PostgresStore{db: db}).RegisterAttemptScope(context.Background(), claim, identity)
-	if err == nil || !strings.Contains(err.Error(), "unsupported process resource profile") {
-		t.Fatalf("expected control profile to be rejected, got %v", err)
+	if !errors.Is(err, ErrCgroupAdmissionRequired) {
+		t.Fatalf("expected control profile to remain outside cgroup admission, got %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
@@ -105,8 +105,6 @@ func TestPersistAttemptTerminationReceiptVerifiesAndAppendsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC()
-
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT state FROM workflow_attempt_scope_ownership").WithArgs(
 		identity.AttemptID, identity.StageID, identity.WorkflowID, identity.JobID,
@@ -122,7 +120,7 @@ func TestPersistAttemptTerminationReceiptVerifiesAndAppendsOnce(t *testing.T) {
 		payload.Outcome, sqlmock.AnyArg(), "worker-key", sqlmock.AnyArg(), sqlmock.AnyArg(),
 		sqlmock.AnyArg(), sqlmock.AnyArg(),
 	).WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectExec("UPDATE workflow_attempt_scope_ownership").WithArgs(now, identity.AttemptID).
+	mock.ExpectExec("UPDATE workflow_attempt_scope_ownership").WithArgs(sqlmock.AnyArg(), identity.AttemptID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
