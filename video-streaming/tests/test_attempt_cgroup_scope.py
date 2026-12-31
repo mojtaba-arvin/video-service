@@ -1,5 +1,6 @@
 """Tests for Attempt-scoped cgroup lifecycle and implicit process wiring."""
 
+import os
 import subprocess
 import sys
 import unittest
@@ -7,6 +8,7 @@ from unittest import mock
 
 from video_streaming import settings
 from video_streaming.execution import attempt_scope
+from video_streaming.execution.cgroup_v2 import AttemptCgroupV2
 from video_streaming.execution.process_control import (
     run_cancellable_process,
     run_streaming_process,
@@ -41,6 +43,31 @@ class FakeAttemptCgroup:
 
 
 class AttemptCgroupScopeTests(unittest.TestCase):
+    def test_native_helper_receives_absolute_command_path(self):
+        scope = AttemptCgroupV2.__new__(AttemptCgroupV2)
+        scope._closed = False
+        scope._sealed = False
+        scope.helper_path = sys.executable
+        scope.path = "/tmp/attempt-cgroup-test"
+        scope._processes = []
+        process = mock.Mock()
+
+        with mock.patch(
+                "video_streaming.execution.cgroup_v2.os.open", return_value=10):
+            with mock.patch("video_streaming.execution.cgroup_v2.os.close"):
+                with mock.patch(
+                        "video_streaming.execution.cgroup_v2.subprocess.Popen",
+                        return_value=process) as popen:
+                    scope.spawn(
+                        ["python3", "-c", "pass"],
+                        env={"PATH": "/usr/bin:/bin"},
+                    )
+
+        command = popen.call_args.args[0]
+        self.assertTrue(os.path.isabs(command[0]))
+        self.assertEqual(command[1:], ["-c", "pass"])
+        self.assertEqual(popen.call_args.kwargs["pass_fds"], (10,))
+
     def test_disabled_scope_does_not_create_a_cgroup(self):
         with mock.patch.object(
                 settings, "ATTEMPT_CGROUP_V2_ENABLED", False):
