@@ -78,7 +78,9 @@ int main(int argc, char **argv) {
 
     child = (pid_t)syscall(SYS_clone3, &args, sizeof(args));
     if (child < 0) {
-        report_admission((int)admission_fd, "REJECTED\n");
+        if (admission_fd >= 0) {
+            report_admission((int)admission_fd, "REJECTED\n");
+        }
         (void)fprintf(stderr, "video-cgroup-exec: atomic cgroup launch failed: %s\n",
                        strerror(errno));
         return 125;
