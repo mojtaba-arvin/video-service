@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -271,6 +272,39 @@ func TestAttemptRunnerAtomicAdmissionIntegration(t *testing.T) {
 	publicKeys := map[string]ed25519.PublicKey{
 		"worker-key-integration": privateKey.Public().(ed25519.PublicKey),
 	}
+	// The native helper is shared with the existing Python worker. Keep the
+	// historical [helper, cgroup_fd, "--", command, ...] invocation working.
+	legacyScopePath := filepath.Join(root, fmt.Sprintf("legacy-compat-%d", time.Now().UnixNano()))
+	if err := os.Mkdir(legacyScopePath, 0755); err != nil {
+		t.Fatalf("create legacy compatibility cgroup: %v", err)
+	}
+	for name, value := range map[string]string{
+		"cpu.max": "80000 100000", "memory.max": "536870912",
+		"memory.swap.max": "0", "memory.oom.group": "1", "pids.max": "8",
+	} {
+		if err := os.WriteFile(filepath.Join(legacyScopePath, name), []byte(value), 0644); err != nil {
+			t.Fatalf("configure legacy compatibility cgroup %s: %v", name, err)
+		}
+	}
+	legacyScope, err := os.Open(legacyScopePath)
+	if err != nil {
+		t.Fatalf("open legacy compatibility cgroup: %v", err)
+	}
+	legacyCommand := exec.Command(helper, "3", "--", "/usr/bin/true")
+	legacyCommand.ExtraFiles = []*os.File{legacyScope}
+	legacyErr := legacyCommand.Run()
+	_ = legacyScope.Close()
+	if legacyErr != nil {
+		t.Fatalf("legacy Python helper invocation failed: %v", legacyErr)
+	}
+	legacyEvents, err := readCgroupKeyValues(filepath.Join(legacyScopePath, "cgroup.events"))
+	if err != nil || legacyEvents["populated"] != 0 {
+		t.Fatalf("legacy helper left its cgroup populated: events=%v err=%v", legacyEvents, err)
+	}
+	if err := os.Remove(legacyScopePath); err != nil {
+		t.Fatalf("remove legacy compatibility cgroup: %v", err)
+	}
+
 	store := newMemoryScopeLifecycleStore()
 	runner, err := NewAttemptRunner(AttemptRunnerConfig{
 		CgroupRoot: root, HelperPath: helper, ReceiptKeyID: "worker-key-integration",
