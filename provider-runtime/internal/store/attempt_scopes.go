@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mojtaba-arvin/video-service/provider-runtime/internal/cgroup"
+	temporalcontract "github.com/mojtaba-arvin/video-service/provider-runtime/internal/temporal"
 )
 
 var (
@@ -58,7 +59,7 @@ func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim cgroup.S
 	if s == nil || s.db == nil {
 		return errors.New("PostgreSQL store is required")
 	}
-	if claim.ResourceProfile == "" || claim.ResourceProfile == "control" {
+	if !isProcessResourceProfile(claim.ResourceProfile) {
 		return ErrCgroupAdmissionRequired
 	}
 	if err := validateAttemptScopeIdentity(identity); err != nil {
@@ -88,20 +89,35 @@ func (s *PostgresStore) RegisterAttemptScope(ctx context.Context, claim cgroup.S
 		return ErrAttemptNotAdmitted
 	}
 
-	var attemptState, leaseHash, leaseOwner string
+	var attemptState, resourceProfile, backend, leaseHash, leaseOwner string
 	var leaseExpiresAt time.Time
 	if err := tx.QueryRowContext(ctx, `
-		SELECT state, lease_token_hash, lease_expires_at, lease_owner
+		SELECT state, resource_profile, execution_backend, lease_token_hash, lease_expires_at, lease_owner
 		FROM workflow_attempts WHERE id = $1 AND stage_id = $2 FOR UPDATE
-	`, claim.AttemptID, claim.StageID).Scan(&attemptState, &leaseHash, &leaseExpiresAt, &leaseOwner); err != nil {
+	`, claim.AttemptID, claim.StageID).Scan(
+		&attemptState, &resourceProfile, &backend, &leaseHash, &leaseExpiresAt, &leaseOwner,
+	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAttemptNotAdmitted
 		}
 		return fmt.Errorf("lock Attempt for scope registration: %w", err)
 	}
-	if attemptState != "RUNNING" || leaseHash != identity.LeaseIdentitySHA256 ||
+	if attemptState != "RUNNING" || resourceProfile != claim.ResourceProfile ||
+		backend != temporalcontract.ExecutionBackend || leaseHash != identity.LeaseIdentitySHA256 ||
 		leaseOwner != identity.WorkerID {
 		return ErrAttemptLeaseLost
+	}
+
+	var workflowState, workflowBackend string
+	var dispatchEnabled bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT state, execution_backend, dispatch_enabled
+		FROM workflow_workflows WHERE id = $1 AND job_id = $2
+	`, claim.WorkflowID, claim.JobID).Scan(&workflowState, &workflowBackend, &dispatchEnabled); err != nil {
+		return ErrAttemptNotAdmitted
+	}
+	if workflowState != "RUNNING" || workflowBackend != temporalcontract.ExecutionBackend || !dispatchEnabled {
+		return ErrAttemptNotAdmitted
 	}
 
 	var jobState, jobWorkflowID string

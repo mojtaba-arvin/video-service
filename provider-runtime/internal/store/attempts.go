@@ -61,11 +61,25 @@ func (c AttemptClaim) Format(state fmt.State, verb rune) {
 	fmt.Fprint(state, c.String())
 }
 
-// ClaimControlAttempt is the PostgreSQL-authoritative, lease-fenced admission
-// path for non-process control Activities only. Process-bearing profiles fail
-// closed until the cgroup-v2 admission/termination receipt adapter is present.
-// CPU capacity pools also fail closed until the Go reservation adapter exists.
+// ClaimControlAttempt admits only non-process control Activities.
 func (s *PostgresStore) ClaimControlAttempt(ctx context.Context, request AttemptClaimRequest) (AttemptClaim, error) {
+	if request.Node.ResourceProfile != "control" {
+		return AttemptClaim{}, ErrCgroupAdmissionRequired
+	}
+	return s.claimAttempt(ctx, request)
+}
+
+// ClaimProcessAttempt admits only process profiles. The caller must pass the
+// returned lease to AttemptRunner; completion is fenced on its signed cgroup
+// termination receipt and CLEANED scope state.
+func (s *PostgresStore) ClaimProcessAttempt(ctx context.Context, request AttemptClaimRequest) (AttemptClaim, error) {
+	if !isProcessResourceProfile(request.Node.ResourceProfile) {
+		return AttemptClaim{}, ErrCgroupAdmissionRequired
+	}
+	return s.claimAttempt(ctx, request)
+}
+
+func (s *PostgresStore) claimAttempt(ctx context.Context, request AttemptClaimRequest) (AttemptClaim, error) {
 	if s == nil || s.db == nil {
 		return AttemptClaim{}, errors.New("PostgreSQL store is required")
 	}
@@ -75,7 +89,7 @@ func (s *PostgresStore) ClaimControlAttempt(ctx context.Context, request Attempt
 	if request.Node.NodeID == "" || request.Node.StageKey == "" || request.Node.Operation == "" {
 		return AttemptClaim{}, errors.New("ExecutionPlan node identity, stage key and operation are required")
 	}
-	if request.Node.ResourceProfile != "control" {
+	if request.Node.ResourceProfile == "" {
 		return AttemptClaim{}, ErrCgroupAdmissionRequired
 	}
 	if strings.TrimSpace(request.WorkerID) == "" || len(request.WorkerID) > 255 ||
@@ -261,11 +275,11 @@ func (s *PostgresStore) ClaimControlAttempt(ctx context.Context, request Attempt
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO workflow_attempts (
 			id, stage_id, attempt_number, state, execution_backend,
-			execution_ref, started_at, artifact_count, metrics_json,
+			execution_ref, resource_profile, started_at, artifact_count, metrics_json,
 			lease_owner, lease_token_hash, lease_expires_at, heartbeat_at
-		) VALUES ($1, $2, $3, 'RUNNING', $4, $5, $6, 0, '{}', $7, $8, $9, $6)
+		) VALUES ($1, $2, $3, 'RUNNING', $4, $5, $6, $7, 0, '{}', $8, $9, $10, $7)
 	`, attemptID, stageID, attemptNumber, temporalcontract.ExecutionBackend,
-		request.ExecutionRef, now, request.WorkerID, leaseTokenHash, expiresAt); err != nil {
+		request.ExecutionRef, request.Node.ResourceProfile, now, request.WorkerID, leaseTokenHash, expiresAt); err != nil {
 		return AttemptClaim{}, fmt.Errorf("insert durable Attempt: %w", err)
 	}
 
@@ -341,12 +355,24 @@ func (s *PostgresStore) ClaimControlAttempt(ctx context.Context, request Attempt
 // RenewControlAttemptLease extends only a live, matching lease. It refuses to
 // renew if a CPU pool becomes enabled or the Job/Stage is no longer runnable.
 func (s *PostgresStore) RenewControlAttemptLease(ctx context.Context, claim AttemptClaim, ttl time.Duration) (time.Time, error) {
+	if err := validateControlClaim(claim); err != nil {
+		return time.Time{}, err
+	}
+	return s.renewAttemptLease(ctx, claim, ttl, false)
+}
+
+// RenewProcessAttemptLease extends a process lease only while its registered
+// cgroup scope remains in REGISTERED state.
+func (s *PostgresStore) RenewProcessAttemptLease(ctx context.Context, claim AttemptClaim, ttl time.Duration) (time.Time, error) {
+	if err := validateProcessClaim(claim); err != nil {
+		return time.Time{}, err
+	}
+	return s.renewAttemptLease(ctx, claim, ttl, true)
+}
+
+func (s *PostgresStore) renewAttemptLease(ctx context.Context, claim AttemptClaim, ttl time.Duration, requireScope bool) (time.Time, error) {
 	if s == nil || s.db == nil {
 		return time.Time{}, errors.New("PostgreSQL store is required")
-	}
-	if claim.ResourceProfile != "control" || claim.LeaseToken == "" ||
-		claim.AttemptID == "" || claim.StageID == "" || claim.WorkerID == "" {
-		return time.Time{}, ErrAttemptLeaseLost
 	}
 	if ttl < minAttemptLeaseTTL || ttl > maxAttemptLeaseTTL {
 		return time.Time{}, fmt.Errorf("Attempt lease TTL must be between %s and %s", minAttemptLeaseTTL, maxAttemptLeaseTTL)
@@ -386,14 +412,14 @@ func (s *PostgresStore) RenewControlAttemptLease(ctx context.Context, claim Atte
 	`, claim.StageID, claim.WorkflowID, claim.JobID).Scan(&stageState, &workflowState, &jobState); err != nil {
 		return time.Time{}, ErrAttemptLeaseLost
 	}
-	var attemptState, storedHash string
+	var attemptState, storedHash, storedProfile string
 	var storedExpiry time.Time
 	if err := tx.QueryRowContext(ctx, `
-		SELECT state, lease_token_hash, lease_expires_at
+		SELECT state, lease_token_hash, lease_expires_at, resource_profile
 		FROM workflow_attempts
 		WHERE id = $1 AND stage_id = $2
 		FOR UPDATE
-	`, claim.AttemptID, claim.StageID).Scan(&attemptState, &storedHash, &storedExpiry); err != nil {
+	`, claim.AttemptID, claim.StageID).Scan(&attemptState, &storedHash, &storedExpiry, &storedProfile); err != nil {
 		return time.Time{}, ErrAttemptLeaseLost
 	}
 	var lockedJobState string
@@ -402,10 +428,20 @@ func (s *PostgresStore) RenewControlAttemptLease(ctx context.Context, claim Atte
 	`, claim.JobID).Scan(&lockedJobState); err != nil {
 		return time.Time{}, ErrAttemptLeaseLost
 	}
+	if requireScope {
+		var scopeState string
+		if err := tx.QueryRowContext(ctx, `
+			SELECT state FROM workflow_attempt_scope_ownership
+			WHERE attempt_id = $1 AND worker_id = $2 AND lease_identity_sha256 = $3
+			FOR UPDATE
+		`, claim.AttemptID, claim.WorkerID, hashLeaseToken(claim.LeaseToken)).Scan(&scopeState); err != nil || scopeState != "REGISTERED" {
+			return time.Time{}, ErrAttemptLeaseLost
+		}
+	}
 	if stageState != "PROCESSING" || workflowState != "RUNNING" ||
 		jobState != "RUNNING" || lockedJobState != "RUNNING" ||
 		attemptState != "RUNNING" || !storedExpiry.After(now) ||
-		storedHash != hashLeaseToken(claim.LeaseToken) {
+		storedHash != hashLeaseToken(claim.LeaseToken) || storedProfile != claim.ResourceProfile {
 		return time.Time{}, ErrAttemptLeaseLost
 	}
 	result, err := tx.ExecContext(ctx, `
@@ -430,4 +466,13 @@ func (s *PostgresStore) RenewControlAttemptLease(ctx context.Context, claim Atte
 func hashLeaseToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+func isProcessResourceProfile(profile string) bool {
+	switch profile {
+	case "probe", "thumbnail", "package", "transcode", "upload":
+		return true
+	default:
+		return false
+	}
 }
