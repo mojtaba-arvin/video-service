@@ -165,11 +165,12 @@ def authorize_tenant_storage_request(principal, request, settings=None):
             if output.get("create_bucket", False):
                 raise AuthorizationError("Resource not found or access denied")
             authorize_tenant_storage_reference(
-                principal, output.get("bucket"), output.get("key"), "output"
+                principal, output.get("bucket"), output.get("key"), "output",
+                settings=settings,
             )
 
 
-def authorize_tenant_storage_plan(principal, execution_plan):
+def authorize_tenant_storage_plan(principal, execution_plan, settings=None):
     """Re-check every storage-bearing plan node at the shared submission boundary."""
     if not isinstance(execution_plan, dict):
         raise ValueError("execution_plan must be an object")
@@ -205,7 +206,8 @@ def authorize_tenant_storage_plan(principal, execution_plan):
                 raise AuthorizationError("Resource not found or access denied")
             if watermark_key:
                 authorize_tenant_storage_reference(
-                    principal, watermark_bucket, watermark_key, "output"
+                    principal, watermark_bucket, watermark_key, "output",
+                    settings=settings,
                 )
 
         if any(name in parameters for name in (
@@ -233,11 +235,12 @@ def authorize_tenant_storage_plan(principal, execution_plan):
             if operation == "video.output.bucket.check" and has_bucket and not has_key:
                 authorize_tenant_storage_reference(
                     principal, parameters["bucket"], None, "output",
-                    allow_bucket_only=True,
+                    allow_bucket_only=True, settings=settings,
                 )
             elif has_bucket and has_key:
                 authorize_tenant_storage_reference(
-                    principal, parameters["bucket"], parameters["key"], "output"
+                    principal, parameters["bucket"], parameters["key"], "output",
+                    settings=settings,
                 )
             else:
                 raise AuthorizationError("Resource not found or access denied")
