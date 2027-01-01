@@ -28,7 +28,7 @@ from video_streaming.workflows.pareto_planner import (
     PlanOutputsError,
     build_plan_outputs_v3,
 )
-from video_streaming.workflows.repository import get_workflow_repository
+from video_streaming.workflows.service import get_workflow_repository
 from video_streaming.workflows.worker_capability_registry import (
     load_verified_runtime_capabilities,
 )
