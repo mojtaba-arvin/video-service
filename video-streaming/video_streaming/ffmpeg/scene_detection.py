@@ -226,6 +226,12 @@ def validate_scene_analysis_result(
     for raw in raw_shots:
         if not isinstance(raw, dict) or set(raw) != shot_fields:
             raise SceneDetectionError("scene analysis contains an invalid shot record")
+        for field in ("start_ms", "end_ms"):
+            value = raw[field]
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise SceneDetectionError(
+                    f"scene analysis shot {field} must be an integer timestamp"
+                )
         shot = SceneAnalysisShot(**raw)
         if (
             not isinstance(shot.shot_id, str)
