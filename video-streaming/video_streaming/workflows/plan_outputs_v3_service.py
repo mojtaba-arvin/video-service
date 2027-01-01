@@ -19,6 +19,7 @@ from video_streaming.ffmpeg.scene_detection import (
     validate_scene_analysis_result,
 )
 from video_streaming.workflows.application import authorize_tenant_storage_reference
+from video_streaming.security import AuthorizationError, require_scope
 from video_streaming.workflows.domain import (
     IdempotencyConflict,
     TenantQuotaPolicyMissing,
@@ -216,11 +217,13 @@ class PlanOutputsV3ApplicationService:
 
     @staticmethod
     def _require_scope(principal, scope):
-        scopes = getattr(principal, "scopes", ()) or ()
-        if scope not in set(scopes):
+        try:
+            require_scope(principal, scope)
+        except AuthorizationError as exc:
             raise PlanOutputsV3ServiceError(
-                "PERMISSION_DENIED", f"required scope is missing: {scope}"
-            )
+                "PERMISSION_DENIED",
+                "caller is not authorized for PlanOutputs v3",
+            ) from exc
 
     @staticmethod
     def _scoped_request_key(principal, request_key):
