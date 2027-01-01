@@ -17408,44 +17408,32 @@ class WorkflowRepository:
             return {"artifact_id": artifact_id, "created": True}
 
     def persist_plan_outputs_v3(
-        self, tenant_id, source_ref_sha256, request_key, request_hash, document
+        self, tenant_id, source_ref_sha256, request_key, request_hash,
+        document, enforce_rate_limit=False
     ):
-        """Persist a validated v3 document once for one tenant/source/request tuple.
-
-        Raw source object references are deliberately not stored. The caller
-        supplies a SHA-256 digest of the canonical, tenant-authorized object
-        reference and a digest of the normalized request preferences.
-        """
         from .pareto_planner import validate_plan_outputs_v3
+        from .domain import TenantQuotaPolicyMissing, TenantSubmissionRateExceeded
 
-        if not isinstance(tenant_id, str) or not tenant_id.strip() or len(tenant_id) > 255:
-            raise ValueError("tenant_id must contain 1 to 255 characters")
-        if not isinstance(source_ref_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", source_ref_sha256):
-            raise ValueError("source_ref_sha256 must be a lowercase SHA-256 digest")
-        if not isinstance(request_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", request_hash):
-            raise ValueError("request_hash must be a lowercase SHA-256 digest")
-        if not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", request_key):
-            raise ValueError("request_key must contain 1 to 128 safe ASCII characters")
-        now_unix = int(datetime.now(timezone.utc).timestamp())
-        accepted = validate_plan_outputs_v3(document, now_unix=now_unix)
-        plan_digest = accepted["plan_digest"]
-        model_version = accepted.get("model_version")
-        if not isinstance(model_version, str) or not model_version.strip() or len(model_version) > 64:
-            raise ValueError("PlanOutputs v3 model_version is invalid")
-        profile_evidence = [
-            {
-                "plan_id": plan["plan_id"],
-                "profile_id": plan["profile_id"],
-                "evidence": deepcopy(plan["profile_evidence"]),
-            }
-            for plan in accepted["plans"]
-        ]
-        price_card_versions = {
-            value
-            for plan in accepted["plans"]
-            for key, value in (plan.get("tco") or {}).items()
-            if key.endswith("_version") and isinstance(value, str) and value.strip()
-        }
+        if (
+            not isinstance(tenant_id, str) or not tenant_id.strip()
+            or not isinstance(source_ref_sha256, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", source_ref_sha256)
+            or not isinstance(request_key, str)
+            or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", request_key)
+            or not isinstance(request_hash, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", request_hash)
+            or not isinstance(enforce_rate_limit, bool)
+        ):
+            raise ValueError("PlanOutputs v3 persistence identity is invalid")
+
+        def replay_snapshot(record):
+            if record.request_hash != request_hash:
+                raise IdempotencyConflict(
+                    "PlanOutputs v3 request identity was reused with different inputs"
+                )
+            snapshot = self._plan_outputs_v3_snapshot(record)
+            snapshot["created"] = False
+            return snapshot
 
         try:
             with self._session.begin() as session:
@@ -17457,11 +17445,65 @@ class WorkflowRepository:
                     ).with_for_update()
                 ).scalar_one_or_none()
                 if existing is not None:
-                    if existing.request_hash != request_hash or existing.plan_digest != plan_digest:
-                        raise IdempotencyConflict(
-                            "PlanOutputs v3 request identity already resolves to different input or plan content"
+                    return replay_snapshot(existing)
+
+                if enforce_rate_limit:
+                    quota_policy = session.execute(
+                        select(TenantJobQuotaPolicyRecord).where(
+                            TenantJobQuotaPolicyRecord.tenant_id == tenant_id
+                        ).with_for_update()
+                    ).scalar_one_or_none()
+                    if quota_policy is None:
+                        raise TenantQuotaPolicyMissing(
+                            "tenant submission quota policy is not configured"
                         )
-                    return self._plan_outputs_v3_snapshot(existing)
+                    now = datetime.now(timezone.utc)
+                    window_start = now - timedelta(seconds=60)
+                    recent_jobs = session.execute(
+                        select(func.count()).select_from(JobRecord).where(
+                            JobRecord.owner_tenant_id == tenant_id,
+                            JobRecord.created_at >= window_start,
+                        )
+                    ).scalar_one()
+                    recent_plans = session.execute(
+                        select(func.count()).select_from(PlanOutputsV3Record).where(
+                            PlanOutputsV3Record.tenant_id == tenant_id,
+                            PlanOutputsV3Record.created_at >= window_start,
+                        )
+                    ).scalar_one()
+                    if recent_jobs + recent_plans >= quota_policy.max_submissions_per_minute:
+                        raise TenantSubmissionRateExceeded(
+                            "tenant submission rate limit has been reached"
+                        )
+                    # Recheck after acquiring the tenant quota lock so concurrent
+                    # identical requests replay the winner instead of consuming quota.
+                    existing = session.execute(
+                        select(PlanOutputsV3Record).where(
+                            PlanOutputsV3Record.tenant_id == tenant_id,
+                            PlanOutputsV3Record.source_ref_sha256 == source_ref_sha256,
+                            PlanOutputsV3Record.request_key == request_key,
+                        ).with_for_update()
+                    ).scalar_one_or_none()
+                    if existing is not None:
+                        return replay_snapshot(existing)
+
+                now_unix = int(datetime.now(timezone.utc).timestamp())
+                accepted = validate_plan_outputs_v3(document, now_unix=now_unix)
+                plan_digest = accepted["plan_digest"]
+                profile_evidence = [
+                    {
+                        "plan_id": plan["plan_id"],
+                        "profile_id": plan["profile_id"],
+                        "evidence": deepcopy(plan["profile_evidence"]),
+                    }
+                    for plan in accepted["plans"]
+                ]
+                price_card_versions = sorted({
+                    value
+                    for plan in accepted["plans"]
+                    for key, value in (plan.get("tco") or {}).items()
+                    if key.endswith("_version") and isinstance(value, str) and value.strip()
+                })
                 record = PlanOutputsV3Record(
                     id=str(uuid.uuid4()),
                     schema_version=3,
@@ -17470,25 +17512,25 @@ class WorkflowRepository:
                     request_key=request_key,
                     request_hash=request_hash,
                     plan_digest=plan_digest,
-                    model_version=model_version,
+                    model_version=accepted["model_version"],
                     profile_evidence_json=profile_evidence,
-                    price_card_versions_json=sorted(price_card_versions),
+                    price_card_versions_json=price_card_versions,
                     document_json=accepted,
                 )
                 session.add(record)
                 session.flush()
-                return self._plan_outputs_v3_snapshot(record)
+                snapshot = self._plan_outputs_v3_snapshot(record)
+                snapshot["created"] = True
+                return snapshot
         except IntegrityError:
             existing = self.get_plan_outputs_v3_by_request(
                 tenant_id, source_ref_sha256, request_key
             )
             if existing is None:
                 raise
-            if (
-                existing["request_hash"] == request_hash
-                and existing["plan_digest"] == plan_digest
-            ):
-                return existing
-            raise IdempotencyConflict(
-                "concurrent PlanOutputs v3 request resolved to different content"
-            ) from None
+            if existing["request_hash"] != request_hash:
+                raise IdempotencyConflict(
+                    "PlanOutputs v3 request identity was reused with different inputs"
+                ) from None
+            existing["created"] = False
+            return existing
