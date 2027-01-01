@@ -1141,6 +1141,45 @@ def _reject_plan_outputs_update(mapper, connection, target):
     raise ValueError("accepted PlanOutputs v2 documents are immutable")
 
 
+class PlanOutputsV3Record(Base):
+    """Immutable, tenant-scoped Pareto plans, keyed by source and request identity."""
+
+    __tablename__ = "workflow_plan_outputs_v3"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "source_ref_sha256", "request_key",
+            name="uq_workflow_plan_outputs_v3_request",
+        ),
+        CheckConstraint("schema_version = 3", name="ck_workflow_plan_outputs_v3_schema_version"),
+        CheckConstraint("length(source_ref_sha256) = 64", name="ck_workflow_plan_outputs_v3_source_sha256"),
+        CheckConstraint("length(request_hash) = 64", name="ck_workflow_plan_outputs_v3_request_hash"),
+        CheckConstraint("length(plan_digest) = 64", name="ck_workflow_plan_outputs_v3_plan_digest"),
+    )
+
+    id = Column(String(36), primary_key=True)
+    schema_version = Column(Integer, nullable=False, default=3)
+    tenant_id = Column(String(255), nullable=False)
+    source_ref_sha256 = Column(String(64), nullable=False)
+    request_key = Column(String(128), nullable=False)
+    request_hash = Column(String(64), nullable=False)
+    plan_digest = Column(String(64), nullable=False)
+    model_version = Column(String(64), nullable=False)
+    profile_evidence_json = Column(JSON, nullable=False)
+    price_card_versions_json = Column(JSON, nullable=False)
+    document_json = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+@event.listens_for(PlanOutputsV3Record, "before_update")
+def _reject_plan_outputs_v3_update(mapper, connection, target):
+    raise ValueError("accepted PlanOutputs v3 documents are immutable")
+
+
+@event.listens_for(PlanOutputsV3Record, "before_delete")
+def _reject_plan_outputs_v3_delete(mapper, connection, target):
+    raise ValueError("accepted PlanOutputs v3 documents are immutable")
+
+
 class WorkflowRecord(Base):
     __tablename__ = "workflow_workflows"
     __table_args__ = (
@@ -16983,3 +17022,148 @@ class WorkflowRepository:
                     } for item in artifacts],
                 })
             return snapshot
+
+
+    @staticmethod
+    def _plan_outputs_v3_snapshot(record):
+        from .pareto_planner import validate_plan_outputs_v3
+
+        document = validate_plan_outputs_v3(record.document_json)
+        if (
+            record.schema_version != 3
+            or record.plan_digest != document.get("plan_digest")
+        ):
+            raise IdempotencyConflict("persisted PlanOutputs v3 digest does not match its document")
+        return {
+            "id": record.id,
+            "schema_version": record.schema_version,
+            "tenant_id": record.tenant_id,
+            "source_ref_sha256": record.source_ref_sha256,
+            "request_key": record.request_key,
+            "request_hash": record.request_hash,
+            "plan_digest": record.plan_digest,
+            "model_version": record.model_version,
+            "profile_evidence": deepcopy(record.profile_evidence_json),
+            "price_card_versions": deepcopy(record.price_card_versions_json),
+            "document": document,
+            "created_at": record.created_at.isoformat(),
+        }
+
+    def get_plan_outputs_v3(self, record_id, tenant_id):
+        """Read one immutable PlanOutputs v3 record within its tenant boundary."""
+        if not isinstance(record_id, str) or not record_id:
+            raise ValueError("record_id is required")
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise ValueError("tenant_id is required")
+        with self._session() as session:
+            record = session.execute(
+                select(PlanOutputsV3Record).where(
+                    PlanOutputsV3Record.id == record_id,
+                    PlanOutputsV3Record.tenant_id == tenant_id,
+                )
+            ).scalar_one_or_none()
+            if record is None:
+                return None
+            return self._plan_outputs_v3_snapshot(record)
+
+    def get_plan_outputs_v3_by_request(
+        self, tenant_id, source_ref_sha256, request_key
+    ):
+        """Read a plan by its tenant/source/request idempotency identity."""
+        with self._session() as session:
+            record = session.execute(
+                select(PlanOutputsV3Record).where(
+                    PlanOutputsV3Record.tenant_id == tenant_id,
+                    PlanOutputsV3Record.source_ref_sha256 == source_ref_sha256,
+                    PlanOutputsV3Record.request_key == request_key,
+                )
+            ).scalar_one_or_none()
+            if record is None:
+                return None
+            return self._plan_outputs_v3_snapshot(record)
+
+    def persist_plan_outputs_v3(
+        self, tenant_id, source_ref_sha256, request_key, request_hash, document
+    ):
+        """Persist a validated v3 document once for one tenant/source/request tuple.
+
+        Raw source object references are deliberately not stored. The caller
+        supplies a SHA-256 digest of the canonical, tenant-authorized object
+        reference and a digest of the normalized request preferences.
+        """
+        from .pareto_planner import validate_plan_outputs_v3
+
+        if not isinstance(tenant_id, str) or not tenant_id.strip() or len(tenant_id) > 255:
+            raise ValueError("tenant_id must contain 1 to 255 characters")
+        if not isinstance(source_ref_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", source_ref_sha256):
+            raise ValueError("source_ref_sha256 must be a lowercase SHA-256 digest")
+        if not isinstance(request_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", request_hash):
+            raise ValueError("request_hash must be a lowercase SHA-256 digest")
+        if not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", request_key):
+            raise ValueError("request_key must contain 1 to 128 safe ASCII characters")
+        accepted = validate_plan_outputs_v3(document)
+        plan_digest = accepted["plan_digest"]
+        model_version = accepted.get("model_version")
+        if not isinstance(model_version, str) or not model_version.strip() or len(model_version) > 64:
+            raise ValueError("PlanOutputs v3 model_version is invalid")
+        profile_evidence = []
+        price_card_versions = set()
+        for plan in accepted["plans"]:
+            profile_evidence.append({
+                "plan_id": plan["plan_id"],
+                "profile_id": plan.get("profile_id"),
+                "profile_evidence_id": plan.get("profile_evidence_id"),
+                "image_identity": plan.get("image_identity"),
+                "encoder": plan.get("encoder"),
+                "execution_path": plan.get("execution_path"),
+            })
+            tco = plan.get("tco") if isinstance(plan.get("tco"), dict) else {}
+            for key, value in tco.items():
+                if key.endswith("_version") and isinstance(value, str) and value.strip():
+                    price_card_versions.add(value)
+
+        try:
+            with self._session.begin() as session:
+                existing = session.execute(
+                    select(PlanOutputsV3Record).where(
+                        PlanOutputsV3Record.tenant_id == tenant_id,
+                        PlanOutputsV3Record.source_ref_sha256 == source_ref_sha256,
+                        PlanOutputsV3Record.request_key == request_key,
+                    ).with_for_update()
+                ).scalar_one_or_none()
+                if existing is not None:
+                    if existing.request_hash != request_hash or existing.plan_digest != plan_digest:
+                        raise IdempotencyConflict(
+                            "PlanOutputs v3 request identity already resolves to different input or plan content"
+                        )
+                    return self._plan_outputs_v3_snapshot(existing)
+                record = PlanOutputsV3Record(
+                    id=str(uuid.uuid4()),
+                    schema_version=3,
+                    tenant_id=tenant_id,
+                    source_ref_sha256=source_ref_sha256,
+                    request_key=request_key,
+                    request_hash=request_hash,
+                    plan_digest=plan_digest,
+                    model_version=model_version,
+                    profile_evidence_json=profile_evidence,
+                    price_card_versions_json=sorted(price_card_versions),
+                    document_json=accepted,
+                )
+                session.add(record)
+                session.flush()
+                return self._plan_outputs_v3_snapshot(record)
+        except IntegrityError:
+            existing = self.get_plan_outputs_v3_by_request(
+                tenant_id, source_ref_sha256, request_key
+            )
+            if existing is None:
+                raise
+            if (
+                existing["request_hash"] == request_hash
+                and existing["plan_digest"] == plan_digest
+            ):
+                return existing
+            raise IdempotencyConflict(
+                "concurrent PlanOutputs v3 request resolved to different content"
+            ) from None
