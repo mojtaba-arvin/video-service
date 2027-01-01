@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import re
+import time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -131,81 +132,130 @@ def validate_shots(shots, source_duration_ms):
     return normalized
 
 
-def _verified_profile(profiles, encoder, image_identity):
-    matches = [
-        item for item in profiles
-        if isinstance(item, dict)
-        and item.get("encoder") == encoder
-        and item.get("status") == "verified"
-        and item.get("enabled") is True
-        and item.get("image_identity") == image_identity
-        and isinstance(item.get("smoke_test_id"), str)
-        and _SHA256.fullmatch(item["smoke_test_id"])
-    ]
-    if len(matches) != 1:
-        return None
-    profile = matches[0]
-    if profile.get("path") not in ("software", "hardware"):
-        return None
-    if profile["path"] == "hardware":
-        hardware_class = profile.get("hardware_class")
-        if hardware_class is not None and (
-            not isinstance(hardware_class, str) or not hardware_class.strip()
-            or len(hardware_class) > 128
+def _verified_profile(profiles, encoder, image_identity, now_unix):
+    matches = []
+    pixel_formats = {
+        "yuv420p": (8, "4:2:0"),
+        "yuv422p": (8, "4:2:2"),
+        "yuv444p": (8, "4:4:4"),
+        "yuv420p10le": (10, "4:2:0"),
+        "yuv422p10le": (10, "4:2:2"),
+        "yuv444p10le": (10, "4:4:4"),
+        "yuv420p12le": (12, "4:2:0"),
+        "yuv422p12le": (12, "4:2:2"),
+        "yuv444p12le": (12, "4:4:4"),
+    }
+    for item in profiles:
+        if not isinstance(item, dict):
+            continue
+        if (
+            item.get("encoder") != encoder
+            or item.get("status") != "verified"
+            or item.get("enabled") is not True
+            or item.get("image_identity") != image_identity
         ):
-            return None
-        measured_gpu_rate = profile.get("gpu_seconds_per_minute")
-        if measured_gpu_rate is not None:
-            try:
-                _decimal(
-                    measured_gpu_rate, "gpu_seconds_per_minute",
-                    Decimal("0.000001"),
-                )
-            except PlanOutputsError:
-                return None
-        evidence_id = profile.get("hardware_evidence_id")
-        if evidence_id is not None and (
-            not isinstance(evidence_id, str) or not _SHA256.fullmatch(evidence_id)
+            continue
+        smoke_id = item.get("smoke_test_id")
+        smoke_digest = item.get("smoke_evidence_sha256")
+        created = item.get("smoke_evidence_created_at_unix")
+        expires = item.get("smoke_evidence_expires_at_unix")
+        if (
+            not isinstance(smoke_id, str) or not _SHA256.fullmatch(smoke_id)
+            or not isinstance(smoke_digest, str) or not _SHA256.fullmatch(smoke_digest)
+            or isinstance(created, bool) or not isinstance(created, int) or created <= 0
+            or isinstance(expires, bool) or not isinstance(expires, int)
+            or expires <= created or expires - created > 3600
+            or created > now_unix or expires <= now_unix
         ):
-            return None
-        price_card_version = profile.get("price_card_version")
-        if price_card_version is not None and (
-            not isinstance(price_card_version, str) or not price_card_version.strip()
-            or len(price_card_version) > 64
+            continue
+        if (
+            not isinstance(item.get("ffmpeg_version"), str)
+            or not item["ffmpeg_version"].strip()
+            or len(item["ffmpeg_version"]) > 128
+            or not isinstance(item.get("encoder_version"), str)
+            or not item["encoder_version"].strip()
+            or len(item["encoder_version"]) > 128
+            or item.get("packaging") not in ("hls", "dash", "cmaf")
         ):
-            return None
-    expected_codec = {
-        "av1_nvenc": "av1",
-        "libsvtav1": "av1",
-        "hevc_nvenc": "hevc",
-    }.get(encoder)
-    if expected_codec is None or profile.get("codec_family") != expected_codec:
-        return None
-    for field in ("width", "height", "base_kbps"):
-        value = profile.get(field)
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            return None
-    if profile["width"] % 2 or profile["height"] % 2:
-        return None
-    try:
-        _decimal(profile.get("cpu_seconds_per_minute"), "cpu_seconds_per_minute", Decimal("0.000001"))
-    except PlanOutputsError:
-        return None
-    profile_id = profile.get("profile_id")
-    if not isinstance(profile_id, str) or not profile_id or len(profile_id) > 128:
-        return None
-    preset = profile.get("preset")
-    if not isinstance(preset, str) or not preset or len(preset) > 32:
-        return None
-    return profile
+            continue
+        pixel = item.get("pixel_format")
+        bit_depth = item.get("bit_depth")
+        chroma = item.get("chroma")
+        if (
+            pixel not in pixel_formats
+            or isinstance(bit_depth, bool) or not isinstance(bit_depth, int)
+            or pixel_formats[pixel] != (bit_depth, chroma)
+        ):
+            continue
+        path = item.get("path")
+        if path not in ("software", "hardware"):
+            continue
+        if path == "hardware":
+            if any(
+                not isinstance(item.get(field), str)
+                or not item[field].strip() or len(item[field]) > 128
+                for field in ("hardware_class", "device_identity", "driver_version", "runtime_version")
+            ):
+                continue
+        elif any(item.get(field) not in (None, "") for field in (
+            "hardware_class", "device_identity", "driver_version", "runtime_version"
+        )):
+            continue
+        expected_codec = {
+            "av1_nvenc": "av1",
+            "libsvtav1": "av1",
+            "hevc_nvenc": "hevc",
+        }.get(encoder)
+        if expected_codec is None or item.get("codec_family") != expected_codec:
+            continue
+        valid = True
+        for field in ("width", "height", "base_kbps"):
+            value = item.get(field)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                valid = False
+                break
+        if not valid or item["width"] % 2 or item["height"] % 2:
+            continue
+        try:
+            _decimal(item.get("cpu_seconds_per_minute"), "cpu_seconds_per_minute", Decimal("0.000001"))
+        except PlanOutputsError:
+            continue
+        profile_id = item.get("profile_id")
+        preset = item.get("preset")
+        if not isinstance(profile_id, str) or not profile_id or len(profile_id) > 128:
+            continue
+        if not isinstance(preset, str) or not preset or len(preset) > 32:
+            continue
+        if path == "hardware":
+            hardware_class = item.get("hardware_class")
+            measured_gpu_rate = item.get("gpu_seconds_per_minute")
+            if measured_gpu_rate is not None:
+                try:
+                    _decimal(measured_gpu_rate, "gpu_seconds_per_minute", Decimal("0.000001"))
+                except PlanOutputsError:
+                    continue
+            evidence_id = item.get("hardware_evidence_id")
+            if evidence_id is not None and (
+                not isinstance(evidence_id, str) or not _SHA256.fullmatch(evidence_id)
+            ):
+                continue
+            price_card_version = item.get("price_card_version")
+            if price_card_version is not None and (
+                not isinstance(price_card_version, str) or not price_card_version.strip()
+                or len(price_card_version) > 64
+            ):
+                continue
+            if not hardware_class:
+                continue
+        matches.append(item)
+    return matches[0] if len(matches) == 1 else None
 
-
-def _choose_profiles(profiles, image_identity):
+def _choose_profiles(profiles, image_identity, now_unix):
     speed = (
-        _verified_profile(profiles, "av1_nvenc", image_identity)
-        or _verified_profile(profiles, "hevc_nvenc", image_identity)
+        _verified_profile(profiles, "av1_nvenc", image_identity, now_unix)
+        or _verified_profile(profiles, "hevc_nvenc", image_identity, now_unix)
     )
-    storage = _verified_profile(profiles, "libsvtav1", image_identity)
+    storage = _verified_profile(profiles, "libsvtav1", image_identity, now_unix)
     if speed is None:
         raise PlanOutputsError(
             "speed_optimized requires a verified enabled av1_nvenc or hevc_nvenc profile"
@@ -435,7 +485,7 @@ def _build_plan(plan_type, profile, shots, cost_model):
 
 
 def build_plan_outputs_v3(
-    shots, source_duration_ms, profiles, image_identity, cost_model,
+    shots, source_duration_ms, profiles, image_identity, cost_model, now_unix=None,
 ):
     """Build the two immutable Pareto alternatives from exact verified profiles."""
     if not isinstance(image_identity, str) or not _IMAGE.fullmatch(image_identity):
@@ -443,7 +493,11 @@ def build_plan_outputs_v3(
     normalized_shots = validate_shots(shots, source_duration_ms)
     if not isinstance(profiles, list) or len(profiles) > 64:
         raise PlanOutputsError("profiles must be a list of at most 64 entries")
-    speed_profile, storage_profile = _choose_profiles(profiles, image_identity)
+    if now_unix is None:
+        now_unix = int(time.time())
+    if isinstance(now_unix, bool) or not isinstance(now_unix, int) or now_unix <= 0:
+        raise PlanOutputsError("now_unix must be a positive Unix timestamp")
+    speed_profile, storage_profile = _choose_profiles(profiles, image_identity, now_unix)
     speed = _build_plan("speed_optimized", speed_profile, normalized_shots, cost_model)
     storage = _build_plan("storage_optimized", storage_profile, normalized_shots, cost_model)
 
