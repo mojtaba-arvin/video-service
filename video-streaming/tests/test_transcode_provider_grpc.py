@@ -8,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from video_streaming.security import AuthorizationError
+
 try:
     import grpc
     from video_streaming.grpc.protos import (
@@ -126,6 +128,7 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         }
         self.assertEqual(methods, {
             "GetCapabilities",
+            "PlanOutputsV3",
             "SubmitTranscode",
             "GetTranscodeStatus",
             "CancelTranscode",
