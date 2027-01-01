@@ -282,7 +282,8 @@ func eligible(profile Profile, request Request) bool {
 	if !profile.Enabled || profile.Status == StatusCandidate || profile.Status == StatusUnsupported || profile.ImageIdentity != request.ImageIdentity {
 		return false
 	}
-	if profile.Status != StatusCandidate && profile.Status != StatusUnsupported && profile.SmokeEvidenceExpiresAtUnix <= request.NowUnix {
+	if profile.Status != StatusCandidate && profile.Status != StatusUnsupported &&
+		(profile.SmokeEvidenceCreatedAtUnix > request.NowUnix || profile.SmokeEvidenceExpiresAtUnix <= request.NowUnix) {
 		return false
 	}
 	if request.FFmpegVersion != "" && profile.FFmpegVersion != request.FFmpegVersion ||
