@@ -4,7 +4,7 @@ from pathlib import Path
 
 from video_streaming.workflows.pareto_planner import (
     PlanOutputsError,
-    build_plan_outputs_v3,
+    build_plan_outputs_v3 as _build_plan_outputs_v3,
     validate_plan_outputs_v3,
     validate_shots,
 )
@@ -76,6 +76,14 @@ COSTS = {
     "storage_cost_per_gb_month": "0.023",
     "cdn_egress_cost_per_gb": "0.08",
 }
+
+
+NOW = 1900000001
+
+
+def build_plan_outputs_v3(*args, **kwargs):
+    kwargs.setdefault("now_unix", NOW)
+    return _build_plan_outputs_v3(*args, **kwargs)
 
 
 class ParetoPlannerTests(unittest.TestCase):
@@ -230,7 +238,7 @@ class ParetoPlannerTests(unittest.TestCase):
             profiles = [{**profile, **mutation} for profile in PROFILES]
             with self.assertRaises(PlanOutputsError):
                 build_plan_outputs_v3(
-                    SHOTS, 30000, profiles, IMAGE, COSTS, now_unix=1900000001,
+                    SHOTS, 30000, profiles, IMAGE, COSTS, now_unix=1900003600,
                 )
 
     def test_verified_profile_requires_exact_smoke_toolchain_and_path_evidence(self):
