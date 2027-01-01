@@ -9,7 +9,6 @@ evidence for the exact immutable image and FFmpeg build.
 from __future__ import annotations
 
 import json
-import os
 import platform
 import re
 import stat
@@ -23,7 +22,6 @@ from video_streaming.workflows.worker_capability_registry import (
 
 _MAX_REGISTRY_BYTES = 1_048_576
 _MAX_REGISTRY_AGE_SECONDS = 3600
-_MAX_HEARTBEAT_AGE_SECONDS = 120
 _MAX_PROFILES = 64
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _IMAGE_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -65,7 +63,9 @@ def load_verified_planner_profiles(config=None, now_unix=None):
         if not isinstance(document, dict) or document.get("schema_version") != 1:
             return []
         ffmpeg_version = _current_ffmpeg_version(config=config)
-        architecture = platform.machine()
+        architecture = getattr(
+            config, "PLAN_OUTPUTS_V3_WORKER_ARCHITECTURE", ""
+        ) or platform.machine()
         if (
             document.get("image_identity") != image_identity
             or document.get("ffmpeg_version") != ffmpeg_version
@@ -74,16 +74,13 @@ def load_verified_planner_profiles(config=None, now_unix=None):
             return []
         now = int(time.time() if now_unix is None else now_unix)
         generated = document.get("generated_at_unix")
-        heartbeat = document.get("last_heartbeat_unix")
         expires = document.get("expires_at_unix")
-        for value in (generated, heartbeat, expires):
+        for value in (generated, expires):
             if isinstance(value, bool) or not isinstance(value, int):
                 return []
         if (
             generated <= 0 or generated > now
             or now - generated > _MAX_REGISTRY_AGE_SECONDS
-            or heartbeat < generated or heartbeat > now
-            or now - heartbeat > _MAX_HEARTBEAT_AGE_SECONDS
             or expires <= now or expires <= generated
             or expires - generated > _MAX_REGISTRY_AGE_SECONDS
         ):
@@ -123,9 +120,21 @@ def load_verified_planner_profiles(config=None, now_unix=None):
                 - profile["smoke_evidence_created_at_unix"] > _MAX_REGISTRY_AGE_SECONDS
             ):
                 continue
+            if profile.get("path") not in ("hardware", "software"):
+                continue
             if profile.get("path") == "hardware" and (
                 not isinstance(profile.get("hardware_evidence_id"), str)
                 or not _SHA256.fullmatch(profile["hardware_evidence_id"])
+                or any(
+                    not isinstance(profile.get(field), str)
+                    or not profile[field].strip() or len(profile[field]) > 128
+                    for field in ("hardware_class", "device_identity", "driver_version", "runtime_version")
+                )
+            ):
+                continue
+            if profile.get("path") == "software" and any(
+                profile.get(field) not in (None, "")
+                for field in ("hardware_class", "device_identity", "driver_version", "runtime_version")
             ):
                 continue
             verified.append(dict(profile))
