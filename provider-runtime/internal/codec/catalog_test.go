@@ -14,13 +14,22 @@ func testProfile(id, codec, encoder, path string, status Status, enabled bool, w
 		ID: id, CodecFamily: codec, Encoder: encoder, Path: path, Preset: "p5",
 		Width: width, Height: height, BitDepth: depth, Chroma: "4:2:0",
 		Status: status, Enabled: enabled, ImageIdentity: image,
-		SmokeEvidenceSHA256: smoke,
+		SmokeEvidenceSHA256: smoke, SmokeTestID: smoke,
+		SmokeEvidenceCreatedAtUnix: 1900000000, SmokeEvidenceExpiresAtUnix: 1900003600,
+		FFmpegVersion: "7.1.1", EncoderVersion: encoder + "-1.0",
+		PixelFormat: map[int]string{8: "yuv420p", 10: "yuv420p10le", 12: "yuv420p12le"}[depth],
+		Packaging: "hls",
 	}
 	if status == StatusQualified || status == StatusEnabled {
 		p.CorpusEvidenceSHA256 = corpus
 	}
 	if path == "hardware" {
 		p.HardwareClass = "nvidia-l4"
+		if status != StatusCandidate && status != StatusUnsupported {
+			p.DeviceIdentity = "pci:0000:01:00.0"
+			p.DriverVersion = "550.90"
+			p.RuntimeVersion = "cuda-12.4"
+		}
 	}
 	return p
 }
@@ -209,6 +218,61 @@ func TestEncoderBitDepthLimits(t *testing.T) {
 				t.Fatalf("supported encoder bit depth rejected: %v", err)
 			}
 		})
+	}
+}
+
+func TestStaleSmokeEvidenceIsRejected(t *testing.T) {
+	profile := testProfile("av1", "av1", "libsvtav1", "software", StatusVerified, true, 1920, 1080, 8)
+	catalog := Catalog{Profiles: []Profile{profile}}
+	_, err := catalog.Resolve(Request{UseCase: UseCaseVODQuality, ImageIdentity: image, NowUnix: profile.SmokeEvidenceExpiresAtUnix})
+	if err == nil {
+		t.Fatal("expired smoke evidence must not be selected")
+	}
+}
+
+func TestVerifiedProfileRequiresCompleteSmokeAndToolchainEvidence(t *testing.T) {
+	profile := testProfile("av1", "av1", "libsvtav1", "software", StatusVerified, true, 1920, 1080, 8)
+	cases := []struct {
+		name string
+		mutate func(*Profile)
+	}{
+		{"missing smoke test ID", func(p *Profile) { p.SmokeTestID = "" }},
+		{"missing expiry", func(p *Profile) { p.SmokeEvidenceExpiresAtUnix = 0 }},
+		{"excessive evidence lifetime", func(p *Profile) { p.SmokeEvidenceExpiresAtUnix = p.SmokeEvidenceCreatedAtUnix + 3601 }},
+		{"missing FFmpeg version", func(p *Profile) { p.FFmpegVersion = "" }},
+		{"missing encoder version", func(p *Profile) { p.EncoderVersion = "" }},
+		{"pixel format mismatch", func(p *Profile) { p.PixelFormat = "yuv420p10le" }},
+		{"missing packaging", func(p *Profile) { p.Packaging = "" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := profile
+			tc.mutate(&candidate)
+			if err := candidate.Validate(); err == nil {
+				t.Fatal("incomplete evidence must be rejected")
+			}
+		})
+	}
+}
+
+func TestRequestMustMatchExactRuntimeEvidenceWhenSupplied(t *testing.T) {
+	profile := testProfile("av1", "av1", "libsvtav1", "software", StatusVerified, true, 1920, 1080, 8)
+	catalog := Catalog{Profiles: []Profile{profile}}
+	_, err := catalog.Resolve(Request{
+		UseCase: UseCaseVODQuality, ImageIdentity: image,
+		FFmpegVersion: "6.1.2", EncoderVersion: profile.EncoderVersion,
+		PixelFormat: profile.PixelFormat, Packaging: profile.Packaging,
+	})
+	if err == nil {
+		t.Fatal("mismatched FFmpeg evidence must not be selected")
+	}
+}
+
+func TestVerifiedHardwareProfileRequiresDeviceDriverAndRuntime(t *testing.T) {
+	profile := testProfile("av1-hardware", "av1", "av1_nvenc", "hardware", StatusVerified, true, 1920, 1080, 8)
+	profile.DeviceIdentity = ""
+	if err := profile.Validate(); err == nil {
+		t.Fatal("hardware profile without device identity must be rejected")
 	}
 }
 
