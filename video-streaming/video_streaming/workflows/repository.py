@@ -17260,7 +17260,6 @@ class WorkflowRepository:
                 or artifact.job_id != asset.source_job_id
                 or source_job.owner_tenant_id != tenant_id
                 or artifact.status != "AVAILABLE"
-                or artifact.artifact_type not in ("media_file", "source_video")
                 or not isinstance(artifact.uri, str)
                 or not artifact.uri.startswith("s3://")
                 or not isinstance(asset.content_sha256, str)
@@ -17272,7 +17271,7 @@ class WorkflowRepository:
                 or artifact.size_bytes != asset.size_bytes
                 or not isinstance(asset.media_type, str)
                 or not asset.media_type.lower().startswith("video/")
-                or asset.asset_type not in ("source_video", "video_source")
+                or asset.asset_type not in ("video", "source_video", "video_source")
             ):
                 raise AuthorizationError("Resource not found or access denied")
             return {
