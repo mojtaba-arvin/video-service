@@ -231,15 +231,22 @@ class ParetoPlannerTests(unittest.TestCase):
                 build_plan_outputs_v3(SHOTS, 30000, profiles, IMAGE, COSTS)
 
     def test_expired_or_future_smoke_evidence_is_rejected(self):
-        for mutation in (
-            {"smoke_evidence_expires_at_unix": 1900000000},
-            {"smoke_evidence_created_at_unix": 1900000002},
-        ):
-            profiles = [{**profile, **mutation} for profile in PROFILES]
-            with self.assertRaises(PlanOutputsError):
-                build_plan_outputs_v3(
-                    SHOTS, 30000, profiles, IMAGE, COSTS, now_unix=1900003600,
-                )
+        expired = [
+            {**profile, "smoke_evidence_expires_at_unix": 1900000000}
+            for profile in PROFILES
+        ]
+        future_dated = [
+            {**profile, "smoke_evidence_created_at_unix": 1900000002}
+            for profile in PROFILES
+        ]
+        with self.assertRaises(PlanOutputsError):
+            build_plan_outputs_v3(
+                SHOTS, 30000, expired, IMAGE, COSTS, now_unix=1900000001,
+            )
+        with self.assertRaises(PlanOutputsError):
+            build_plan_outputs_v3(
+                SHOTS, 30000, future_dated, IMAGE, COSTS, now_unix=1900000001,
+            )
 
     def test_verified_profile_requires_exact_smoke_toolchain_and_path_evidence(self):
         mutations = (
