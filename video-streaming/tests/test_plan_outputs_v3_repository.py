@@ -12,7 +12,11 @@ from video_streaming.workflows.execution_plan import execution_plan_sha256
 from video_streaming.workflows.repository import (
     ArtifactRecord,
     AttemptRecord,
+    CapacityReservationRecord,
+    JobRecord,
+    OutboxRecord,
     PlanOutputsV3Record,
+    StageRecord,
     WorkflowRecord,
     WorkflowRepository,
 )
@@ -154,6 +158,41 @@ class TestPlanOutputsV3Repository(unittest.TestCase):
         }
         args.update(overrides)
         return self.repository.persist_plan_outputs_v3(**args)
+
+    def assert_no_job_side_effects(self, job_id):
+        with self.repository._session() as session:
+            self.assertIsNone(session.get(JobRecord, job_id))
+            self.assertEqual(
+                session.query(WorkflowRecord).filter_by(job_id=job_id).count(), 0
+            )
+            self.assertEqual(
+                session.query(OutboxRecord).filter_by(job_id=job_id).count(), 0
+            )
+            self.assertEqual(
+                session.query(CapacityReservationRecord).filter_by(job_id=job_id).count(),
+                0,
+            )
+            self.assertEqual(
+                session.query(ArtifactRecord).filter_by(job_id=job_id).count(), 0
+            )
+            attempts = (
+                session.query(AttemptRecord)
+                .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
+                .join(WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id)
+                .filter(WorkflowRecord.job_id == job_id)
+                .count()
+            )
+            self.assertEqual(attempts, 0)
+
+    def test_planning_persistence_has_no_job_execution_or_capacity_side_effects(self):
+        self.persist()
+        with self.repository._session() as session:
+            self.assertEqual(session.query(JobRecord).count(), 0)
+            self.assertEqual(session.query(WorkflowRecord).count(), 0)
+            self.assertEqual(session.query(AttemptRecord).count(), 0)
+            self.assertEqual(session.query(OutboxRecord).count(), 0)
+            self.assertEqual(session.query(CapacityReservationRecord).count(), 0)
+            self.assertEqual(session.query(ArtifactRecord).count(), 0)
 
     def test_persists_and_reads_back_canonical_document_with_evidence(self):
         saved = self.persist()
@@ -299,6 +338,7 @@ class TestPlanOutputsV3Repository(unittest.TestCase):
                 selected_plan_digest=saved["plan_digest"],
             )
         self.assertIsNone(self.repository.get_job_snapshot(job_id))
+        self.assert_no_job_side_effects(job_id)
 
         with self.assertRaises(IdempotencyConflict):
             self.repository.create_job(
@@ -313,6 +353,7 @@ class TestPlanOutputsV3Repository(unittest.TestCase):
                 selected_plan_digest=saved["plan_digest"],
             )
         self.assertIsNone(self.repository.get_job_snapshot(job_id))
+        self.assert_no_job_side_effects(job_id)
 
     def test_plan_selection_cannot_be_forged_or_partially_supplied(self):
         job_id = str(uuid4())
