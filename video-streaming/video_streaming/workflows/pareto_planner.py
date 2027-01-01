@@ -182,7 +182,7 @@ def _verified_profile(profiles, encoder, image_identity, now_unix):
         bit_depth = item.get("bit_depth")
         chroma = item.get("chroma")
         if (
-            pixel not in pixel_formats
+            not isinstance(pixel, str) or pixel not in pixel_formats
             or isinstance(bit_depth, bool) or not isinstance(bit_depth, int)
             or pixel_formats[pixel] != (bit_depth, chroma)
         ):
