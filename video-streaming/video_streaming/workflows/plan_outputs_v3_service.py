@@ -155,9 +155,18 @@ def _filter_profiles(profiles, preferences):
             or height > preferences["max_height"]
         ):
             continue
+        # The planner scales each profile's base rate by up to 1.30 for
+        # high-complexity shots. Filter on that maximum generated target, not
+        # only the profile's base rate, so no persisted shot can exceed the
+        # caller's bitrate ceiling.
+        max_target_kbps = (
+            max(64, (bitrate * 13 + 9) // 10)
+            if isinstance(bitrate, int) and not isinstance(bitrate, bool)
+            else None
+        )
         if preferences["max_bitrate_bps"] and (
-            isinstance(bitrate, bool) or not isinstance(bitrate, int)
-            or bitrate * 1000 > preferences["max_bitrate_bps"]
+            max_target_kbps is None
+            or max_target_kbps * 1000 > preferences["max_bitrate_bps"]
         ):
             continue
         filtered.append(profile)
