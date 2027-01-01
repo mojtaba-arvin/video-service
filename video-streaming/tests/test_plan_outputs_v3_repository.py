@@ -1,10 +1,17 @@
 """Persistence and idempotency tests for immutable PlanOutputs v3."""
 import unittest
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
+from video_streaming.security import RequestPrincipal, AuthorizationError
 from video_streaming.workflows.domain import IdempotencyConflict
 from video_streaming.workflows.pareto_planner import build_plan_outputs_v3
+from video_streaming.workflows.execution_plan import execution_plan_sha256
 from video_streaming.workflows.repository import (
+    ArtifactRecord,
+    AttemptRecord,
     PlanOutputsV3Record,
+    WorkflowRecord,
     WorkflowRepository,
 )
 
@@ -81,7 +88,44 @@ COSTS = {
 
 
 def plan_document():
-    return build_plan_outputs_v3(SHOTS, 30000, PROFILES, IMAGE, COSTS, now_unix=1900000001)
+    return build_plan_outputs_v3(
+        SHOTS, 30000, PROFILES, IMAGE, COSTS, now_unix=1900000001
+    )
+
+
+def owner(tenant_id):
+    return RequestPrincipal(
+        issuer="https://issuer.example.test/",
+        subject="plan-output-v3-test",
+        tenant_id=tenant_id,
+        scopes=frozenset({"video.jobs:create", "video.jobs:read"}),
+        roles=frozenset(),
+        authentication_method="bearer",
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+    )
+
+
+def execution_plan(job_id):
+    return {
+        "schema_version": 1,
+        "workflow_name": "video.vod",
+        "workflow_version": "plan-outputs-v3-test",
+        "job_id": job_id,
+        "nodes": [{
+            "node_id": "check-input",
+            "operation": "video.input.check",
+            "stage_key": "check-input",
+            "depends_on": [],
+            "parameters": {},
+            "retry_policy": {
+                "max_attempts": 2,
+                "backoff": "exponential",
+                "initial_delay_seconds": 1,
+                "max_delay_seconds": 10,
+            },
+            "resource_profile": "probe",
+        }],
+    }
 
 
 class TestPlanOutputsV3Repository(unittest.TestCase):
@@ -138,6 +182,146 @@ class TestPlanOutputsV3Repository(unittest.TestCase):
         document["plan_digest"] = "0" * 64
         with self.assertRaises(ValueError):
             self.persist(document=document)
+
+    def test_job_admission_binds_selected_plan_to_execution_attempt_and_artifact(self):
+        saved = self.persist()
+        selected_plan_id = saved["document"]["plans"][0]["plan_id"]
+        selection = {
+            "plan_outputs_v3_id": saved["id"],
+            "plan_id": selected_plan_id,
+            "plan_digest": saved["plan_digest"],
+        }
+        job_id = str(uuid4())
+        plan = execution_plan(job_id)
+        created = self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="plan-bind-" + job_id,
+            request_hash="a" * 64,
+            workflow_name="video.vod",
+            execution_plan=plan,
+            owner_principal=owner("tenant-a"),
+            metadata={"provider_contract_version": "v3"},
+            plan_outputs_v3_id=saved["id"],
+            selected_plan_id=selected_plan_id,
+            selected_plan_digest=saved["plan_digest"],
+        )
+        self.assertEqual(created, (job_id, True))
+        snapshot = self.repository.get_job_snapshot(job_id)
+        self.assertEqual(snapshot["metadata"]["plan_selection"], selection)
+        self.assertEqual(snapshot["workflow"]["plan_selection"], selection)
+
+        expected_plan = execution_plan(job_id)
+        expected_plan["plan_selection"] = selection
+        with self.repository._session() as session:
+            workflow = session.query(WorkflowRecord).filter_by(job_id=job_id).one()
+            self.assertEqual(
+                workflow.execution_plan_fingerprint,
+                execution_plan_sha256(expected_plan),
+            )
+
+        attempt_id, _number, lease_token, _expires = self.repository.claim_attempt(
+            job_id, "check-input", lease_owner="plan-selection-test-worker"
+        )
+        self.repository.mark_validated(
+            job_id,
+            "check-input",
+            attempt_id,
+            {"valid": True, "errors": []},
+            lease_token=lease_token,
+        )
+        with self.repository._session() as session:
+            attempt = session.get(AttemptRecord, attempt_id)
+            artifact = session.query(ArtifactRecord).filter_by(
+                job_id=job_id, artifact_type="validation_report"
+            ).one()
+            self.assertEqual(attempt.metrics_json["plan_selection"], selection)
+            self.assertEqual(artifact.metadata_json["plan_selection"], selection)
+
+        replay = self.repository.create_job(
+            job_id=job_id,
+            idempotency_key="plan-bind-" + job_id,
+            request_hash="a" * 64,
+            workflow_name="video.vod",
+            execution_plan=execution_plan(job_id),
+            owner_principal=owner("tenant-a"),
+            metadata={"provider_contract_version": "v3"},
+            plan_outputs_v3_id=saved["id"],
+            selected_plan_id=selected_plan_id,
+            selected_plan_digest=saved["plan_digest"],
+        )
+        self.assertEqual(replay, (job_id, False))
+
+        with self.assertRaises(IdempotencyConflict):
+            self.repository.create_job(
+                job_id=str(uuid4()),
+                idempotency_key="plan-bind-" + job_id,
+                request_hash="a" * 64,
+                workflow_name="video.vod",
+                execution_plan=execution_plan(job_id),
+                owner_principal=owner("tenant-a"),
+                plan_outputs_v3_id=saved["id"],
+                selected_plan_id=saved["document"]["plans"][1]["plan_id"],
+                selected_plan_digest=saved["plan_digest"],
+            )
+
+    def test_job_admission_rejects_cross_tenant_and_unlisted_plan(self):
+        saved = self.persist()
+        job_id = str(uuid4())
+        with self.assertRaises(AuthorizationError):
+            self.repository.create_job(
+                job_id=job_id,
+                idempotency_key="plan-bind-cross-tenant-" + job_id,
+                request_hash="a" * 64,
+                workflow_name="video.vod",
+                execution_plan=execution_plan(job_id),
+                owner_principal=owner("tenant-b"),
+                plan_outputs_v3_id=saved["id"],
+                selected_plan_id=saved["document"]["plans"][0]["plan_id"],
+                selected_plan_digest=saved["plan_digest"],
+            )
+        self.assertIsNone(self.repository.get_job_snapshot(job_id))
+
+        with self.assertRaises(IdempotencyConflict):
+            self.repository.create_job(
+                job_id=job_id,
+                idempotency_key="plan-bind-unlisted-" + job_id,
+                request_hash="b" * 64,
+                workflow_name="video.vod",
+                execution_plan=execution_plan(job_id),
+                owner_principal=owner("tenant-a"),
+                plan_outputs_v3_id=saved["id"],
+                selected_plan_id="not-in-this-document",
+                selected_plan_digest=saved["plan_digest"],
+            )
+        self.assertIsNone(self.repository.get_job_snapshot(job_id))
+
+    def test_plan_selection_cannot_be_forged_or_partially_supplied(self):
+        job_id = str(uuid4())
+        plan = execution_plan(job_id)
+        plan["plan_selection"] = {
+            "plan_outputs_v3_id": str(uuid4()),
+            "plan_id": "f" * 64,
+            "plan_digest": "e" * 64,
+        }
+        with self.assertRaises(ValueError):
+            self.repository.create_job(
+                job_id=job_id,
+                idempotency_key="plan-bind-forged-" + job_id,
+                request_hash="c" * 64,
+                workflow_name="video.vod",
+                execution_plan=plan,
+            )
+        with self.assertRaises(ValueError):
+            self.repository.create_job(
+                job_id=job_id,
+                idempotency_key="plan-bind-partial-" + job_id,
+                request_hash="c" * 64,
+                workflow_name="video.vod",
+                execution_plan=execution_plan(job_id),
+                owner_principal=owner("tenant-a"),
+                plan_outputs_v3_id=str(uuid4()),
+            )
+        self.assertIsNone(self.repository.get_job_snapshot(job_id))
 
     def test_accepted_document_is_immutable_at_the_orm_boundary(self):
         saved = self.persist()
