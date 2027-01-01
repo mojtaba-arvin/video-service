@@ -10154,6 +10154,10 @@ class WorkflowRepository:
                     raise IdempotencyConflict(
                         "Idempotency key was already used with a different request"
                     )
+                if _plan_selection_from_job(existing) != plan_selection:
+                    raise IdempotencyConflict(
+                        "Idempotency key resolves to a different selected PlanOutputs v3 plan"
+                    )
                 if existing.owner_tenant_id is not None and owner_principal is None:
                     from video_streaming.security import AuthorizationError
                     raise AuthorizationError(
