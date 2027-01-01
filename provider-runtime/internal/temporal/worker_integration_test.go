@@ -77,7 +77,9 @@ func TestProviderWorkerRoutesPlanNodesAcrossThreeQueues(t *testing.T) {
 	}
 	plan := []byte(`{"schema_version":1,"workflow_name":"vod","workflow_version":"1","job_id":"00000000-0000-4000-8000-000000000011","nodes":[
 		{"node_id":"probe","operation":"video.input.check","stage_key":"probe","depends_on":[],"parameters":{},"retry_policy":{"max_attempts":2,"backoff":"exponential","initial_delay_seconds":1,"max_delay_seconds":10},"resource_profile":"control"},
-		{"node_id":"publish","operation":"video.output.upload_file","stage_key":"publish","depends_on":["probe"],"parameters":{},"retry_policy":{"max_attempts":2,"backoff":"fixed","initial_delay_seconds":1,"max_delay_seconds":5},"resource_profile":"upload"}
+		{"node_id":"publish","operation":"video.output.upload_file","stage_key":"publish","depends_on":["probe"],"parameters":{},"retry_policy":{"max_attempts":2,"backoff":"fixed","initial_delay_seconds":1,"max_delay_seconds":5},"resource_profile":"upload"},
+		{"node_id":"probe-standalone","operation":"video.input.analyze","stage_key":"probe-standalone","depends_on":[],"parameters":{},"retry_policy":{"max_attempts":2,"backoff":"exponential","initial_delay_seconds":1,"max_delay_seconds":10},"resource_profile":"control"},
+		{"node_id":"thumbnail-standalone","operation":"video.thumbnail.generate","stage_key":"thumbnail-standalone","depends_on":[],"parameters":{},"retry_policy":{"max_attempts":2,"backoff":"exponential","initial_delay_seconds":1,"max_delay_seconds":10},"resource_profile":"control"}
 	]}`)
 	loader := &integrationWorkflowLoader{snapshot: WorkflowSnapshot{
 		Envelope:      envelope,
@@ -117,19 +119,43 @@ func TestProviderWorkerRoutesPlanNodesAcrossThreeQueues(t *testing.T) {
 		t.Fatalf("execute provider Workflow: %v", err)
 	}
 
+	for _, standalone := range []StandaloneMediaRequest{
+		{Envelope: envelope, NodeID: "probe-standalone", Operation: "video.input.analyze"},
+		{Envelope: envelope, NodeID: "thumbnail-standalone", Operation: "video.thumbnail.generate"},
+	} {
+		standaloneExecution, err := temporalClient.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+			ID:                       stack.workflowID + "-standalone-" + standalone.NodeID,
+			TaskQueue:                queues.WorkflowTaskQueue,
+			WorkflowExecutionTimeout: 2 * time.Minute,
+		}, StandaloneMediaWorkflowName, standalone)
+		if err != nil {
+			t.Fatalf("start standalone media Workflow %q: %v", standalone.NodeID, err)
+		}
+		if err := standaloneExecution.Get(ctx, nil); err != nil {
+			t.Fatalf("execute standalone media Workflow %q: %v", standalone.NodeID, err)
+		}
+	}
+
 	loader.mu.Lock()
 	defer loader.mu.Unlock()
-	if loader.calls != 1 || loader.queue != queues.HighPriorityActivityTaskQueue {
+	if loader.calls != 3 || loader.queue != queues.HighPriorityActivityTaskQueue {
 		t.Fatalf("snapshot loader did not run on the high-priority Activity queue: calls=%d queue=%q", loader.calls, loader.queue)
 	}
 	executor.mu.Lock()
 	defer executor.mu.Unlock()
-	if len(executor.nodes) != 2 || executor.nodes[0] != "probe" || executor.nodes[1] != "publish" {
-		t.Fatalf("unexpected Activity execution order: %#v", executor.nodes)
+	if len(executor.nodes) != 6 {
+		t.Fatalf("unexpected Activity execution count: %#v", executor.nodes)
 	}
-	if len(executor.queues) != 2 ||
-		executor.queues[0] != queues.HighPriorityActivityTaskQueue ||
-		executor.queues[1] != queues.StandardActivityTaskQueue {
-		t.Fatalf("Activity routing crossed the wrong physical queues: %#v", executor.queues)
+	if len(executor.queues) != 6 {
+		t.Fatalf("unexpected Activity queue records: %#v", executor.queues)
+	}
+	for index, node := range executor.nodes {
+		wantQueue := queues.HighPriorityActivityTaskQueue
+		if node == "publish" {
+			wantQueue = queues.StandardActivityTaskQueue
+		}
+		if executor.queues[index] != wantQueue {
+			t.Fatalf("Activity %q routed to %q, want %q", node, executor.queues[index], wantQueue)
+		}
 	}
 }
