@@ -1,0 +1,94 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PlanOutputs v3 Qualified Profile Registry",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "image_identity",
+    "ffmpeg_version",
+    "worker_architecture",
+    "generated_at_unix",
+    "expires_at_unix",
+    "profiles"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "image_identity": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "ffmpeg_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "worker_architecture": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "generated_at_unix": { "type": "integer", "minimum": 1 },
+    "expires_at_unix": { "type": "integer", "minimum": 1 },
+    "profiles": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": [
+          "profile_id", "codec_family", "encoder", "path", "status", "enabled",
+          "image_identity", "worker_architecture", "smoke_test_id",
+          "smoke_evidence_sha256", "smoke_evidence_created_at_unix",
+          "smoke_evidence_expires_at_unix", "ffmpeg_version", "encoder_version",
+          "packaging", "pixel_format", "bit_depth", "chroma", "width", "height",
+          "base_kbps", "preset", "cpu_seconds_per_minute"
+        ],
+        "properties": {
+          "profile_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "codec_family": { "enum": ["av1", "hevc"] },
+          "encoder": { "enum": ["av1_nvenc", "hevc_nvenc", "libsvtav1"] },
+          "path": { "enum": ["hardware", "software"] },
+          "status": { "const": "verified" },
+          "enabled": { "const": true },
+          "image_identity": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+          "worker_architecture": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "smoke_test_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "smoke_evidence_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "smoke_evidence_created_at_unix": { "type": "integer", "minimum": 1 },
+          "smoke_evidence_expires_at_unix": { "type": "integer", "minimum": 1 },
+          "ffmpeg_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "encoder_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "packaging": { "enum": ["hls", "dash", "cmaf"] },
+          "pixel_format": { "enum": ["yuv420p", "yuv422p", "yuv444p", "yuv420p10le", "yuv422p10le", "yuv444p10le", "yuv420p12le", "yuv422p12le", "yuv444p12le"] },
+          "bit_depth": { "type": "integer", "enum": [8, 10, 12] },
+          "chroma": { "enum": ["4:2:0", "4:2:2", "4:4:4"] },
+          "width": { "type": "integer", "minimum": 2 },
+          "height": { "type": "integer", "minimum": 2 },
+          "base_kbps": { "type": "integer", "minimum": 1 },
+          "preset": { "type": "string", "minLength": 1, "maxLength": 32 },
+          "cpu_seconds_per_minute": { "type": "number", "exclusiveMinimum": 0 },
+          "gpu_seconds_per_minute": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+          "hardware_evidence_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "hardware_class": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "device_identity": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "driver_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "runtime_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "price_card_version": { "type": "string", "minLength": 1, "maxLength": 64 }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "path": { "const": "hardware" } } },
+            "then": {
+              "required": ["hardware_evidence_id", "hardware_class", "device_identity", "driver_version", "runtime_version"]
+            }
+          },
+          {
+            "if": { "properties": { "path": { "const": "software" } } },
+            "then": {
+              "not": {
+                "anyOf": [
+                  { "required": ["hardware_evidence_id"] },
+                  { "required": ["hardware_class"] },
+                  { "required": ["device_identity"] },
+                  { "required": ["driver_version"] },
+                  { "required": ["runtime_version"] }
+                ]
+              }
+            }
+          }
+        ],
+        "additionalProperties": true
+      }
+    }
+  }
+}
