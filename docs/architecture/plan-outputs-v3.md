@@ -23,7 +23,7 @@ The first slice validates these invariants and creates deterministic per-shot as
 
 ## Profile selection
 
-Only an exact-image profile marked both verified and enabled can be selected. The speed alternative prefers `av1_nvenc` and may use `hevc_nvenc` as a deterministic compatibility fallback. The storage alternative requires `libsvtav1`. Explicit unsupported AV1 requests must fail closed; an automatic fallback must record the selected profile and evidence identity.
+Only an exact-image profile marked both verified and enabled can be selected. The smoke manifest digest and test ID, exact FFmpeg/encoder versions, pixel format and packaging path are mandatory; smoke evidence must be no more than one hour old and cannot be future-dated. Hardware profiles additionally require exact device, driver and runtime identity; software profiles cannot carry hardware identity. The speed alternative prefers `av1_nvenc` and may use `hevc_nvenc` as a deterministic compatibility fallback. The storage alternative requires `libsvtav1`. Explicit unsupported AV1 requests must fail closed; an automatic fallback must record the selected profile and evidence identity.
 
 The current profile evidence is synthetic/test-fixture evidence. It does not qualify a GPU, licensed media corpus, player compatibility, production enablement, or a hardware savings claim.
 
