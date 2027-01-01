@@ -775,5 +775,133 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         self.application.get_status.assert_not_called()
 
 
+    def test_plan_outputs_v3_delegates_to_shared_service_and_returns_canonical_document(self):
+        principal = SimpleNamespace(
+            tenant_id="tenant-a",
+            scopes=frozenset({"video.plans:read"}),
+        )
+        service = Mock()
+        document = {
+            "schema_version": 3,
+            "source_duration_ms": 30000,
+            "plans": [],
+        }
+        service.plan.return_value = {
+            "id": "plan-outputs-v3-record",
+            "project_id": "project-1",
+            "source_asset_id": "asset-1",
+            "source_ref_sha256": "a" * 64,
+            "request_key": "client-request-1",
+            "request_hash": "b" * 64,
+            "model_version": "pareto-v3",
+            "plan_digest": "c" * 64,
+            "document": document,
+            "created": True,
+        }
+        self.servicer._plan_outputs_v3_service_factory = lambda: service
+        request = transcode_provider_pb2.PlanOutputsV3Request(
+            tenant_id="tenant-a",
+            project_id="project-1",
+            source_asset_id="asset-1",
+            idempotency_key="client-request-1",
+            preferences=transcode_provider_pb2.PlanOutputsV3Preferences(
+                allowed_codecs=[transcode_provider_pb2.TRANSCODE_CODEC_AV1],
+                allowed_packaging_formats=[transcode_provider_pb2.PACKAGING_FORMAT_HLS],
+                max_width=1920,
+                max_height=1080,
+                max_bitrate_bps=5000000,
+                allow_hardware=False,
+            ),
+        )
+        with patch.object(self.servicer, "_principal", return_value=principal):
+            response = self.servicer.PlanOutputsV3(request, self.context)
+
+        self.assertFalse(response.HasField("error"))
+        self.assertEqual(response.plan_outputs_v3_id, "plan-outputs-v3-record")
+        self.assertEqual(response.plan_digest, "c" * 64)
+        self.assertEqual(response.schema_version, 3)
+        self.assertTrue(response.created)
+        self.assertEqual(
+            response.document_json,
+            '{"plans":[],"schema_version":3,"source_duration_ms":30000}',
+        )
+        service.plan.assert_called_once_with(
+            principal=principal,
+            project_id="project-1",
+            source_asset_id="asset-1",
+            request_key="client-request-1",
+            preferences={
+                "allowed_codecs": ["av1"],
+                "allowed_packaging_formats": ["hls"],
+                "max_width": 1920,
+                "max_height": 1080,
+                "max_bitrate_bps": 5000000,
+                "allow_hardware": False,
+            },
+            trace_id="",
+        )
+
+    def test_plan_outputs_v3_rejects_missing_scope_before_calling_planner(self):
+        principal = SimpleNamespace(
+            tenant_id="tenant-a",
+            scopes=frozenset({"video.jobs:create"}),
+        )
+        service = Mock()
+        self.servicer._plan_outputs_v3_service_factory = lambda: service
+        request = transcode_provider_pb2.PlanOutputsV3Request(
+            tenant_id="tenant-a",
+            project_id="project-1",
+            source_asset_id="asset-1",
+            idempotency_key="client-request-1",
+        )
+        with patch.object(self.servicer, "_principal", return_value=principal):
+            response = self.servicer.PlanOutputsV3(request, self.context)
+        self.assertEqual(
+            response.error.code,
+            transcode_provider_pb2.TRANSCODE_ERROR_CODE_PERMISSION_DENIED,
+        )
+        service.plan.assert_not_called()
+
+    def test_plan_outputs_v3_hides_tenant_mismatch_and_rejects_unknown_enum_values(self):
+        principal = SimpleNamespace(
+            tenant_id="tenant-a",
+            scopes=frozenset({"video.plans:read"}),
+        )
+        service = Mock()
+        self.servicer._plan_outputs_v3_service_factory = lambda: service
+        mismatch = transcode_provider_pb2.PlanOutputsV3Request(
+            tenant_id="tenant-b",
+            project_id="project-1",
+            source_asset_id="asset-1",
+            idempotency_key="client-request-1",
+        )
+        with patch.object(self.servicer, "_principal", return_value=principal):
+            mismatch_response = self.servicer.PlanOutputsV3(mismatch, self.context)
+        self.assertEqual(
+            mismatch_response.error.code,
+            transcode_provider_pb2.TRANSCODE_ERROR_CODE_PERMISSION_DENIED,
+        )
+        service.plan.assert_not_called()
+
+        invalid_preference = transcode_provider_pb2.PlanOutputsV3Request(
+            tenant_id="tenant-a",
+            project_id="project-1",
+            source_asset_id="asset-1",
+            idempotency_key="client-request-1",
+            preferences=transcode_provider_pb2.PlanOutputsV3Preferences(
+                allowed_codecs=[999],
+            ),
+        )
+        with patch.object(self.servicer, "_principal", return_value=principal):
+            invalid_response = self.servicer.PlanOutputsV3(
+                invalid_preference, self.context
+            )
+        self.assertEqual(
+            invalid_response.error.code,
+            transcode_provider_pb2.TRANSCODE_ERROR_CODE_INVALID_INPUT,
+        )
+        service.plan.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
