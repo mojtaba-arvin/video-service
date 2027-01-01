@@ -149,7 +149,18 @@ def validate_shots(shots, source_duration_ms):
         )
         if complexity > 1:
             raise PlanOutputsError("shot complexity_score must be between 0 and 1")
+        shot_id = shot.get("shot_id")
+        if shot_id is None:
+            shot_id = "shot-{:04d}".format(index + 1)
+        if (
+            not isinstance(shot_id, str)
+            or not shot_id.strip()
+            or len(shot_id) > 128
+            or any(ord(char) < 33 for char in shot_id)
+        ):
+            raise PlanOutputsError("shot_id must be a non-empty bounded identifier")
         normalized.append({
+            "shot_id": shot_id,
             "start_ms": start,
             "end_ms": end,
             "complexity_score": float(complexity),
@@ -484,8 +495,11 @@ def _build_plan(plan_type, profile, shots, cost_model):
         output_bytes += estimated_bytes
         cpu_seconds += estimated_cpu
         segments.append({
+            "shot_id": shot["shot_id"],
             "start_ms": shot["start_ms"],
             "end_ms": shot["end_ms"],
+            "complexity_score": float(complexity),
+            "estimated_bytes": estimated_bytes,
             "width": profile["width"],
             "height": profile["height"],
             "target_kbps": target_kbps,
@@ -497,6 +511,10 @@ def _build_plan(plan_type, profile, shots, cost_model):
         "codec_family": profile["codec_family"],
         "execution_path": profile["path"],
         "encoder": profile["encoder"],
+        "preset": profile["preset"],
+        "width": profile["width"],
+        "height": profile["height"],
+        "base_kbps": profile["base_kbps"],
         "profile_id": profile.get("profile_id"),
         "profile_evidence_id": profile["smoke_test_id"],
         "image_identity": profile["image_identity"],
