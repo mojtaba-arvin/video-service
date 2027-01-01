@@ -1295,6 +1295,16 @@ jobs:
             -p 'test_workflow_repository.py' \
             -v
 
+      - name: Run PlanOutputs v3 PostgreSQL concurrency and rollback acceptance
+        env:
+          PYTHONPATH: video-streaming
+          WORKFLOW_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/workflows
+        run: |
+          python -m unittest discover \
+            -s video-streaming/tests \
+            -p 'test_plan_outputs_v3_postgres.py' \
+            -v
+
       - name: Run transactional outbox tests
         env:
           PYTHONPATH: video-streaming
