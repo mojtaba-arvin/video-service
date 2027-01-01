@@ -17458,19 +17458,13 @@ class WorkflowRepository:
                         )
                     now = datetime.now(timezone.utc)
                     window_start = now - timedelta(seconds=60)
-                    recent_jobs = session.execute(
-                        select(func.count()).select_from(JobRecord).where(
-                            JobRecord.owner_tenant_id == tenant_id,
-                            JobRecord.created_at >= window_start,
-                        )
-                    ).scalar_one()
                     recent_plans = session.execute(
                         select(func.count()).select_from(PlanOutputsV3Record).where(
                             PlanOutputsV3Record.tenant_id == tenant_id,
                             PlanOutputsV3Record.created_at >= window_start,
                         )
                     ).scalar_one()
-                    if recent_jobs + recent_plans >= quota_policy.max_submissions_per_minute:
+                    if recent_plans >= quota_policy.max_submissions_per_minute:
                         raise TenantSubmissionRateExceeded(
                             "tenant submission rate limit has been reached"
                         )
