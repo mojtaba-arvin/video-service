@@ -18,7 +18,7 @@ func testProfile(id, codec, encoder, path string, status Status, enabled bool, w
 		SmokeEvidenceCreatedAtUnix: 1900000000, SmokeEvidenceExpiresAtUnix: 1900003600,
 		FFmpegVersion: "7.1.1", EncoderVersion: encoder + "-1.0",
 		PixelFormat: map[int]string{8: "yuv420p", 10: "yuv420p10le", 12: "yuv420p12le"}[depth],
-		Packaging: "hls",
+		Packaging:   "hls",
 	}
 	if status == StatusQualified || status == StatusEnabled {
 		p.CorpusEvidenceSHA256 = corpus
@@ -233,7 +233,7 @@ func TestStaleSmokeEvidenceIsRejected(t *testing.T) {
 func TestVerifiedProfileRequiresCompleteSmokeAndToolchainEvidence(t *testing.T) {
 	profile := testProfile("av1", "av1", "libsvtav1", "software", StatusVerified, true, 1920, 1080, 8)
 	cases := []struct {
-		name string
+		name   string
 		mutate func(*Profile)
 	}{
 		{"missing smoke test ID", func(p *Profile) { p.SmokeTestID = "" }},
