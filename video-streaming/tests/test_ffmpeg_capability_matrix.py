@@ -7,6 +7,7 @@ from video_streaming.ffmpeg.capability_matrix import (
     build_capability_matrix,
     load_verified_capabilities,
     smoke_test_profile,
+    _validate_profile,
 )
 
 
@@ -61,6 +62,17 @@ class TestFfmpegCapabilityMatrix(unittest.TestCase):
         run.side_effect = fake_run
         result = smoke_test_profile(profile(packaging="dash"), IMAGE, VERSION, ARCH)
         self.assertEqual(result["status"], "verified")
+
+    def test_av1_software_and_hardware_encoders_are_valid_profile_candidates(self):
+        _validate_profile(profile(codec="av1", encoder="libsvtav1", path="software"))
+        _validate_profile(profile(codec="av1", encoder="av1_nvenc", path="hardware"))
+        with patch("video_streaming.ffmpeg.capability_matrix._run") as run:
+            result = smoke_test_profile(
+                profile(codec="av1", encoder="av1_nvenc", path="hardware"),
+                IMAGE, VERSION, ARCH,
+            )
+        self.assertEqual(result["status"], "unprobed")
+        run.assert_not_called()
 
     def test_hardware_path_remains_unprobed_without_hardware_adapter(self):
         with patch("video_streaming.ffmpeg.capability_matrix._run") as run:
