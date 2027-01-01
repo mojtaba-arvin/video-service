@@ -52,6 +52,12 @@ Hardware profiles additionally carry an exact hardware class, a measured GPU-sec
 
 The first-month/1000-view total is emitted only when every component is priced. For hardware profiles, accelerator pricing is currently unknown, so the encode cost and total remain null even when CPU, storage and CDN rates are supplied. Missing price-card rates remain null and are listed in `unknown_components`; zero is a real price and must not be used to mean unknown. Currency, price-card version and assumptions are mandatory. The provider does not query customer invoices or silently substitute public cloud list prices.
 
+## Immutable persistence
+
+The repository-owned persistence slice stores a validated v3 document in `workflow_plan_outputs_v3`. Its idempotency identity is the tuple `(tenant_id, source_ref_sha256, request_key)`; the raw object reference is not persisted. A normalized request hash distinguishes a safe replay from reuse of the same key with changed preferences or source identity.
+
+The stored record retains the canonical document, model version, plan digest, per-plan profile/evidence identities, and referenced price-card versions. Read-back revalidates the v3 schema, each immutable plan ID, and the canonical document digest. ORM and PostgreSQL mutation guards make accepted records immutable. This persistence slice does not yet admit a Job: selected-plan ID/digest binding to the accepted ExecutionPlan and artifact lineage remains a separate required step.
+
 ## Completion gates
 
 Software completion still requires FFmpeg scene-detection integration, gRPC PlanOutputs, immutable persistence/read-back, Job/ExecutionPlan binding, MCP integration (#704), deterministic fixtures and regression tests. Representative licensed media, qualified hardware, measured cost economics and any production enablement remain separately evidenced gates (#625, #627, #628).
