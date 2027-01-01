@@ -1,8 +1,7 @@
 """Application-service authorization, replay and read-only planning tests."""
 import unittest
-from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from video_streaming.security import AuthorizationError
 from video_streaming.workflows.plan_outputs_v3_service import (
@@ -130,7 +129,6 @@ class PlanOutputsV3ApplicationServiceTests(unittest.TestCase):
         self.assertEqual(self.repository.plan_lookups, 0)
 
     def test_namespace_policy_is_rechecked_before_idempotent_replay(self):
-        normalized = {}
         request_hash = self.service._request_hash(
             "project-1", "asset-1", SOURCE_DIGEST, {
                 "allowed_codecs": [],
@@ -140,9 +138,6 @@ class PlanOutputsV3ApplicationServiceTests(unittest.TestCase):
                 "max_bitrate_bps": 0,
                 "allow_hardware": True,
             }
-        )
-        scoped_key = self.service._scoped_request_key(
-            principal(), "request-1"
         )
         self.repository.existing = {
             "id": "existing-plan",
