@@ -26,6 +26,19 @@ PROFILES = [
         "enabled": True,
         "image_identity": IMAGE,
         "smoke_test_id": "b" * 64,
+        "smoke_evidence_sha256": "d" * 64,
+        "smoke_evidence_created_at_unix": 1900000000,
+        "smoke_evidence_expires_at_unix": 1900003600,
+        "ffmpeg_version": "7.1.1",
+        "encoder_version": "nvenc-12.4",
+        "pixel_format": "yuv420p",
+        "bit_depth": 8,
+        "chroma": "4:2:0",
+        "packaging": "hls",
+        "hardware_class": "nvidia-l4",
+        "device_identity": "pci:0000:01:00.0",
+        "driver_version": "550.90",
+        "runtime_version": "cuda-12.4",
     },
     {
         "profile_id": "svt-av1-1080p-hls",
@@ -41,6 +54,15 @@ PROFILES = [
         "enabled": True,
         "image_identity": IMAGE,
         "smoke_test_id": "c" * 64,
+        "smoke_evidence_sha256": "e" * 64,
+        "smoke_evidence_created_at_unix": 1900000000,
+        "smoke_evidence_expires_at_unix": 1900003600,
+        "ffmpeg_version": "7.1.1",
+        "encoder_version": "libsvtav1-2.3.0",
+        "pixel_format": "yuv420p",
+        "bit_depth": 8,
+        "chroma": "4:2:0",
+        "packaging": "hls",
     },
 ]
 SHOTS = [
@@ -196,6 +218,39 @@ class ParetoPlannerTests(unittest.TestCase):
             {"status": "unprobed"},
         ):
             profiles = [{**profile, **mutation} for profile in PROFILES]
+            with self.assertRaises(PlanOutputsError):
+                build_plan_outputs_v3(SHOTS, 30000, profiles, IMAGE, COSTS)
+
+    def test_expired_or_future_smoke_evidence_is_rejected(self):
+        for mutation in (
+            {"smoke_evidence_expires_at_unix": 1900000000},
+            {"smoke_evidence_created_at_unix": 1900000002},
+        ):
+            profiles = [{**profile, **mutation} for profile in PROFILES]
+            with self.assertRaises(PlanOutputsError):
+                build_plan_outputs_v3(
+                    SHOTS, 30000, profiles, IMAGE, COSTS, now_unix=1900000001,
+                )
+
+    def test_verified_profile_requires_exact_smoke_toolchain_and_path_evidence(self):
+        mutations = (
+            {"smoke_evidence_sha256": "invalid"},
+            {"smoke_test_id": ""},
+            {"ffmpeg_version": ""},
+            {"encoder_version": ""},
+            {"pixel_format": "yuv420p10le"},
+            {"packaging": "unknown"},
+            {"smoke_evidence_expires_at_unix": 1900007200},
+        )
+        for mutation in mutations:
+            profiles = [{**profile, **mutation} for profile in PROFILES]
+            with self.assertRaises(PlanOutputsError):
+                build_plan_outputs_v3(SHOTS, 30000, profiles, IMAGE, COSTS)
+
+    def test_hardware_profile_requires_exact_device_runtime_identity(self):
+        for field in ("hardware_class", "device_identity", "driver_version", "runtime_version"):
+            profiles = [{**PROFILES[0]}, {**PROFILES[1]}]
+            profiles[0].pop(field)
             with self.assertRaises(PlanOutputsError):
                 build_plan_outputs_v3(SHOTS, 30000, profiles, IMAGE, COSTS)
 
