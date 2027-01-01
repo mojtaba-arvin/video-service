@@ -92,3 +92,51 @@ func TestActivityRegistryFailsClosedForUnregisteredOperation(t *testing.T) {
 		t.Fatal("expected missing operation handler to fail closed")
 	}
 }
+
+
+type testMediaActivityBoundary struct {
+	probeCalls     int
+	thumbnailCalls int
+}
+
+func (b *testMediaActivityBoundary) ProbeVideo(_ context.Context, request NodeRequest) (NodeResult, error) {
+	b.probeCalls++
+	return NodeResult{Output: []byte(request.IdempotencyKey())}, nil
+}
+
+func (b *testMediaActivityBoundary) GenerateThumbnail(_ context.Context, request NodeRequest) (NodeResult, error) {
+	b.thumbnailCalls++
+	return NodeResult{Output: []byte(request.IdempotencyKey())}, nil
+}
+
+func TestNewMediaActivityRegistryBindsOnlyProbeAndThumbnail(t *testing.T) {
+	boundary := &testMediaActivityBoundary{}
+	registry, err := NewMediaActivityRegistry(boundary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, operation := range []string{"video.input.analyze", "video.thumbnail.generate"} {
+		_, err := registry.Execute(context.Background(), NodeRequest{
+			Envelope: testRegistryEnvelope(),
+			Node: ExecutionNode{NodeID: "media-node", Operation: operation},
+		})
+		if err != nil {
+			t.Fatalf("execute standalone operation %q: %v", operation, err)
+		}
+	}
+	if boundary.probeCalls != 1 || boundary.thumbnailCalls != 1 {
+		t.Fatalf("unexpected standalone handler dispatch counts: %#v", boundary)
+	}
+	if _, err := registry.Execute(context.Background(), NodeRequest{
+		Envelope: testRegistryEnvelope(),
+		Node: ExecutionNode{NodeID: "upload", Operation: "video.output.upload_file"},
+	}); err == nil {
+		t.Fatal("standalone registry must fail closed for non-standalone operations")
+	}
+}
+
+func TestNewMediaActivityRegistryRequiresBoundary(t *testing.T) {
+	if _, err := NewMediaActivityRegistry(nil); err == nil {
+		t.Fatal("missing standalone media boundary must fail closed")
+	}
+}
