@@ -17225,8 +17225,7 @@ class WorkflowRepository:
             return self._plan_outputs_v3_snapshot(record)
 
     def persist_plan_outputs_v3(
-        self, tenant_id, source_ref_sha256, request_key, request_hash,
-        document, now_unix=None
+        self, tenant_id, source_ref_sha256, request_key, request_hash, document
     ):
         """Persist a validated v3 document once for one tenant/source/request tuple.
 
@@ -17244,8 +17243,7 @@ class WorkflowRepository:
             raise ValueError("request_hash must be a lowercase SHA-256 digest")
         if not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", request_key):
             raise ValueError("request_key must contain 1 to 128 safe ASCII characters")
-        if now_unix is None:
-            now_unix = int(datetime.now(timezone.utc).timestamp())
+        now_unix = int(datetime.now(timezone.utc).timestamp())
         accepted = validate_plan_outputs_v3(document, now_unix=now_unix)
         plan_digest = accepted["plan_digest"]
         model_version = accepted.get("model_version")
