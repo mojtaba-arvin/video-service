@@ -1,9 +1,11 @@
 """Deterministic contract tests for the provider's per-shot Pareto planner."""
 import unittest
+from copy import deepcopy
 from pathlib import Path
 
 from video_streaming.workflows.pareto_planner import (
     PlanOutputsError,
+    _digest,
     build_plan_outputs_v3 as _build_plan_outputs_v3,
     validate_plan_outputs_v3,
     validate_shots,
@@ -304,6 +306,42 @@ class ParetoPlannerTests(unittest.TestCase):
         tampered["plans"][0] = dict(result["plans"][0], encoder="libx264")
         with self.assertRaisesRegex(PlanOutputsError, "schema|digest|plan ID"):
             validate_plan_outputs_v3(tampered)
+
+    def test_profile_evidence_is_part_of_plan_digest_and_rechecked_at_admission(self):
+        document = build_plan_outputs_v3(SHOTS, 30000, PROFILES, IMAGE, COSTS)
+        self.assertEqual(validate_plan_outputs_v3(document, now_unix=NOW), document)
+        for plan in document["plans"]:
+            self.assertEqual(
+                plan["profile_evidence"]["smoke_test_id"],
+                plan["profile_evidence_id"],
+            )
+            self.assertEqual(
+                plan["profile_evidence"]["image_identity"],
+                plan["image_identity"],
+            )
+            self.assertEqual(
+                len(plan["profile_evidence"]["smoke_evidence_sha256"]), 64
+            )
+
+        def refresh_digests(value):
+            for item in value["plans"]:
+                item.pop("plan_id")
+                item["plan_id"] = _digest(item)
+            value.pop("plan_digest")
+            value["plan_digest"] = _digest(value)
+
+        expired = deepcopy(document)
+        expired["plans"][0]["profile_evidence"]["expires_at_unix"] = NOW
+        refresh_digests(expired)
+        with self.assertRaisesRegex(PlanOutputsError, "expired"):
+            validate_plan_outputs_v3(expired, now_unix=NOW)
+
+        future_dated = deepcopy(document)
+        future_dated["plans"][0]["profile_evidence"]["created_at_unix"] = NOW + 1
+        future_dated["plans"][0]["profile_evidence"]["expires_at_unix"] = NOW + 3601
+        refresh_digests(future_dated)
+        with self.assertRaisesRegex(PlanOutputsError, "future-dated"):
+            validate_plan_outputs_v3(future_dated, now_unix=NOW)
 
     def test_invalid_complexity_and_non_finite_costs_fail_closed(self):
         with self.assertRaises(PlanOutputsError):
