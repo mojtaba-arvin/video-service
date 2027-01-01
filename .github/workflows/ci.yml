@@ -418,6 +418,17 @@ jobs:
           cd video-streaming/scripts
           sh generate_grpc_codes.sh
 
+      - name: Upload generated versioned gRPC stubs for reproducibility
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plan-outputs-v3-grpc-stubs-${{ github.run_id }}
+          path: |
+            video-streaming/video_streaming/grpc/protos/transcode_provider_pb2.py
+            video-streaming/video_streaming/grpc/protos/transcode_provider_pb2_grpc.py
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Run regression suite
         env:
           PYTHONPATH: video-streaming
