@@ -30,8 +30,8 @@ from video_streaming.workflows.pareto_planner import (
     build_plan_outputs_v3,
 )
 from video_streaming.workflows.service import get_workflow_repository
-from video_streaming.workflows.worker_capability_registry import (
-    load_verified_runtime_capabilities,
+from video_streaming.workflows.planner_profile_registry import (
+    load_verified_planner_profiles,
 )
 from video_streaming import settings
 
@@ -193,7 +193,7 @@ class PlanOutputsV3ApplicationService:
         self.logger = logger or _LOG
 
     def _load_profiles(self, now_unix):
-        return load_verified_runtime_capabilities(
+        return load_verified_planner_profiles(
             config=self.config, now_unix=now_unix
         )
 
@@ -390,7 +390,7 @@ class PlanOutputsV3ApplicationService:
             if not isinstance(profiles, list) or len(profiles) < 2:
                 raise PlanOutputsV3ServiceError(
                     "PROVIDER_UNAVAILABLE",
-                    "fewer than two verified runtime profiles are available",
+                    "fewer than two fresh qualified PlanOutputs v3 profiles are available",
                 )
             profiles = _filter_profiles(profiles, normalized_preferences)
             if len(profiles) < 2:
