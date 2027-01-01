@@ -168,7 +168,7 @@ func TestHDRRejectsInvalidBitDepthAndDimensionsForAutomaticAndExplicitSelection(
 		testProfile("hevc-4k-10bit", "hevc", "hevc_nvenc", "hardware", StatusVerified, true, 3840, 2160, 10),
 	}}
 	for _, explicit := range []string{"", "hevc"} {
-		if _, err := valid.Resolve(Request{UseCase: UseCaseHDR4K, ExplicitCodec: explicit, ImageIdentity: image}); err != nil {
+		if _, err := resolveAtFixedTime(valid, Request{UseCase: UseCaseHDR4K, ExplicitCodec: explicit, ImageIdentity: image}); err != nil {
 			t.Fatalf("valid 10-bit 4K control rejected (explicit=%q): %v", explicit, err)
 		}
 	}
