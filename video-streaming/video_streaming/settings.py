@@ -81,6 +81,12 @@ FFMPEG_CAPABILITY_REGISTRY_PATH = env_config.get(
     default="/tmp/video-service/ffmpeg-capabilities.json",
     cast=str,
 ).strip()
+PLAN_OUTPUTS_V3_PROFILE_REGISTRY_PATH = env_config.get(
+    "PLAN_OUTPUTS_V3_PROFILE_REGISTRY_PATH", default="", cast=str
+).strip()
+PLAN_OUTPUTS_V3_WORKER_ARCHITECTURE = env_config.get(
+    "PLAN_OUTPUTS_V3_WORKER_ARCHITECTURE", default="", cast=str
+).strip()
 FFMPEG_CAPABILITY_PROFILE_IDS = env_config.get(
     "FFMPEG_CAPABILITY_PROFILE_IDS",
     default=(
@@ -100,6 +106,10 @@ FFMPEG_CAPABILITY_HEARTBEAT_MAX_AGE_SECONDS = env_config.get(
 )
 if not os.path.isabs(FFMPEG_CAPABILITY_REGISTRY_PATH):
     raise ValueError("FFMPEG_CAPABILITY_REGISTRY_PATH must be absolute")
+if PLAN_OUTPUTS_V3_PROFILE_REGISTRY_PATH and not os.path.isabs(
+    PLAN_OUTPUTS_V3_PROFILE_REGISTRY_PATH
+):
+    raise ValueError("PLAN_OUTPUTS_V3_PROFILE_REGISTRY_PATH must be absolute")
 if not 0.1 <= FFMPEG_CAPABILITY_SMOKE_TIMEOUT_SECONDS <= 30:
     raise ValueError("FFMPEG_CAPABILITY_SMOKE_TIMEOUT_SECONDS must be between 0.1 and 30")
 if not 60 <= FFMPEG_CAPABILITY_EVIDENCE_MAX_AGE_SECONDS <= 86400:
