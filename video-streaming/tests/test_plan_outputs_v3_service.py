@@ -117,6 +117,21 @@ class PlanOutputsV3ApplicationServiceTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "PERMISSION_DENIED")
         self.assertEqual(self.repository.source_lookups, 0)
 
+    def test_expired_principal_is_rejected_before_repository_access(self):
+        expired = RequestPrincipal(
+            tenant_id="tenant-a",
+            issuer="https://issuer.example.test/",
+            subject="expired-plan-service-test",
+            scopes=frozenset({"video.plans:read", "video.projects:read"}),
+            roles=frozenset(),
+            authentication_method="test",
+            expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+        )
+        with self.assertRaises(PlanOutputsV3ServiceError) as raised:
+            self.service.plan(expired, "project-1", "asset-1", "request-1")
+        self.assertEqual(raised.exception.code, "PERMISSION_DENIED")
+        self.assertEqual(self.repository.source_lookups, 0)
+
     def test_cross_tenant_asset_lookup_is_hidden_as_not_found(self):
         self.repository.get_plan_outputs_v3_source_asset = Mock(
             side_effect=AuthorizationError("tenant mismatch")
