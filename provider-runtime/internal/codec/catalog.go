@@ -33,31 +33,31 @@ var imageDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 var evidenceDigestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type Profile struct {
-	ID                   string
-	CodecFamily          string
-	Encoder              string
-	Path                 string
-	Preset               string
-	Width                int
-	Height               int
-	BitDepth             int
-	Chroma               string
-	Status               Status
-	Enabled              bool
-	ImageIdentity        string
-	SmokeEvidenceSHA256       string
-	SmokeTestID               string
+	ID                         string
+	CodecFamily                string
+	Encoder                    string
+	Path                       string
+	Preset                     string
+	Width                      int
+	Height                     int
+	BitDepth                   int
+	Chroma                     string
+	Status                     Status
+	Enabled                    bool
+	ImageIdentity              string
+	SmokeEvidenceSHA256        string
+	SmokeTestID                string
 	SmokeEvidenceCreatedAtUnix int64
 	SmokeEvidenceExpiresAtUnix int64
-	FFmpegVersion             string
-	EncoderVersion            string
-	PixelFormat               string
-	Packaging                 string
-	CorpusEvidenceSHA256      string
-	HardwareClass             string
-	DeviceIdentity            string
-	DriverVersion             string
-	RuntimeVersion            string
+	FFmpegVersion              string
+	EncoderVersion             string
+	PixelFormat                string
+	Packaging                  string
+	CorpusEvidenceSHA256       string
+	HardwareClass              string
+	DeviceIdentity             string
+	DriverVersion              string
+	RuntimeVersion             string
 }
 
 func (p Profile) Validate() error {
@@ -171,22 +171,22 @@ func (p Profile) Validate() error {
 }
 
 type Request struct {
-	UseCase       UseCase
-	ExplicitCodec string
-	Production    bool
-	ImageIdentity string
-	FFmpegVersion string
+	UseCase        UseCase
+	ExplicitCodec  string
+	Production     bool
+	ImageIdentity  string
+	FFmpegVersion  string
 	EncoderVersion string
-	PixelFormat string
-	Packaging string
-	HardwareClass string
+	PixelFormat    string
+	Packaging      string
+	HardwareClass  string
 	DeviceIdentity string
-	DriverVersion string
+	DriverVersion  string
 	RuntimeVersion string
-	NowUnix int64
-	MinimumWidth  int
-	MinimumHeight int
-	RequireTenBit bool // Require at least 10-bit profile precision.
+	NowUnix        int64
+	MinimumWidth   int
+	MinimumHeight  int
+	RequireTenBit  bool // Require at least 10-bit profile precision.
 }
 
 type Resolution struct {
