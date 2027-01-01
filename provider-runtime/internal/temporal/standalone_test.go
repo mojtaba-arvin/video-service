@@ -119,7 +119,7 @@ func TestStandaloneMediaWorkflowRejectsUnsupportedAndDependentNodes(t *testing.T
 		var suite testsuite.WorkflowTestSuite
 		env := suite.NewTestWorkflowEnvironment()
 		envelope := testEnvelope()
-		plan := testPlan("[" + validNode("probe", "video.input.analyze", "control", "download") + "]")
+		plan := testPlan("[" + validNode("probe", "video.input.analyze", "control", "download") + "," + validNode("download", "video.input.download", "control") + "]")
 		snapshot := WorkflowSnapshot{Envelope: envelope, ExecutionPlan: plan}
 		env.RegisterWorkflowWithOptions(
 			StandaloneMediaWorkflow,
