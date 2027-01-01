@@ -233,6 +233,13 @@ jobs:
           ref: ${{ needs.validate.outputs.task_ref }}
           persist-credentials: false
 
+      # Keep generic Python test tasks aligned with this repository's
+      # Makefile and CI contract. ubuntu-latest's system Python is not pinned.
+      - name: Set up the repository Python test runtime
+        uses: actions/setup-python@6fd4d22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
       - name: Execute the fixed task-type script
         env:
           TASK_TYPE: ${{ needs.validate.outputs.task_type }}
