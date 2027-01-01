@@ -105,7 +105,7 @@ func StandaloneMediaWorkflow(ctx workflow.Context, request StandaloneMediaReques
 	executionCtx, cancel := workflow.WithCancel(ctx)
 	defer cancel()
 	cancelChannel := workflow.GetSignalChannel(ctx, CancelSignalName)
-	workflow.Go(ctx, func(ctx workflow.Context) {
+	workflow.Go(executionCtx, func(ctx workflow.Context) {
 		var signal struct {
 			Reason string `json:"reason"`
 		}
