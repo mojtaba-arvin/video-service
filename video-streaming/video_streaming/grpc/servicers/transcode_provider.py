@@ -2,6 +2,7 @@
 
 import logging
 import json
+from decimal import Decimal
 import math
 from datetime import datetime, timezone
 
@@ -766,21 +767,34 @@ class TranscodeProvider(
             target.image_identity = plan["image_identity"]
             target.codec_family = plan["codec_family"]
             target.encoder = plan["encoder"]
-            target.execution_path = plan["path"]
-            target.preset = plan["preset"]
-            target.width = plan["width"]
-            target.height = plan["height"]
-            target.base_kbps = plan["base_kbps"]
+            target.execution_path = plan["execution_path"]
+            shots = plan.get("shots") or []
+            first_shot = shots[0] if shots else {}
+            target.preset = plan.get("preset") or first_shot.get("preset", "")
+            target.width = int(plan.get("width") or first_shot.get("width", 0))
+            target.height = int(plan.get("height") or first_shot.get("height", 0))
+            # Zero is the explicit protobuf sentinel for legacy v3 records
+            # created before base_kbps was persisted in the canonical document.
+            target.base_kbps = int(plan.get("base_kbps", 0))
             target.estimated_output_size_bytes = plan["estimated_output_size_bytes"]
             target.estimated_encode_cpu_seconds = plan["estimated_encode_cpu_seconds"]
-            for shot in plan["shots"]:
+            for index, shot in enumerate(shots):
                 shot_target = target.shot_plans.add()
-                shot_target.shot_id = shot["shot_id"]
+                shot_target.shot_id = shot.get("shot_id") or "shot-{:04d}".format(index + 1)
                 shot_target.start_ms = shot["start_ms"]
                 shot_target.end_ms = shot["end_ms"]
-                shot_target.complexity_score = shot["complexity_score"]
+                # Legacy documents do not persist complexity scores; 0 is the
+                # documented protobuf sentinel until those records are migrated.
+                shot_target.complexity_score = float(shot.get("complexity_score", 0.0))
                 shot_target.target_kbps = shot["target_kbps"]
-                shot_target.estimated_bytes = shot["estimated_bytes"]
+                estimated_bytes = shot.get("estimated_bytes")
+                if estimated_bytes is None:
+                    estimated_bytes = int((
+                        Decimal(shot["target_kbps"]) * Decimal(1000)
+                        * Decimal(shot["end_ms"] - shot["start_ms"])
+                        / Decimal(8000)
+                    ).to_integral_value())
+                shot_target.estimated_bytes = int(estimated_bytes)
             evidence = plan["profile_evidence"]
             evidence_target = target.profile_evidence
             evidence_target.smoke_test_id = evidence["smoke_test_id"]
