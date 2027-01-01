@@ -9627,6 +9627,7 @@ class WorkflowRepository:
                 _lock_capacity_activation_gate(session, shared=True)
                 if global_active_job_limit is not None:
                     _lock_provider_global_admission(session)
+                plan_record = None
                 if plan_selection is not None:
                     plan_record = session.execute(
                         select(PlanOutputsV3Record).where(
@@ -9637,21 +9638,6 @@ class WorkflowRepository:
                     if plan_record is None:
                         from video_streaming.security import AuthorizationError
                         raise AuthorizationError("Resource not found or access denied")
-                    persisted_selection = self._plan_outputs_v3_snapshot(
-                        plan_record,
-                        now_unix=int(datetime.now(timezone.utc).timestamp()),
-                    )
-                    if persisted_selection["plan_digest"] != plan_selection["plan_digest"]:
-                        raise IdempotencyConflict(
-                            "selected PlanOutputs v3 digest does not match the persisted document"
-                        )
-                    if not any(
-                        item.get("plan_id") == plan_selection["plan_id"]
-                        for item in persisted_selection["document"]["plans"]
-                    ):
-                        raise IdempotencyConflict(
-                            "selected plan ID is not present in the persisted PlanOutputs v3 document"
-                        )
                 existing = session.execute(
                     select(JobRecord).where(
                         JobRecord.idempotency_key == idempotency_key
@@ -9756,6 +9742,23 @@ class WorkflowRepository:
                     # A legacy workflow without a plan remains legacy on replay;
                     # never mutate already-accepted work during a deployment.
                     return existing.id, False
+
+                if plan_selection is not None:
+                    persisted_selection = self._plan_outputs_v3_snapshot(
+                        plan_record,
+                        now_unix=int(datetime.now(timezone.utc).timestamp()),
+                    )
+                    if persisted_selection["plan_digest"] != plan_selection["plan_digest"]:
+                        raise IdempotencyConflict(
+                            "selected PlanOutputs v3 digest does not match the persisted document"
+                        )
+                    if not any(
+                        item.get("plan_id") == plan_selection["plan_id"]
+                        for item in persisted_selection["document"]["plans"]
+                    ):
+                        raise IdempotencyConflict(
+                            "selected plan ID is not present in the persisted PlanOutputs v3 document"
+                        )
 
                 # Apply ownership only to new Jobs. Replaying an already
                 # accepted legacy Job remains idempotent after pool activation.
