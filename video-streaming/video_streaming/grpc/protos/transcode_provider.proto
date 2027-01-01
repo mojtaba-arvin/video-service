@@ -129,11 +129,14 @@ message PlanOutputsV3Request {
 }
 
 message PlanOutputsV3ShotPlan {
+  // Deterministic plan-local identifier; generated for legacy v3 records.
   string shot_id = 1;
   uint32 start_ms = 2;
   uint32 end_ms = 3;
+  // Zero denotes a legacy v3 record that did not persist per-shot complexity.
   double complexity_score = 4;
   uint32 target_kbps = 5;
+  // Derived from target_kbps and interval for legacy v3 records if absent.
   uint64 estimated_bytes = 6;
 }
 
@@ -184,6 +187,7 @@ message PlanOutputsV3Plan {
   string preset = 8;
   uint32 width = 9;
   uint32 height = 10;
+  // Zero denotes a legacy v3 record that did not persist the profile base rate.
   uint32 base_kbps = 11;
   uint64 estimated_output_size_bytes = 12;
   double estimated_encode_cpu_seconds = 13;
