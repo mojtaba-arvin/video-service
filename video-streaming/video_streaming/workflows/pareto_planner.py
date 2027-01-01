@@ -511,6 +511,7 @@ def _build_plan(plan_type, profile, shots, cost_model):
             "bit_depth": profile["bit_depth"],
             "chroma": profile["chroma"],
             "packaging": profile["packaging"],
+            "image_identity": profile["image_identity"],
             "hardware_class": profile.get("hardware_class"),
             "device_identity": profile.get("device_identity"),
             "driver_version": profile.get("driver_version"),
