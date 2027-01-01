@@ -12891,6 +12891,7 @@ class WorkflowRepository:
                 lease_expires_at=lease_expires_at,
                 heartbeat_at=now,
                 started_at=now,
+                metrics_json=_attempt_metrics_with_plan_selection({}, job),
             ))
             if execution_backend == "workflow_node":
                 try:
@@ -13368,11 +13369,11 @@ class WorkflowRepository:
             # Persist only bounded, non-sensitive validation metadata. Handler
             # payloads and arbitrary output values remain outside the control DB.
             artifact_id = new_id()
-            safe_report = {
+            safe_report = _metadata_with_plan_selection({
                 "valid": True,
                 "errors": [],
                 "operation": stage.operation,
-            }
+            }, job)
             session.add(ArtifactRecord(
                 id=artifact_id,
                 job_id=job_id,
@@ -13401,7 +13402,7 @@ class WorkflowRepository:
                     size_bytes=published["size_bytes"],
                     checksum_sha256=published["checksum_sha256"],
                     status="AVAILABLE",
-                    metadata_json={},
+                    metadata_json=_metadata_with_plan_selection({}, job),
                 ))
             _record_event(
                 session,
@@ -14299,6 +14300,9 @@ class WorkflowRepository:
                 else:
                     namespace["object_key"] = attempt_manifest_key
                 attempt_metrics["package_publication"] = namespace
+            attempt_metrics = _attempt_metrics_with_plan_selection(
+                attempt_metrics, job
+            )
             session.add(AttemptRecord(
                 id=attempt_id,
                 stage_id=stage.id,
@@ -14409,6 +14413,7 @@ class WorkflowRepository:
                 execution_backend=execution_backend,
                 execution_ref=execution_ref,
                 started_at=utcnow(),
+                metrics_json=_attempt_metrics_with_plan_selection({}, job),
             ))
             stage.status = StageState.PROCESSING.value
             stage.updated_at = utcnow()
@@ -14550,7 +14555,7 @@ class WorkflowRepository:
                 ),
                 media_type="application/json",
                 status="AVAILABLE",
-                metadata_json=validation_report,
+                metadata_json=_metadata_with_plan_selection(validation_report, job),
             ))
             _record_event(
                 session,
@@ -14977,7 +14982,7 @@ class WorkflowRepository:
                     size_bytes=item.get("size_bytes"),
                     checksum_sha256=item.get("checksum_sha256"),
                     status=item.get("status", "AVAILABLE"),
-                    metadata_json=item.get("metadata", {}),
+                    metadata_json=_metadata_with_plan_selection(item.get("metadata", {}), job),
                 ))
 
             workflow = session.get(WorkflowRecord, stage.workflow_id)
