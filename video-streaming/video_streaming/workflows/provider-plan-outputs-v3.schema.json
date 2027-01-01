@@ -4,21 +4,70 @@
   "title": "Provider per-shot PlanOutputs v3",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "contract", "model_version", "source_duration_ms", "plans", "plan_digest"],
+  "required": [
+    "schema_version",
+    "contract",
+    "model_version",
+    "source_duration_ms",
+    "plans",
+    "plan_digest"
+  ],
   "properties": {
-    "schema_version": {"const": 3},
-    "contract": {"const": "provider.plan_outputs.v3"},
-    "model_version": {"type": "string", "minLength": 1, "maxLength": 64},
-    "source_duration_ms": {"type": "integer", "minimum": 1},
-    "plan_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "schema_version": {
+      "const": 3
+    },
+    "contract": {
+      "const": "provider.plan_outputs.v3"
+    },
+    "model_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "source_duration_ms": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "plan_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
     "plans": {
       "type": "array",
       "minItems": 2,
       "maxItems": 2,
-      "items": {"$ref": "#/$defs/plan"},
+      "items": {
+        "$ref": "#/$defs/plan"
+      },
       "allOf": [
-        {"contains": {"properties": {"plan_type": {"const": "speed_optimized"}}, "required": ["plan_type"]}, "minContains": 1, "maxContains": 1},
-        {"contains": {"properties": {"plan_type": {"const": "storage_optimized"}}, "required": ["plan_type"]}, "minContains": 1, "maxContains": 1}
+        {
+          "contains": {
+            "properties": {
+              "plan_type": {
+                "const": "speed_optimized"
+              }
+            },
+            "required": [
+              "plan_type"
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "plan_type": {
+                "const": "storage_optimized"
+              }
+            },
+            "required": [
+              "plan_type"
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        }
       ]
     }
   },
@@ -26,56 +75,378 @@
     "plan": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["plan_type", "plan_id", "codec_family", "execution_path", "encoder", "profile_id", "profile_evidence_id", "image_identity", "estimated_output_size_bytes", "estimated_encode_cpu_seconds", "shots", "tco"],
+      "required": [
+        "plan_type",
+        "plan_id",
+        "codec_family",
+        "execution_path",
+        "encoder",
+        "profile_id",
+        "profile_evidence_id",
+        "image_identity",
+        "profile_evidence",
+        "estimated_output_size_bytes",
+        "estimated_encode_cpu_seconds",
+        "shots",
+        "tco"
+      ],
       "properties": {
-        "plan_type": {"enum": ["speed_optimized", "storage_optimized"]},
-        "plan_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-        "codec_family": {"enum": ["av1", "hevc", "h264"]},
-        "execution_path": {"enum": ["software", "hardware"]},
-        "encoder": {"type": "string", "minLength": 1, "maxLength": 64},
-        "profile_id": {"type": "string", "minLength": 1, "maxLength": 128},
-        "profile_evidence_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-        "image_identity": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-        "estimated_output_size_bytes": {"type": "integer", "minimum": 1},
-        "estimated_encode_cpu_seconds": {"type": "number", "exclusiveMinimum": 0},
-        "shots": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/shot"}},
-        "tco": {"$ref": "#/$defs/tco"}
+        "plan_type": {
+          "enum": [
+            "speed_optimized",
+            "storage_optimized"
+          ]
+        },
+        "plan_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "codec_family": {
+          "enum": [
+            "av1",
+            "hevc",
+            "h264"
+          ]
+        },
+        "execution_path": {
+          "enum": [
+            "software",
+            "hardware"
+          ]
+        },
+        "encoder": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "profile_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "profile_evidence_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "image_identity": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "estimated_output_size_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "estimated_encode_cpu_seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "shots": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/shot"
+          }
+        },
+        "tco": {
+          "$ref": "#/$defs/tco"
+        },
+        "profile_evidence": {
+          "$ref": "#/$defs/profile_evidence"
+        }
       }
     },
     "shot": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["start_ms", "end_ms", "width", "height", "target_kbps", "encoder", "preset"],
+      "required": [
+        "start_ms",
+        "end_ms",
+        "width",
+        "height",
+        "target_kbps",
+        "encoder",
+        "preset"
+      ],
       "properties": {
-        "start_ms": {"type": "integer", "minimum": 0},
-        "end_ms": {"type": "integer", "minimum": 1},
-        "width": {"type": "integer", "minimum": 2},
-        "height": {"type": "integer", "minimum": 2},
-        "target_kbps": {"type": "integer", "minimum": 1},
-        "encoder": {"type": "string", "minLength": 1, "maxLength": 64},
-        "preset": {"type": "string", "minLength": 1, "maxLength": 32}
+        "start_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "target_kbps": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "encoder": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "preset": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        }
       }
     },
     "tco": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["cpu_compute_cost", "gpu_compute_cost", "encode_compute_cost", "storage_cost_per_month", "cdn_cost_per_1k_views", "total_cost_first_month_per_1k_views", "currency", "model_version", "hardware_class", "accelerator_price_card_version", "accelerator_evidence_id", "measured_gpu_seconds_per_minute", "estimated_accelerator_seconds", "unknown_components", "assumptions"],
+      "required": [
+        "cpu_compute_cost",
+        "gpu_compute_cost",
+        "encode_compute_cost",
+        "storage_cost_per_month",
+        "cdn_cost_per_1k_views",
+        "total_cost_first_month_per_1k_views",
+        "currency",
+        "model_version",
+        "hardware_class",
+        "accelerator_price_card_version",
+        "accelerator_evidence_id",
+        "measured_gpu_seconds_per_minute",
+        "estimated_accelerator_seconds",
+        "unknown_components",
+        "assumptions"
+      ],
       "properties": {
-        "cpu_compute_cost": {"type": ["number", "null"], "minimum": 0},
-        "gpu_compute_cost": {"type": ["number", "null"], "minimum": 0},
-        "encode_compute_cost": {"type": ["number", "null"], "minimum": 0},
-        "storage_cost_per_month": {"type": ["number", "null"], "minimum": 0},
-        "cdn_cost_per_1k_views": {"type": ["number", "null"], "minimum": 0},
-        "total_cost_first_month_per_1k_views": {"type": ["number", "null"], "minimum": 0},
-        "currency": {"type": "string", "pattern": "^[A-Z]{3}$"},
-        "model_version": {"type": "string", "minLength": 1, "maxLength": 64},
-        "hardware_class": {"type": ["string", "null"], "maxLength": 128},
-        "accelerator_price_card_version": {"type": ["string", "null"], "maxLength": 64},
-        "accelerator_evidence_id": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
-        "measured_gpu_seconds_per_minute": {"type": ["number", "null"], "exclusiveMinimum": 0},
-        "estimated_accelerator_seconds": {"type": ["number", "null"], "exclusiveMinimum": 0},
-        "unknown_components": {"type": "array", "uniqueItems": true, "items": {"enum": ["cpu_cost_per_second", "storage_cost_per_gb_month", "cdn_egress_cost_per_gb", "accelerator_price_card", "accelerator_price_card_version", "hardware_class", "gpu_seconds_per_minute", "accelerator_evidence_id"]}},
-        "assumptions": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "maxLength": 256}}
+        "cpu_compute_cost": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "gpu_compute_cost": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "encode_compute_cost": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "storage_cost_per_month": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cdn_cost_per_1k_views": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "total_cost_first_month_per_1k_views": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "model_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "hardware_class": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "accelerator_price_card_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "accelerator_evidence_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "measured_gpu_seconds_per_minute": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "estimated_accelerator_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "unknown_components": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "cpu_cost_per_second",
+              "storage_cost_per_gb_month",
+              "cdn_egress_cost_per_gb",
+              "accelerator_price_card",
+              "accelerator_price_card_version",
+              "hardware_class",
+              "gpu_seconds_per_minute",
+              "accelerator_evidence_id"
+            ]
+          }
+        },
+        "assumptions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        }
+      }
+    },
+    "profile_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "smoke_test_id",
+        "smoke_evidence_sha256",
+        "created_at_unix",
+        "expires_at_unix",
+        "ffmpeg_version",
+        "encoder_version",
+        "pixel_format",
+        "bit_depth",
+        "chroma",
+        "packaging",
+        "image_identity",
+        "hardware_class",
+        "device_identity",
+        "driver_version",
+        "runtime_version"
+      ],
+      "properties": {
+        "smoke_test_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "smoke_evidence_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "created_at_unix": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "expires_at_unix": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ffmpeg_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "encoder_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "pixel_format": {
+          "enum": [
+            "yuv420p",
+            "yuv422p",
+            "yuv444p",
+            "yuv420p10le",
+            "yuv422p10le",
+            "yuv444p10le",
+            "yuv420p12le",
+            "yuv422p12le",
+            "yuv444p12le"
+          ]
+        },
+        "bit_depth": {
+          "enum": [
+            8,
+            10,
+            12
+          ]
+        },
+        "chroma": {
+          "enum": [
+            "4:2:0",
+            "4:2:2",
+            "4:4:4"
+          ]
+        },
+        "packaging": {
+          "enum": [
+            "hls",
+            "dash",
+            "cmaf"
+          ]
+        },
+        "image_identity": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "hardware_class": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "device_identity": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
+        "driver_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "runtime_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        }
       }
     }
   }

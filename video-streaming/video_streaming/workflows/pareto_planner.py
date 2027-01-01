@@ -63,8 +63,8 @@ Draft202012Validator.check_schema(_SCHEMA)
 _VALIDATOR = Draft202012Validator(_SCHEMA)
 
 
-def validate_plan_outputs_v3(document):
-    """Validate schema, immutable plan IDs, shot coverage and canonical digest."""
+def validate_plan_outputs_v3(document, now_unix=None):
+    """Validate schema, immutable plan IDs, evidence lifetime and canonical digest."""
     if not isinstance(document, dict):
         raise PlanOutputsError("PlanOutputs v3 must be an object")
     normalized = copy.deepcopy(document)
@@ -78,7 +78,35 @@ def validate_plan_outputs_v3(document):
     if digest != _digest(normalized):
         raise PlanOutputsError("PlanOutputs v3 canonical digest mismatch")
 
+    if now_unix is not None and (
+        isinstance(now_unix, bool) or not isinstance(now_unix, int) or now_unix <= 0
+    ):
+        raise PlanOutputsError("now_unix must be a positive Unix timestamp")
     for plan in normalized["plans"]:
+        evidence = plan["profile_evidence"]
+        if (
+            evidence["smoke_test_id"] != plan["profile_evidence_id"]
+            or evidence["image_identity"] != plan["image_identity"]
+            or evidence["expires_at_unix"] <= evidence["created_at_unix"]
+            or evidence["expires_at_unix"] - evidence["created_at_unix"] > 3600
+        ):
+            raise PlanOutputsError("PlanOutputs v3 profile evidence identity or lifetime is invalid")
+        if now_unix is not None and (
+            evidence["created_at_unix"] > now_unix
+            or evidence["expires_at_unix"] <= now_unix
+        ):
+            raise PlanOutputsError("PlanOutputs v3 profile evidence is future-dated or expired")
+        hardware_fields = (
+            "hardware_class", "device_identity", "driver_version", "runtime_version",
+        )
+        if plan["execution_path"] == "hardware":
+            if any(
+                not isinstance(evidence[field], str) or not evidence[field].strip()
+                for field in hardware_fields
+            ):
+                raise PlanOutputsError("hardware PlanOutputs v3 evidence lacks device identity")
+        elif any(evidence[field] is not None for field in hardware_fields):
+            raise PlanOutputsError("software PlanOutputs v3 evidence must not claim hardware identity")
         plan_id = plan.pop("plan_id")
         if plan_id != _digest(plan):
             raise PlanOutputsError("PlanOutputs v3 plan ID mismatch")
@@ -472,6 +500,23 @@ def _build_plan(plan_type, profile, shots, cost_model):
         "profile_id": profile.get("profile_id"),
         "profile_evidence_id": profile["smoke_test_id"],
         "image_identity": profile["image_identity"],
+        "profile_evidence": {
+            "smoke_test_id": profile["smoke_test_id"],
+            "smoke_evidence_sha256": profile["smoke_evidence_sha256"],
+            "created_at_unix": profile["smoke_evidence_created_at_unix"],
+            "expires_at_unix": profile["smoke_evidence_expires_at_unix"],
+            "ffmpeg_version": profile["ffmpeg_version"],
+            "encoder_version": profile["encoder_version"],
+            "pixel_format": profile["pixel_format"],
+            "bit_depth": profile["bit_depth"],
+            "chroma": profile["chroma"],
+            "packaging": profile["packaging"],
+            "image_identity": profile["image_identity"],
+            "hardware_class": profile.get("hardware_class"),
+            "device_identity": profile.get("device_identity"),
+            "driver_version": profile.get("driver_version"),
+            "runtime_version": profile.get("runtime_version"),
+        },
         "estimated_output_size_bytes": output_bytes,
         "estimated_encode_cpu_seconds": float(cpu_seconds),
         "shots": segments,

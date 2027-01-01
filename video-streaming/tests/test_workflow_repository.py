@@ -48,9 +48,86 @@ from video_streaming.workflows.repository import (
 from video_streaming.security import RequestPrincipal, AuthorizationError
 from video_streaming.execution.termination_receipts import sign_termination_receipt
 from video_streaming.workflows.execution_plan import execution_plan_sha256
+
+
 from video_streaming.workflows.vod_plan import build_vod_execution_plan
+from video_streaming.workflows.pareto_planner import build_plan_outputs_v3
 from video_streaming.workflows.artifacts import attempt_scoped_object_key
 from video_streaming.workflows.incremental_ingestion import IngestionSessionRecord
+
+
+def _plan_outputs_v3_concurrency_fixture():
+    now_unix = int(time.time())
+    image_identity = "sha256:" + ("a" * 64)
+    profiles = [
+        {
+            "profile_id": "av1-nvenc-1080p-hls",
+            "codec_family": "av1",
+            "encoder": "av1_nvenc",
+            "path": "hardware",
+            "preset": "p5",
+            "width": 1920,
+            "height": 1080,
+            "base_kbps": 2400,
+            "cpu_seconds_per_minute": 4,
+            "status": "verified",
+            "enabled": True,
+            "image_identity": image_identity,
+            "smoke_test_id": "b" * 64,
+            "smoke_evidence_sha256": "d" * 64,
+            "smoke_evidence_created_at_unix": now_unix - 1,
+            "smoke_evidence_expires_at_unix": now_unix + 3599,
+            "ffmpeg_version": "7.1.1",
+            "encoder_version": "nvenc-12.4",
+            "pixel_format": "yuv420p",
+            "bit_depth": 8,
+            "chroma": "4:2:0",
+            "packaging": "hls",
+            "hardware_class": "nvidia-l4",
+            "device_identity": "pci:0000:01:00.0",
+            "driver_version": "550.90",
+            "runtime_version": "cuda-12.4",
+            "gpu_seconds_per_minute": 30,
+        },
+        {
+            "profile_id": "svt-av1-1080p-hls",
+            "codec_family": "av1",
+            "encoder": "libsvtav1",
+            "path": "software",
+            "preset": "6",
+            "width": 1920,
+            "height": 1080,
+            "base_kbps": 1500,
+            "cpu_seconds_per_minute": 24,
+            "status": "verified",
+            "enabled": True,
+            "image_identity": image_identity,
+            "smoke_test_id": "c" * 64,
+            "smoke_evidence_sha256": "e" * 64,
+            "smoke_evidence_created_at_unix": now_unix - 1,
+            "smoke_evidence_expires_at_unix": now_unix + 3599,
+            "ffmpeg_version": "7.1.1",
+            "encoder_version": "libsvtav1-2.3.0",
+            "pixel_format": "yuv420p",
+            "bit_depth": 8,
+            "chroma": "4:2:0",
+            "packaging": "hls",
+        },
+    ]
+    shots = [
+        {"start_ms": 0, "end_ms": 10000, "complexity_score": 0.2},
+        {"start_ms": 10000, "end_ms": 30000, "complexity_score": 0.9},
+    ]
+    costs = {
+        "version": "price-card-2026-12",
+        "currency": "USD",
+        "cpu_cost_per_second": "0.00005",
+        "storage_cost_per_gb_month": "0.023",
+        "cdn_egress_cost_per_gb": "0.08",
+    }
+    return build_plan_outputs_v3(
+        shots, 30000, profiles, image_identity, costs, now_unix=now_unix
+    )
 
 
 @unittest.skipUnless(
@@ -4407,6 +4484,101 @@ class WorkflowRepositoryTests(unittest.TestCase):
             1,
         )
 
+
+    def test_concurrent_plan_bound_job_replays_preserve_one_selection(self):
+        run_id = str(uuid4())
+        tenant_id = "tenant-plan-concurrent-" + run_id
+        owner = RequestPrincipal(
+            issuer="https://issuer.example.test/",
+            subject="plan-output-v3-concurrency",
+            tenant_id=tenant_id,
+            scopes=frozenset({"video.jobs:create", "video.jobs:read"}),
+            roles=frozenset(),
+            authentication_method="bearer",
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        )
+        source_digest = hashlib.sha256(
+            ("source-ref:" + run_id).encode("utf-8")
+        ).hexdigest()
+        request_key = "plan-request-" + run_id
+        request_hash = hashlib.sha256(
+            (tenant_id + source_digest + request_key).encode("utf-8")
+        ).hexdigest()
+        saved = self.repository.persist_plan_outputs_v3(
+            tenant_id=tenant_id,
+            source_ref_sha256=source_digest,
+            request_key=request_key,
+            request_hash=request_hash,
+            document=_plan_outputs_v3_concurrency_fixture(),
+        )
+        selection = {
+            "plan_outputs_v3_id": saved["id"],
+            "plan_id": saved["document"]["plans"][0]["plan_id"],
+            "plan_digest": saved["plan_digest"],
+        }
+        idempotency_key = "job-plan-concurrent-" + run_id
+        candidate_ids = [str(uuid4()), str(uuid4())]
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+
+        def submit(candidate_id):
+            plan = {
+                "schema_version": 1,
+                "workflow_name": "video.vod",
+                "workflow_version": "plan-outputs-v3-concurrency",
+                "job_id": candidate_id,
+                "nodes": [{
+                    "node_id": "check-input",
+                    "operation": "video.input.check",
+                    "stage_key": "check-input",
+                    "depends_on": [],
+                    "parameters": {},
+                    "retry_policy": {
+                        "max_attempts": 2,
+                        "backoff": "exponential",
+                        "initial_delay_seconds": 1,
+                        "max_delay_seconds": 10,
+                    },
+                    "resource_profile": "probe",
+                }],
+            }
+            try:
+                barrier.wait(timeout=10)
+                results.append(self.repository.create_job(
+                    job_id=candidate_id,
+                    idempotency_key=idempotency_key,
+                    request_hash=request_hash,
+                    workflow_name="video.vod",
+                    execution_plan=plan,
+                    owner_principal=owner,
+                    plan_outputs_v3_id=selection["plan_outputs_v3_id"],
+                    selected_plan_id=selection["plan_id"],
+                    selected_plan_digest=selection["plan_digest"],
+                ))
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=submit, args=(candidate_ids[0],)),
+            threading.Thread(target=submit, args=(candidate_ids[1],)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+
+        self.assertFalse(errors, errors)
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        self.assertEqual(len(results), 2)
+        returned_ids = {item[0] for item in results}
+        self.assertEqual(len(returned_ids), 1)
+        durable_job_id = returned_ids.pop()
+        self.assertIn(durable_job_id, candidate_ids)
+        self.assertEqual(sum(1 for _job_id, created in results if created), 1)
+        snapshot = self.repository.get_job_snapshot(durable_job_id)
+        self.assertEqual(snapshot["metadata"]["plan_selection"], selection)
+        self.assertEqual(snapshot["workflow"]["plan_selection"], selection)
 
     def test_processing_completion_closes_lease_but_keeps_stage_validated(self):
         job_id = self.create_job("p0")

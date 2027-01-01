@@ -56,7 +56,13 @@ The first-month/1000-view total is emitted only when every component is priced. 
 
 The repository-owned persistence slice stores a validated v3 document in `workflow_plan_outputs_v3`. Its idempotency identity is the tuple `(tenant_id, source_ref_sha256, request_key)`; the raw object reference is not persisted. A normalized request hash distinguishes a safe replay from reuse of the same key with changed preferences or source identity.
 
-The stored record retains the canonical document, model version, plan digest, per-plan profile/evidence identities, and referenced price-card versions. Read-back revalidates the v3 schema, each immutable plan ID, and the canonical document digest. ORM and PostgreSQL mutation guards make accepted records immutable. This persistence slice does not yet admit a Job: selected-plan ID/digest binding to the accepted ExecutionPlan and artifact lineage remains a separate required step.
+The stored record retains the canonical document, model version, plan digest, complete per-plan smoke/toolchain/device evidence, and referenced price-card versions. Read-back revalidates the v3 schema, each immutable plan ID, the canonical document digest, and the evidence snapshot. Job admission additionally rechecks `created_at_unix <= now < expires_at_unix` and the one-hour maximum evidence lifetime, so an expired or future-dated plan cannot be selected. ORM and PostgreSQL mutation guards make accepted records immutable. This persistence slice does not yet admit a Job: selected-plan ID/digest binding to the accepted ExecutionPlan and artifact lineage remains a separate required step.
+
+## Job admission and lineage binding
+
+A PlanOutputs v3 record is selected only through authenticated tenant-owned Job admission. The repository locks and reads the immutable record in the same transaction that creates the Job, Workflow, stages and dispatch outbox; it verifies the tenant, global document digest and membership of the selected `plan_id`. The accepted ExecutionPlan carries an exact `plan_selection` object containing `plan_outputs_v3_id`, `plan_id` and `plan_digest`; that object participates in the ExecutionPlan fingerprint and is mirrored in Job metadata.
+
+Idempotent Job replay must present the same selected record, plan ID and digest. A different selection, cross-tenant record, stale digest or plan ID absent from the persisted document is rejected before Job admission. Attempt metrics and Artifact metadata inherit the same immutable selection identity, so later execution and published outputs retain the planning lineage.
 
 ## Completion gates
 

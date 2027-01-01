@@ -69,6 +69,8 @@ _PLAN_FIELDS = frozenset({
     "nodes",
 })
 
+_OPTIONAL_PLAN_FIELDS = frozenset({"plan_selection"})
+
 _NODE_FIELDS = frozenset({
     "node_id",
     "operation",
@@ -203,7 +205,7 @@ def validate_execution_plan(plan):
     if not isinstance(plan, dict):
         raise ExecutionPlanValidationError("plan must be an object")
 
-    unknown_plan_fields = set(plan) - _PLAN_FIELDS
+    unknown_plan_fields = set(plan) - (_PLAN_FIELDS | _OPTIONAL_PLAN_FIELDS)
     missing_plan_fields = _PLAN_FIELDS - set(plan)
     if unknown_plan_fields:
         raise ExecutionPlanValidationError(
@@ -241,6 +243,39 @@ def validate_execution_plan(plan):
         )
 
     detached = deepcopy(plan)
+    if "plan_selection" in detached:
+        selection = detached["plan_selection"]
+        required_selection_fields = {
+            "plan_outputs_v3_id", "plan_id", "plan_digest",
+        }
+        if not isinstance(selection, dict) or set(selection) != required_selection_fields:
+            raise ExecutionPlanValidationError(
+                "plan_selection must contain exactly plan_outputs_v3_id, plan_id and plan_digest"
+            )
+        plan_outputs_v3_id = _require_text(
+            selection["plan_outputs_v3_id"], "plan_selection.plan_outputs_v3_id",
+            max_length=36,
+        )
+        try:
+            canonical_record_id = str(uuid.UUID(plan_outputs_v3_id))
+        except (ValueError, TypeError, AttributeError):
+            raise ExecutionPlanValidationError(
+                "plan_selection.plan_outputs_v3_id must be a UUID"
+            )
+        if canonical_record_id != plan_outputs_v3_id:
+            raise ExecutionPlanValidationError(
+                "plan_selection.plan_outputs_v3_id must be a canonical UUID"
+            )
+        _require_text(selection["plan_id"], "plan_selection.plan_id", max_length=128)
+        digest = selection["plan_digest"]
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(character not in "0123456789abcdef" for character in digest)
+        ):
+            raise ExecutionPlanValidationError(
+                "plan_selection.plan_digest must be a lowercase SHA-256 digest"
+            )
     node_ids = set()
     normalized_nodes = []
 

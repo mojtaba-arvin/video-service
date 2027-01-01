@@ -86,6 +86,24 @@ def new_id():
     return str(uuid.uuid4())
 
 
+def _plan_selection_from_job(job):
+    metadata = job.metadata_json if isinstance(job.metadata_json, dict) else {}
+    selection = metadata.get("plan_selection")
+    return deepcopy(selection) if isinstance(selection, dict) else None
+
+
+def _metadata_with_plan_selection(metadata, job):
+    result = deepcopy(metadata) if isinstance(metadata, dict) else {}
+    selection = _plan_selection_from_job(job)
+    if selection is not None:
+        result["plan_selection"] = selection
+    return result
+
+
+def _attempt_metrics_with_plan_selection(metrics, job):
+    return _metadata_with_plan_selection(metrics, job)
+
+
 class JobRecord(Base):
     __tablename__ = "workflow_jobs"
     __table_args__ = (
@@ -9386,7 +9404,10 @@ class WorkflowRepository:
             project_id=None,
             project_revision_id=None,
             global_active_job_limit=None,
-            plan_outputs=None):
+            plan_outputs=None,
+            plan_outputs_v3_id=None,
+            selected_plan_id=None,
+            selected_plan_digest=None):
         """Atomically create job, workflow, stages and optional owner/plan.
 
         owner_principal must be a trusted RequestPrincipal established by the
@@ -9455,10 +9476,60 @@ class WorkflowRepository:
                     raise ValueError("expired secret envelopes cannot be persisted")
             seen_purposes.add(context.purpose)
 
+        selection_values = (
+            plan_outputs_v3_id, selected_plan_id, selected_plan_digest
+        )
+        if any(value is not None for value in selection_values):
+            if not all(value is not None for value in selection_values):
+                raise ValueError(
+                    "PlanOutputs v3 ID, selected plan ID and digest must be supplied together"
+                )
+            if owner_principal is None:
+                raise ValueError(
+                    "PlanOutputs v3 Job admission requires an authenticated tenant owner"
+                )
+            if execution_plan is None:
+                raise ValueError(
+                    "PlanOutputs v3 Job admission requires an immutable ExecutionPlan"
+                )
+            plan_selection = {
+                "plan_outputs_v3_id": plan_outputs_v3_id,
+                "plan_id": selected_plan_id,
+                "plan_digest": selected_plan_digest,
+            }
+        else:
+            plan_selection = None
+        job_metadata = deepcopy(metadata or {})
+        if not isinstance(job_metadata, dict):
+            raise ValueError("Job metadata must be an object")
+        if plan_selection is None and "plan_selection" in job_metadata:
+            raise ValueError(
+                "plan_selection cannot be supplied without a persisted PlanOutputs v3 reference"
+            )
+        if plan_selection is not None:
+            if (
+                "plan_selection" in job_metadata
+                and job_metadata["plan_selection"] != plan_selection
+            ):
+                raise ValueError("Job metadata plan_selection does not match admission arguments")
+            job_metadata["plan_selection"] = deepcopy(plan_selection)
+
         plan = None
         plan_fingerprint = None
         if execution_plan is not None:
             plan = validate_execution_plan(execution_plan)
+            if plan_selection is not None:
+                if (
+                    "plan_selection" in plan
+                    and plan["plan_selection"] != plan_selection
+                ):
+                    raise ValueError("ExecutionPlan plan_selection does not match admission arguments")
+                plan["plan_selection"] = deepcopy(plan_selection)
+                plan = validate_execution_plan(plan)
+            elif "plan_selection" in plan:
+                raise ValueError(
+                    "ExecutionPlan plan_selection requires a persisted PlanOutputs v3 reference"
+                )
             if plan["workflow_name"] != workflow_name:
                 raise ValueError("execution plan workflow_name must match workflow_name")
             plan_fingerprint = execution_plan_sha256(plan)
@@ -9500,6 +9571,8 @@ class WorkflowRepository:
         stage_specs = list(stage_specs or [])
         accepted_plan_outputs = None
         plan_outputs_fingerprint = None
+        if plan_outputs is not None and plan_selection is not None:
+            raise ValueError("PlanOutputs v2 and v3 cannot be bound to the same Job")
         if plan_outputs is not None:
             # Keep JSON Schema as an optional submission-time dependency; the
             # migration environment imports this module without the test extras.
@@ -9554,6 +9627,17 @@ class WorkflowRepository:
                 _lock_capacity_activation_gate(session, shared=True)
                 if global_active_job_limit is not None:
                     _lock_provider_global_admission(session)
+                plan_record = None
+                if plan_selection is not None:
+                    plan_record = session.execute(
+                        select(PlanOutputsV3Record).where(
+                            PlanOutputsV3Record.id == plan_selection["plan_outputs_v3_id"],
+                            PlanOutputsV3Record.tenant_id == owner_principal.tenant_id,
+                        ).with_for_update()
+                    ).scalar_one_or_none()
+                    if plan_record is None:
+                        from video_streaming.security import AuthorizationError
+                        raise AuthorizationError("Resource not found or access denied")
                 existing = session.execute(
                     select(JobRecord).where(
                         JobRecord.idempotency_key == idempotency_key
@@ -9563,6 +9647,10 @@ class WorkflowRepository:
                     if existing.request_hash != request_hash:
                         raise IdempotencyConflict(
                             "Idempotency key was already used with a different request"
+                        )
+                    if _plan_selection_from_job(existing) != plan_selection:
+                        raise IdempotencyConflict(
+                            "Idempotency key resolves to a different selected PlanOutputs v3 plan"
                         )
                     if existing.owner_tenant_id is not None and owner_principal is None:
                         from video_streaming.security import AuthorizationError
@@ -9655,6 +9743,23 @@ class WorkflowRepository:
                     # never mutate already-accepted work during a deployment.
                     return existing.id, False
 
+                if plan_selection is not None:
+                    persisted_selection = self._plan_outputs_v3_snapshot(
+                        plan_record,
+                        now_unix=int(datetime.now(timezone.utc).timestamp()),
+                    )
+                    if persisted_selection["plan_digest"] != plan_selection["plan_digest"]:
+                        raise IdempotencyConflict(
+                            "selected PlanOutputs v3 digest does not match the persisted document"
+                        )
+                    if not any(
+                        item.get("plan_id") == plan_selection["plan_id"]
+                        for item in persisted_selection["document"]["plans"]
+                    ):
+                        raise IdempotencyConflict(
+                            "selected plan ID is not present in the persisted PlanOutputs v3 document"
+                        )
+
                 # Apply ownership only to new Jobs. Replaying an already
                 # accepted legacy Job remains idempotent after pool activation.
                 # The shared activation gate still serializes new Job creation.
@@ -9696,6 +9801,10 @@ class WorkflowRepository:
                         if concurrent_existing.request_hash != request_hash:
                             raise IdempotencyConflict(
                                 "Idempotency key was already used with a different request"
+                            )
+                        if _plan_selection_from_job(concurrent_existing) != plan_selection:
+                            raise IdempotencyConflict(
+                                "Idempotency key resolves to a different selected PlanOutputs v3 plan"
                             )
                         if (
                                 concurrent_existing.project_id != project_id
@@ -9870,7 +9979,7 @@ class WorkflowRepository:
                         owner_principal.subject if owner_principal else None
                     ),
                     state=JobState.QUEUED.value,
-                    metadata_json=metadata or {},
+                    metadata_json=job_metadata,
                 )
                 workflow_id = new_id()
                 workflow = WorkflowRecord(
@@ -9912,6 +10021,7 @@ class WorkflowRepository:
                         ),
                         "execution_plan_fingerprint": plan_fingerprint,
                         "plan_outputs_sha256": plan_outputs_fingerprint,
+                        "plan_selection": plan_selection,
                     },
                 )
                 from video_streaming.workflows.operation_contracts import (
@@ -10043,6 +10153,10 @@ class WorkflowRepository:
                 if existing.request_hash != request_hash:
                     raise IdempotencyConflict(
                         "Idempotency key was already used with a different request"
+                    )
+                if _plan_selection_from_job(existing) != plan_selection:
+                    raise IdempotencyConflict(
+                        "Idempotency key resolves to a different selected PlanOutputs v3 plan"
                     )
                 if existing.owner_tenant_id is not None and owner_principal is None:
                     from video_streaming.security import AuthorizationError
@@ -12787,6 +12901,7 @@ class WorkflowRepository:
                 lease_expires_at=lease_expires_at,
                 heartbeat_at=now,
                 started_at=now,
+                metrics_json=_attempt_metrics_with_plan_selection({}, job),
             ))
             if execution_backend == "workflow_node":
                 try:
@@ -13264,11 +13379,11 @@ class WorkflowRepository:
             # Persist only bounded, non-sensitive validation metadata. Handler
             # payloads and arbitrary output values remain outside the control DB.
             artifact_id = new_id()
-            safe_report = {
+            safe_report = _metadata_with_plan_selection({
                 "valid": True,
                 "errors": [],
                 "operation": stage.operation,
-            }
+            }, job)
             session.add(ArtifactRecord(
                 id=artifact_id,
                 job_id=job_id,
@@ -13297,7 +13412,7 @@ class WorkflowRepository:
                     size_bytes=published["size_bytes"],
                     checksum_sha256=published["checksum_sha256"],
                     status="AVAILABLE",
-                    metadata_json={},
+                    metadata_json=_metadata_with_plan_selection({}, job),
                 ))
             _record_event(
                 session,
@@ -14195,6 +14310,9 @@ class WorkflowRepository:
                 else:
                     namespace["object_key"] = attempt_manifest_key
                 attempt_metrics["package_publication"] = namespace
+            attempt_metrics = _attempt_metrics_with_plan_selection(
+                attempt_metrics, job
+            )
             session.add(AttemptRecord(
                 id=attempt_id,
                 stage_id=stage.id,
@@ -14305,6 +14423,7 @@ class WorkflowRepository:
                 execution_backend=execution_backend,
                 execution_ref=execution_ref,
                 started_at=utcnow(),
+                metrics_json=_attempt_metrics_with_plan_selection({}, job),
             ))
             stage.status = StageState.PROCESSING.value
             stage.updated_at = utcnow()
@@ -14446,7 +14565,7 @@ class WorkflowRepository:
                 ),
                 media_type="application/json",
                 status="AVAILABLE",
-                metadata_json=validation_report,
+                metadata_json=_metadata_with_plan_selection(validation_report, job),
             ))
             _record_event(
                 session,
@@ -14873,7 +14992,7 @@ class WorkflowRepository:
                     size_bytes=item.get("size_bytes"),
                     checksum_sha256=item.get("checksum_sha256"),
                     status=item.get("status", "AVAILABLE"),
-                    metadata_json=item.get("metadata", {}),
+                    metadata_json=_metadata_with_plan_selection(item.get("metadata", {}), job),
                 ))
 
             workflow = session.get(WorkflowRecord, stage.workflow_id)
@@ -16924,6 +17043,9 @@ class WorkflowRepository:
                     "version": workflow.workflow_version,
                     "execution_plan_schema_version": workflow.execution_plan_schema_version,
                     "execution_plan_fingerprint": workflow.execution_plan_fingerprint,
+                    "plan_selection": deepcopy(
+                        (workflow.execution_plan_json or {}).get("plan_selection")
+                    ),
                 },
                 "stages": [],
                 "events": [{
@@ -17025,15 +17147,35 @@ class WorkflowRepository:
 
 
     @staticmethod
-    def _plan_outputs_v3_snapshot(record):
+    def _plan_outputs_v3_snapshot(record, now_unix=None):
         from .pareto_planner import validate_plan_outputs_v3
 
-        document = validate_plan_outputs_v3(record.document_json)
+        document = validate_plan_outputs_v3(
+            record.document_json, now_unix=now_unix
+        )
+        expected_profile_evidence = [
+            {
+                "plan_id": plan["plan_id"],
+                "profile_id": plan["profile_id"],
+                "evidence": deepcopy(plan["profile_evidence"]),
+            }
+            for plan in document["plans"]
+        ]
+        expected_price_card_versions = sorted({
+            value
+            for plan in document["plans"]
+            for key, value in (plan.get("tco") or {}).items()
+            if key.endswith("_version") and isinstance(value, str) and value.strip()
+        })
         if (
             record.schema_version != 3
             or record.plan_digest != document.get("plan_digest")
+            or record.profile_evidence_json != expected_profile_evidence
+            or record.price_card_versions_json != expected_price_card_versions
         ):
-            raise IdempotencyConflict("persisted PlanOutputs v3 digest does not match its document")
+            raise IdempotencyConflict(
+                "persisted PlanOutputs v3 digest or evidence snapshot does not match its document"
+            )
         return {
             "id": record.id,
             "schema_version": record.schema_version,
@@ -17101,26 +17243,26 @@ class WorkflowRepository:
             raise ValueError("request_hash must be a lowercase SHA-256 digest")
         if not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", request_key):
             raise ValueError("request_key must contain 1 to 128 safe ASCII characters")
-        accepted = validate_plan_outputs_v3(document)
+        now_unix = int(datetime.now(timezone.utc).timestamp())
+        accepted = validate_plan_outputs_v3(document, now_unix=now_unix)
         plan_digest = accepted["plan_digest"]
         model_version = accepted.get("model_version")
         if not isinstance(model_version, str) or not model_version.strip() or len(model_version) > 64:
             raise ValueError("PlanOutputs v3 model_version is invalid")
-        profile_evidence = []
-        price_card_versions = set()
-        for plan in accepted["plans"]:
-            profile_evidence.append({
+        profile_evidence = [
+            {
                 "plan_id": plan["plan_id"],
-                "profile_id": plan.get("profile_id"),
-                "profile_evidence_id": plan.get("profile_evidence_id"),
-                "image_identity": plan.get("image_identity"),
-                "encoder": plan.get("encoder"),
-                "execution_path": plan.get("execution_path"),
-            })
-            tco = plan.get("tco") if isinstance(plan.get("tco"), dict) else {}
-            for key, value in tco.items():
-                if key.endswith("_version") and isinstance(value, str) and value.strip():
-                    price_card_versions.add(value)
+                "profile_id": plan["profile_id"],
+                "evidence": deepcopy(plan["profile_evidence"]),
+            }
+            for plan in accepted["plans"]
+        ]
+        price_card_versions = {
+            value
+            for plan in accepted["plans"]
+            for key, value in (plan.get("tco") or {}).items()
+            if key.endswith("_version") and isinstance(value, str) and value.strip()
+        }
 
         try:
             with self._session.begin() as session:
