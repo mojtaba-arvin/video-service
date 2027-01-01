@@ -1,11 +1,13 @@
 """Persistence and idempotency tests for immutable PlanOutputs v3."""
 import unittest
+import time
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from video_streaming.security import RequestPrincipal, AuthorizationError
 from video_streaming.workflows.domain import IdempotencyConflict
-from video_streaming.workflows.pareto_planner import build_plan_outputs_v3
+from video_streaming.workflows.pareto_planner import PlanOutputsError, build_plan_outputs_v3
 from video_streaming.workflows.execution_plan import execution_plan_sha256
 from video_streaming.workflows.repository import (
     ArtifactRecord,
@@ -87,9 +89,16 @@ COSTS = {
 }
 
 
+TEST_NOW = int(time.time())
+
+
 def plan_document():
+    profiles = deepcopy(PROFILES)
+    for profile in profiles:
+        profile["smoke_evidence_created_at_unix"] = TEST_NOW - 1
+        profile["smoke_evidence_expires_at_unix"] = TEST_NOW + 3599
     return build_plan_outputs_v3(
-        SHOTS, 30000, PROFILES, IMAGE, COSTS, now_unix=1900000001
+        SHOTS, 30000, profiles, IMAGE, COSTS, now_unix=TEST_NOW
     )
 
 
@@ -161,6 +170,16 @@ class TestPlanOutputsV3Repository(unittest.TestCase):
             self.repository.get_plan_outputs_v3(saved["id"], "tenant-b"),
             None,
         )
+
+    def test_profile_evidence_must_still_be_fresh_at_job_admission(self):
+        saved = self.persist()
+        with self.repository._session() as session:
+            record = session.get(PlanOutputsV3Record, saved["id"])
+            expiry = saved["document"]["plans"][0]["profile_evidence"]["expires_at_unix"]
+            with self.assertRaises(PlanOutputsError):
+                self.repository._plan_outputs_v3_snapshot(
+                    record, now_unix=expiry
+                )
 
     def test_same_tenant_source_and_request_replay_returns_same_record(self):
         first = self.persist()
