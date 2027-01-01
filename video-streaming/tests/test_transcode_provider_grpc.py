@@ -909,5 +909,49 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
         service.plan.assert_not_called()
 
 
+    def test_plan_outputs_v3_maps_real_canonical_planner_document_on_create_and_replay(self):
+        try:
+            from test_plan_outputs_v3_repository import plan_document
+        except ImportError:
+            from video_streaming.tests.test_plan_outputs_v3_repository import plan_document
+
+        document = plan_document()
+        result = {
+            "id": "plan-outputs-v3-record",
+            "project_id": "project-1",
+            "source_asset_id": "asset-1",
+            "source_ref_sha256": "a" * 64,
+            "request_key": "client-request-1",
+            "request_hash": "b" * 64,
+            "model_version": document["model_version"],
+            "plan_digest": document["plan_digest"],
+            "document": document,
+            "created": True,
+        }
+        created = transcode_provider_pb2.PlanOutputsV3Response()
+        TranscodeProvider._plan_outputs_v3_response(created, result)
+        self.assertEqual(len(created.plans), 2)
+        for actual, canonical in zip(created.plans, document["plans"]):
+            self.assertEqual(actual.execution_path, canonical["execution_path"])
+            self.assertEqual(actual.preset, canonical["preset"])
+            self.assertEqual(actual.width, canonical["width"])
+            self.assertEqual(actual.height, canonical["height"])
+            self.assertEqual(actual.base_kbps, canonical["base_kbps"])
+            self.assertEqual(len(actual.shot_plans), len(canonical["shots"]))
+            for actual_shot, canonical_shot in zip(actual.shot_plans, canonical["shots"]):
+                self.assertEqual(actual_shot.shot_id, canonical_shot["shot_id"])
+                self.assertEqual(actual_shot.complexity_score, canonical_shot["complexity_score"])
+                self.assertEqual(actual_shot.estimated_bytes, canonical_shot["estimated_bytes"])
+
+        replay_result = dict(result, created=False)
+        replay = transcode_provider_pb2.PlanOutputsV3Response()
+        TranscodeProvider._plan_outputs_v3_response(replay, replay_result)
+        self.assertFalse(replay.created)
+        self.assertEqual(
+            [plan.SerializeToString() for plan in replay.plans],
+            [plan.SerializeToString() for plan in created.plans],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
