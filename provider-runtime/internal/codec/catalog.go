@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 type Status string
@@ -44,9 +45,19 @@ type Profile struct {
 	Status               Status
 	Enabled              bool
 	ImageIdentity        string
-	SmokeEvidenceSHA256  string
-	CorpusEvidenceSHA256 string
-	HardwareClass        string
+	SmokeEvidenceSHA256       string
+	SmokeTestID               string
+	SmokeEvidenceCreatedAtUnix int64
+	SmokeEvidenceExpiresAtUnix int64
+	FFmpegVersion             string
+	EncoderVersion            string
+	PixelFormat               string
+	Packaging                 string
+	CorpusEvidenceSHA256      string
+	HardwareClass             string
+	DeviceIdentity            string
+	DriverVersion             string
+	RuntimeVersion            string
 }
 
 func (p Profile) Validate() error {
@@ -78,8 +89,38 @@ func (p Profile) Validate() error {
 		if !imageDigestPattern.MatchString(p.ImageIdentity) {
 			return errors.New("verified profile requires an immutable image digest")
 		}
-		if !evidenceDigestPattern.MatchString(p.SmokeEvidenceSHA256) {
-			return errors.New("verified profile requires smoke evidence")
+		if !evidenceDigestPattern.MatchString(p.SmokeEvidenceSHA256) ||
+			!evidenceDigestPattern.MatchString(p.SmokeTestID) {
+			return errors.New("verified profile requires a smoke manifest digest and test ID")
+		}
+		if p.SmokeEvidenceCreatedAtUnix <= 0 ||
+			p.SmokeEvidenceExpiresAtUnix <= p.SmokeEvidenceCreatedAtUnix {
+			return errors.New("verified profile requires a valid smoke evidence lifetime")
+		}
+		if p.SmokeEvidenceExpiresAtUnix-p.SmokeEvidenceCreatedAtUnix > 3600 {
+			return errors.New("smoke evidence lifetime must not exceed one hour")
+		}
+		if strings.TrimSpace(p.FFmpegVersion) == "" || strings.TrimSpace(p.EncoderVersion) == "" {
+			return errors.New("verified profile requires exact FFmpeg and encoder versions")
+		}
+		if p.Packaging != "hls" && p.Packaging != "dash" && p.Packaging != "cmaf" {
+			return errors.New("verified profile requires a supported packaging path")
+		}
+		pixelDepth := map[string]int{
+			"yuv420p": 8, "yuv422p": 8, "yuv444p": 8,
+			"yuv420p10le": 10, "yuv422p10le": 10, "yuv444p10le": 10,
+			"yuv420p12le": 12, "yuv422p12le": 12, "yuv444p12le": 12,
+		}
+		if pixelDepth[p.PixelFormat] != p.BitDepth {
+			return errors.New("verified profile pixel format does not match its bit depth")
+		}
+		chromaByPixel := map[string]string{
+			"yuv420p": "4:2:0", "yuv420p10le": "4:2:0", "yuv420p12le": "4:2:0",
+			"yuv422p": "4:2:2", "yuv422p10le": "4:2:2", "yuv422p12le": "4:2:2",
+			"yuv444p": "4:4:4", "yuv444p10le": "4:4:4", "yuv444p12le": "4:4:4",
+		}
+		if chromaByPixel[p.PixelFormat] != p.Chroma {
+			return errors.New("verified profile pixel format does not match its chroma format")
 		}
 	}
 	if p.Status == StatusQualified || p.Status == StatusEnabled {
@@ -115,11 +156,16 @@ func (p Profile) Validate() error {
 	if p.Status == StatusEnabled && !p.Enabled {
 		return errors.New("enabled status requires the provider policy enabled flag")
 	}
-	if p.Path == "hardware" && p.HardwareClass == "" {
-		return errors.New("hardware profile requires a hardware class")
-	}
-	if p.Path == "software" && p.HardwareClass != "" {
-		return errors.New("software profile must not declare a hardware class")
+	if p.Path == "hardware" {
+		if p.HardwareClass == "" {
+			return errors.New("hardware profile requires a hardware class")
+		}
+		if p.Status != StatusCandidate && p.Status != StatusUnsupported &&
+			(strings.TrimSpace(p.DeviceIdentity) == "" || strings.TrimSpace(p.DriverVersion) == "" || strings.TrimSpace(p.RuntimeVersion) == "") {
+			return errors.New("verified hardware profile requires exact device, driver and runtime identity")
+		}
+	} else if p.HardwareClass != "" || p.DeviceIdentity != "" || p.DriverVersion != "" || p.RuntimeVersion != "" {
+		return errors.New("software profile must not declare hardware identity")
 	}
 	return nil
 }
@@ -129,6 +175,15 @@ type Request struct {
 	ExplicitCodec string
 	Production    bool
 	ImageIdentity string
+	FFmpegVersion string
+	EncoderVersion string
+	PixelFormat string
+	Packaging string
+	HardwareClass string
+	DeviceIdentity string
+	DriverVersion string
+	RuntimeVersion string
+	NowUnix int64
 	MinimumWidth  int
 	MinimumHeight int
 	RequireTenBit bool // Require at least 10-bit profile precision.
@@ -171,6 +226,9 @@ func (c Catalog) Resolve(request Request) (Resolution, error) {
 		return Resolution{}, err
 	}
 	profiles := SortedProfiles(c.Profiles)
+	if request.NowUnix <= 0 {
+		request.NowUnix = time.Now().Unix()
+	}
 	if !imageDigestPattern.MatchString(request.ImageIdentity) {
 		return Resolution{}, errors.New("request must include the exact immutable worker image identity")
 	}
@@ -222,6 +280,19 @@ func (c Catalog) Resolve(request Request) (Resolution, error) {
 
 func eligible(profile Profile, request Request) bool {
 	if !profile.Enabled || profile.Status == StatusCandidate || profile.Status == StatusUnsupported || profile.ImageIdentity != request.ImageIdentity {
+		return false
+	}
+	if profile.Status != StatusCandidate && profile.Status != StatusUnsupported && profile.SmokeEvidenceExpiresAtUnix <= request.NowUnix {
+		return false
+	}
+	if request.FFmpegVersion != "" && profile.FFmpegVersion != request.FFmpegVersion ||
+		request.EncoderVersion != "" && profile.EncoderVersion != request.EncoderVersion ||
+		request.PixelFormat != "" && profile.PixelFormat != request.PixelFormat ||
+		request.Packaging != "" && profile.Packaging != request.Packaging ||
+		request.HardwareClass != "" && profile.HardwareClass != request.HardwareClass ||
+		request.DeviceIdentity != "" && profile.DeviceIdentity != request.DeviceIdentity ||
+		request.DriverVersion != "" && profile.DriverVersion != request.DriverVersion ||
+		request.RuntimeVersion != "" && profile.RuntimeVersion != request.RuntimeVersion {
 		return false
 	}
 	if request.Production {
