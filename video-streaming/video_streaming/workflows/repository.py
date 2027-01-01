@@ -17224,6 +17224,103 @@ class WorkflowRepository:
                 return None
             return self._plan_outputs_v3_snapshot(record)
 
+    def get_plan_outputs_v3_source_asset(self, project_id, asset_id, principal):
+        """Resolve an opaque source Asset inside the caller's tenant/project boundary."""
+        from video_streaming.security import AuthorizationError, require_scope
+
+        require_scope(principal, "video.projects:read")
+        tenant_id = getattr(principal, "tenant_id", None)
+        if (
+            not isinstance(project_id, str) or not project_id.strip()
+            or not isinstance(asset_id, str) or not asset_id.strip()
+            or not isinstance(tenant_id, str) or not tenant_id.strip()
+        ):
+            raise AuthorizationError("Resource not found or access denied")
+        with self._session() as session:
+            project = session.execute(
+                select(CreativeProjectRecord).where(
+                    CreativeProjectRecord.id == project_id,
+                    CreativeProjectRecord.tenant_id == tenant_id,
+                )
+            ).scalar_one_or_none()
+            asset = session.execute(
+                select(CreativeAssetRecord).where(
+                    CreativeAssetRecord.id == asset_id,
+                    CreativeAssetRecord.project_id == project_id,
+                    CreativeAssetRecord.tenant_id == tenant_id,
+                )
+            ).scalar_one_or_none()
+            if project is None or asset is None:
+                raise AuthorizationError("Resource not found or access denied")
+            artifact = session.get(ArtifactRecord, asset.artifact_id)
+            source_job = session.get(JobRecord, asset.source_job_id)
+            if (
+                artifact is None
+                or source_job is None
+                or artifact.job_id != asset.source_job_id
+                or source_job.owner_tenant_id != tenant_id
+                or artifact.status != "AVAILABLE"
+                or artifact.artifact_type not in ("media_file", "source_video")
+                or not isinstance(artifact.uri, str)
+                or not artifact.uri.startswith("s3://")
+                or not isinstance(asset.content_sha256, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", asset.content_sha256)
+                or artifact.checksum_sha256 != asset.content_sha256
+                or isinstance(asset.size_bytes, bool)
+                or not isinstance(asset.size_bytes, int)
+                or asset.size_bytes <= 0
+                or artifact.size_bytes != asset.size_bytes
+                or not isinstance(asset.media_type, str)
+                or not asset.media_type.lower().startswith("video/")
+                or asset.asset_type not in ("source_video", "video_source")
+            ):
+                raise AuthorizationError("Resource not found or access denied")
+            return {
+                "asset_id": asset.id,
+                "project_id": asset.project_id,
+                "tenant_id": tenant_id,
+                "source_ref_sha256": asset.content_sha256,
+                "artifact_id": artifact.id,
+                "artifact_uri": artifact.uri,
+                "media_type": asset.media_type,
+                "size_bytes": asset.size_bytes,
+                "source_job_id": asset.source_job_id,
+            }
+
+    def get_plan_outputs_v3_scene_analysis(self, project_id, asset_id, principal):
+        """Read the latest same-tenant qualified scene-analysis artifact for an Asset."""
+        from video_streaming.security import AuthorizationError, require_scope
+
+        require_scope(principal, "video.projects:read")
+        source = self.get_plan_outputs_v3_source_asset(project_id, asset_id, principal)
+        with self._session() as session:
+            artifact = session.execute(
+                select(ArtifactRecord)
+                .join(JobRecord, JobRecord.id == ArtifactRecord.job_id)
+                .where(
+                    JobRecord.owner_tenant_id == source["tenant_id"],
+                    ArtifactRecord.artifact_type == "scene_analysis",
+                    ArtifactRecord.status == "AVAILABLE",
+                    ArtifactRecord.metadata_json["project_id"].as_string() == project_id,
+                    ArtifactRecord.metadata_json["source_asset_id"].as_string() == asset_id,
+                    ArtifactRecord.metadata_json["source_sha256"].as_string() == source["source_ref_sha256"],
+                )
+                .order_by(ArtifactRecord.created_at.desc(), ArtifactRecord.id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if artifact is None:
+                raise AuthorizationError("Resource not found or access denied")
+            metadata = artifact.metadata_json if isinstance(artifact.metadata_json, dict) else {}
+            scene_analysis = metadata.get("scene_analysis")
+            if not isinstance(scene_analysis, dict):
+                raise AuthorizationError("Resource not found or access denied")
+            return {
+                "artifact_id": artifact.id,
+                "source_asset_id": asset_id,
+                "source_ref_sha256": source["source_ref_sha256"],
+                "scene_analysis": deepcopy(scene_analysis),
+            }
+
     def persist_plan_outputs_v3(
         self, tenant_id, source_ref_sha256, request_key, request_hash, document
     ):
