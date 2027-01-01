@@ -50,7 +50,14 @@ from video_streaming.execution.termination_receipts import sign_termination_rece
 from video_streaming.workflows.execution_plan import execution_plan_sha256
 
 
+from video_streaming.workflows.vod_plan import build_vod_execution_plan
+from video_streaming.workflows.pareto_planner import build_plan_outputs_v3
+from video_streaming.workflows.artifacts import attempt_scoped_object_key
+from video_streaming.workflows.incremental_ingestion import IngestionSessionRecord
+
+
 def _plan_outputs_v3_concurrency_fixture():
+    now_unix = int(time.time())
     image_identity = "sha256:" + ("a" * 64)
     profiles = [
         {
@@ -68,8 +75,8 @@ def _plan_outputs_v3_concurrency_fixture():
             "image_identity": image_identity,
             "smoke_test_id": "b" * 64,
             "smoke_evidence_sha256": "d" * 64,
-            "smoke_evidence_created_at_unix": 1900000000,
-            "smoke_evidence_expires_at_unix": 1900003600,
+            "smoke_evidence_created_at_unix": now_unix - 1,
+            "smoke_evidence_expires_at_unix": now_unix + 3599,
             "ffmpeg_version": "7.1.1",
             "encoder_version": "nvenc-12.4",
             "pixel_format": "yuv420p",
@@ -97,8 +104,8 @@ def _plan_outputs_v3_concurrency_fixture():
             "image_identity": image_identity,
             "smoke_test_id": "c" * 64,
             "smoke_evidence_sha256": "e" * 64,
-            "smoke_evidence_created_at_unix": 1900000000,
-            "smoke_evidence_expires_at_unix": 1900003600,
+            "smoke_evidence_created_at_unix": now_unix - 1,
+            "smoke_evidence_expires_at_unix": now_unix + 3599,
             "ffmpeg_version": "7.1.1",
             "encoder_version": "libsvtav1-2.3.0",
             "pixel_format": "yuv420p",
@@ -119,12 +126,8 @@ def _plan_outputs_v3_concurrency_fixture():
         "cdn_egress_cost_per_gb": "0.08",
     }
     return build_plan_outputs_v3(
-        shots, 30000, profiles, image_identity, costs, now_unix=1900000001
+        shots, 30000, profiles, image_identity, costs, now_unix=now_unix
     )
-from video_streaming.workflows.vod_plan import build_vod_execution_plan
-from video_streaming.workflows.pareto_planner import build_plan_outputs_v3
-from video_streaming.workflows.artifacts import attempt_scoped_object_key
-from video_streaming.workflows.incremental_ingestion import IngestionSessionRecord
 
 
 @unittest.skipUnless(
