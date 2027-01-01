@@ -17320,6 +17320,93 @@ class WorkflowRepository:
                 "scene_analysis": deepcopy(scene_analysis),
             }
 
+    def record_scene_analysis_artifact(
+        self, job_id, project_id, source_asset_id, scene_analysis,
+        principal, image_identity, stage_id=None, attempt_id=None
+    ):
+        """Persist a qualified scene-analysis sidecar as immutable workflow metadata."""
+        import hashlib
+        import json
+        from video_streaming.ffmpeg.scene_detection import validate_scene_analysis_result
+        from video_streaming.security import AuthorizationError, require_scope
+
+        require_scope(principal, "video.jobs:write")
+        source = self.get_plan_outputs_v3_source_asset(
+            project_id, source_asset_id, principal
+        )
+        validated = validate_scene_analysis_result(
+            scene_analysis,
+            expected_source_sha256=source["source_ref_sha256"],
+            expected_image_identity=image_identity,
+        )
+        canonical = json.dumps(
+            validated.to_dict(),
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+        checksum = hashlib.sha256(canonical).hexdigest()
+        logical_name = f"scene-analysis-{source_asset_id}"
+        with self._session.begin() as session:
+            analysis_job = session.get(JobRecord, job_id)
+            if (
+                analysis_job is None
+                or analysis_job.owner_tenant_id != source["tenant_id"]
+            ):
+                raise AuthorizationError("Resource not found or access denied")
+            if stage_id is not None:
+                stage = session.get(StageRecord, stage_id)
+                if stage is None or stage.job_id != job_id:
+                    raise AuthorizationError("Resource not found or access denied")
+            if attempt_id is not None:
+                attempt = session.get(AttemptRecord, attempt_id)
+                if (
+                    attempt is None
+                    or attempt.job_id != job_id
+                    or (stage_id is not None and attempt.stage_id != stage_id)
+                ):
+                    raise AuthorizationError("Resource not found or access denied")
+            existing = session.execute(
+                select(ArtifactRecord).where(
+                    ArtifactRecord.job_id == job_id,
+                    ArtifactRecord.stage_id == stage_id,
+                    ArtifactRecord.attempt_id == attempt_id,
+                    ArtifactRecord.logical_name == logical_name,
+                    ArtifactRecord.artifact_type == "scene_analysis",
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                if existing.checksum_sha256 != checksum:
+                    raise IdempotencyConflict(
+                        "scene-analysis artifact identity was reused with different evidence"
+                    )
+                return {"artifact_id": existing.id, "created": False}
+            artifact_id = str(uuid4())
+            metadata = {
+                "schema_version": 1,
+                "project_id": project_id,
+                "source_asset_id": source_asset_id,
+                "source_sha256": source["source_ref_sha256"],
+                "scene_analysis": validated.to_dict(),
+            }
+            session.add(ArtifactRecord(
+                id=artifact_id,
+                job_id=job_id,
+                stage_id=stage_id,
+                attempt_id=attempt_id,
+                artifact_type="scene_analysis",
+                output_id=None,
+                logical_name=logical_name,
+                uri=f"workflow://scene-analysis/{artifact_id}",
+                media_type="application/json",
+                size_bytes=len(canonical),
+                checksum_sha256=checksum,
+                status="AVAILABLE",
+                metadata_json=metadata,
+            ))
+            session.flush()
+            return {"artifact_id": artifact_id, "created": True}
+
     def persist_plan_outputs_v3(
         self, tenant_id, source_ref_sha256, request_key, request_hash, document
     ):
