@@ -8,6 +8,8 @@ from video_streaming.security import AuthorizationError, RequestPrincipal
 from video_streaming.workflows.plan_outputs_v3_service import (
     PlanOutputsV3ApplicationService,
     PlanOutputsV3ServiceError,
+    _filter_profiles,
+    normalize_plan_preferences,
 )
 
 
@@ -230,6 +232,28 @@ class PlanOutputsV3ApplicationServiceTests(unittest.TestCase):
         self.assertFalse(hasattr(self.repository, "create_job"))
         self.assertFalse(hasattr(self.repository, "claim_attempt"))
         self.assertFalse(hasattr(self.repository, "enqueue_outbox"))
+
+    def test_default_profile_provider_uses_dedicated_qualified_registry(self):
+        service = PlanOutputsV3ApplicationService(
+            repository=self.repository,
+            config=self.config,
+            cost_model_provider=lambda: {},
+        )
+        with patch(
+            "video_streaming.workflows.plan_outputs_v3_service.load_verified_planner_profiles",
+            return_value=profiles(),
+        ) as load:
+            self.assertEqual(service._load_profiles(NOW), profiles())
+        load.assert_called_once_with(config=self.config, now_unix=NOW)
+
+    def test_bitrate_ceiling_filters_profiles_by_maximum_shot_target(self):
+        candidates = [
+            dict(profiles()[0], profile_id="high-rate", base_kbps=2400),
+            dict(profiles()[1], profile_id="within-ceiling", base_kbps=1500),
+        ]
+        preferences = normalize_plan_preferences({"max_bitrate_bps": 2_400_000})
+        filtered = _filter_profiles(candidates, preferences)
+        self.assertEqual([item["profile_id"] for item in filtered], ["within-ceiling"])
 
     def test_invalid_preferences_fail_closed_before_source_lookup(self):
         with self.assertRaises(PlanOutputsV3ServiceError) as raised:
