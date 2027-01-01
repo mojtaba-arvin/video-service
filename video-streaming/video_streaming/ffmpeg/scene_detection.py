@@ -133,6 +133,135 @@ class SceneAnalysisResult:
         ]
 
 
+def validate_scene_analysis_result(
+    document: object,
+    *,
+    expected_source_sha256: Optional[str] = None,
+    expected_image_identity: Optional[str] = None,
+) -> SceneAnalysisResult:
+    """Validate a persisted, image-qualified SceneAnalysisResult before planning."""
+    required = {
+        "schema_version", "status", "qualified_for_planning", "source_sha256",
+        "source_size_bytes", "source_duration_ms", "width", "height",
+        "frame_count", "observed_cut_count", "suppressed_cut_count",
+        "merged_short_tail", "scene_model_version", "complexity_model_version",
+        "sampling_policy", "scdet_filter", "scdet_threshold",
+        "min_shot_duration_ms", "complexity_formula", "ffmpeg_version",
+        "ffprobe_version", "ffmpeg_buildconf_sha256", "container_image_digest",
+        "image_qualification_verified", "scratch_space_peak_bytes", "shots",
+        "analysis_fingerprint",
+    }
+    if not isinstance(document, dict) or set(document) != required:
+        raise SceneDetectionError("persisted scene analysis has an invalid schema")
+    if document["schema_version"] != 1 or document["status"] != "qualified":
+        raise SceneDetectionError("persisted scene analysis is not a supported qualified result")
+    if document["qualified_for_planning"] is not True:
+        raise SceneDetectionError("persisted scene analysis is not qualified for planning")
+    source_sha256 = document["source_sha256"]
+    if not isinstance(source_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", source_sha256):
+        raise SceneDetectionError("persisted scene analysis source digest is invalid")
+    if expected_source_sha256 is not None and source_sha256 != expected_source_sha256:
+        raise SceneDetectionError("scene analysis does not match the authorized source asset")
+    image_identity = document["container_image_digest"]
+    if (
+        not isinstance(image_identity, str)
+        or not _IMAGE_DIGEST_RE.fullmatch(image_identity)
+        or document["image_qualification_verified"] is not True
+    ):
+        raise SceneDetectionError("scene analysis lacks verified immutable image identity")
+    if expected_image_identity is not None and image_identity != expected_image_identity:
+        raise SceneDetectionError("scene analysis was produced by a different qualified image")
+    fingerprint = document["analysis_fingerprint"]
+    if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        raise SceneDetectionError("scene analysis fingerprint is invalid")
+    fingerprint_payload = dict(document)
+    fingerprint_payload.pop("analysis_fingerprint")
+    expected_fingerprint = hashlib.sha256(
+        json.dumps(
+            fingerprint_payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    if fingerprint != expected_fingerprint:
+        raise SceneDetectionError("scene analysis fingerprint does not match its content")
+
+    positive_integer_fields = (
+        "source_size_bytes", "source_duration_ms", "width", "height",
+        "frame_count", "scratch_space_peak_bytes", "min_shot_duration_ms",
+    )
+    for field in positive_integer_fields:
+        value = document[field]
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise SceneDetectionError(f"scene analysis {field} must be a positive integer")
+    for field in ("observed_cut_count", "suppressed_cut_count"):
+        value = document[field]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise SceneDetectionError(f"scene analysis {field} must be a nonnegative integer")
+    if not isinstance(document["merged_short_tail"], bool):
+        raise SceneDetectionError("scene analysis merged_short_tail must be boolean")
+    for field in (
+        "scene_model_version", "complexity_model_version", "sampling_policy",
+        "scdet_filter", "complexity_formula", "ffmpeg_version", "ffprobe_version",
+    ):
+        if not isinstance(document[field], str) or not document[field].strip():
+            raise SceneDetectionError(f"scene analysis {field} is required")
+    if not re.fullmatch(r"[0-9a-f]{64}", str(document["ffmpeg_buildconf_sha256"])):
+        raise SceneDetectionError("scene analysis FFmpeg build fingerprint is invalid")
+    threshold = document["scdet_threshold"]
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+        raise SceneDetectionError("scene analysis threshold is invalid")
+    if not math.isfinite(float(threshold)) or not 0 < float(threshold) <= 100:
+        raise SceneDetectionError("scene analysis threshold is outside its supported range")
+
+    raw_shots = document["shots"]
+    if not isinstance(raw_shots, list) or not 1 <= len(raw_shots) <= 2000:
+        raise SceneDetectionError("scene analysis shot list is empty or exceeds its limit")
+    shot_fields = {
+        "shot_id", "start_ms", "end_ms", "frame_count", "complexity_score",
+        "mean_luma_spatial_entropy", "mean_luma_temporal_entropy", "cut_score_at_start",
+    }
+    shots = []
+    for raw in raw_shots:
+        if not isinstance(raw, dict) or set(raw) != shot_fields:
+            raise SceneDetectionError("scene analysis contains an invalid shot record")
+        shot = SceneAnalysisShot(**raw)
+        if (
+            not isinstance(shot.shot_id, str)
+            or not re.fullmatch(r"shot-[0-9]{4}", shot.shot_id)
+            or isinstance(shot.frame_count, bool)
+            or not isinstance(shot.frame_count, int)
+            or shot.frame_count <= 0
+        ):
+            raise SceneDetectionError("scene analysis shot identity or frame count is invalid")
+        for field in (
+            "complexity_score", "mean_luma_spatial_entropy",
+            "mean_luma_temporal_entropy", "cut_score_at_start",
+        ):
+            value = getattr(shot, field)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                raise SceneDetectionError(f"scene analysis shot {field} is not finite")
+        if not (
+            0 <= shot.complexity_score <= 1
+            and 0 <= shot.mean_luma_spatial_entropy <= 1
+            and 0 <= shot.mean_luma_temporal_entropy <= 1
+            and 0 <= shot.cut_score_at_start <= 100
+        ):
+            raise SceneDetectionError("scene analysis shot metrics are outside supported bounds")
+        shots.append(shot)
+    _validate_shot_timeline(tuple(shots), document["source_duration_ms"])
+    return SceneAnalysisResult(
+        **{
+            key: value
+            for key, value in document.items()
+            if key not in ("shots", "analysis_fingerprint")
+        },
+        shots=tuple(shots),
+        analysis_fingerprint=fingerprint,
+    )
+
+
 @dataclass(frozen=True)
 class _FrameMetrics:
     pts_ms: int
