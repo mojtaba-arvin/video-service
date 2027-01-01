@@ -17381,7 +17381,7 @@ class WorkflowRepository:
                         "scene-analysis artifact identity was reused with different evidence"
                     )
                 return {"artifact_id": existing.id, "created": False}
-            artifact_id = str(uuid4())
+            artifact_id = str(uuid.uuid4())
             metadata = {
                 "schema_version": 1,
                 "project_id": project_id,
