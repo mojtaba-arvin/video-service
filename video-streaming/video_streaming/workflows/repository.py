@@ -17347,23 +17347,45 @@ class WorkflowRepository:
         checksum = hashlib.sha256(canonical).hexdigest()
         logical_name = f"scene-analysis-{source_asset_id}"
         with self._session.begin() as session:
-            analysis_job = session.get(JobRecord, job_id)
+            # Serialize all scene-analysis artifact identity checks and writes
+            # for this Job. PostgreSQL treats NULLs as distinct in the composite
+            # artifact uniqueness constraint, so the parent row is the lock key.
+            analysis_job = session.execute(
+                select(JobRecord)
+                .where(JobRecord.id == job_id)
+                .with_for_update()
+            ).scalar_one_or_none()
             if (
                 analysis_job is None
                 or analysis_job.owner_tenant_id != source["tenant_id"]
             ):
                 raise AuthorizationError("Resource not found or access denied")
+            stage = None
             if stage_id is not None:
-                stage = session.get(StageRecord, stage_id)
-                if stage is None or stage.job_id != job_id:
+                stage = session.execute(
+                    select(StageRecord)
+                    .join(WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id)
+                    .where(
+                        StageRecord.id == stage_id,
+                        WorkflowRecord.job_id == job_id,
+                    )
+                ).scalar_one_or_none()
+                if stage is None:
                     raise AuthorizationError("Resource not found or access denied")
             if attempt_id is not None:
-                attempt = session.get(AttemptRecord, attempt_id)
-                if (
-                    attempt is None
-                    or attempt.job_id != job_id
-                    or (stage_id is not None and attempt.stage_id != stage_id)
-                ):
+                attempt_query = (
+                    select(AttemptRecord)
+                    .join(StageRecord, AttemptRecord.stage_id == StageRecord.id)
+                    .join(WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id)
+                    .where(
+                        AttemptRecord.id == attempt_id,
+                        WorkflowRecord.job_id == job_id,
+                    )
+                )
+                if stage_id is not None:
+                    attempt_query = attempt_query.where(AttemptRecord.stage_id == stage.id)
+                attempt = session.execute(attempt_query).scalar_one_or_none()
+                if attempt is None:
                     raise AuthorizationError("Resource not found or access denied")
             existing = session.execute(
                 select(ArtifactRecord).where(
@@ -17456,6 +17478,18 @@ class WorkflowRepository:
                         raise TenantQuotaPolicyMissing(
                             "tenant submission quota policy is not configured"
                         )
+                    # Recheck after acquiring the tenant quota lock and before
+                    # counting submissions. A concurrent identical request must
+                    # replay the winner even when that winner consumed the last slot.
+                    existing = session.execute(
+                        select(PlanOutputsV3Record).where(
+                            PlanOutputsV3Record.tenant_id == tenant_id,
+                            PlanOutputsV3Record.source_ref_sha256 == source_ref_sha256,
+                            PlanOutputsV3Record.request_key == request_key,
+                        ).with_for_update()
+                    ).scalar_one_or_none()
+                    if existing is not None:
+                        return replay_snapshot(existing)
                     now = datetime.now(timezone.utc)
                     window_start = now - timedelta(seconds=60)
                     recent_plans = session.execute(
@@ -17468,17 +17502,6 @@ class WorkflowRepository:
                         raise TenantSubmissionRateExceeded(
                             "tenant submission rate limit has been reached"
                         )
-                    # Recheck after acquiring the tenant quota lock so concurrent
-                    # identical requests replay the winner instead of consuming quota.
-                    existing = session.execute(
-                        select(PlanOutputsV3Record).where(
-                            PlanOutputsV3Record.tenant_id == tenant_id,
-                            PlanOutputsV3Record.source_ref_sha256 == source_ref_sha256,
-                            PlanOutputsV3Record.request_key == request_key,
-                        ).with_for_update()
-                    ).scalar_one_or_none()
-                    if existing is not None:
-                        return replay_snapshot(existing)
 
                 now_unix = int(datetime.now(timezone.utc).timestamp())
                 accepted = validate_plan_outputs_v3(document, now_unix=now_unix)
