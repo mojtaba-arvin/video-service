@@ -17033,6 +17033,9 @@ class WorkflowRepository:
                     "version": workflow.workflow_version,
                     "execution_plan_schema_version": workflow.execution_plan_schema_version,
                     "execution_plan_fingerprint": workflow.execution_plan_fingerprint,
+                    "plan_selection": deepcopy(
+                        (workflow.execution_plan_json or {}).get("plan_selection")
+                    ),
                 },
                 "stages": [],
                 "events": [{
