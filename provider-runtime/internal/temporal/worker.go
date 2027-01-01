@@ -147,6 +147,10 @@ func NewWorkerFleet(
 		ProviderWorkflow,
 		workflow.RegisterOptions{Name: WorkflowName},
 	)
+	controlWorker.RegisterWorkflowWithOptions(
+		StandaloneMediaWorkflow,
+		workflow.RegisterOptions{Name: StandaloneMediaWorkflowName},
+	)
 
 	highWorker := worker.New(temporalClient, cfg.HighPriorityActivityTaskQueue, worker.Options{
 		Identity:                           cfg.WorkerIdentity + "/high",
@@ -160,6 +164,14 @@ func NewWorkerFleet(
 	highWorker.RegisterActivityWithOptions(
 		activities.ExecuteNode,
 		activity.RegisterOptions{Name: ExecuteNodeActivityName},
+	)
+	highWorker.RegisterActivityWithOptions(
+		activities.ProbeVideo,
+		activity.RegisterOptions{Name: ProbeVideoActivityName},
+	)
+	highWorker.RegisterActivityWithOptions(
+		activities.GenerateThumbnail,
+		activity.RegisterOptions{Name: GenerateThumbnailActivityName},
 	)
 
 	standardWorker := worker.New(temporalClient, cfg.StandardActivityTaskQueue, worker.Options{
