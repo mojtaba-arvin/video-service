@@ -27,7 +27,19 @@ PROFILES = [
         "enabled": True,
         "image_identity": IMAGE,
         "smoke_test_id": "b" * 64,
+        "smoke_evidence_sha256": "d" * 64,
+        "smoke_evidence_created_at_unix": 1900000000,
+        "smoke_evidence_expires_at_unix": 1900003600,
+        "ffmpeg_version": "7.1.1",
+        "encoder_version": "nvenc-12.4",
+        "pixel_format": "yuv420p",
+        "bit_depth": 8,
+        "chroma": "4:2:0",
+        "packaging": "hls",
         "hardware_class": "nvidia-l4",
+        "device_identity": "pci:0000:01:00.0",
+        "driver_version": "550.90",
+        "runtime_version": "cuda-12.4",
         "gpu_seconds_per_minute": 30,
     },
     {
@@ -44,6 +56,15 @@ PROFILES = [
         "enabled": True,
         "image_identity": IMAGE,
         "smoke_test_id": "c" * 64,
+        "smoke_evidence_sha256": "e" * 64,
+        "smoke_evidence_created_at_unix": 1900000000,
+        "smoke_evidence_expires_at_unix": 1900003600,
+        "ffmpeg_version": "7.1.1",
+        "encoder_version": "libsvtav1-2.3.0",
+        "pixel_format": "yuv420p",
+        "bit_depth": 8,
+        "chroma": "4:2:0",
+        "packaging": "hls",
     },
 ]
 SHOTS = [
@@ -60,7 +81,7 @@ COSTS = {
 
 
 def plan_document():
-    return build_plan_outputs_v3(SHOTS, 30000, PROFILES, IMAGE, COSTS)
+    return build_plan_outputs_v3(SHOTS, 30000, PROFILES, IMAGE, COSTS, now_unix=1900000001)
 
 
 class TestPlanOutputsV3Repository(unittest.TestCase):
