@@ -313,6 +313,10 @@ class PlanOutputsV3ApplicationService:
             raise PlanOutputsV3ServiceError(
                 "NOT_FOUND", "source asset is not available"
             )
+        # Re-authorize the current source namespace even for idempotent replay.
+        # Asset ownership alone is not sufficient if its storage reference or
+        # tenant namespace policy changed after the original plan was persisted.
+        self._authorize_source_namespace(principal, source)
         request_hash = self._request_hash(
             project_id, source_asset_id, source_digest, normalized_preferences
         )
@@ -334,7 +338,6 @@ class PlanOutputsV3ApplicationService:
             })
             return existing
 
-        self._authorize_source_namespace(principal, source)
         image_identity = getattr(self.config, "VIDEO_SERVICE_IMAGE_IDENTITY", None)
         if not isinstance(image_identity, str) or not _IMAGE_DIGEST_RE.fullmatch(image_identity):
             raise PlanOutputsV3ServiceError(
