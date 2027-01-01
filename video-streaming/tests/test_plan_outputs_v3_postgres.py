@@ -143,11 +143,17 @@ class PlanOutputsV3PostgresAcceptanceTests(unittest.TestCase):
                 JobRecord, WorkflowRecord, StageRecord,
                 OutboxRecord, CapacityReservationRecord,
             ):
-                count = session.scalar(
-                    select(func.count()).select_from(model).where(
-                        model.job_id == job_id
-                    )
-                )
+                statement = select(func.count()).select_from(model)
+                if model is JobRecord:
+                    statement = statement.where(JobRecord.id == job_id)
+                elif model is StageRecord:
+                    statement = statement.join(
+                        WorkflowRecord,
+                        StageRecord.workflow_id == WorkflowRecord.id,
+                    ).where(WorkflowRecord.job_id == job_id)
+                else:
+                    statement = statement.where(model.job_id == job_id)
+                count = session.scalar(statement)
                 self.assertEqual(count, 0, model.__tablename__)
         self.assertIsNotNone(
             self.repository.get_plan_outputs_v3(saved["id"], tenant_id)
