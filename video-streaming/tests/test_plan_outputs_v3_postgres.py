@@ -134,7 +134,7 @@ class PlanOutputsV3PostgresAcceptanceTests(unittest.TestCase):
         finally:
             with self.repository.engine.begin() as connection:
                 connection.execute(text(
-                    f"DROP TRIGGER IF EXISTS {trigger_name} ON workflow_stages"
+                    f"DROP TRIGGER IF EXISTS {trigger_name} ON workflow_workflows"
                 ))
                 connection.execute(text(
                     f"DROP FUNCTION IF EXISTS {function_name}()"
