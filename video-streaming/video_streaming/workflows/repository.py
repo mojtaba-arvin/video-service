@@ -9501,9 +9501,7 @@ class WorkflowRepository:
             plan_selection = None
         job_metadata = deepcopy(metadata or {})
         if not isinstance(job_metadata, dict):
-            if plan_selection is not None:
-                raise ValueError("PlanOutputs v3 Job metadata must be an object")
-            job_metadata = metadata or {}
+            raise ValueError("Job metadata must be an object")
         if plan_selection is None and "plan_selection" in job_metadata:
             raise ValueError(
                 "plan_selection cannot be supplied without a persisted PlanOutputs v3 reference"
@@ -9573,6 +9571,8 @@ class WorkflowRepository:
         stage_specs = list(stage_specs or [])
         accepted_plan_outputs = None
         plan_outputs_fingerprint = None
+        if plan_outputs is not None and plan_selection is not None:
+            raise ValueError("PlanOutputs v2 and v3 cannot be bound to the same Job")
         if plan_outputs is not None:
             # Keep JSON Schema as an optional submission-time dependency; the
             # migration environment imports this module without the test extras.
