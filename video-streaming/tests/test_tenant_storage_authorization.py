@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from unittest import TestCase
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from video_streaming.security import AuthorizationError, RequestPrincipal
 from video_streaming.workflows import application as application_module
@@ -184,6 +185,52 @@ class TenantStorageAuthorizationTests(TestCase):
         request["playlists"][0]["create_bucket"] = True
         with self.assertRaises(AuthorizationError):
             authorize_tenant_storage_request(principal(), request)
+
+    def test_storage_authorization_accepts_explicit_settings_injection(self):
+        custom_settings = SimpleNamespace(TENANT_STORAGE_NAMESPACE_MAP={
+            "tenant-a": {
+                "input": [{"bucket": "custom-input", "prefix": "tenant-a/"}],
+                "output": [{"bucket": "custom-output", "prefix": "tenant-a/"}],
+            },
+        })
+        custom_request = {
+            "video": {"bucket": "custom-input", "key": "tenant-a/source.mp4"},
+            "watermark": {},
+            "playlists": [{
+                "bucket": "custom-output",
+                "key": "tenant-a/master.m3u8",
+                "create_bucket": False,
+            }],
+            "thumbnails": [],
+        }
+        authorize_tenant_storage_reference(
+            principal(), "custom-input", "tenant-a/source.mp4", "input",
+            settings=custom_settings,
+        )
+        authorize_tenant_storage_request(
+            principal(), custom_request, settings=custom_settings
+        )
+        custom_plan = {
+            "nodes": [
+                {
+                    "operation": "video.input.check",
+                    "parameters": {
+                        "bucket": "custom-input",
+                        "key": "tenant-a/source.mp4",
+                    },
+                },
+                {
+                    "operation": "video.hls.package",
+                    "parameters": {
+                        "bucket": "custom-output",
+                        "key": "tenant-a/master.m3u8",
+                    },
+                },
+            ],
+        }
+        authorize_tenant_storage_plan(
+            principal(), custom_plan, settings=custom_settings
+        )
 
     def test_missing_tenant_mapping_fails_closed(self):
         with self.assertRaises(AuthorizationError):

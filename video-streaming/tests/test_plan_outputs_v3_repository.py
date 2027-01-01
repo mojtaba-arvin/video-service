@@ -4,6 +4,10 @@ import time
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from sqlalchemy import select
 
 from video_streaming.security import RequestPrincipal, AuthorizationError
 from video_streaming.workflows.domain import IdempotencyConflict
@@ -354,6 +358,72 @@ class TestPlanOutputsV3Repository(unittest.TestCase):
             )
         self.assertIsNone(self.repository.get_job_snapshot(job_id))
         self.assert_no_job_side_effects(job_id)
+
+    def test_scene_analysis_artifact_stage_and_attempt_must_belong_to_job(self):
+        tenant_id = "scene-artifact-" + uuid4().hex
+        principal = RequestPrincipal(
+            issuer="https://issuer.example.test/",
+            subject="scene-artifact-test",
+            tenant_id=tenant_id,
+            scopes=frozenset({"video.jobs:create", "video.jobs:write", "video.jobs:read"}),
+            roles=frozenset(),
+            authentication_method="test",
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        )
+        job_a = str(uuid4())
+        job_b = str(uuid4())
+        for job_id in (job_a, job_b):
+            self.repository.create_job(
+                job_id=job_id,
+                idempotency_key="scene-" + uuid4().hex,
+                request_hash=uuid4().hex + uuid4().hex,
+                execution_plan=execution_plan(job_id),
+                owner_principal=principal,
+            )
+        with self.repository._session() as session:
+            stages = session.execute(
+                select(StageRecord).join(
+                    WorkflowRecord, StageRecord.workflow_id == WorkflowRecord.id
+                ).where(WorkflowRecord.job_id.in_([job_a, job_b]))
+            ).scalars().all()
+            stage_by_job = {}
+            for stage in stages:
+                workflow = session.get(WorkflowRecord, stage.workflow_id)
+                stage_by_job[workflow.job_id] = stage
+            stage_a = stage_by_job[job_a]
+            stage_b = stage_by_job[job_b]
+        attempt_b_id = str(uuid4())
+        with self.repository._session.begin() as session:
+            session.add(AttemptRecord(
+                id=attempt_b_id,
+                stage_id=stage_b.id,
+                attempt_number=1,
+            ))
+
+        self.repository.get_plan_outputs_v3_source_asset = lambda *args: {
+            "tenant_id": tenant_id,
+            "source_ref_sha256": SOURCE,
+        }
+        validated = SimpleNamespace(to_dict=lambda: {"schema_version": 1})
+        with patch(
+            "video_streaming.ffmpeg.scene_detection.validate_scene_analysis_result",
+            return_value=validated,
+        ):
+            with self.assertRaises(AuthorizationError):
+                self.repository.record_scene_analysis_artifact(
+                    job_a, "project-1", "asset-1", {}, principal, IMAGE,
+                    stage_id=stage_b.id,
+                )
+            with self.assertRaises(AuthorizationError):
+                self.repository.record_scene_analysis_artifact(
+                    job_a, "project-1", "asset-1", {}, principal, IMAGE,
+                    attempt_id=attempt_b_id,
+                )
+            accepted = self.repository.record_scene_analysis_artifact(
+                job_a, "project-1", "asset-1", {}, principal, IMAGE,
+                stage_id=stage_a.id,
+            )
+        self.assertTrue(accepted["created"])
 
     def test_plan_selection_cannot_be_forged_or_partially_supplied(self):
         job_id = str(uuid4())

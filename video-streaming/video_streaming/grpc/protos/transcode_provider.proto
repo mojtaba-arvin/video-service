@@ -6,6 +6,7 @@ package video_service.provider.v1;
 // transcoding; callers submit durable jobs and retrieve provider-owned outputs.
 service TranscodeProvider {
   rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
+  rpc PlanOutputsV3(PlanOutputsV3Request) returns (PlanOutputsV3Response);
   rpc SubmitTranscode(SubmitTranscodeRequest) returns (SubmitTranscodeResponse);
   rpc GetTranscodeStatus(GetTranscodeStatusRequest) returns (GetTranscodeStatusResponse);
   rpc CancelTranscode(CancelTranscodeRequest) returns (CancelTranscodeResponse);
@@ -105,6 +106,113 @@ message GetCapabilitiesResponse {
   bool resource_usage_supported = 24;
   bool artifact_accounting_supported = 25;
   bool artifact_lifecycle_hints_supported = 26;
+}
+
+message PlanOutputsV3Preferences {
+  repeated TranscodeCodec allowed_codecs = 1;
+  repeated PackagingFormat allowed_packaging_formats = 2;
+  // Zero means no provider-bounded maximum.
+  uint32 max_width = 3;
+  uint32 max_height = 4;
+  uint64 max_bitrate_bps = 5;
+  // Absent means verified hardware profiles may be considered.
+  optional bool allow_hardware = 6;
+}
+
+message PlanOutputsV3Request {
+  string tenant_id = 1;
+  string project_id = 2;
+  // Opaque CreativeAsset reference; raw URLs and filesystem paths are rejected.
+  string source_asset_id = 3;
+  string idempotency_key = 4;
+  PlanOutputsV3Preferences preferences = 5;
+}
+
+message PlanOutputsV3ShotPlan {
+  // Deterministic plan-local identifier; generated for legacy v3 records.
+  string shot_id = 1;
+  uint32 start_ms = 2;
+  uint32 end_ms = 3;
+  // Zero denotes a legacy v3 record that did not persist per-shot complexity.
+  double complexity_score = 4;
+  uint32 target_kbps = 5;
+  // Derived from target_kbps and interval for legacy v3 records if absent.
+  uint64 estimated_bytes = 6;
+}
+
+message PlanOutputsV3ProfileEvidence {
+  string smoke_test_id = 1;
+  string smoke_evidence_sha256 = 2;
+  int64 created_at_unix = 3;
+  int64 expires_at_unix = 4;
+  string ffmpeg_version = 5;
+  string encoder_version = 6;
+  string pixel_format = 7;
+  uint32 bit_depth = 8;
+  string chroma = 9;
+  string packaging = 10;
+  string image_identity = 11;
+  optional string hardware_class = 12;
+  optional string device_identity = 13;
+  optional string driver_version = 14;
+  optional string runtime_version = 15;
+}
+
+message PlanOutputsV3Tco {
+  string currency = 1;
+  optional double cpu_compute_cost = 2;
+  optional double gpu_compute_cost = 3;
+  optional double encode_compute_cost = 4;
+  optional double storage_cost_per_month = 5;
+  optional double cdn_cost_per_1k_views = 6;
+  optional double total_cost_first_month_per_1k_views = 7;
+  string model_version = 8;
+  optional string hardware_class = 9;
+  optional string accelerator_price_card_version = 10;
+  optional string accelerator_evidence_id = 11;
+  optional double measured_gpu_seconds_per_minute = 12;
+  optional double estimated_accelerator_seconds = 13;
+  repeated string unknown_components = 14;
+  repeated string assumptions = 15;
+}
+
+message PlanOutputsV3Plan {
+  string plan_id = 1;
+  string profile_id = 2;
+  string profile_evidence_id = 3;
+  string image_identity = 4;
+  string codec_family = 5;
+  string encoder = 6;
+  string execution_path = 7;
+  string preset = 8;
+  uint32 width = 9;
+  uint32 height = 10;
+  // Zero denotes a legacy v3 record that did not persist the profile base rate.
+  uint32 base_kbps = 11;
+  uint64 estimated_output_size_bytes = 12;
+  double estimated_encode_cpu_seconds = 13;
+  repeated PlanOutputsV3ShotPlan shot_plans = 14;
+  PlanOutputsV3Tco tco = 15;
+  PlanOutputsV3ProfileEvidence profile_evidence = 16;
+}
+
+message PlanOutputsV3Response {
+  string plan_outputs_v3_id = 1;
+  string project_id = 2;
+  string source_asset_id = 3;
+  string source_ref_sha256 = 4;
+  string idempotency_key = 5;
+  string request_hash = 6;
+  string model_version = 7;
+  string plan_digest = 8;
+  int64 source_duration_ms = 9;
+  int32 schema_version = 10;
+  repeated PlanOutputsV3Plan plans = 11;
+  // Canonical document is returned for forward-compatible clients and digest verification.
+  string document_json = 12;
+  int64 created_at_unix_ms = 13;
+  bool created = 14;
+  TranscodeError error = 15;
 }
 
 message SubmitTranscodeRequest {

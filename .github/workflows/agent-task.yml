@@ -236,7 +236,7 @@ jobs:
       # Keep generic Python test tasks aligned with this repository's
       # Makefile and CI contract. ubuntu-latest's system Python is not pinned.
       - name: Set up the repository Python test runtime
-        uses: actions/setup-python@6fd4d22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
 

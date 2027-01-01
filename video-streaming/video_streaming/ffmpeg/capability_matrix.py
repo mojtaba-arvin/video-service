@@ -28,6 +28,7 @@ _ALLOWED_ENCODERS = {
     "h264": frozenset({"libx264", "h264_nvenc", "h264_qsv", "h264_vaapi", "h264_v4l2m2m"}),
     "hevc": frozenset({"libx265", "hevc_nvenc", "hevc_qsv", "hevc_vaapi", "hevc_v4l2m2m"}),
     "vp9": frozenset({"libvpx-vp9"}),
+    "av1": frozenset({"libsvtav1", "av1_nvenc"}),
 }
 _MAX_DIMENSION = 4096
 _MAX_TIMEOUT_SECONDS = 30.0

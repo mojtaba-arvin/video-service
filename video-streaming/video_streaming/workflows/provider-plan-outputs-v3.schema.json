@@ -119,6 +119,23 @@
           "minLength": 1,
           "maxLength": 64
         },
+        "preset": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "base_kbps": {
+          "type": "integer",
+          "minimum": 1
+        },
         "profile_id": {
           "type": "string",
           "minLength": 1,
@@ -168,6 +185,20 @@
         "preset"
       ],
       "properties": {
+        "shot_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "complexity_score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "estimated_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
         "start_ms": {
           "type": "integer",
           "minimum": 0

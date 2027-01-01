@@ -1,6 +1,8 @@
 """Integration tests for bounded FFmpeg scene analysis."""
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import shutil
 import subprocess
@@ -13,6 +15,7 @@ from video_streaming.ffmpeg.scene_detection import (
     SceneDetectionLimits,
     SceneAnalysisResult,
     analyze_scene,
+    validate_scene_analysis_result,
 )
 
 
@@ -160,3 +163,78 @@ class SceneDetectionIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SceneDetectionValidationTests(unittest.TestCase):
+    @staticmethod
+    def _qualified_document():
+        document = {
+            "schema_version": 1,
+            "status": "qualified",
+            "qualified_for_planning": True,
+            "source_sha256": "a" * 64,
+            "source_size_bytes": 1024,
+            "source_duration_ms": 1000,
+            "width": 1280,
+            "height": 720,
+            "frame_count": 1,
+            "observed_cut_count": 0,
+            "suppressed_cut_count": 0,
+            "merged_short_tail": False,
+            "scene_model_version": "scene-v1",
+            "complexity_model_version": "complexity-v1",
+            "sampling_policy": "bounded-uniform-v1",
+            "scdet_filter": "scdet=threshold=15",
+            "scdet_threshold": 15.0,
+            "min_shot_duration_ms": 500,
+            "complexity_formula": "entropy-v1",
+            "ffmpeg_version": "ffmpeg-test",
+            "ffprobe_version": "ffprobe-test",
+            "ffmpeg_buildconf_sha256": "b" * 64,
+            "container_image_digest": IMAGE_DIGEST,
+            "image_qualification_verified": True,
+            "scratch_space_peak_bytes": 1024,
+            "shots": [{
+                "shot_id": "shot-0001",
+                "start_ms": 0,
+                "end_ms": 1000,
+                "frame_count": 1,
+                "complexity_score": 0.5,
+                "mean_luma_spatial_entropy": 0.5,
+                "mean_luma_temporal_entropy": 0.5,
+                "cut_score_at_start": 0.0,
+            }],
+        }
+        fingerprint_payload = dict(document)
+        document["analysis_fingerprint"] = hashlib.sha256(
+            json.dumps(
+                fingerprint_payload,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        ).hexdigest()
+        return document
+
+    def test_scene_shot_timestamps_must_be_integers_not_booleans(self):
+        for invalid in (500.5, True, "500"):
+            with self.subTest(invalid=invalid):
+                document = self._qualified_document()
+                document["shots"][0]["end_ms"] = invalid
+                fingerprint_payload = dict(document)
+                fingerprint_payload.pop("analysis_fingerprint")
+                document["analysis_fingerprint"] = hashlib.sha256(
+                    json.dumps(
+                        fingerprint_payload,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        allow_nan=False,
+                    ).encode("utf-8")
+                ).hexdigest()
+                with self.assertRaisesRegex(SceneDetectionError, "integer timestamp"):
+                    validate_scene_analysis_result(document)
+
+    def test_scene_shot_timestamps_accept_contiguous_integers(self):
+        result = validate_scene_analysis_result(self._qualified_document())
+        self.assertEqual(result.shots[0].start_ms, 0)
+        self.assertEqual(result.shots[0].end_ms, 1000)
