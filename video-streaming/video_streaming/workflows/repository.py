@@ -9866,18 +9866,24 @@ class WorkflowRepository:
                                 )
                         return concurrent_existing.id, False
 
-                    # Count accepted new submissions in a rolling 60-second
-                    # window. The tenant policy row is already locked, so
-                    # concurrent admissions for this tenant serialize. The
-                    # Job row is the durable rate-limit event: idempotent
-                    # replays returned above and never consume another slot.
+                    # Planning and Job creation share the tenant's rolling
+                    # submission budget. The policy row is already locked, so
+                    # new plan records and Jobs serialize; idempotent replays
+                    # returned above never consume another slot.
                     rate_window_start = utcnow() - timedelta(seconds=60)
-                    recent_submissions = session.execute(
+                    recent_job_submissions = session.execute(
                         select(func.count()).select_from(JobRecord).where(
                             JobRecord.owner_tenant_id == owner_principal.tenant_id,
                             JobRecord.created_at >= rate_window_start,
                         )
                     ).scalar_one()
+                    recent_plan_submissions = session.execute(
+                        select(func.count()).select_from(PlanOutputsV3Record).where(
+                            PlanOutputsV3Record.tenant_id == owner_principal.tenant_id,
+                            PlanOutputsV3Record.created_at >= rate_window_start,
+                        )
+                    ).scalar_one()
+                    recent_submissions = recent_job_submissions + recent_plan_submissions
                     if recent_submissions >= quota_policy.max_submissions_per_minute:
                         from video_streaming.workflows.domain import (
                             TenantQuotaExceeded,
