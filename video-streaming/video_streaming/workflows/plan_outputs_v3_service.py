@@ -437,7 +437,7 @@ class PlanOutputsV3ApplicationService:
                 "request_hash": request_hash,
                 "plan_outputs_v3_id": record["id"],
                 "plan_digest": record["plan_digest"],
-                "created": record.get("created", False),
+                "record_created": record.get("created", False),
                 "trace_id": trace_id or "",
             },
         )
