@@ -13,6 +13,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from video_streaming.workflows.repository import (
+    AttemptRecord,
+    CapacityReservationRecord,
     JobRecord,
     OutboxRecord,
     StageRecord,
@@ -141,7 +143,7 @@ class PlanOutputsV3PostgresAcceptanceTests(unittest.TestCase):
 
         self.assertIsNone(self.repository.get_job_snapshot(job_id))
         with self.repository._session() as session:
-            for model in (JobRecord, WorkflowRecord, StageRecord, OutboxRecord):
+            for model in (\n                JobRecord, WorkflowRecord, StageRecord, AttemptRecord,\n                OutboxRecord, CapacityReservationRecord,\n            ):
                 count = session.scalar(
                     select(func.count()).select_from(model).where(
                         model.job_id == job_id
