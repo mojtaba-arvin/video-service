@@ -857,7 +857,10 @@ class TranscodeProviderGrpcTests(unittest.TestCase):
             source_asset_id="asset-1",
             idempotency_key="client-request-1",
         )
-        with patch.object(self.servicer, "_principal", return_value=principal):
+        with patch.object(self.servicer, "_principal", return_value=principal), patch(
+            "video_streaming.grpc.servicers.transcode_provider.require_scope",
+            side_effect=AuthorizationError("missing provider scope"),
+        ):
             response = self.servicer.PlanOutputsV3(request, self.context)
         self.assertEqual(
             response.error.code,
