@@ -1,9 +1,10 @@
 """Application-service authorization, replay and read-only planning tests."""
 import unittest
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from video_streaming.security import AuthorizationError
+from video_streaming.security import AuthorizationError, RequestPrincipal
 from video_streaming.workflows.plan_outputs_v3_service import (
     PlanOutputsV3ApplicationService,
     PlanOutputsV3ServiceError,
@@ -57,11 +58,14 @@ class FakeRepository:
 
 
 def principal(scopes=None):
-    return SimpleNamespace(
+    return RequestPrincipal(
         tenant_id="tenant-a",
         issuer="https://issuer.example.test/",
         subject="plan-service-test",
         scopes=frozenset(scopes or {"video.plans:read", "video.projects:read"}),
+        roles=frozenset(),
+        authentication_method="test",
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
     )
 
 
