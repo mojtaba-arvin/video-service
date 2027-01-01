@@ -203,6 +203,7 @@ class ParetoPlannerTests(unittest.TestCase):
             "encoder": "hevc_nvenc",
             "codec_family": "hevc",
             "profile_id": "hevc-nvenc-1080p",
+            "encoder_version": "hevc-nvenc-12.4",
         }]
         result = build_plan_outputs_v3(SHOTS, 30000, profiles, IMAGE, COSTS)
         self.assertEqual(result["plans"][0]["encoder"], "hevc_nvenc")
@@ -239,6 +240,7 @@ class ParetoPlannerTests(unittest.TestCase):
             {"ffmpeg_version": ""},
             {"encoder_version": ""},
             {"pixel_format": "yuv420p10le"},
+            {"pixel_format": ["yuv420p"]},
             {"packaging": "unknown"},
             {"smoke_evidence_expires_at_unix": 1900007200},
         )
