@@ -9866,11 +9866,10 @@ class WorkflowRepository:
                                 )
                         return concurrent_existing.id, False
 
-                    # Count accepted new submissions in a rolling 60-second
+                    # Count accepted new Job submissions in a rolling 60-second
                     # window. The tenant policy row is already locked, so
-                    # concurrent admissions for this tenant serialize. The
-                    # Job row is the durable rate-limit event: idempotent
-                    # replays returned above and never consume another slot.
+                    # concurrent admissions serialize. Plan requests use their
+                    # own rate counter and never reserve active Job capacity.
                     rate_window_start = utcnow() - timedelta(seconds=60)
                     recent_submissions = session.execute(
                         select(func.count()).select_from(JobRecord).where(
@@ -17224,45 +17223,216 @@ class WorkflowRepository:
                 return None
             return self._plan_outputs_v3_snapshot(record)
 
-    def persist_plan_outputs_v3(
-        self, tenant_id, source_ref_sha256, request_key, request_hash, document
-    ):
-        """Persist a validated v3 document once for one tenant/source/request tuple.
+    def get_plan_outputs_v3_source_asset(self, project_id, asset_id, principal):
+        """Resolve an opaque source Asset inside the caller's tenant/project boundary."""
+        from video_streaming.security import AuthorizationError, require_scope
 
-        Raw source object references are deliberately not stored. The caller
-        supplies a SHA-256 digest of the canonical, tenant-authorized object
-        reference and a digest of the normalized request preferences.
-        """
-        from .pareto_planner import validate_plan_outputs_v3
-
-        if not isinstance(tenant_id, str) or not tenant_id.strip() or len(tenant_id) > 255:
-            raise ValueError("tenant_id must contain 1 to 255 characters")
-        if not isinstance(source_ref_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", source_ref_sha256):
-            raise ValueError("source_ref_sha256 must be a lowercase SHA-256 digest")
-        if not isinstance(request_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", request_hash):
-            raise ValueError("request_hash must be a lowercase SHA-256 digest")
-        if not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", request_key):
-            raise ValueError("request_key must contain 1 to 128 safe ASCII characters")
-        now_unix = int(datetime.now(timezone.utc).timestamp())
-        accepted = validate_plan_outputs_v3(document, now_unix=now_unix)
-        plan_digest = accepted["plan_digest"]
-        model_version = accepted.get("model_version")
-        if not isinstance(model_version, str) or not model_version.strip() or len(model_version) > 64:
-            raise ValueError("PlanOutputs v3 model_version is invalid")
-        profile_evidence = [
-            {
-                "plan_id": plan["plan_id"],
-                "profile_id": plan["profile_id"],
-                "evidence": deepcopy(plan["profile_evidence"]),
+        require_scope(principal, "video.projects:read")
+        tenant_id = getattr(principal, "tenant_id", None)
+        if (
+            not isinstance(project_id, str) or not project_id.strip()
+            or not isinstance(asset_id, str) or not asset_id.strip()
+            or not isinstance(tenant_id, str) or not tenant_id.strip()
+        ):
+            raise AuthorizationError("Resource not found or access denied")
+        with self._session() as session:
+            project = session.execute(
+                select(CreativeProjectRecord).where(
+                    CreativeProjectRecord.id == project_id,
+                    CreativeProjectRecord.tenant_id == tenant_id,
+                )
+            ).scalar_one_or_none()
+            asset = session.execute(
+                select(CreativeAssetRecord).where(
+                    CreativeAssetRecord.id == asset_id,
+                    CreativeAssetRecord.project_id == project_id,
+                    CreativeAssetRecord.tenant_id == tenant_id,
+                )
+            ).scalar_one_or_none()
+            if project is None or asset is None:
+                raise AuthorizationError("Resource not found or access denied")
+            artifact = session.get(ArtifactRecord, asset.artifact_id)
+            source_job = session.get(JobRecord, asset.source_job_id)
+            if (
+                artifact is None
+                or source_job is None
+                or artifact.job_id != asset.source_job_id
+                or source_job.owner_tenant_id != tenant_id
+                or artifact.status != "AVAILABLE"
+                or not isinstance(artifact.uri, str)
+                or not artifact.uri.startswith("s3://")
+                or not isinstance(asset.content_sha256, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", asset.content_sha256)
+                or artifact.checksum_sha256 != asset.content_sha256
+                or isinstance(asset.size_bytes, bool)
+                or not isinstance(asset.size_bytes, int)
+                or asset.size_bytes <= 0
+                or artifact.size_bytes != asset.size_bytes
+                or not isinstance(asset.media_type, str)
+                or not asset.media_type.lower().startswith("video/")
+                or asset.asset_type not in ("video", "source_video", "video_source")
+            ):
+                raise AuthorizationError("Resource not found or access denied")
+            return {
+                "asset_id": asset.id,
+                "project_id": asset.project_id,
+                "tenant_id": tenant_id,
+                "source_ref_sha256": asset.content_sha256,
+                "artifact_id": artifact.id,
+                "artifact_uri": artifact.uri,
+                "media_type": asset.media_type,
+                "size_bytes": asset.size_bytes,
+                "source_job_id": asset.source_job_id,
             }
-            for plan in accepted["plans"]
-        ]
-        price_card_versions = {
-            value
-            for plan in accepted["plans"]
-            for key, value in (plan.get("tco") or {}).items()
-            if key.endswith("_version") and isinstance(value, str) and value.strip()
-        }
+
+    def get_plan_outputs_v3_scene_analysis(self, project_id, asset_id, principal):
+        """Read the latest same-tenant qualified scene-analysis artifact for an Asset."""
+        from video_streaming.security import AuthorizationError, require_scope
+
+        require_scope(principal, "video.projects:read")
+        source = self.get_plan_outputs_v3_source_asset(project_id, asset_id, principal)
+        with self._session() as session:
+            artifact = session.execute(
+                select(ArtifactRecord)
+                .join(JobRecord, JobRecord.id == ArtifactRecord.job_id)
+                .where(
+                    JobRecord.owner_tenant_id == source["tenant_id"],
+                    ArtifactRecord.artifact_type == "scene_analysis",
+                    ArtifactRecord.status == "AVAILABLE",
+                    ArtifactRecord.metadata_json["project_id"].as_string() == project_id,
+                    ArtifactRecord.metadata_json["source_asset_id"].as_string() == asset_id,
+                    ArtifactRecord.metadata_json["source_sha256"].as_string() == source["source_ref_sha256"],
+                )
+                .order_by(ArtifactRecord.created_at.desc(), ArtifactRecord.id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if artifact is None:
+                raise AuthorizationError("Resource not found or access denied")
+            metadata = artifact.metadata_json if isinstance(artifact.metadata_json, dict) else {}
+            scene_analysis = metadata.get("scene_analysis")
+            if not isinstance(scene_analysis, dict):
+                raise AuthorizationError("Resource not found or access denied")
+            return {
+                "artifact_id": artifact.id,
+                "source_asset_id": asset_id,
+                "source_ref_sha256": source["source_ref_sha256"],
+                "scene_analysis": deepcopy(scene_analysis),
+            }
+
+    def record_scene_analysis_artifact(
+        self, job_id, project_id, source_asset_id, scene_analysis,
+        principal, image_identity, stage_id=None, attempt_id=None
+    ):
+        """Persist a qualified scene-analysis sidecar as immutable workflow metadata."""
+        import hashlib
+        import json
+        from video_streaming.ffmpeg.scene_detection import validate_scene_analysis_result
+        from video_streaming.security import AuthorizationError, require_scope
+
+        require_scope(principal, "video.jobs:write")
+        source = self.get_plan_outputs_v3_source_asset(
+            project_id, source_asset_id, principal
+        )
+        validated = validate_scene_analysis_result(
+            scene_analysis,
+            expected_source_sha256=source["source_ref_sha256"],
+            expected_image_identity=image_identity,
+        )
+        canonical = json.dumps(
+            validated.to_dict(),
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+        checksum = hashlib.sha256(canonical).hexdigest()
+        logical_name = f"scene-analysis-{source_asset_id}"
+        with self._session.begin() as session:
+            analysis_job = session.get(JobRecord, job_id)
+            if (
+                analysis_job is None
+                or analysis_job.owner_tenant_id != source["tenant_id"]
+            ):
+                raise AuthorizationError("Resource not found or access denied")
+            if stage_id is not None:
+                stage = session.get(StageRecord, stage_id)
+                if stage is None or stage.job_id != job_id:
+                    raise AuthorizationError("Resource not found or access denied")
+            if attempt_id is not None:
+                attempt = session.get(AttemptRecord, attempt_id)
+                if (
+                    attempt is None
+                    or attempt.job_id != job_id
+                    or (stage_id is not None and attempt.stage_id != stage_id)
+                ):
+                    raise AuthorizationError("Resource not found or access denied")
+            existing = session.execute(
+                select(ArtifactRecord).where(
+                    ArtifactRecord.job_id == job_id,
+                    ArtifactRecord.stage_id == stage_id,
+                    ArtifactRecord.attempt_id == attempt_id,
+                    ArtifactRecord.logical_name == logical_name,
+                    ArtifactRecord.artifact_type == "scene_analysis",
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                if existing.checksum_sha256 != checksum:
+                    raise IdempotencyConflict(
+                        "scene-analysis artifact identity was reused with different evidence"
+                    )
+                return {"artifact_id": existing.id, "created": False}
+            artifact_id = str(uuid.uuid4())
+            metadata = {
+                "schema_version": 1,
+                "project_id": project_id,
+                "source_asset_id": source_asset_id,
+                "source_sha256": source["source_ref_sha256"],
+                "scene_analysis": validated.to_dict(),
+            }
+            session.add(ArtifactRecord(
+                id=artifact_id,
+                job_id=job_id,
+                stage_id=stage_id,
+                attempt_id=attempt_id,
+                artifact_type="scene_analysis",
+                output_id=None,
+                logical_name=logical_name,
+                uri=f"workflow://scene-analysis/{artifact_id}",
+                media_type="application/json",
+                size_bytes=len(canonical),
+                checksum_sha256=checksum,
+                status="AVAILABLE",
+                metadata_json=metadata,
+            ))
+            session.flush()
+            return {"artifact_id": artifact_id, "created": True}
+
+    def persist_plan_outputs_v3(
+        self, tenant_id, source_ref_sha256, request_key, request_hash,
+        document, enforce_rate_limit=False
+    ):
+        from .pareto_planner import validate_plan_outputs_v3
+        from .domain import TenantQuotaPolicyMissing, TenantSubmissionRateExceeded
+
+        if (
+            not isinstance(tenant_id, str) or not tenant_id.strip()
+            or not isinstance(source_ref_sha256, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", source_ref_sha256)
+            or not isinstance(request_key, str)
+            or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", request_key)
+            or not isinstance(request_hash, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", request_hash)
+            or not isinstance(enforce_rate_limit, bool)
+        ):
+            raise ValueError("PlanOutputs v3 persistence identity is invalid")
+
+        def replay_snapshot(record):
+            if record.request_hash != request_hash:
+                raise IdempotencyConflict(
+                    "PlanOutputs v3 request identity was reused with different inputs"
+                )
+            snapshot = self._plan_outputs_v3_snapshot(record)
+            snapshot["created"] = False
+            return snapshot
 
         try:
             with self._session.begin() as session:
@@ -17274,11 +17444,59 @@ class WorkflowRepository:
                     ).with_for_update()
                 ).scalar_one_or_none()
                 if existing is not None:
-                    if existing.request_hash != request_hash or existing.plan_digest != plan_digest:
-                        raise IdempotencyConflict(
-                            "PlanOutputs v3 request identity already resolves to different input or plan content"
+                    return replay_snapshot(existing)
+
+                if enforce_rate_limit:
+                    quota_policy = session.execute(
+                        select(TenantJobQuotaPolicyRecord).where(
+                            TenantJobQuotaPolicyRecord.tenant_id == tenant_id
+                        ).with_for_update()
+                    ).scalar_one_or_none()
+                    if quota_policy is None:
+                        raise TenantQuotaPolicyMissing(
+                            "tenant submission quota policy is not configured"
                         )
-                    return self._plan_outputs_v3_snapshot(existing)
+                    now = datetime.now(timezone.utc)
+                    window_start = now - timedelta(seconds=60)
+                    recent_plans = session.execute(
+                        select(func.count()).select_from(PlanOutputsV3Record).where(
+                            PlanOutputsV3Record.tenant_id == tenant_id,
+                            PlanOutputsV3Record.created_at >= window_start,
+                        )
+                    ).scalar_one()
+                    if recent_plans >= quota_policy.max_submissions_per_minute:
+                        raise TenantSubmissionRateExceeded(
+                            "tenant submission rate limit has been reached"
+                        )
+                    # Recheck after acquiring the tenant quota lock so concurrent
+                    # identical requests replay the winner instead of consuming quota.
+                    existing = session.execute(
+                        select(PlanOutputsV3Record).where(
+                            PlanOutputsV3Record.tenant_id == tenant_id,
+                            PlanOutputsV3Record.source_ref_sha256 == source_ref_sha256,
+                            PlanOutputsV3Record.request_key == request_key,
+                        ).with_for_update()
+                    ).scalar_one_or_none()
+                    if existing is not None:
+                        return replay_snapshot(existing)
+
+                now_unix = int(datetime.now(timezone.utc).timestamp())
+                accepted = validate_plan_outputs_v3(document, now_unix=now_unix)
+                plan_digest = accepted["plan_digest"]
+                profile_evidence = [
+                    {
+                        "plan_id": plan["plan_id"],
+                        "profile_id": plan["profile_id"],
+                        "evidence": deepcopy(plan["profile_evidence"]),
+                    }
+                    for plan in accepted["plans"]
+                ]
+                price_card_versions = sorted({
+                    value
+                    for plan in accepted["plans"]
+                    for key, value in (plan.get("tco") or {}).items()
+                    if key.endswith("_version") and isinstance(value, str) and value.strip()
+                })
                 record = PlanOutputsV3Record(
                     id=str(uuid.uuid4()),
                     schema_version=3,
@@ -17287,25 +17505,25 @@ class WorkflowRepository:
                     request_key=request_key,
                     request_hash=request_hash,
                     plan_digest=plan_digest,
-                    model_version=model_version,
+                    model_version=accepted["model_version"],
                     profile_evidence_json=profile_evidence,
-                    price_card_versions_json=sorted(price_card_versions),
+                    price_card_versions_json=price_card_versions,
                     document_json=accepted,
                 )
                 session.add(record)
                 session.flush()
-                return self._plan_outputs_v3_snapshot(record)
+                snapshot = self._plan_outputs_v3_snapshot(record)
+                snapshot["created"] = True
+                return snapshot
         except IntegrityError:
             existing = self.get_plan_outputs_v3_by_request(
                 tenant_id, source_ref_sha256, request_key
             )
             if existing is None:
                 raise
-            if (
-                existing["request_hash"] == request_hash
-                and existing["plan_digest"] == plan_digest
-            ):
-                return existing
-            raise IdempotencyConflict(
-                "concurrent PlanOutputs v3 request resolved to different content"
-            ) from None
+            if existing["request_hash"] != request_hash:
+                raise IdempotencyConflict(
+                    "PlanOutputs v3 request identity was reused with different inputs"
+                ) from None
+            existing["created"] = False
+            return existing

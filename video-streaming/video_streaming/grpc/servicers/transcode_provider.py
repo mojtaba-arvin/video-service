@@ -1,6 +1,7 @@
 """Versioned gRPC adapter for the external Transcode Provider v1 contract."""
 
 import logging
+import json
 import math
 from datetime import datetime, timezone
 
@@ -493,15 +494,29 @@ class TranscodeProvider(
 
     def __init__(
             self, streaming_servicer=None,
-            application_service_factory=TranscodeProviderApplicationService):
+            application_service_factory=TranscodeProviderApplicationService,
+            plan_outputs_v3_service_factory=None):
         self._streaming = streaming_servicer
         self._application_service_factory = application_service_factory
         self._application_service = None
+        self._plan_outputs_v3_service_factory = plan_outputs_v3_service_factory
+        self._plan_outputs_v3_service = None
 
     def _service(self):
         if self._application_service is None:
             self._application_service = self._application_service_factory()
         return self._application_service
+
+    def _plan_outputs_service(self):
+        if self._plan_outputs_v3_service is None:
+            if self._plan_outputs_v3_service_factory is not None:
+                self._plan_outputs_v3_service = self._plan_outputs_v3_service_factory()
+            else:
+                from video_streaming.workflows.plan_outputs_v3_service import (
+                    get_plan_outputs_v3_service,
+                )
+                self._plan_outputs_v3_service = get_plan_outputs_v3_service()
+        return self._plan_outputs_v3_service
 
     @staticmethod
     def _principal(context):
@@ -674,6 +689,180 @@ class TranscodeProvider(
             return _set_error(response, exc)
         except Exception as exc:
             return _set_error(response, self._unexpected("GetCapabilities", exc))
+
+    @staticmethod
+    def _plan_preferences_from_rpc(request):
+        if not request.HasField("preferences"):
+            return {}
+        codec_names = {
+            transcode_provider_pb2.TRANSCODE_CODEC_H264: "h264",
+            transcode_provider_pb2.TRANSCODE_CODEC_HEVC: "hevc",
+            transcode_provider_pb2.TRANSCODE_CODEC_VP9: "vp9",
+            transcode_provider_pb2.TRANSCODE_CODEC_AV1: "av1",
+        }
+        packaging_names = {
+            transcode_provider_pb2.PACKAGING_FORMAT_HLS: "hls",
+            transcode_provider_pb2.PACKAGING_FORMAT_DASH: "dash",
+            transcode_provider_pb2.PACKAGING_FORMAT_CMAF: "cmaf",
+        }
+        preferences = {
+            "max_width": request.preferences.max_width,
+            "max_height": request.preferences.max_height,
+            "max_bitrate_bps": request.preferences.max_bitrate_bps,
+        }
+        for value in request.preferences.allowed_codecs:
+            if value not in codec_names:
+                raise TranscodeProviderError(
+                    "INVALID_INPUT", "allowed_codecs contains an unspecified value."
+                )
+        for value in request.preferences.allowed_packaging_formats:
+            if value not in packaging_names:
+                raise TranscodeProviderError(
+                    "INVALID_INPUT",
+                    "allowed_packaging_formats contains an unspecified value.",
+                )
+        preferences["allowed_codecs"] = [
+            codec_names[value] for value in request.preferences.allowed_codecs
+        ]
+        preferences["allowed_packaging_formats"] = [
+            packaging_names[value]
+            for value in request.preferences.allowed_packaging_formats
+        ]
+        if request.preferences.HasField("allow_hardware"):
+            preferences["allow_hardware"] = request.preferences.allow_hardware
+        return preferences
+
+    @staticmethod
+    def _plan_outputs_v3_response(response, result):
+        document = result["document"]
+        response.plan_outputs_v3_id = result["id"]
+        response.project_id = result["project_id"]
+        response.source_asset_id = result["source_asset_id"]
+        response.source_ref_sha256 = result["source_ref_sha256"]
+        response.idempotency_key = result["request_key"]
+        response.request_hash = result["request_hash"]
+        response.model_version = result["model_version"]
+        response.plan_digest = result["plan_digest"]
+        response.source_duration_ms = document["source_duration_ms"]
+        response.schema_version = document["schema_version"]
+        response.document_json = json.dumps(
+            document, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        response.created = bool(result.get("created", False))
+        created_at = result.get("created_at")
+        if isinstance(created_at, str):
+            try:
+                from datetime import datetime
+                parsed = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                response.created_at_unix_ms = int(parsed.timestamp() * 1000)
+            except (TypeError, ValueError, OverflowError):
+                response.created_at_unix_ms = 0
+
+        for plan in document["plans"]:
+            target = response.plans.add()
+            target.plan_id = plan["plan_id"]
+            target.profile_id = plan["profile_id"]
+            target.profile_evidence_id = plan["profile_evidence_id"]
+            target.image_identity = plan["image_identity"]
+            target.codec_family = plan["codec_family"]
+            target.encoder = plan["encoder"]
+            target.execution_path = plan["path"]
+            target.preset = plan["preset"]
+            target.width = plan["width"]
+            target.height = plan["height"]
+            target.base_kbps = plan["base_kbps"]
+            target.estimated_output_size_bytes = plan["estimated_output_size_bytes"]
+            target.estimated_encode_cpu_seconds = plan["estimated_encode_cpu_seconds"]
+            for shot in plan["shots"]:
+                shot_target = target.shot_plans.add()
+                shot_target.shot_id = shot["shot_id"]
+                shot_target.start_ms = shot["start_ms"]
+                shot_target.end_ms = shot["end_ms"]
+                shot_target.complexity_score = shot["complexity_score"]
+                shot_target.target_kbps = shot["target_kbps"]
+                shot_target.estimated_bytes = shot["estimated_bytes"]
+            evidence = plan["profile_evidence"]
+            evidence_target = target.profile_evidence
+            evidence_target.smoke_test_id = evidence["smoke_test_id"]
+            evidence_target.smoke_evidence_sha256 = evidence["smoke_evidence_sha256"]
+            evidence_target.created_at_unix = evidence["created_at_unix"]
+            evidence_target.expires_at_unix = evidence["expires_at_unix"]
+            evidence_target.ffmpeg_version = evidence["ffmpeg_version"]
+            evidence_target.encoder_version = evidence["encoder_version"]
+            evidence_target.pixel_format = evidence["pixel_format"]
+            evidence_target.bit_depth = evidence["bit_depth"]
+            evidence_target.chroma = evidence["chroma"]
+            evidence_target.packaging = evidence["packaging"]
+            evidence_target.image_identity = evidence["image_identity"]
+            for field in ("hardware_class", "device_identity", "driver_version", "runtime_version"):
+                if evidence.get(field) is not None:
+                    setattr(evidence_target, field, evidence[field])
+            tco = plan.get("tco") or {}
+            tco_target = target.tco
+            tco_target.currency = tco.get("currency") or ""
+            tco_target.model_version = tco.get("model_version") or ""
+            for field in (
+                "cpu_compute_cost", "gpu_compute_cost", "encode_compute_cost",
+                "storage_cost_per_month", "cdn_cost_per_1k_views",
+                "total_cost_first_month_per_1k_views",
+                "measured_gpu_seconds_per_minute", "estimated_accelerator_seconds",
+            ):
+                if tco.get(field) is not None:
+                    setattr(tco_target, field, float(tco[field]))
+            for field in (
+                "hardware_class", "accelerator_price_card_version",
+                "accelerator_evidence_id",
+            ):
+                if tco.get(field) is not None:
+                    setattr(tco_target, field, tco[field])
+            tco_target.unknown_components.extend(tco.get("unknown_components") or [])
+            tco_target.assumptions.extend(tco.get("assumptions") or [])
+        return response
+
+    def PlanOutputsV3(self, request, context):
+        response = transcode_provider_pb2.PlanOutputsV3Response()
+        try:
+            principal = self._principal(context)
+            self._require_scope(principal, "video.plans:read")
+            self._check_tenant(principal, request.tenant_id)
+            if not request.project_id or not request.source_asset_id:
+                raise TranscodeProviderError(
+                    "INVALID_INPUT", "project_id and source_asset_id are required."
+                )
+            preferences = self._plan_preferences_from_rpc(request)
+            incoming_trace_context = self._trace_context_from_rpc(context)
+            with workflow_span(
+                "workflow.provider.plan_outputs_v3",
+                headers=incoming_trace_context,
+                kind=SpanKind.SERVER,
+            ) as span:
+                try:
+                    result = self._plan_outputs_service().plan(
+                        principal=principal,
+                        project_id=request.project_id,
+                        source_asset_id=request.source_asset_id,
+                        request_key=request.idempotency_key,
+                        preferences=preferences,
+                        trace_id=incoming_trace_context.get("traceparent", ""),
+                    )
+                except Exception as exc:
+                    from video_streaming.workflows.plan_outputs_v3_service import (
+                        PlanOutputsV3ServiceError,
+                    )
+                    if isinstance(exc, PlanOutputsV3ServiceError):
+                        raise TranscodeProviderError(
+                            exc.code, exc.message, exc.retryable
+                        ) from exc
+                    raise
+                self._plan_outputs_v3_response(response, result)
+                if span is not None:
+                    span.set_attribute("plan_outputs_v3.id", result["id"])
+                    span.set_attribute("plan_outputs_v3.digest", result["plan_digest"])
+            return response
+        except TranscodeProviderError as exc:
+            return _set_error(response, exc)
+        except Exception as exc:
+            return _set_error(response, self._unexpected("PlanOutputsV3", exc))
 
     def SubmitTranscode(self, request, context):
         response = transcode_provider_pb2.SubmitTranscodeResponse()
