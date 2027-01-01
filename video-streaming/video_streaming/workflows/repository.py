@@ -9637,7 +9637,10 @@ class WorkflowRepository:
                     if plan_record is None:
                         from video_streaming.security import AuthorizationError
                         raise AuthorizationError("Resource not found or access denied")
-                    persisted_selection = self._plan_outputs_v3_snapshot(plan_record)
+                    persisted_selection = self._plan_outputs_v3_snapshot(
+                        plan_record,
+                        now_unix=int(datetime.now(timezone.utc).timestamp()),
+                    )
                     if persisted_selection["plan_digest"] != plan_selection["plan_digest"]:
                         raise IdempotencyConflict(
                             "selected PlanOutputs v3 digest does not match the persisted document"
@@ -17137,15 +17140,35 @@ class WorkflowRepository:
 
 
     @staticmethod
-    def _plan_outputs_v3_snapshot(record):
+    def _plan_outputs_v3_snapshot(record, now_unix=None):
         from .pareto_planner import validate_plan_outputs_v3
 
-        document = validate_plan_outputs_v3(record.document_json)
+        document = validate_plan_outputs_v3(
+            record.document_json, now_unix=now_unix
+        )
+        expected_profile_evidence = [
+            {
+                "plan_id": plan["plan_id"],
+                "profile_id": plan["profile_id"],
+                "evidence": deepcopy(plan["profile_evidence"]),
+            }
+            for plan in document["plans"]
+        ]
+        expected_price_card_versions = sorted({
+            value
+            for plan in document["plans"]
+            for key, value in (plan.get("tco") or {}).items()
+            if key.endswith("_version") and isinstance(value, str) and value.strip()
+        })
         if (
             record.schema_version != 3
             or record.plan_digest != document.get("plan_digest")
+            or record.profile_evidence_json != expected_profile_evidence
+            or record.price_card_versions_json != expected_price_card_versions
         ):
-            raise IdempotencyConflict("persisted PlanOutputs v3 digest does not match its document")
+            raise IdempotencyConflict(
+                "persisted PlanOutputs v3 digest or evidence snapshot does not match its document"
+            )
         return {
             "id": record.id,
             "schema_version": record.schema_version,
@@ -17195,7 +17218,8 @@ class WorkflowRepository:
             return self._plan_outputs_v3_snapshot(record)
 
     def persist_plan_outputs_v3(
-        self, tenant_id, source_ref_sha256, request_key, request_hash, document
+        self, tenant_id, source_ref_sha256, request_key, request_hash,
+        document, now_unix=None
     ):
         """Persist a validated v3 document once for one tenant/source/request tuple.
 
@@ -17213,26 +17237,27 @@ class WorkflowRepository:
             raise ValueError("request_hash must be a lowercase SHA-256 digest")
         if not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", request_key):
             raise ValueError("request_key must contain 1 to 128 safe ASCII characters")
-        accepted = validate_plan_outputs_v3(document)
+        if now_unix is None:
+            now_unix = int(datetime.now(timezone.utc).timestamp())
+        accepted = validate_plan_outputs_v3(document, now_unix=now_unix)
         plan_digest = accepted["plan_digest"]
         model_version = accepted.get("model_version")
         if not isinstance(model_version, str) or not model_version.strip() or len(model_version) > 64:
             raise ValueError("PlanOutputs v3 model_version is invalid")
-        profile_evidence = []
-        price_card_versions = set()
-        for plan in accepted["plans"]:
-            profile_evidence.append({
+        profile_evidence = [
+            {
                 "plan_id": plan["plan_id"],
-                "profile_id": plan.get("profile_id"),
-                "profile_evidence_id": plan.get("profile_evidence_id"),
-                "image_identity": plan.get("image_identity"),
-                "encoder": plan.get("encoder"),
-                "execution_path": plan.get("execution_path"),
-            })
-            tco = plan.get("tco") if isinstance(plan.get("tco"), dict) else {}
-            for key, value in tco.items():
-                if key.endswith("_version") and isinstance(value, str) and value.strip():
-                    price_card_versions.add(value)
+                "profile_id": plan["profile_id"],
+                "evidence": deepcopy(plan["profile_evidence"]),
+            }
+            for plan in accepted["plans"]
+        ]
+        price_card_versions = {
+            value
+            for plan in accepted["plans"]
+            for key, value in (plan.get("tco") or {}).items()
+            if key.endswith("_version") and isinstance(value, str) and value.strip()
+        }
 
         try:
             with self._session.begin() as session:
