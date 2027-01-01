@@ -41,12 +41,13 @@ class SubmitJobResult:
     created: bool
 
 
-def _tenant_storage_entries(principal, access):
+def _tenant_storage_entries(principal, access, config=None):
     """Load one tenant's server-owned input/output namespace policy."""
     tenant_id = getattr(principal, "tenant_id", None)
     if not isinstance(tenant_id, str) or not tenant_id.strip():
         raise AuthorizationError("Resource not found or access denied")
-    raw_policy = getattr(settings, "TENANT_STORAGE_NAMESPACE_MAP", "{}")
+    config = config or settings
+    raw_policy = getattr(config, "TENANT_STORAGE_NAMESPACE_MAP", "{}")
     try:
         policy = (
             raw_policy if isinstance(raw_policy, dict)
@@ -90,7 +91,7 @@ def _safe_storage_key(key, prefix):
 
 
 def authorize_tenant_storage_reference(
-        principal, bucket, key, access, allow_bucket_only=False):
+        principal, bucket, key, access, allow_bucket_only=False, settings=None):
     """Authorize a bucket/key against the caller's configured tenant namespace.
 
     Namespace configuration is operator-owned JSON, never caller supplied:
@@ -103,7 +104,7 @@ def authorize_tenant_storage_reference(
             not isinstance(bucket, str) or not bucket.strip()
             or len(bucket) > 255 or any(ord(char) < 32 for char in bucket)):
         raise AuthorizationError("Resource not found or access denied")
-    entries = _tenant_storage_entries(principal, access)
+    entries = _tenant_storage_entries(principal, access, settings)
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -121,7 +122,7 @@ def authorize_tenant_storage_reference(
     raise AuthorizationError("Resource not found or access denied")
 
 
-def authorize_tenant_storage_request(principal, request):
+def authorize_tenant_storage_request(principal, request, settings=None):
     """Validate all normalized VOD input/output references before plan creation."""
     if not isinstance(request, dict):
         raise ValueError("normalized storage request must be an object")
@@ -129,7 +130,7 @@ def authorize_tenant_storage_request(principal, request):
     if not isinstance(video, dict):
         raise ValueError("normalized storage request requires video input")
     authorize_tenant_storage_reference(
-        principal, video.get("bucket"), video.get("key"), "input"
+        principal, video.get("bucket"), video.get("key"), "input", settings=settings
     )
 
     watermark = request.get("watermark") or {}
@@ -142,7 +143,7 @@ def authorize_tenant_storage_request(principal, request):
     if watermark.get("input_key"):
         authorize_tenant_storage_reference(
             principal, watermark.get("input_bucket"),
-            watermark.get("input_key"), "input",
+            watermark.get("input_key"), "input", settings=settings,
         )
     if bool(watermark.get("output_bucket")) != bool(watermark.get("output_key")):
         raise ValueError("watermark output bucket and key must be provided together")
@@ -151,7 +152,7 @@ def authorize_tenant_storage_request(principal, request):
             raise AuthorizationError("Resource not found or access denied")
         authorize_tenant_storage_reference(
             principal, watermark.get("output_bucket"),
-            watermark.get("output_key"), "output",
+            watermark.get("output_key"), "output", settings=settings,
         )
 
     for field in ("playlists", "thumbnails"):
