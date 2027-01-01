@@ -17157,9 +17157,10 @@ class WorkflowRepository:
             existing = self.get_plan_outputs_v3_by_request(
                 tenant_id, source_ref_sha256, request_key
             )
+            if existing is None:
+                raise
             if (
-                existing is not None
-                and existing["request_hash"] == request_hash
+                existing["request_hash"] == request_hash
                 and existing["plan_digest"] == plan_digest
             ):
                 return existing
