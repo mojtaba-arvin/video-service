@@ -43,14 +43,7 @@ configurable through `WORKFLOW_TEMPORAL_CONTROL_WORKFLOW_CONCURRENCY`,
 `WORKFLOW_TEMPORAL_PROCESS_ACTIVITY_CONCURRENCY`; they are host-sizing starting
 points, not universal capacity claims.
 
-The dispatch gate remains default-off. The Worker fleet and deterministic dispatcher are implemented, but concrete
-media Activity handlers, PostgreSQL Job/Stage/Attempt transitions, durable
-attempt completion/failure and artifact transitions, the Python Submit/Cancel
-adapter and outbox integration remain incomplete. The PostgreSQL store now
-claims and renews control-profile Attempts with hashed bearer leases; process
-profiles and enabled CPU capacity pools are rejected until their adapters exist. The cgroup-v2 runner is a separate implementation step. Do not
-enable the Temporal gate until those components, recovery tests and required
-acceptance gates are complete.
+The dispatch gate remains default-off. The Worker fleet and deterministic dispatcher are implemented. The PostgreSQL store implements Attempt admission and lease renewal, cgroup-scope ownership, receipt-gated cleanup, and durable Attempt completion/failure transitions; however, the Go adapter does not reserve CPU capacity. If any CPU capacity pool is enabled, both Attempt admission and lease renewal fail closed with `ErrCapacityPolicyUnsupported`. CPU-pool reservation must be implemented before enabling such pools for Go dispatch. The cgroup-v2 runner enforces process resource limits and signed termination receipts. Still incomplete are concrete media Activity handlers wired to those store/cgroup boundaries, the runnable worker service and lifecycle wiring, the Python Submit/Cancel/Status/GetCapabilities adapter and outbox integration, and the full cross-language recovery/replay acceptance path. Do not enable the Temporal gate until those components and required acceptance gates are complete.
 
 ## Verification
 
