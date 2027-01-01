@@ -98,10 +98,7 @@ class PlanOutputsV3PostgresAcceptanceTests(unittest.TestCase):
                 CREATE FUNCTION {function_name}() RETURNS trigger
                 LANGUAGE plpgsql AS $$
                 BEGIN
-                    IF NEW.job_id = '{job_id}' THEN
-                        RAISE EXCEPTION 'injected PlanOutputs v3 rollback test';
-                    END IF;
-                    RETURN NEW;
+                    RAISE EXCEPTION 'injected PlanOutputs v3 rollback test';
                 END;
                 $$
                 """
@@ -134,7 +131,7 @@ class PlanOutputsV3PostgresAcceptanceTests(unittest.TestCase):
         finally:
             with self.repository.engine.begin() as connection:
                 connection.execute(text(
-                    f"DROP TRIGGER IF EXISTS {trigger_name} ON workflow_workflows"
+                    f"DROP TRIGGER IF EXISTS {trigger_name} ON workflow_stages"
                 ))
                 connection.execute(text(
                     f"DROP FUNCTION IF EXISTS {function_name}()"
