@@ -97,8 +97,16 @@ class PlanOutputsV3PostgresAcceptanceTests(unittest.TestCase):
                 f"""
                 CREATE FUNCTION {function_name}() RETURNS trigger
                 LANGUAGE plpgsql AS $$
+                DECLARE
+                    target_job_id TEXT;
                 BEGIN
-                    RAISE EXCEPTION 'injected PlanOutputs v3 rollback test';
+                    SELECT job_id INTO target_job_id
+                    FROM workflow_workflows
+                    WHERE id = NEW.workflow_id;
+                    IF target_job_id = '${job_id}' THEN
+                        RAISE EXCEPTION 'injected PlanOutputs v3 rollback test';
+                    END IF;
+                    RETURN NEW;
                 END;
                 $$
                 """
@@ -112,7 +120,7 @@ class PlanOutputsV3PostgresAcceptanceTests(unittest.TestCase):
             ))
 
         try:
-            with self.assertRaises(SQLAlchemyError):
+            with self.assertRaisesRegex(SQLAlchemyError, "injected PlanOutputs v3 rollback test"):
                 self.repository.create_job(
                     job_id=job_id,
                     idempotency_key="pg-plan-v3-rollback-" + job_id,
