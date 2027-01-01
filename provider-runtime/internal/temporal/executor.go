@@ -10,9 +10,34 @@ import (
 )
 
 // NodeHandler performs one allow-listed provider operation. Implementations
-// own their durable Attempt/cgroup/artifact boundaries; the registry only
-// selects the implementation and never interprets caller-supplied commands.
+// own tenant authorization, durable Attempt/cgroup execution, attempt-scoped
+// scratch, artifact publication/read-back, cancellation and heartbeats. The
+// registry only selects an implementation and never accepts caller commands
+// or filesystem paths.
 type NodeHandler func(context.Context, NodeRequest) (NodeResult, error)
+
+// MediaActivityBoundary is the narrow composition boundary for the two
+// standalone media operations. Implementations must resolve provider object
+// references under the envelope's tenant, use the cgroup AttemptRunner and
+// attempt-scoped scratch, publish/read back an idempotent artifact using
+// request.IdempotencyKey(), and heartbeat while process work is active.
+type MediaActivityBoundary interface {
+	ProbeVideo(context.Context, NodeRequest) (NodeResult, error)
+	GenerateThumbnail(context.Context, NodeRequest) (NodeResult, error)
+}
+
+// NewMediaActivityRegistry binds only the standalone probe and thumbnail
+// operations. Missing implementations fail closed rather than falling back to
+// a generic shell or legacy Celery executor.
+func NewMediaActivityRegistry(boundary MediaActivityBoundary) (*ActivityRegistry, error) {
+	if boundary == nil {
+		return nil, errors.New("standalone media Activity boundary is required")
+	}
+	return NewActivityRegistry(map[string]NodeHandler{
+		"video.input.analyze":      boundary.ProbeVideo,
+		"video.thumbnail.generate": boundary.GenerateThumbnail,
+	})
+}
 
 // ActivityRegistry is the production NodeExecutor composition point. It
 // rejects unknown operations at construction and missing handlers at runtime,
