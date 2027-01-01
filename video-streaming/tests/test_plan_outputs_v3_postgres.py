@@ -126,6 +126,9 @@ class PlanOutputsV3PostgresAcceptanceTests(unittest.TestCase):
                     plan_outputs_v3_id=saved["id"],
                     selected_plan_id=saved["document"]["plans"][0]["plan_id"],
                     selected_plan_digest=saved["plan_digest"],
+                    execution_backend="durable_vod_v1",
+                    enqueue_dispatch=True,
+                    outbox_dedupe_key="pg-plan-v3-rollback-" + job_id,
                 )
         finally:
             with self.repository.engine.begin() as connection:
